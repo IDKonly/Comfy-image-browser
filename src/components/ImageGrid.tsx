@@ -8,6 +8,9 @@ const AutoSizer = AutoSizerPkg.default || AutoSizerPkg;
 import { Check } from "lucide-react";
 import { Thumbnail } from "./Thumbnail";
 import { useAppStore } from "../store/useAppStore";
+import { COMPARE_SLOT_LABELS } from "../store/types";
+
+const normalizePath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
 
 interface ImageGridProps {
   images: any[];
@@ -19,7 +22,7 @@ interface ImageGridProps {
 }
 
 const Row = ({ index, style, data }: any) => {
-  const { images, currentIndex, batchRange, setCurrentIndex, reloadTimestamp, columns, checkedIndices, toggleCheck, viewMode, onImageContextMenu } = data;
+  const { images, currentIndex, batchRange, setCurrentIndex, reloadTimestamp, columns, checkedIndices, toggleCheck, viewMode, onImageContextMenu, isComparing, compareLabelOf, toggleCompareTarget } = data;
   const startIndex = index * columns;
 
   const indices = [];
@@ -68,17 +71,29 @@ const Row = ({ index, style, data }: any) => {
           );
         }
 
+        // In Compare, the library is the picker: a click pins the image into the active
+        // slot (and un-pins it on a second click) instead of only moving the cursor.
+        const compareLabel = isComparing ? compareLabelOf(images[idx].path) : null;
+
         return (
           <div key={`${images[idx].path}-${reloadTimestamp}`} className="flex-1 relative">
             <Thumbnail
               path={images[idx].path}
               mtime={images[idx].mtime}
               reloadTimestamp={reloadTimestamp}
-              onClick={() => setCurrentIndex(idx)}
+              onClick={() => {
+                setCurrentIndex(idx);
+                if (isComparing) toggleCompareTarget(images[idx].path);
+              }}
               onContextMenu={(e) => onImageContextMenu?.(e, images[idx].path)}
               fit="cover"
-              className={`w-full h-full cursor-pointer rounded-lg border-2 transition-all ${isCurrent ? 'border-blue-500 scale-[0.98]' : inBatch ? 'border-blue-500/30' : 'border-transparent'}`}
+              className={`w-full h-full cursor-pointer rounded-lg border-2 transition-all ${compareLabel ? 'border-blue-400 ring-2 ring-blue-500/40' : isCurrent ? 'border-blue-500 scale-[0.98]' : inBatch ? 'border-blue-500/30' : 'border-transparent'}`}
             />
+            {compareLabel && (
+              <div className="absolute top-1 left-1 w-5 h-5 rounded-md bg-blue-600 text-white text-[10px] font-black flex items-center justify-center shadow-lg pointer-events-none">
+                {compareLabel}
+              </div>
+            )}
           </div>
         );
       })}
@@ -91,7 +106,13 @@ const Row = ({ index, style, data }: any) => {
 export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, reloadTimestamp, onImageContextMenu }: ImageGridProps) => {
   const listRef = useRef<any>(null);
   const [isLocked, setIsLocked] = React.useState(true);
-  const { checkedIndices, toggleCheck, viewMode, peakingColumns } = useAppStore();
+  const { checkedIndices, toggleCheck, viewMode, peakingColumns, batchSubMode, compareSlots, toggleCompareTarget } = useAppStore();
+
+  const isComparing = viewMode === 'Batch' && batchSubMode === 'compare';
+  const compareLabelOf = React.useCallback((path: string) => {
+    const slot = compareSlots.findIndex(p => p && normalizePath(p) === normalizePath(path));
+    return slot >= 0 ? COMPARE_SLOT_LABELS[slot] : null;
+  }, [compareSlots]);
 
   // Re-lock (auto-scroll to the focused item) whenever navigation changes currentIndex.
   // Peaking 모드에서는 사용자가 스크롤 위치를 직접 제어하므로 비활성화.
@@ -141,7 +162,10 @@ export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, r
                 checkedIndices,
                 toggleCheck,
                 viewMode,
-                onImageContextMenu
+                onImageContextMenu,
+                isComparing,
+                compareLabelOf,
+                toggleCompareTarget
               }}
               onScroll={handleScroll}
               className="scrollbar-thin absolute inset-0"

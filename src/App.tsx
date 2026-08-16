@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { api, assetSrc } from "./api";
 import { runWildcardPipeline } from "./api/wildcardPipeline";
 import { settingsStore } from "./api/settings";
@@ -16,6 +16,7 @@ import { DebugPanel } from "./components/DebugPanel";
 import { TagRefiner } from "./components/TagRefiner";
 import { splitPromptTags } from "./components/wildcardtools/utils";
 import { BatchCropModule } from "./components/BatchCropModule";
+import { CompareView } from "./components/compare/CompareView";
 import { TagClassifier } from "./components/TagClassifier";
 import { ToolkitPanel } from "./components/toolkit/ToolkitPanel";
 
@@ -31,20 +32,40 @@ import { AppFooter } from "./components/layout/AppFooter";
 // Hidden preloader that warms the browser cache for full-resolution originals around
 // the current image (controlled by the "Image Cache Range" setting), so the viewer can
 // swap from the thumbnail base layer to the full-res original instantly while browsing.
-const ImageCache = ({ images, currentIndex, batchMode, batchRange, reloadTimestamp, cacheSize }: {
-  images: any[], currentIndex: number, batchMode: boolean, batchRange: [number, number] | null, reloadTimestamp: number, cacheSize: number
+const ImageCache = ({ images, currentIndex, batchMode, batchRange, reloadTimestamp, cacheSize, isComparing, comparePaths }: {
+  images: any[], currentIndex: number, batchMode: boolean, batchRange: [number, number] | null,
+  reloadTimestamp: number, cacheSize: number,
+  isComparing: boolean,
+  /** While comparing, the only originals worth warming are the upcoming pair's. */
+  comparePaths: string[]
 }) => {
   const [shouldLoad, setShouldLoad] = useState(false);
   const fullImageIndices = new Set<number>();
   const thumbIndices = new Set<number>();
+  const compareKey = comparePaths.join('|');
 
   useEffect(() => {
     setShouldLoad(false);
     const timer = setTimeout(() => setShouldLoad(true), 150);
     return () => clearTimeout(timer);
-  }, [currentIndex, batchMode, batchRange]);
+  }, [currentIndex, batchMode, batchRange, compareKey]);
 
-  if (!shouldLoad || images.length === 0) return null;
+  if (!shouldLoad) return null;
+
+  // Compare shows a handful of pinned images, not a window of the list, so warming the
+  // batch neighbourhood would just queue reads that compete with the panes.
+  if (isComparing) {
+    if (comparePaths.length === 0) return null;
+    return (
+      <div className="hidden" aria-hidden="true">
+        {comparePaths.map(path => (
+          <img key={`cmp-${path}-${reloadTimestamp}`} src={assetSrc(path, reloadTimestamp)} decoding="async" alt="" />
+        ))}
+      </div>
+    );
+  }
+
+  if (images.length === 0) return null;
 
   if (batchMode && batchRange) {
     for (let i = 1; i <= cacheSize; i++) {
@@ -100,6 +121,7 @@ function App() {
     folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, indexProgress, twitterSettings, mobileServerSettings, recursive, sortMethod, imageCacheSize,
     setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setBatchMode, setIndexProgress, setTwitterSettings, setRecursive,
     setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap, setBatchMap,
+    batchSubMode, setBatchSubMode, setCompareSlot, compareSlots, comparePairing, comparePairIndex, stepComparePair,
     checkedIndices, clearChecks, sidebarWidth, setSidebarWidth, toggleCheck,
     similaritySearchActive, setSimilaritySearchActive, setSimilaritySearchTags, searchAuthFolders
   } = useAppStore();
@@ -282,6 +304,8 @@ function App() {
 
   const showWildcardsRef = useRef(showWildcards);
   const isTrashFolder = folderPath?.split(/[\\/]/).pop()?.toLowerCase() === '_trash';
+  const isComparing = viewMode === 'Batch' && batchSubMode === 'compare';
+  const compareSlotsKey = compareSlots.join('|');
 
   useEffect(() => { showWildcardsRef.current = showWildcards; }, [showWildcards]);
 
@@ -451,7 +475,9 @@ function App() {
   const handleDelete = useCallback(async () => {
     if (images.length === 0) return;
     let targets = checkedIndices.length > 0 ? [...checkedIndices] : [currentIndex];
-    if (checkedIndices.length === 0 && batchMode && batchRange) {
+    // Compare pins individual images, so batch-wide destructive actions would be a nasty
+    // surprise there: act on the focused image only.
+    if (checkedIndices.length === 0 && batchMode && batchRange && !isComparing) {
         targets = [];
         for (let i = batchRange[0]; i <= batchRange[1]; i++) targets.push(i);
     }
@@ -475,12 +501,12 @@ function App() {
     } finally {
         setTimeout(() => { isOperating.current = false; }, 500);
     }
-  }, [images, currentIndex, batchMode, batchRange, isTrashFolder, removeImages, showToast, checkedIndices, clearChecks]);
+  }, [images, currentIndex, batchMode, batchRange, isComparing, isTrashFolder, removeImages, showToast, checkedIndices, clearChecks]);
 
   const handleKeep = useCallback(async () => {
     if (images.length === 0) return;
     let targets = checkedIndices.length > 0 ? [...checkedIndices] : [currentIndex];
-    if (checkedIndices.length === 0 && batchMode && batchRange) {
+    if (checkedIndices.length === 0 && batchMode && batchRange && !isComparing) {
         targets = [];
         for (let i = batchRange[0]; i <= batchRange[1]; i++) targets.push(i);
     }
@@ -495,7 +521,7 @@ function App() {
     } finally {
         setTimeout(() => { isOperating.current = false; }, 500);
     }
-  }, [images, currentIndex, batchMode, batchRange, removeImages, showToast, checkedIndices, clearChecks]);
+  }, [images, currentIndex, batchMode, batchRange, isComparing, removeImages, showToast, checkedIndices, clearChecks]);
 
   const handleUndo = useCallback(async () => {
     const action = useAppStore.getState().popUndo();
@@ -511,15 +537,21 @@ function App() {
     } catch (e: any) { showToast(`Undo failed: ${e}`, "error"); }
   }, [showToast]);
 
+  // With a folder pairing active, Compare's unit of navigation is the pair, not the image —
+  // stepping through the two runs side by side is the whole point of the view.
+  const pairedCompare = isComparing && (comparePairing?.pairs.length ?? 0) > 0;
+
   const nextImage = useCallback(() => {
+    if (pairedCompare) { stepComparePair(1); return; }
     if (images.length === 0) return;
     setCurrentIndex(batchMode && batchRange ? (batchRange[1] + 1) % images.length : (currentIndex + 1) % images.length);
-  }, [images, batchMode, batchRange, currentIndex, setCurrentIndex]);
+  }, [pairedCompare, stepComparePair, images, batchMode, batchRange, currentIndex, setCurrentIndex]);
 
   const prevImage = useCallback(() => {
+    if (pairedCompare) { stepComparePair(-1); return; }
     if (images.length === 0) return;
     setCurrentIndex(batchMode && batchRange ? (batchRange[0] - 1 + images.length) % images.length : (currentIndex - 1 + images.length) % images.length);
-  }, [images, batchMode, batchRange, currentIndex, setCurrentIndex]);
+  }, [pairedCompare, stepComparePair, images, batchMode, batchRange, currentIndex, setCurrentIndex]);
 
   const handleRandom = useCallback(() => {
     if (images.length === 0) return;
@@ -695,6 +727,36 @@ function App() {
     } else if (viewMode === 'Single') setBatchRange(null);
   }, [currentIndex, images, viewMode, batchMap, setBatchRange]);
 
+  // Entering Compare with nothing pinned seeds A with the current image and B with the
+  // start of the next batch — the "two consecutive runs of the same prompt" case that
+  // motivates the view, ready to read without any setup. Seeding happens once per entry:
+  // emptying the slots again is a deliberate act, and re-filling them would undo it.
+  const compareSeeded = useRef(false);
+  useEffect(() => {
+    if (!isComparing) { compareSeeded.current = false; return; }
+    if (compareSeeded.current || images.length === 0) return;
+    compareSeeded.current = true;
+
+    if (useAppStore.getState().compareSlots.some(Boolean)) return;
+    const first = images[currentIndex];
+    if (!first) return;
+    setCompareSlot(0, first.path);
+    const range = batchMap[currentIndex];
+    const next = images[range ? range[1] + 1 : currentIndex + 1];
+    if (next) setCompareSlot(1, next.path);
+  }, [isComparing, images, currentIndex, batchMap, setCompareSlot]);
+
+  // Keep the library cursor on the pair's left-hand image, so the Inspector, the grid
+  // highlight and any Keep/Trash action follow along as the user steps through the run.
+  useEffect(() => {
+    if (!isComparing) return;
+    const pair = comparePairing?.pairs[comparePairIndex];
+    if (!pair) return;
+    const target = pair.a.replace(/\\/g, '/').toLowerCase();
+    const index = images.findIndex(img => img.path.replace(/\\/g, '/').toLowerCase() === target);
+    if (index >= 0 && index !== useAppStore.getState().currentIndex) setCurrentIndex(index);
+  }, [isComparing, comparePairing, comparePairIndex, images, setCurrentIndex]);
+
   useEffect(() => {
     if (images.length > 0 && images[currentIndex]) {
       const current = images[currentIndex];
@@ -723,6 +785,10 @@ function App() {
       else if (key === s.keep.toLowerCase()) handleKeep();
       else if (key === s.batch.toLowerCase()) setViewMode(viewMode === 'Batch' ? 'Single' : 'Batch');
       else if (key === s.peaking.toLowerCase()) setViewMode(viewMode === 'Peaking' ? 'Single' : 'Peaking');
+      else if (s.compare && key === s.compare.toLowerCase()) {
+        if (isComparing) setBatchSubMode('grid');
+        else { setViewMode('Batch'); setBatchSubMode('compare'); }
+      }
       else if (key === s.check.toLowerCase()) { e.preventDefault(); toggleCheck(currentIndex); }
       else if (key === s.twitter.toLowerCase()) handleTwitterUpload();
       else if (key === s.random.toLowerCase()) handleRandom();
@@ -730,10 +796,47 @@ function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [images.length, currentIndex, viewMode, batchMode, batchRange, shortcuts, showSettings, showWildcards, showBatchCrop, showViewerRefiner, showDebug, showTagClassifier, handleKeep, handleDelete, handleUndo, handleTwitterUpload, handleRandom, handleReload, nextImage, prevImage, setViewMode, setBatchMode]);
+  }, [images.length, currentIndex, viewMode, batchMode, batchRange, isComparing, shortcuts, showSettings, showWildcards, showBatchCrop, showViewerRefiner, showDebug, showTagClassifier, handleKeep, handleDelete, handleUndo, handleTwitterUpload, handleRandom, handleReload, nextImage, prevImage, setViewMode, setBatchMode, setBatchSubMode]);
+
+  /**
+   * The images Compare will want next: the pinned pair plus its immediate neighbours in the
+   * pairing. Kept as a joined key so the pre-cache effect only re-runs when it really changes.
+   */
+  const comparePreloadPaths = useMemo(() => {
+    if (!isComparing) return [];
+    const targets = new Set<string>();
+    for (const path of useAppStore.getState().compareSlots) if (path) targets.add(path);
+    const pairs = comparePairing?.pairs ?? [];
+    for (let offset = -1; offset <= 2; offset++) {
+      const pair = pairs[comparePairIndex + offset];
+      if (!pair) continue;
+      targets.add(pair.a);
+      if (pair.b) targets.add(pair.b);
+    }
+    return [...targets];
+  }, [isComparing, comparePairing, comparePairIndex, compareSlotsKey]);
+
+  /**
+   * Originals to warm while comparing — only the next pair. Full-resolution PNGs are the
+   * expensive thing to decode, so warming a wider window costs more than it saves.
+   */
+  const compareNextPaths = useMemo(() => {
+    if (!isComparing) return [];
+    const next = comparePairing?.pairs[comparePairIndex + 1];
+    return next ? [next.a, next.b].filter(Boolean) as string[] : [];
+  }, [isComparing, comparePairing, comparePairIndex]);
 
   // Pre-caching
   useEffect(() => {
+    // Compare pins a few images; the batch window below would queue 100+ thumbnail
+    // generations per step, all of them competing with the panes for the same worker pool.
+    if (isComparing) {
+      const timer = setTimeout(() => {
+        // 1024 is the size the panes ask for — anything else warms the wrong cache entry.
+        comparePreloadPaths.forEach(path => scheduleThumbnailGeneration(path, false, 1024).catch(() => {}));
+      }, 300);
+      return () => clearTimeout(timer);
+    }
     if (images.length === 0) return;
     const timer = setTimeout(() => {
       let start, end;
@@ -750,12 +853,13 @@ function App() {
       }
     }, 300);
     return () => clearTimeout(timer);
-  }, [currentIndex, images, batchMode, batchRange]);
+  }, [currentIndex, images, batchMode, batchRange, isComparing, comparePreloadPaths]);
 
   return (
     <div className="flex flex-col h-screen bg-neutral-950 text-neutral-100 font-sans overflow-hidden">
       <AppHeader
         viewMode={viewMode} setViewMode={setViewMode} setShowWildcards={setShowWildcards}
+        batchSubMode={batchSubMode} setBatchSubMode={setBatchSubMode}
         recursive={recursive} setRecursive={setRecursive} 
         handleRandom={handleRandom} handleClassifyNsfw={handleClassifyNsfw} images={images}
         handleKeep={handleKeep} handleDelete={handleDelete} isTrashFolder={isTrashFolder}
@@ -795,7 +899,9 @@ function App() {
         )}
 
         <section className="flex-1 flex flex-col bg-[#050505] overflow-hidden relative group">
-          {images.length > 0 && images[currentIndex] ? (
+          {isComparing ? (
+            <CompareView reloadTimestamp={reloadTimestamp} onImageContextMenu={openImageMenu} />
+          ) : images.length > 0 && images[currentIndex] ? (
             <div className="relative w-full h-full flex items-center justify-center p-0 overflow-hidden group">
               <ZoomPanViewer 
                 images={images} 
@@ -865,6 +971,8 @@ function App() {
         batchRange={batchRange}
         reloadTimestamp={reloadTimestamp}
         cacheSize={imageCacheSize}
+        isComparing={isComparing}
+        comparePaths={compareNextPaths}
       />
 
       {showWildcards && <WildcardTools onClose={() => setShowWildcards(false)} images={images} currentIndex={currentIndex} batchRange={batchRange} />}

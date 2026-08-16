@@ -818,6 +818,30 @@ impl DB {
         Ok(results)
     }
 
+    /// Prompts for many paths at once, keyed by lower-cased forward-slash path.
+    ///
+    /// Deliberately selects only `path, prompt`: `get_metadata` also returns `raw`, which for a
+    /// ComfyUI image is the whole embedded graph (well over 100 KB), so calling it per path to
+    /// collect prompts moves hundreds of megabytes and holds the connection far too long.
+    pub fn get_prompts_map(&self, paths: &[String]) -> Result<HashMap<String, Option<String>>> {
+        let mut results = HashMap::with_capacity(paths.len());
+        if paths.is_empty() { return Ok(results); }
+
+        let clean_paths: Vec<String> = paths.iter().map(|p| p.replace('\\', "/")).collect();
+        for chunk in clean_paths.chunks(500) {
+            let placeholders: String = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!("SELECT path, prompt FROM images WHERE path IN ({}) COLLATE NOCASE", placeholders);
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            for row in rows.flatten() {
+                results.insert(row.0.replace('\\', "/").to_lowercase(), row.1);
+            }
+        }
+        Ok(results)
+    }
+
     pub fn get_metadata(&self, path: &str) -> Result<Option<ImageMetadata>> {
         let normalized_path = path.replace("\\", "/");
         let mut stmt = self.conn.prepare(

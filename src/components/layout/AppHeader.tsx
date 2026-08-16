@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { FolderOpen, Layers, Wand2, Dices, Settings, Database, LayoutGrid, Columns, Square, ChevronDown, Clock, Check, ShieldAlert, Wrench } from "lucide-react";
-import { ViewMode } from "../../store/useAppStore";
+import { FolderOpen, Layers, Wand2, Dices, Settings, Database, LayoutGrid, Columns, Square, ChevronDown, Clock, Check, ShieldAlert, Wrench, SplitSquareHorizontal } from "lucide-react";
+import { BatchSubMode, ViewMode } from "../../store/useAppStore";
 
 interface AppHeaderProps {
   viewMode: ViewMode;
   setViewMode: (v: ViewMode) => void;
+  batchSubMode: BatchSubMode;
+  setBatchSubMode: (v: BatchSubMode) => void;
   setShowWildcards: (v: boolean) => void;
   setShowTagClassifier: (v: boolean) => void;
   setShowToolkit: (v: boolean) => void;
@@ -30,6 +32,8 @@ const folderName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 export const AppHeader = ({
   viewMode,
   setViewMode,
+  batchSubMode,
+  setBatchSubMode,
   setShowWildcards,
   setShowTagClassifier,
   setShowToolkit,
@@ -155,7 +159,26 @@ export const AppHeader = ({
           >
             <Columns className="w-3.5 h-3.5" /> Peaking
           </button>
-          
+
+          {/* Batch sub-modes: the classic grid, or the side-by-side compare workbench. */}
+          {viewMode === 'Batch' && (
+            <div className="flex items-center gap-1 ml-2 pl-2 border-l border-white/10 shrink-0 animate-in fade-in slide-in-from-left-2 duration-200">
+              <button
+                onClick={() => setBatchSubMode('grid')}
+                className={`flex items-center gap-1.5 px-3 py-2 min-h-[44px] h-11 rounded-lg text-[9px] font-bold uppercase transition-all shrink-0 ${batchSubMode === 'grid' ? 'bg-solid-active text-white border border-white/5' : 'text-neutral-400 hover:text-neutral-200 border border-transparent'}`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" /> Grid
+              </button>
+              <button
+                onClick={() => setBatchSubMode('compare')}
+                title={`Compare images side by side (${shortcuts.compare})`}
+                className={`flex items-center gap-1.5 px-3 py-2 min-h-[44px] h-11 rounded-lg text-[9px] font-bold uppercase transition-all shrink-0 ${batchSubMode === 'compare' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20 border border-blue-500/30' : 'text-neutral-400 hover:text-neutral-200 border border-transparent'}`}
+              >
+                <SplitSquareHorizontal className="w-3.5 h-3.5" /> Compare
+              </button>
+            </div>
+          )}
+
           <div className="w-px h-3 bg-white/10 mx-2 my-auto shrink-0" />
           <button 
             onClick={() => setShowWildcards(true)}
