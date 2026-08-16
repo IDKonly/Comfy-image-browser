@@ -31,6 +31,17 @@ export const splitPromptTags = (prompt: string): string[] =>
     .map(s => s.trim())
     .filter(Boolean);
 
+/**
+ * Whether a tag is generator syntax rather than a describing tag — `<lora:name:1.0>`,
+ * `<embedding:foo>`, and friends. Mirrors the backend `is_prompt_syntax_token`
+ * (wildcard/utils.rs). Boorus index by content tag, so these are never worth searching for.
+ * Both delimiters are required so the booru tag `<3` stays a tag.
+ */
+export const isPromptSyntaxToken = (tag: string): boolean => {
+  const t = tag.trim();
+  return t.startsWith('<') && t.endsWith('>');
+};
+
 /** Set-union of two string lists, preserving first-seen order. */
 export const uniqueMerge = (existing: string[], incoming: string[]): string[] =>
   Array.from(new Set([...existing, ...incoming]));

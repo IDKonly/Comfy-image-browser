@@ -133,6 +133,16 @@ pub fn split_prompt_tags<S: AsRef<str>>(prompt: S) -> Vec<String> {
         .collect()
 }
 
+/// Whether a tag is generator syntax rather than a describing tag — `<lora:name:1.0>`,
+/// `<embedding:foo>`, and friends. These only exist to steer the sampler, so they are
+/// meaningless to any booru that indexes by content tag.
+///
+/// Both delimiters are required so the booru tag `<3` stays a tag.
+pub fn is_prompt_syntax_token(tag: &str) -> bool {
+    let t = tag.trim();
+    t.starts_with('<') && t.ends_with('>')
+}
+
 #[cfg(test)]
 mod split_tests {
     use super::split_prompt_tags;
@@ -151,6 +161,27 @@ mod split_tests {
     fn plain_prompt_unchanged() {
         let tags = split_prompt_tags("1girl, solo, smile");
         assert_eq!(tags, vec!["1girl", "solo", "smile"]);
+    }
+
+    #[test]
+    fn syntax_tokens_are_detectable_after_split() {
+        use super::is_prompt_syntax_token;
+        // The tail of a real Image Saver prompt: LoRAs separated by spaces, not commas.
+        let prompt = "1girl, white background, <lora:asutora-@5h46:0.43> <lora:ohako-@kldv:0.88>";
+        let kept: Vec<String> = split_prompt_tags(prompt)
+            .into_iter()
+            .filter(|t| !is_prompt_syntax_token(t))
+            .collect();
+        assert_eq!(kept, vec!["1girl", "white background"]);
+    }
+
+    #[test]
+    fn describing_tags_are_not_syntax_tokens() {
+        use super::is_prompt_syntax_token;
+        assert!(!is_prompt_syntax_token("1girl"));
+        assert!(!is_prompt_syntax_token("suou \\(blue archive\\)"));
+        assert!(!is_prompt_syntax_token("<3")); // a real booru tag, not syntax
+        assert!(is_prompt_syntax_token(" <embedding:easynegative>"));
     }
 }
 

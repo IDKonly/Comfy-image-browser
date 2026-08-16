@@ -3,6 +3,7 @@ import { Twitter, ExternalLink, Sparkles } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ImageMetadata, useAppStore } from "../../store/useAppStore";
 import { api } from "../../api";
+import { isPromptSyntaxToken } from "../wildcardtools/utils";
 
 interface InspectorProps {
   currentMetadata: ImageMetadata | null;
@@ -35,8 +36,11 @@ export const Inspector = React.memo(({
     const currentImg = images[currentIndex];
     if (!currentImg) return;
 
-    if (similaritySearchActive && similaritySearchTags.length > 0) {
-      const targetTags = similaritySearchTags.slice(0, 2);
+    // The active similarity search may have ranked a LoRA token to the top (it doesn't exclude
+    // them). Danbooru indexes content tags only, so drop them before reusing that selection.
+    const searchable = similaritySearchTags.filter(tag => !isPromptSyntaxToken(tag));
+    if (similaritySearchActive && searchable.length > 0) {
+      const targetTags = searchable.slice(0, 2);
       const formatted = targetTags.map(tag => tag.replace(/\\/g, '').trim().replace(/\s+/g, '_')).join('+');
       const url = `https://danbooru.donmai.us/posts?tags=${formatted}`;
       try {
@@ -60,7 +64,8 @@ export const Inspector = React.memo(({
         currentImagePath: currentImg.path,
         numTags: 2,
         filter: workshopFilter,
-        activeFolder: folderPath
+        activeFolder: folderPath,
+        excludeSyntaxTokens: true
       });
 
       const targetTags = result.matched_tags;

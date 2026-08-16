@@ -116,6 +116,8 @@ export const api = {
   searchSimilarImages: (args: {
     authFolders: string[]; currentImagePath: string; numTags: number;
     filter: FilterState; activeFolder?: string | null;
+    /** Drop `<lora:…>` / `<embedding:…>` tokens before ranking tags (Danbooru search). */
+    excludeSyntaxTokens?: boolean;
   }) =>
     invoke<SimilarityResult>("search_similar_images", {
       authFolders: toBackendPaths(args.authFolders),
@@ -123,6 +125,7 @@ export const api = {
       numTags: args.numTags,
       filter: args.filter,
       activeFolder: args.activeFolder ? toBackendPath(args.activeFolder) : null,
+      excludeSyntaxTokens: args.excludeSyntaxTokens ?? null,
     }),
 
   getTagSuggestions: (folder: string, currentInput: string, recursive: boolean) =>

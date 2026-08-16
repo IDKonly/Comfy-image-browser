@@ -479,6 +479,10 @@ pub fn search_similar_images(
     num_tags: usize,
     filter: crate::wildcard::types::WildcardFilter,
     active_folder: Option<String>,
+    // Danbooru search passes this: LoRA/embedding tokens are unique per image, so they always
+    // win the "rarest tag" ranking below and would be all a booru query ever gets. Similarity
+    // search leaves it unset — there, matching on a shared LoRA is a legitimate signal.
+    exclude_syntax_tokens: Option<bool>,
 ) -> Result<SimilarityResult, String> {
     let state = db_state.0.lock().unwrap();
     let db = state.as_ref().ok_or("Database not initialized")?;
@@ -504,15 +508,19 @@ pub fn search_similar_images(
         return Err("Current image has empty prompt/tags".to_string());
     }
 
-    // 2. Parse current image tags
-    let current_tags: std::collections::HashSet<String> = prompt.split(',')
-        .map(|s| crate::wildcard::utils::remove_unbalanced_braces(s))
-        .filter(|s| !s.trim().is_empty())
-        .collect();
+    // 2. Parse current image tags. split_prompt_tags (not a bare comma split) keeps a trailing
+    //    `tag<lora:...>` from fusing into a single token, so step 3 can drop the LoRA alone.
+    let current_tags: std::collections::HashSet<String> =
+        crate::wildcard::utils::split_prompt_tags(&prompt).into_iter().collect();
     log::info!("[Similarity Search] Parsed tags ({} total): {:?}", current_tags.len(), current_tags);
 
     // 3. Filter current tags using WildcardFilter
-    let filtered_tags = crate::wildcard::filter::apply_filters(current_tags, &filter);
+    let mut filtered_tags = crate::wildcard::filter::apply_filters(current_tags, &filter);
+    if exclude_syntax_tokens.unwrap_or(false) {
+        let before = filtered_tags.len();
+        filtered_tags.retain(|t| !crate::wildcard::utils::is_prompt_syntax_token(t));
+        log::info!("[Similarity Search] Dropped {} LoRA/embedding token(s) from consideration.", before - filtered_tags.len());
+    }
     log::info!("[Similarity Search] Filtered tags (after wildcard filters, {} remaining): {:?}", filtered_tags.len(), filtered_tags);
     if filtered_tags.is_empty() {
         log::warn!("[Similarity Search] END: No tags remaining after applying wildcard filters!");
@@ -602,10 +610,12 @@ pub fn search_similar_images(
         
         if let Some(p) = prompt_opt {
             // Parse this candidate's tags
-            let candidate_tags: std::collections::HashSet<String> = p.split(',')
-                .map(|s: &str| crate::wildcard::utils::remove_unbalanced_braces(s).trim().to_lowercase())
-                .filter(|s: &String| !s.is_empty())
-                .collect();
+            let candidate_tags: std::collections::HashSet<String> =
+                crate::wildcard::utils::split_prompt_tags(&p)
+                    .into_iter()
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s: &String| !s.is_empty())
+                    .collect();
 
             // Check if candidate contains all selected rarest tags
             let contains_all = lower_selected.iter().all(|t| candidate_tags.contains(t));
