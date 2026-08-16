@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { diffPrompts, diffParams, diffWorkflows, countWorkflowDiffs } from "../utils";
+import { diffPrompts, diffParams, diffWorkflows, countWorkflowDiffs, diffEnhancement } from "../utils";
 import type { WorkflowNode, WorkflowSummary } from "../../../api";
 import type { ImageMetadata } from "../../../store/types";
 
 const meta = (over: Partial<ImageMetadata> = {}): ImageMetadata => ({
-  prompt: null, negative_prompt: null, steps: null, sampler: null,
+  prompt: null, enhanced_prompt: null, negative_prompt: null, steps: null, sampler: null,
   cfg: null, seed: null, model: null, raw: "", ...over,
 });
 
@@ -46,6 +46,73 @@ describe("diffPrompts", () => {
 
   it("reports two empty prompts as identical", () => {
     expect(diffPrompts(null, null).identical).toBe(true);
+  });
+});
+
+describe("diffEnhancement", () => {
+  it("reports nothing when the image records no enhancer output", () => {
+    expect(diffEnhancement("1girl, halo", null).available).toBe(false);
+  });
+
+  it("lists the tags the enhancer introduced", () => {
+    // Shape of a real TIPO output: the input tags re-grouped, plus its own additions.
+    const d = diffEnhancement(
+      "1girl, blue eyes, beard stubble",
+      "1girl, \nblue eyes, beard stubble, facial hair,"
+    );
+    expect(d.available).toBe(true);
+    expect(d.added).toEqual(["facial hair"]);
+    expect(d.removed).toEqual([]);
+    expect(d.inputCount).toBe(3);
+    expect(d.enhancedCount).toBe(4);
+  });
+
+  it("keeps the enhancer's prose out of the tag lists", () => {
+    // Commas inside the description split it into fragments that are individually short —
+    // everything from the first sentence onward has to go with it.
+    const d = diffEnhancement(
+      "1girl, blue eyes",
+      "1girl, blue eyes, facial hair, The scene features a character with long, flowing hair, rendered in a monochrome style."
+    );
+    expect(d.added).toEqual(["facial hair"]);
+    expect(d.prose).toEqual([
+      "The scene features a character with long",
+      "flowing hair",
+      "rendered in a monochrome style.",
+    ]);
+    // Prose is not counted as tags.
+    expect(d.enhancedCount).toBe(3);
+  });
+
+  it("ignores LoRA tokens, which never reach the enhancer", () => {
+    const d = diffEnhancement(
+      "1girl, halo, <lora:asutora-@5h46:0.43> <lora:ohako-@kldv:0.88>",
+      "1girl, halo, facial hair"
+    );
+    expect(d.removed).toEqual([]);
+    expect(d.added).toEqual(["facial hair"]);
+  });
+
+  it("keeps a short opening prose fragment with its paragraph", () => {
+    // Real TIPO output: the description is its own paragraph and starts with a fragment
+    // short enough to pass for a tag ("A young girl with long"), so the paragraph break —
+    // not fragment length — is what decides.
+    const enhanced = [
+      "1girl, solo,",
+      "yuuka \\(blue archive\\), halo, purple hair,",
+      "A young girl with long, dark purple hair tied back in a ponytail lies on her stomach.",
+    ].join("\n\n");
+
+    const d = diffEnhancement("1girl, solo, yuuka \\(blue archive\\), halo", enhanced);
+    expect(d.added).toEqual(["purple hair"]);
+    expect(d.prose[0]).toBe("A young girl with long");
+    expect(d.enhancedCount).toBe(5);
+  });
+
+  it("reports a tag the enhancer dropped", () => {
+    const d = diffEnhancement("1girl, halo, smile", "1girl, halo");
+    expect(d.removed).toEqual(["smile"]);
+    expect(d.added).toEqual([]);
   });
 });
 

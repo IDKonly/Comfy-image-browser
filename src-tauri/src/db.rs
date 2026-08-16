@@ -154,6 +154,9 @@ impl DB {
             [],
         )?;
 
+        // Added after the table shipped; errors when the column is already present.
+        let _ = conn.execute("ALTER TABLE images ADD COLUMN enhanced_prompt TEXT", []);
+
         conn.execute("CREATE INDEX IF NOT EXISTS idx_folder ON images (folder)", [])?;
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mtime ON images (mtime)", [])?;
 
@@ -284,8 +287,8 @@ impl DB {
         {
             let mut stmt = tx.prepare(
                 "INSERT OR REPLACE INTO images 
-                (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw) 
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+                (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw, enhanced_prompt) 
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
             )?;
 
             for (info, meta) in &data {
@@ -308,6 +311,7 @@ impl DB {
                     meta.seed.map(|s| s as i64),
                     meta.model,
                     meta.raw,
+                    meta.enhanced_prompt,
                 ])?;
                 new_prompts.push(meta.prompt.clone());
             }
@@ -327,8 +331,8 @@ impl DB {
 
         self.conn.execute(
             "INSERT OR REPLACE INTO images 
-            (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw) 
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw, enhanced_prompt) 
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 normalized_path,
                 info.name,
@@ -343,6 +347,7 @@ impl DB {
                 meta.seed.map(|s| s as i64),
                 meta.model,
                 meta.raw,
+                meta.enhanced_prompt,
             ],
         )?;
         Ok(())
@@ -845,7 +850,7 @@ impl DB {
     pub fn get_metadata(&self, path: &str) -> Result<Option<ImageMetadata>> {
         let normalized_path = path.replace("\\", "/");
         let mut stmt = self.conn.prepare(
-            "SELECT prompt, negative_prompt, steps, sampler, cfg, seed, model, raw 
+            "SELECT prompt, negative_prompt, steps, sampler, cfg, seed, model, raw, enhanced_prompt 
              FROM images WHERE path = ?1 COLLATE NOCASE"
         )?;
         
@@ -860,6 +865,7 @@ impl DB {
                 seed: row.get::<_, Option<i64>>(5)?.map(|s| s as u64),
                 model: row.get(6)?,
                 raw: row.get(7).unwrap_or_default(),
+                enhanced_prompt: row.get(8).unwrap_or_default(),
             }))
         } else {
             Ok(None)

@@ -11,6 +11,12 @@ export interface ImageInfo {
 
 export interface ImageMetadata {
   prompt: string | null;
+  /**
+   * What the sampler was actually conditioned on, when a prompt enhancer rewrote the prompt
+   * on the way there. `prompt` stays the user's own input, so the pair is what makes "show me
+   * what the enhancer added" answerable.
+   */
+  enhanced_prompt: string | null;
   negative_prompt: string | null;
   steps: number | null;
   sampler: string | null;

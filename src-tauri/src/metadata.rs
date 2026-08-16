@@ -14,6 +14,10 @@ use flate2::read::ZlibDecoder;
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct ImageMetadata {
     pub prompt: Option<String>,
+    /// What the sampler was actually conditioned on, when a prompt enhancer rewrote the
+    /// prompt on the way there. `prompt` stays the user's own input, so the pair is what
+    /// makes "show me what TIPO added" answerable.
+    pub enhanced_prompt: Option<String>,
     pub negative_prompt: Option<String>,
     pub steps: Option<u32>,
     pub sampler: Option<String>,
@@ -60,6 +64,7 @@ impl ImageMetadata {
     /// Fill empty fields from `other`, never overwriting what the primary source reported.
     fn fill_gaps_from(&mut self, other: ImageMetadata) {
         if self.prompt.is_none() { self.prompt = other.prompt; }
+        if self.enhanced_prompt.is_none() { self.enhanced_prompt = other.enhanced_prompt; }
         if self.negative_prompt.is_none() { self.negative_prompt = other.negative_prompt; }
         if self.model.is_none() { self.model = other.model; }
         if self.steps.is_none() { self.steps = other.steps; }
@@ -521,7 +526,40 @@ fn parse_a1111_improved(raw: &str) -> ImageMetadata {
     meta
 }
 
+/// Pull the enhancer's output back out of the A1111 parameter line.
+///
+/// The line is otherwise a comma-separated run of `Key: value` pairs. A workflow that wants
+/// to record the prompt its enhancer produced has nowhere structured to put it, so it goes in
+/// as a bare run between two pairs — specifically between `Size:` and `Model:`, which is where
+/// the saver node places it. Both anchors are required: without them there is no way to tell
+/// injected prose from a parameter value, and guessing would corrupt either one.
+///
+/// Returns the run and the parameter line with it removed, so the key/value parse below is
+/// not confused by prose that happens to contain a colon.
+fn split_enhanced_prompt(params_line: &str) -> (Option<String>, String) {
+    let none = || (None, params_line.to_string());
+
+    let Some(size_at) = params_line.find("Size:") else { return none() };
+    let Some(value_end) = params_line[size_at..].find(',') else { return none() };
+    let start = size_at + value_end + 1;
+
+    // Nothing was injected when `Model:` follows the size directly — there is no second comma.
+    let Some(model_at) = params_line[start..].find(", Model:") else { return none() };
+    let end = start + model_at;
+
+    let text = params_line[start..end].trim().trim_end_matches(',').trim();
+    if text.is_empty() { return none(); }
+
+    let mut without = params_line[..start].to_string();
+    without.push_str(&params_line[end..]);
+    (Some(text.to_string()), without)
+}
+
 fn parse_params_into(params_line: &str, meta: &mut ImageMetadata) {
+    let (enhanced, params_line) = split_enhanced_prompt(params_line);
+    if enhanced.is_some() { meta.enhanced_prompt = enhanced; }
+    let params_line = params_line.as_str();
+
     let mut map = HashMap::new();
     for part in params_line.split(',') {
         let kv: Vec<&str> = part.split(':').collect();
@@ -738,6 +776,62 @@ mod tests {
 
         // With no Image Saver block there is nothing left to read.
         assert!(metadata_from_chunks(&chunks(&[("prompt", GRAPH)]), false).is_none());
+    }
+
+    #[test]
+    fn captures_an_enhancer_output_injected_after_the_size() {
+        // The shape a workflow produces when it records what its enhancer handed the sampler:
+        // a bare run wedged between `Size:` and the next parameter.
+        let raw = "han juri, 1girl, lollipop\n\
+                   Negative prompt: negative\n\
+                   Steps: 30, Sampler: er_sde, CFG scale: 4.5, Seed: 29, Size: 896x1152, \
+                   1girl, \nhan juri, \n\nblue nails, bra, looking at viewer,\n\n\
+                   The character is a stylized anime figure with long, dark hair., \
+                   Model: anima, Hashes: {\"LORA:x\":\"AB\"}, Version: ComfyUI";
+
+        let meta = parse_universal(raw);
+        // The user's own input is left exactly as it was.
+        assert_eq!(meta.prompt.as_deref(), Some("han juri, 1girl, lollipop"));
+        let enhanced = meta.enhanced_prompt.expect("enhancer output");
+        assert!(enhanced.starts_with("1girl,"), "{enhanced}");
+        assert!(enhanced.ends_with("dark hair."), "trailing comma trimmed: {enhanced}");
+        assert!(enhanced.contains("blue nails"));
+        // Removing the run must not disturb the parameters around it.
+        assert_eq!(meta.model.as_deref(), Some("anima"));
+        assert_eq!(meta.steps, Some(30));
+        assert_eq!(meta.cfg, Some(4.5));
+        assert_eq!(meta.seed, Some(29));
+        assert_eq!(meta.sampler.as_deref(), Some("er_sde"));
+    }
+
+    #[test]
+    fn an_ordinary_parameter_line_has_no_enhancer_output() {
+        let raw = "1girl, halo\nNegative prompt: worst\nSteps: 30, Size: 896x1152, Model: anima, Version: ComfyUI";
+        let meta = parse_universal(raw);
+        assert_eq!(meta.enhanced_prompt, None);
+        assert_eq!(meta.model.as_deref(), Some("anima"));
+    }
+
+    #[test]
+    fn both_anchors_are_required() {
+        // Without `Model:` closing the run there is nothing to separate injected prose from a
+        // parameter value, so nothing is claimed rather than guessed at.
+        let no_model = "1girl\nSteps: 30, Size: 896x1152, 1girl, blue nails, looking at viewer";
+        assert_eq!(parse_universal(no_model).enhanced_prompt, None);
+
+        let no_size = "1girl\nSteps: 30, 1girl, blue nails, Model: anima";
+        assert_eq!(parse_universal(no_size).enhanced_prompt, None);
+    }
+
+    #[test]
+    fn prose_containing_a_capitalised_word_is_not_mistaken_for_a_parameter() {
+        // "She wears" must not read as a key, and the run must survive to `Model:`.
+        let raw = "1girl\nSteps: 30, Size: 896x1152, 1girl, \n\nShe wears a purple hood. Her expression is confident., Model: anima";
+        let meta = parse_universal(raw);
+        let enhanced = meta.enhanced_prompt.expect("enhancer output");
+        assert!(enhanced.contains("She wears a purple hood."), "{enhanced}");
+        assert!(enhanced.contains("Her expression is confident."), "{enhanced}");
+        assert_eq!(meta.model.as_deref(), Some("anima"));
     }
 
     #[test]

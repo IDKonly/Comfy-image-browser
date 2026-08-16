@@ -1,8 +1,11 @@
 import { useMemo, useState } from "react";
-import { ArrowRight, Minus, Plus, Workflow as WorkflowIcon } from "lucide-react";
+import { ArrowRight, Minus, Plus, Sparkles, Workflow as WorkflowIcon } from "lucide-react";
 import type { ImageMetadata } from "../../store/types";
 import type { WorkflowNode, WorkflowSummary } from "../../api";
-import { countWorkflowDiffs, diffParams, diffPrompts, diffWorkflows } from "./utils";
+import {
+  countWorkflowDiffs, diffEnhancedPrompts, diffEnhancement, diffParams, diffPrompts,
+  diffWorkflows, type EnhancementDiff,
+} from "./utils";
 
 interface CompareDiffPanelProps {
   labelA: string;
@@ -14,9 +17,11 @@ interface CompareDiffPanelProps {
   loading: boolean;
 }
 
-type Tab = "prompt" | "params" | "workflow";
+type Tab = "prompt" | "enhanced" | "params" | "workflow";
 
-const TAB_LABELS: Record<Tab, string> = { prompt: "Prompt", params: "Params", workflow: "Workflow" };
+const TAB_LABELS: Record<Tab, string> = {
+  prompt: "Prompt", enhanced: "Enhanced", params: "Params", workflow: "Workflow",
+};
 
 const SectionTitle = ({ children }: { children: React.ReactNode }) => (
   <div className="text-[9px] font-black uppercase tracking-widest text-neutral-500 mb-2">{children}</div>
@@ -25,6 +30,67 @@ const SectionTitle = ({ children }: { children: React.ReactNode }) => (
 const Empty = ({ children }: { children: React.ReactNode }) => (
   <div className="text-[10px] italic text-neutral-600 py-6 text-center">{children}</div>
 );
+
+/** Tag chips in one of the diff's two colours. */
+const Chips = ({ tags, tone }: { tags: string[]; tone: "a" | "b" }) => (
+  <div className="flex flex-wrap gap-1.5">
+    {tags.map(tag => (
+      <span
+        key={tag}
+        className={`text-[10px] font-mono px-2 py-0.5 rounded-md border break-all ${
+          tone === "a"
+            ? "bg-amber-500/10 text-amber-300 border-amber-500/20"
+            : "bg-emerald-500/10 text-emerald-300 border-emerald-500/20"
+        }`}
+      >
+        {tag}
+      </span>
+    ))}
+  </div>
+);
+
+/** What one image's prompt enhancer did, relative to that same image's own input. */
+const EnhancementCard = ({ label, diff }: { label: string; diff: EnhancementDiff }) => {
+  if (!diff.available) {
+    return (
+      <div className="rounded-lg border border-white/5 bg-white/[0.02] p-3">
+        <div className="text-[10px] font-black text-neutral-400 mb-1">{label}</div>
+        <p className="text-[10px] italic text-neutral-600">No enhancer output recorded.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-lg border border-white/5 bg-white/[0.02] p-3 space-y-2.5">
+      <div className="flex items-baseline gap-2">
+        <span className="text-[10px] font-black text-neutral-200">{label}</span>
+        <span className="text-[9px] font-mono text-neutral-500">
+          {diff.inputCount} → {diff.enhancedCount} tags
+        </span>
+      </div>
+
+      <div>
+        <SectionTitle><span className="text-emerald-400">+ Added by the enhancer</span> ({diff.added.length})</SectionTitle>
+        {diff.added.length > 0
+          ? <Chips tags={diff.added} tone="b" />
+          : <span className="text-[10px] italic text-neutral-600">nothing added</span>}
+      </div>
+
+      {diff.removed.length > 0 && (
+        <div>
+          <SectionTitle><span className="text-amber-400">− Dropped</span> ({diff.removed.length})</SectionTitle>
+          <Chips tags={diff.removed} tone="a" />
+        </div>
+      )}
+
+      {diff.prose.length > 0 && (
+        <div>
+          <SectionTitle>Written description</SectionTitle>
+          <p className="text-[10px] leading-relaxed text-neutral-400 select-text">{diff.prose.join(", ")}</p>
+        </div>
+      )}
+    </div>
+  );
+};
 
 /** A node's widget values, shown when the node exists on only one side. */
 const NodeCard = ({ node, tone }: { node: WorkflowNode; tone: "a" | "b" }) => {
@@ -63,9 +129,18 @@ export const CompareDiffPanel = ({
   const prompt = useMemo(() => diffPrompts(metaA?.prompt, metaB?.prompt), [metaA, metaB]);
   const params = useMemo(() => diffParams(metaA, metaB), [metaA, metaB]);
   const workflow = useMemo(() => diffWorkflows(workflowA, workflowB), [workflowA, workflowB]);
+  const enhancedA = useMemo(() => diffEnhancement(metaA?.prompt, metaA?.enhanced_prompt), [metaA]);
+  const enhancedB = useMemo(() => diffEnhancement(metaB?.prompt, metaB?.enhanced_prompt), [metaB]);
+  // Both sides ran an enhancer, so the two results are worth holding against each other.
+  const enhancedPair = useMemo(
+    () => diffEnhancedPrompts(metaA?.enhanced_prompt, metaB?.enhanced_prompt),
+    [metaA, metaB]
+  );
 
   const counts: Record<Tab, number> = {
     prompt: prompt.onlyA.length + prompt.onlyB.length,
+    enhanced: enhancedA.added.length + enhancedA.removed.length
+      + enhancedB.added.length + enhancedB.removed.length,
     params: params.filter(p => !p.same).length,
     workflow: countWorkflowDiffs(workflow),
   };
@@ -142,6 +217,49 @@ export const CompareDiffPanel = ({
                   </div>
                 )}
               </div>
+            </div>
+          )
+        ) : tab === "enhanced" ? (
+          !enhancedA.available && !enhancedB.available ? (
+            <Empty>
+              <Sparkles className="w-6 h-6 mx-auto mb-2 opacity-30" />
+              Neither image records what its prompt enhancer produced. A workflow can save it by
+              writing the enhanced prompt into the parameters block between Size and Model.
+            </Empty>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <EnhancementCard label={labelA} diff={enhancedA} />
+                <EnhancementCard label={labelB} diff={enhancedB} />
+              </div>
+
+              {enhancedA.available && enhancedB.available && (
+                <div className="pt-4 border-t border-white/5">
+                  <SectionTitle>
+                    What the sampler saw — {labelA} <ArrowRight className="w-2.5 h-2.5 inline mx-0.5" /> {labelB}
+                  </SectionTitle>
+                  {enhancedPair.identical ? (
+                    <p className="text-[10px] italic text-neutral-600">
+                      Both enhancers produced the same tags.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <SectionTitle><span className="text-amber-400">− Only in {labelA}</span> ({enhancedPair.onlyA.length})</SectionTitle>
+                        {enhancedPair.onlyA.length > 0
+                          ? <Chips tags={enhancedPair.onlyA} tone="a" />
+                          : <span className="text-[10px] italic text-neutral-600">nothing</span>}
+                      </div>
+                      <div>
+                        <SectionTitle><span className="text-emerald-400">+ Only in {labelB}</span> ({enhancedPair.onlyB.length})</SectionTitle>
+                        {enhancedPair.onlyB.length > 0
+                          ? <Chips tags={enhancedPair.onlyB} tone="b" />
+                          : <span className="text-[10px] italic text-neutral-600">nothing</span>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )
         ) : tab === "params" ? (
