@@ -1,4 +1,4 @@
-import { X, Keyboard, History, Zap, Smartphone, Link, Plus, Trash2, ShieldAlert } from "lucide-react";
+import { X, Keyboard, History, Zap, Smartphone, Link, Plus, Trash2, ShieldAlert, FileSearch } from "lucide-react";
 import { Shortcuts, DEFAULT_SHORTCUTS, DEFAULT_NSFW_TAGS, SortMethod, useAppStore } from "../store/useAppStore";
 import { api } from "../api";
 import { open, confirm } from "@tauri-apps/plugin-dialog";
@@ -31,7 +31,10 @@ export const SettingsModal = ({
   setImages,
   showToast,
 }: SettingsModalProps) => {
-  const { imageCacheSize, setImageCacheSize, mobileServerSettings, setMobileServerSettings } = useAppStore();
+  const {
+    imageCacheSize, setImageCacheSize, mobileServerSettings, setMobileServerSettings,
+    graphMetadataFallback, setGraphMetadataFallback,
+  } = useAppStore();
   const [localIp, setLocalIp] = useState<string | null>(null);
 
   // Twitter/X credentials live in the OS keychain, not in the persisted store.
@@ -128,6 +131,30 @@ export const SettingsModal = ({
                 <span className="text-[11px] font-mono text-blue-400 w-4 text-center">{imageCacheSize}</span>
               </div>
             </div>
+          </div>
+
+          <div className="space-y-4 pt-6 border-t border-white/5">
+            <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-500 flex items-center gap-2"><FileSearch className="w-3 h-3" /> Metadata Reading</h4>
+            <label className="flex items-start justify-between gap-4 group cursor-pointer">
+              <div className="space-y-1">
+                <span className="text-[10px] font-black uppercase tracking-widest text-neutral-300 group-hover:text-white block">Read From Workflow Graph</span>
+                <p className="text-[8px] text-neutral-500 italic leading-relaxed uppercase">
+                  The Image Saver block is always read first. This also reads the embedded ComfyUI graph — as the only source for images saved by a plain SaveImage node, and to fill fields the block left empty. Prompts come from the sampler's positive/negative wiring, not from node titles.
+                </p>
+                <p className="text-[8px] text-neutral-600 italic leading-relaxed uppercase">
+                  Off: only the Image Saver block is read, so images saved without one show nothing. The graph describes wiring rather than the run, so a queue-driven or enhanced prompt may not match what was rendered.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={graphMetadataFallback}
+                onChange={e => setGraphMetadataFallback(e.target.checked)}
+                className="w-4 h-4 mt-1 shrink-0 accent-blue-600 rounded bg-neutral-950 border-white/5 cursor-pointer"
+              />
+            </label>
+            <p className="text-[8px] text-amber-500/70 italic leading-relaxed uppercase">
+              Applies to newly indexed images. Press R to reload and re-index a folder that was already scanned.
+            </p>
           </div>
 
           <div className="space-y-4 pt-6 border-t border-white/5">

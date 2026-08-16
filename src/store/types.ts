@@ -295,6 +295,11 @@ export interface SettingsSlice {
   imageCacheSize: number;
   sidebarWidth: number;
   peakingColumns: number;
+  /**
+   * Fill metadata the Image Saver block did not record from the embedded ComfyUI graph.
+   * On by default: it is the only source for images saved by a plain `SaveImage` node.
+   */
+  graphMetadataFallback: boolean;
   setShortcuts: (shortcuts: Shortcuts) => void;
   setTwitterSettings: (settings: TwitterSettings) => void;
   setMobileServerSettings: (settings: MobileServerSettings) => void;
@@ -303,6 +308,7 @@ export interface SettingsSlice {
   setImageCacheSize: (size: number) => void;
   setSidebarWidth: (width: number) => void;
   setPeakingColumns: (columns: number) => void;
+  setGraphMetadataFallback: (enabled: boolean) => void;
 }
 
 export interface WorkshopSlice {

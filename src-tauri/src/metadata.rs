@@ -23,16 +23,64 @@ pub struct ImageMetadata {
     pub raw: String,
 }
 
+/// Whether the embedded ComfyUI graph may be read as a metadata source at all.
+///
+/// The A1111-style `parameters` chunk an Image Saver node writes is authoritative: it records
+/// the values the sampler was actually handed, already resolved. Not every workflow has such
+/// a node — a plain `SaveImage` writes only the graph — so the graph is the general fallback,
+/// used both when there is no `parameters` block and to fill fields it left empty.
+///
+/// It is a setting because the graph describes wiring, not the run: a queue-driven text node
+/// holds whatever line it held at save time, and a prompt-enhancer records nothing of its
+/// output. Turning this off restricts reading to the Image Saver block, at the cost of images
+/// saved without one showing no metadata at all.
+static GRAPH_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[tauri::command]
+pub fn set_graph_metadata_fallback(enabled: bool) {
+    GRAPH_FALLBACK.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn graph_fallback_enabled() -> bool {
+    GRAPH_FALLBACK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl ImageMetadata {
+    /// Any field the graph could still supply.
+    fn has_gaps(&self) -> bool {
+        self.prompt.is_none()
+            || self.negative_prompt.is_none()
+            || self.model.is_none()
+            || self.steps.is_none()
+            || self.cfg.is_none()
+            || self.seed.is_none()
+            || self.sampler.is_none()
+    }
+
+    /// Fill empty fields from `other`, never overwriting what the primary source reported.
+    fn fill_gaps_from(&mut self, other: ImageMetadata) {
+        if self.prompt.is_none() { self.prompt = other.prompt; }
+        if self.negative_prompt.is_none() { self.negative_prompt = other.negative_prompt; }
+        if self.model.is_none() { self.model = other.model; }
+        if self.steps.is_none() { self.steps = other.steps; }
+        if self.cfg.is_none() { self.cfg = other.cfg; }
+        if self.seed.is_none() { self.seed = other.seed; }
+        if self.sampler.is_none() { self.sampler = other.sampler; }
+    }
+}
+
 pub fn read_metadata<P: AsRef<Path>>(path: P) -> Result<ImageMetadata, String> {
     let path = path.as_ref();
     let mut file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).map_err(|e| format!("Failed to read file: {}", e))?;
 
-    let mut raw_data = String::new();
     if buf.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
-        if let Ok(data) = extract_png(&buf) { raw_data = data; }
-    } else if buf.starts_with(&[0xff, 0xd8]) {
+        return Ok(read_png_metadata(&buf));
+    }
+
+    let mut raw_data = String::new();
+    if buf.starts_with(&[0xff, 0xd8]) {
         if let Ok(data) = extract_jpeg(&buf) { raw_data = data; }
     } else if buf.starts_with(b"RIFF") && buf.len() > 12 && &buf[8..12] == b"WEBP" {
         if let Ok(data) = extract_webp(&buf) { raw_data = data; }
@@ -43,43 +91,70 @@ pub fn read_metadata<P: AsRef<Path>>(path: P) -> Result<ImageMetadata, String> {
     Ok(parse_universal(&raw_data))
 }
 
-fn extract_png(buf: &[u8]) -> Result<String, String> {
-    let png = Png::from_bytes(buf.to_vec().into()).map_err(|e| e.to_string())?;
-    let mut best_text = String::new();
-    for chunk in png.chunks() {
-        let chunk_kind = chunk.kind();
-        let kind = std::str::from_utf8(&chunk_kind).unwrap_or("");
-        if ["tEXt", "iTXt", "zTXt"].contains(&kind) {
-            let data = chunk.contents();
-            let parts: Vec<&[u8]> = data.split(|&b| b == 0).collect();
-            if !parts.is_empty() {
-                let key = String::from_utf8_lossy(parts[0]).to_string();
-                if let Some(text) = parse_png_chunk(kind, data) {
-                    if key == "prompt" { return Ok(text); }
-                    if key == "parameters" { return Ok(text); }
-                    if key == "workflow" && best_text.is_empty() { best_text = text; }
-                }
-            }
+/// Read a PNG's metadata, preferring the Image Saver text and falling back to the graph.
+///
+/// `parameters` is the A1111-style block an Image Saver node writes, and it is authoritative:
+/// it records the values the sampler was actually handed, already resolved. The embedded
+/// ComfyUI graph is the general path — every workflow has one, including the plain
+/// `SaveImage` outputs that carry nothing else — but it can only report what was wired up,
+/// so it is used to fill gaps rather than to override.
+fn read_png_metadata(buf: &[u8]) -> ImageMetadata {
+    let chunks = png_text_chunks(buf);
+    match metadata_from_chunks(&chunks, graph_fallback_enabled()) {
+        Some(meta) => meta,
+        // Nothing recognisable in the chunks. Scavenging the raw bytes is the last resort for
+        // files that embed their metadata some other way — but only when the file really has
+        // no graph, so a graph we were told to ignore does not sneak back in through it.
+        None if !chunks.contains_key("prompt") && !chunks.contains_key("workflow") => {
+            let scavenged = brute_force_search(buf);
+            if scavenged.is_empty() { ImageMetadata::default() } else { parse_universal(&scavenged) }
+        }
+        None => ImageMetadata::default(),
+    }
+}
+
+/// Reduce a PNG's text chunks to one metadata record. `None` when no chunk is usable.
+fn metadata_from_chunks(chunks: &HashMap<String, String>, use_graph: bool) -> Option<ImageMetadata> {
+    let text_of = |key: &str| chunks.get(key).map(|s| s.as_str()).filter(|s| !s.trim().is_empty());
+
+    let sources: &[&str] = if use_graph { &["parameters", "prompt", "workflow"] } else { &["parameters"] };
+    let primary_key = sources.iter().copied().find(|k| text_of(k).is_some())?;
+    let mut meta = parse_universal(text_of(primary_key)?);
+
+    if use_graph && meta.has_gaps() {
+        for key in ["prompt", "workflow"] {
+            if key == primary_key { continue; }
+            let Some(graph) = text_of(key) else { continue };
+            // `raw` is not copied over: the Raw view keeps showing the primary source.
+            meta.fill_gaps_from(parse_comfyui_extended(graph));
+            if !meta.has_gaps() { break; }
         }
     }
-    Ok(best_text)
+    Some(meta)
 }
 
 /// Every PNG text chunk (tEXt/zTXt/iTXt) of a file, keyed by its keyword.
 ///
-/// `read_metadata` deliberately collapses these into a single best-effort blob (the first
-/// `prompt`/`parameters` chunk it finds). The compare view needs the other chunks too — the
-/// `prompt`/`workflow` graphs are the only record of what the pipeline actually did, which is
-/// exactly what differs between two runs of "the same" prompt. Non-PNG files yield an empty map.
+/// `read_metadata` reduces these to one `ImageMetadata`. The compare view needs the chunks
+/// themselves — the `prompt`/`workflow` graphs are the only record of what the pipeline
+/// actually did, which is exactly what differs between two runs of "the same" prompt.
+/// Non-PNG files yield an empty map.
 pub fn read_text_chunks<P: AsRef<Path>>(path: P) -> Result<HashMap<String, String>, String> {
     let mut file = File::open(path.as_ref()).map_err(|e| format!("Failed to open file: {}", e))?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).map_err(|e| format!("Failed to read file: {}", e))?;
+    Ok(png_text_chunks(&buf))
+}
 
+/// Same, for a buffer already in hand.
+fn png_text_chunks(buf: &[u8]) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    if !buf.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) { return Ok(out); }
+    if !buf.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) { return out; }
 
-    let png = Png::from_bytes(buf.into()).map_err(|e| e.to_string())?;
+    let png = match Png::from_bytes(buf.to_vec().into()) {
+        Ok(png) => png,
+        Err(_) => return out,
+    };
     for chunk in png.chunks() {
         let chunk_kind = chunk.kind();
         let kind = std::str::from_utf8(&chunk_kind).unwrap_or("");
@@ -93,7 +168,7 @@ pub fn read_text_chunks<P: AsRef<Path>>(path: P) -> Result<HashMap<String, Strin
             out.entry(key).or_insert(text);
         }
     }
-    Ok(out)
+    out
 }
 
 fn extract_jpeg(buf: &[u8]) -> Result<String, String> {
@@ -255,6 +330,111 @@ fn parse_universal(raw: &str) -> ImageMetadata {
     else { parse_a1111_improved(clean_raw) }
 }
 
+type Nodes = serde_json::Map<String, serde_json::Value>;
+
+/// A linked input is `["83", 0]` — the id of the node feeding it. Literal values are not links.
+fn link_target(v: &serde_json::Value) -> Option<&str> {
+    v.as_array()?.first()?.as_str()
+}
+
+/// Inputs whose value is prose the user wrote, as opposed to a filename, an enum or a number.
+/// `text*` covers `text`, `text_g`/`text_l` (SDXL) and the `text1..text5` of concat nodes.
+fn is_text_input(key: &str) -> bool {
+    key.starts_with("text")
+        || matches!(
+            key,
+            "string" | "prompt" | "nl_prompt" | "tags" | "populated_text"
+                | "wildcard_text" | "original_prompt" | "trigger_prompt"
+        )
+}
+
+/// Longest chain of prompt-mangling nodes worth following before giving up.
+const MAX_GRAPH_DEPTH: usize = 16;
+
+/// The prose reaching a conditioning input, following links back through whatever sits in
+/// between — a CLIPTextEncode, then maybe a concat node, a rule-based modifier, a TIPO
+/// enhancer. Enhancers do not record their output in the graph, so what comes back is the
+/// text that went *into* the pipeline, which is the best the file has to offer.
+fn resolve_text(nodes: &Nodes, node_id: &str, depth: usize, seen: &mut std::collections::HashSet<String>) -> Vec<String> {
+    if depth >= MAX_GRAPH_DEPTH || !seen.insert(node_id.to_string()) { return Vec::new(); }
+    let inputs = match nodes.get(node_id).and_then(|n| n.get("inputs")).and_then(|i| i.as_object()) {
+        Some(i) => i,
+        None => return Vec::new(),
+    };
+
+    let mut out = Vec::new();
+    for (key, value) in inputs {
+        if !is_text_input(key) { continue; }
+        if let Some(text) = value.as_str() {
+            if !text.trim().is_empty() { out.push(text.trim().to_string()); }
+        } else if let Some(next) = link_target(value) {
+            out.extend(resolve_text(nodes, next, depth + 1, seen));
+        }
+    }
+    out
+}
+
+/// The node that actually sampled the image: it takes both a `positive` and a `negative`
+/// conditioning link. Matching on that shape rather than on a class-name list means custom
+/// samplers work too.
+fn find_sampler<'a>(nodes: &'a Nodes) -> Option<(&'a String, &'a serde_json::Value)> {
+    let mut candidates: Vec<(&String, &serde_json::Value)> = nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.get("inputs")
+                .and_then(|i| i.as_object())
+                .map(|i| {
+                    i.get("positive").and_then(link_target).is_some()
+                        && i.get("negative").and_then(link_target).is_some()
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    if candidates.is_empty() { return None; }
+    // A graph can have several (hires-fix passes, refiners); prefer something named like a
+    // sampler, then the lowest node id, so the choice is at least deterministic.
+    candidates.sort_by_key(|(id, node)| {
+        let is_sampler = node
+            .get("class_type")
+            .and_then(|c| c.as_str())
+            .map(|c| c.to_lowercase().contains("sampler"))
+            .unwrap_or(false);
+        (!is_sampler, id.parse::<u64>().unwrap_or(u64::MAX), (*id).clone())
+    });
+    candidates.into_iter().next()
+}
+
+/// Read the prompts and sampler settings off the executed graph.
+///
+/// Roles come from the graph itself — which text node feeds the sampler's `positive` input
+/// and which feeds its `negative` — rather than from node titles. Titles are unreliable:
+/// they are localized (`CLIP 텍스트 인코딩 (프롬프트)` on a Korean install), often left at
+/// the default for both encoders, and say nothing when the prompt arrives through a link.
+fn parse_graph_roles(nodes: &Nodes, meta: &mut ImageMetadata) {
+    let (_, sampler) = match find_sampler(nodes) {
+        Some(found) => found,
+        None => return,
+    };
+    let inputs = match sampler.get("inputs").and_then(|i| i.as_object()) {
+        Some(i) => i,
+        None => return,
+    };
+
+    for (role, key) in [("positive", "positive"), ("negative", "negative")] {
+        let Some(source) = inputs.get(key).and_then(link_target) else { continue };
+        let text = resolve_text(nodes, source, 0, &mut std::collections::HashSet::new()).join(", ");
+        if text.is_empty() { continue; }
+        if role == "positive" { meta.prompt.get_or_insert(text); } else { meta.negative_prompt.get_or_insert(text); }
+    }
+
+    // Sampler settings from the sampler itself, so a stray `steps` on some unrelated node
+    // cannot win. Linked values fall through to the whole-graph sweep below.
+    if meta.steps.is_none() { meta.steps = inputs.get("steps").and_then(|s| s.as_u64()).map(|s| s as u32); }
+    if meta.seed.is_none() { meta.seed = inputs.get("seed").or_else(|| inputs.get("noise_seed")).and_then(|s| s.as_u64()); }
+    if meta.cfg.is_none() { meta.cfg = inputs.get("cfg").and_then(|s| s.as_f64()).map(|s| s as f32); }
+    if meta.sampler.is_none() { meta.sampler = inputs.get("sampler_name").and_then(|s| s.as_str()).map(|s| s.to_string()); }
+}
+
 fn parse_comfyui_extended(raw: &str) -> ImageMetadata {
     // `raw` keeps the original text — it is what the Inspector's "Raw" button copies, and
     // the user should get back exactly what the file holds, not our repaired version.
@@ -264,6 +444,9 @@ fn parse_comfyui_extended(raw: &str) -> ImageMetadata {
         let mut negatives = Vec::new();
 
         if let Some(nodes) = v.as_object() {
+            // Graph-derived roles win; the title-based sweep below only fills what is left.
+            parse_graph_roles(nodes, &mut meta);
+
             for (_, node) in nodes {
                 let class_type = node.get("class_type").and_then(|c| c.as_str()).unwrap_or("");
                 let inputs = node.get("inputs").and_then(|i| i.as_object());
@@ -307,8 +490,10 @@ fn parse_comfyui_extended(raw: &str) -> ImageMetadata {
                 }
             }
         }
-        if !prompts.is_empty() { meta.prompt = Some(prompts.join(", ")); }
-        if !negatives.is_empty() { meta.negative_prompt = Some(negatives.join(", ")); }
+        // Only used when the graph walk found nothing — e.g. a sampler wired in a way we
+        // cannot follow, or a graph with no sampler at all.
+        if meta.prompt.is_none() && !prompts.is_empty() { meta.prompt = Some(prompts.join(", ")); }
+        if meta.negative_prompt.is_none() && !negatives.is_empty() { meta.negative_prompt = Some(negatives.join(", ")); }
     }
     meta
 }
@@ -432,6 +617,127 @@ mod tests {
         assert_eq!(meta.sampler.as_deref(), Some("er_sde"));
         // `raw` stays byte-for-byte what the file held, repairs and all.
         assert!(meta.raw.contains("NaN"), "the Raw view must show the file's own text");
+    }
+
+    /// The shape that broke the title heuristic: a localized install where both encoders
+    /// carry the same default title, and the positive text arrives through a link.
+    #[test]
+    fn roles_come_from_the_sampler_wiring_not_node_titles() {
+        let raw = r#"{
+            "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "anima.safetensors"}},
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": ["83", 0], "clip": ["4", 1]},
+                  "_meta": {"title": "CLIP 텍스트 인코딩 (프롬프트)"}},
+            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "worst quality, lowres", "clip": ["4", 1]},
+                  "_meta": {"title": "CLIP 텍스트 인코딩 (프롬프트)"}},
+            "83": {"class_type": "Text Concatenate", "inputs": {"text1": "1girl, halo", "text2": "blue eyes"}},
+            "11": {"class_type": "KSampler", "inputs": {
+                "positive": ["6", 0], "negative": ["7", 0],
+                "steps": 30, "cfg": 4.5, "seed": 12345, "sampler_name": "er_sde"}}
+        }"#;
+
+        let meta = parse_universal(raw);
+        assert_eq!(meta.prompt.as_deref(), Some("1girl, halo, blue eyes"));
+        assert_eq!(meta.negative_prompt.as_deref(), Some("worst quality, lowres"));
+        assert_eq!(meta.steps, Some(30));
+        assert_eq!(meta.sampler.as_deref(), Some("er_sde"));
+    }
+
+    #[test]
+    fn follows_a_prompt_through_an_enhancer_chain() {
+        // TIPO rewrites the prompt at run time and stores nothing, so the tags feeding it
+        // are the most faithful record the file keeps.
+        let raw = r#"{
+            "89": {"class_type": "TIPO", "inputs": {"tags": ["81", 0], "nl_prompt": "", "ban_tags": "censored"}},
+            "81": {"class_type": "Text Prompt", "inputs": {"text": "1girl, halo, beach"}},
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": ["89", 0]}},
+            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres"}},
+            "11": {"class_type": "SpectrumKSampler", "inputs": {"positive": ["6", 0], "negative": ["7", 0], "steps": 20}}
+        }"#;
+
+        let meta = parse_universal(raw);
+        assert_eq!(meta.prompt.as_deref(), Some("1girl, halo, beach"));
+        assert_eq!(meta.negative_prompt.as_deref(), Some("lowres"));
+    }
+
+    #[test]
+    fn survives_a_cycle_in_the_graph() {
+        let raw = r#"{
+            "1": {"class_type": "A", "inputs": {"text": ["2", 0]}},
+            "2": {"class_type": "B", "inputs": {"text": ["1", 0], "text2": "1girl"}},
+            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres"}},
+            "9": {"class_type": "KSampler", "inputs": {"positive": ["1", 0], "negative": ["3", 0]}}
+        }"#;
+        let meta = parse_universal(raw);
+        assert_eq!(meta.prompt.as_deref(), Some("1girl"));
+    }
+
+    #[test]
+    fn falls_back_to_titles_when_there_is_no_sampler() {
+        let raw = r#"{
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "1girl, halo"}, "_meta": {"title": "positive"}},
+            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "lowres"}, "_meta": {"title": "negative prompt"}}
+        }"#;
+        let meta = parse_universal(raw);
+        assert_eq!(meta.prompt.as_deref(), Some("1girl, halo"));
+        assert_eq!(meta.negative_prompt.as_deref(), Some("lowres"));
+    }
+
+    fn chunks(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    const GRAPH: &str = r#"{
+        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "graph-model.safetensors"}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "graph positive"}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "graph negative"}},
+        "11": {"class_type": "KSampler", "inputs": {
+            "positive": ["6", 0], "negative": ["7", 0], "steps": 12, "cfg": 7.0, "seed": 99, "sampler_name": "euler"}}
+    }"#;
+
+    #[test]
+    fn the_image_saver_block_wins_over_the_graph() {
+        let saver = "saver positive\nNegative prompt: saver negative\nSteps: 30, Sampler: er_sde, CFG scale: 4.5, Seed: 7, Model: saver-model";
+        let meta = metadata_from_chunks(&chunks(&[("parameters", saver), ("prompt", GRAPH)]), true).unwrap();
+
+        assert_eq!(meta.prompt.as_deref(), Some("saver positive"));
+        assert_eq!(meta.negative_prompt.as_deref(), Some("saver negative"));
+        assert_eq!(meta.model.as_deref(), Some("saver-model"));
+        assert_eq!(meta.seed, Some(7));
+        assert!(meta.raw.starts_with("saver positive"), "Raw shows the primary source");
+    }
+
+    #[test]
+    fn the_graph_fills_only_what_the_image_saver_block_left_empty() {
+        // An Image Saver block wired without a model or a negative prompt.
+        let partial = "saver positive\nSteps: 30, Seed: 7";
+        let meta = metadata_from_chunks(&chunks(&[("parameters", partial), ("prompt", GRAPH)]), true).unwrap();
+
+        assert_eq!(meta.prompt.as_deref(), Some("saver positive"), "kept");
+        assert_eq!(meta.steps, Some(30), "kept");
+        assert_eq!(meta.seed, Some(7), "kept");
+        assert_eq!(meta.model.as_deref(), Some("graph-model.safetensors"), "filled from the graph");
+        assert_eq!(meta.negative_prompt.as_deref(), Some("graph negative"), "filled from the graph");
+        assert_eq!(meta.cfg, Some(7.0), "filled from the graph");
+    }
+
+    #[test]
+    fn the_graph_carries_a_plain_save_image_on_its_own() {
+        let meta = metadata_from_chunks(&chunks(&[("prompt", GRAPH)]), true).unwrap();
+        assert_eq!(meta.prompt.as_deref(), Some("graph positive"));
+        assert_eq!(meta.model.as_deref(), Some("graph-model.safetensors"));
+    }
+
+    #[test]
+    fn disabling_the_fallback_restricts_reading_to_the_image_saver_block() {
+        let partial = "saver positive\nSteps: 30, Seed: 7";
+
+        let meta = metadata_from_chunks(&chunks(&[("parameters", partial), ("prompt", GRAPH)]), false).unwrap();
+        assert_eq!(meta.prompt.as_deref(), Some("saver positive"));
+        assert_eq!(meta.model, None, "the graph is not consulted");
+        assert_eq!(meta.negative_prompt, None);
+
+        // With no Image Saver block there is nothing left to read.
+        assert!(metadata_from_chunks(&chunks(&[("prompt", GRAPH)]), false).is_none());
     }
 
     #[test]

@@ -123,7 +123,8 @@ function App() {
     setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap, setBatchMap,
     batchSubMode, setBatchSubMode, setCompareSlot, compareSlots, comparePairing, comparePairIndex, stepComparePair,
     checkedIndices, clearChecks, sidebarWidth, setSidebarWidth, toggleCheck,
-    similaritySearchActive, setSimilaritySearchActive, setSimilaritySearchTags, searchAuthFolders
+    similaritySearchActive, setSimilaritySearchActive, setSimilaritySearchTags, searchAuthFolders,
+    graphMetadataFallback
   } = useAppStore();
 
   const { showToast } = useToast();
@@ -176,6 +177,14 @@ function App() {
       showToast(`Server Sync Error: ${e}`, "error");
     });
   }, [mobileServerSettings, recentFolders]);
+
+  // The metadata parser runs in the backend, including on the background indexing thread,
+  // so the graph-fallback preference is pushed down rather than passed per call.
+  useEffect(() => {
+    api.setGraphMetadataFallback(graphMetadataFallback).catch(e =>
+      console.error("Failed to apply metadata fallback setting:", e)
+    );
+  }, [graphMetadataFallback]);
 
   // One-time migration: move any legacy plaintext Twitter/X keys that were persisted in
   // localStorage into the OS keychain, then clear them from the store.

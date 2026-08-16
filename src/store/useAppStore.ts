@@ -107,6 +107,7 @@ export const useAppStore = create<AppState>()(
         imageCacheSize: state.imageCacheSize,
         sidebarWidth: state.sidebarWidth,
         peakingColumns: state.peakingColumns,
+        graphMetadataFallback: state.graphMetadataFallback,
         similaritySearchNumTags: state.similaritySearchNumTags,
         searchAuthFolders: state.searchAuthFolders,
       }),

@@ -173,6 +173,10 @@ export const api = {
   getMetadata: (path: string) =>
     invoke<ImageMetadata>("get_metadata", { path: toBackendPath(path) }),
 
+  /** Allow gaps in Image Saver metadata to be filled from the embedded ComfyUI graph. */
+  setGraphMetadataFallback: (enabled: boolean) =>
+    invoke<void>("set_graph_metadata_fallback", { enabled }),
+
   getWorkflowSummary: (path: string) =>
     invoke<WorkflowSummary>("get_workflow_summary", { path: toBackendPath(path) }),
 
