@@ -257,6 +257,15 @@ export interface NavigationSlice {
   /** Result of pairing the library against another folder, or null when unpaired. */
   comparePairing: ComparePairing | null;
   comparePairIndex: number;
+  /**
+   * Follow mode: slot A tracks whatever the library cursor is on and slot B is resolved to
+   * the closest prompt in scope, so browsing the sidebar is itself the comparison. The
+   * alternative — pinning both sides by hand — only suits a comparison you already know you
+   * want to make.
+   */
+  compareFollow: boolean;
+  /** Folder the follow match is drawn from; null searches everything currently listed. */
+  compareFollowScope: string | null;
   undoStack: UndoAction[];
   indexProgress: IndexProgress | null;
   batchRange: [number, number] | null;
@@ -283,6 +292,8 @@ export interface NavigationSlice {
   goToComparePair: (index: number) => void;
   /** Step by ±1 through the pairs, wrapping at the ends. */
   stepComparePair: (delta: number) => void;
+  setCompareFollow: (follow: boolean) => void;
+  setCompareFollowScope: (folder: string | null) => void;
   pushUndo: (action: UndoAction) => void;
   popUndo: () => UndoAction | undefined;
   setBatchRange: (range: [number, number] | null) => void;

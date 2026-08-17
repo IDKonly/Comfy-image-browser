@@ -117,8 +117,9 @@ export const cancelThumbnailTask = (path: string) => {
 // the whole grid appear to refresh). Unchanged files (same path+mtime) render instantly from here.
 const thumbUrlCache = new Map<string, string>();
 const THUMB_CACHE_MAX = 4000;
-const thumbCacheKey = (path: string, mtime?: number, reloadTimestamp?: number) =>
-  `${path}|${mtime ?? ''}|${reloadTimestamp ?? ''}`;
+export const GRID_THUMB_SIZE = 512;
+const thumbCacheKey = (path: string, size: number, mtime?: number, reloadTimestamp?: number) =>
+  `${path}|${size}|${mtime ?? ''}|${reloadTimestamp ?? ''}`;
 const setThumbCache = (key: string, url: string) => {
   thumbUrlCache.set(key, url);
   if (thumbUrlCache.size > THUMB_CACHE_MAX) {
@@ -126,6 +127,29 @@ const setThumbCache = (key: string, url: string) => {
     let i = 0;
     for (const k of thumbUrlCache.keys()) { thumbUrlCache.delete(k); if (++i >= evict) break; }
   }
+};
+
+/**
+ * A thumbnail URL already resolved this session, if there is one.
+ *
+ * Lets a viewer paint from whatever size is on hand — the grid has usually rendered the 512px
+ * version of everything on screen — instead of waiting on a larger one that has to be
+ * generated first (a decode, resize and re-encode per image).
+ */
+export const cachedThumbUrl = (
+  path: string, size: number, mtime?: number, reloadTimestamp?: number
+): string | null => thumbUrlCache.get(thumbCacheKey(path, size, mtime, reloadTimestamp)) ?? null;
+
+/** Resolve a thumbnail and remember the URL, so a later view of the same image is instant. */
+export const resolveThumb = async (
+  path: string, size: number, priority = true, mtime?: number, reloadTimestamp?: number
+): Promise<string> => {
+  const key = thumbCacheKey(path, size, mtime, reloadTimestamp);
+  const hit = thumbUrlCache.get(key);
+  if (hit) return hit;
+  const url = assetSrc(await scheduleThumbnailGeneration(path, priority, size), reloadTimestamp);
+  setThumbCache(key, url);
+  return url;
 };
 
 interface ThumbnailProps {
@@ -140,14 +164,14 @@ interface ThumbnailProps {
 }
 
 export const Thumbnail = ({ path, mtime, reloadTimestamp, className, onClick, onContextMenu, fit = "cover", delay = 100 }: ThumbnailProps) => {
-  const initialCached = thumbUrlCache.get(thumbCacheKey(path, mtime, reloadTimestamp)) ?? null;
+  const initialCached = thumbUrlCache.get(thumbCacheKey(path, GRID_THUMB_SIZE, mtime, reloadTimestamp)) ?? null;
   const [src, setSrc] = useState<string | null>(initialCached);
   const [loading, setLoading] = useState(!initialCached);
   const [loadedPath, setLoadedPath] = useState<string | null>(initialCached ? path : null);
   const pathRef = useRef(path);
 
   useEffect(() => {
-    const key = thumbCacheKey(path, mtime, reloadTimestamp);
+    const key = thumbCacheKey(path, GRID_THUMB_SIZE, mtime, reloadTimestamp);
     pathRef.current = path;
 
     // Already resolved (e.g. re-mounted by list reflow) — render instantly, no refetch.
@@ -163,7 +187,7 @@ export const Thumbnail = ({ path, mtime, reloadTimestamp, className, onClick, on
     let active = true;
 
     const fetchThumb = () => {
-      scheduleThumbnailGeneration(path)
+      scheduleThumbnailGeneration(path, true, GRID_THUMB_SIZE)
         .then(res => {
           if (active && pathRef.current === path) {
             const url = assetSrc(res, reloadTimestamp);

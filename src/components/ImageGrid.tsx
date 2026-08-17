@@ -22,7 +22,7 @@ interface ImageGridProps {
 }
 
 const Row = ({ index, style, data }: any) => {
-  const { images, currentIndex, batchRange, setCurrentIndex, reloadTimestamp, columns, checkedIndices, toggleCheck, viewMode, onImageContextMenu, isComparing, compareLabelOf, toggleCompareTarget } = data;
+  const { images, currentIndex, batchRange, setCurrentIndex, reloadTimestamp, columns, checkedIndices, toggleCheck, viewMode, onImageContextMenu, isComparing, pinOnClick, compareLabelOf, toggleCompareTarget } = data;
   const startIndex = index * columns;
 
   const indices = [];
@@ -83,7 +83,7 @@ const Row = ({ index, style, data }: any) => {
               reloadTimestamp={reloadTimestamp}
               onClick={() => {
                 setCurrentIndex(idx);
-                if (isComparing) toggleCompareTarget(images[idx].path);
+                if (pinOnClick) toggleCompareTarget(images[idx].path);
               }}
               onContextMenu={(e) => onImageContextMenu?.(e, images[idx].path)}
               fit="cover"
@@ -106,9 +106,12 @@ const Row = ({ index, style, data }: any) => {
 export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, reloadTimestamp, onImageContextMenu }: ImageGridProps) => {
   const listRef = useRef<any>(null);
   const [isLocked, setIsLocked] = React.useState(true);
-  const { checkedIndices, toggleCheck, viewMode, peakingColumns, batchSubMode, compareSlots, toggleCompareTarget } = useAppStore();
+  const { checkedIndices, toggleCheck, viewMode, peakingColumns, batchSubMode, compareSlots, toggleCompareTarget, compareFollow } = useAppStore();
 
   const isComparing = viewMode === 'Batch' && batchSubMode === 'compare';
+  // In follow mode the cursor drives the comparison, so a click only needs to move it —
+  // pinning on top of that would fight the slot the follow effect is about to set.
+  const pinOnClick = isComparing && !compareFollow;
   const compareLabelOf = React.useCallback((path: string) => {
     const slot = compareSlots.findIndex(p => p && normalizePath(p) === normalizePath(path));
     return slot >= 0 ? COMPARE_SLOT_LABELS[slot] : null;
@@ -164,6 +167,7 @@ export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, r
                 viewMode,
                 onImageContextMenu,
                 isComparing,
+                pinOnClick,
                 compareLabelOf,
                 toggleCompareTarget
               }}

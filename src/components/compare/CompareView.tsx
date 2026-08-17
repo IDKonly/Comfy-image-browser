@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FolderSearch, Link2, Link2Off,
-  Maximize, RefreshCw, Shuffle, Trash2, ArrowLeftRight, X,
+  Maximize, Radar, RefreshCw, Shuffle, Trash2, ArrowLeftRight, X,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api";
@@ -72,6 +72,10 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
 
   const images = useAppStore(s => s.images);
   const comparePairing = useAppStore(s => s.comparePairing);
+  const compareFollow = useAppStore(s => s.compareFollow);
+  const compareFollowScope = useAppStore(s => s.compareFollowScope);
+  const setCompareFollow = useAppStore(s => s.setCompareFollow);
+  const setCompareFollowScope = useAppStore(s => s.setCompareFollowScope);
   const comparePairIndex = useAppStore(s => s.comparePairIndex);
   const setComparePairing = useAppStore(s => s.setComparePairing);
   const stepComparePair = useAppStore(s => s.stepComparePair);
@@ -259,6 +263,43 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
     }
   }, [threshold, applyResult, showToast]);
 
+  /**
+   * Follow mode: resolve slot B every time the cursor moves slot A. The same matcher the
+   * batch pairing uses, asked about one image — cheap enough to run per keystroke because
+   * the candidates' prompts come from the index in a single query.
+   */
+  const slotA = compareSlots[0];
+  const [followScore, setFollowScore] = useState<number | null>(null);
+  const [followSearching, setFollowSearching] = useState(false);
+
+  const followCandidates = useMemo(() => {
+    if (!compareFollow) return [];
+    if (!compareFollowScope) return images.map(i => i.path);
+    return folderGroups.find(g => g.folder === compareFollowScope)?.paths ?? [];
+  }, [compareFollow, compareFollowScope, folderGroups, images]);
+
+  useEffect(() => {
+    if (!compareFollow || !slotA) { setFollowScore(null); return; }
+    if (followCandidates.length === 0) { setCompareSlot(1, null); setFollowScore(null); return; }
+
+    let cancelled = false;
+    setFollowSearching(true);
+    // Debounced: holding an arrow key walks the library faster than a lookup completes.
+    const timer = setTimeout(() => {
+      api.pairImagesByPrompt({ pathsA: [slotA], pathsB: followCandidates, folderB: null, threshold })
+        .then(result => {
+          if (cancelled) return;
+          const match = result.pairs[0];
+          setCompareSlot(1, match?.b ?? null);
+          setFollowScore(match?.b ? match.score : null);
+        })
+        .catch(() => { if (!cancelled) { setCompareSlot(1, null); setFollowScore(null); } })
+        .finally(() => { if (!cancelled) setFollowSearching(false); });
+    }, 140);
+
+    return () => { cancelled = true; clearTimeout(timer); setFollowSearching(false); };
+  }, [compareFollow, slotA, followCandidates, threshold, setCompareSlot]);
+
   /** Re-run whichever pairing is active, e.g. after moving the match threshold. */
   const rerunPairing = useCallback(() => {
     const origin = comparePairing?.origin;
@@ -287,6 +328,14 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
   };
   const entryA = entryFor(baseSlot);
   const entryB = entryFor(otherSlot);
+
+  /** mtime by path, so a pane can reuse the thumbnail the grid already resolved. */
+  const mtimeOf = useMemo(() => {
+    const map = new Map<string, number>();
+    const key = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+    for (const img of images) map.set(key(img.path), img.mtime);
+    return (path: string | null) => (path ? map.get(key(path)) : undefined);
+  }, [images]);
 
   const caption = (path: string | null) => {
     if (!path) return undefined;
@@ -416,8 +465,57 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
               <X className="w-3 h-3" />
             </button>
           </>
+        ) : compareFollow ? (
+          <>
+            <button
+              onClick={() => setCompareFollow(false)}
+              title="Stop tracking the library cursor"
+              className="h-6 px-2.5 flex items-center gap-1.5 rounded-md border border-blue-500/40 bg-blue-600/20 text-[9px] font-black uppercase text-blue-300 hover:bg-blue-600/30 transition-colors shrink-0"
+            >
+              <Radar className={`w-3 h-3 ${followSearching ? "animate-pulse" : ""}`} /> Follow
+            </button>
+
+            <span className="text-[9px] font-black uppercase tracking-widest text-neutral-600 shrink-0">Match in</span>
+            <select
+              value={compareFollowScope ?? ""}
+              onChange={(e) => setCompareFollowScope(e.target.value || null)}
+              title={compareFollowScope ?? "Everything currently listed"}
+              className="h-6 max-w-[12rem] bg-neutral-950 border border-white/10 rounded-md px-1.5 text-[9px] font-bold text-neutral-200 outline-none focus:border-blue-500/50 transition-colors shrink-0"
+            >
+              <option value="">Everything listed ({images.length})</option>
+              {folderGroups.map(g => (
+                <option key={g.folder} value={g.folder}>{baseName(g.folder)} ({g.paths.length})</option>
+              ))}
+            </select>
+
+            <span
+              title="Prompt tag overlap with the image under the cursor"
+              className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full border shrink-0 ${
+                followScore === null
+                  ? "text-amber-400 border-amber-500/30 bg-amber-500/10"
+                  : followScore >= 0.999
+                    ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
+                    : "text-blue-300 border-blue-500/30 bg-blue-500/10"
+              }`}
+            >
+              {followScore === null ? "no match" : `${Math.round(followScore * 100)}% match`}
+            </span>
+
+            <span className="text-[9px] text-neutral-600 uppercase tracking-widest truncate hidden lg:block">
+              Browse the library — B tracks the closest prompt
+            </span>
+          </>
         ) : (
           <>
+            <button
+              onClick={() => setCompareFollow(true)}
+              title="Track the library cursor: A follows what you browse, B is matched automatically"
+              className="h-6 px-2.5 flex items-center gap-1.5 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase text-neutral-300 hover:text-white transition-colors shrink-0"
+            >
+              <Radar className="w-3 h-3" /> Follow
+            </button>
+            <div className="w-px h-4 bg-white/10 shrink-0" />
+
             {/* In recursive mode both runs are already listed, so the usual case needs no
                 picker at all — just say which two folders are the two sides. */}
             {folderGroups.length > 0 && leftFolder && rightFolder && (
@@ -479,6 +577,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
             key={i}
             label={COMPARE_SLOT_LABELS[i]}
             path={path}
+            mtime={mtimeOf(path)}
             caption={caption(path)}
             active={i === compareActiveSlot}
             transform={transforms[i] ?? IDENTITY_TRANSFORM}

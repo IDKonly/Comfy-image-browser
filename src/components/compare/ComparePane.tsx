@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ImagePlus, X } from "lucide-react";
 import { assetSrc } from "../../api";
-import { scheduleThumbnailGeneration } from "../Thumbnail";
+import { cachedThumbUrl, resolveThumb, GRID_THUMB_SIZE } from "../Thumbnail";
 
 export interface PaneTransform {
   scale: number;
@@ -14,6 +14,9 @@ export const IDENTITY_TRANSFORM: PaneTransform = { scale: 1, x: 0, y: 0 };
 interface ComparePaneProps {
   label: string;
   path: string | null;
+  /** The listed image's mtime, when it is in the library — the grid keys its already-resolved
+   *  thumbnails by it, and matching that key is what lets a pane paint from them instantly. */
+  mtime?: number;
   /** Short caption under the label — model, seed, whatever identifies the run. */
   caption?: string;
   active: boolean;
@@ -29,70 +32,74 @@ const clampScale = (s: number) => Math.min(Math.max(0.1, s), 10);
 
 const fileName = (p: string) => p.split(/[\\/]/).pop() || p;
 
-/**
- * Resolved 1024px previews, kept across pane re-mounts so stepping back to a pair already
- * seen paints from memory instead of re-queuing behind whatever else is loading.
- */
-const previewCache = new Map<string, string>();
-const PREVIEW_CACHE_MAX = 200;
+/** Size the pane renders by default; shared with the single viewer so the cache is too. */
+export const PANE_PREVIEW_SIZE = 1024;
 
 /**
- * Thumbnail base layer, so a pane paints immediately when a slot is filled instead of
- * holding an empty frame while the full-resolution original decodes.
+ * The best image a pane can show for `path` right now, upgrading as better ones arrive.
+ *
+ * Generating a preview costs a decode, a resize and a re-encode per image — around 55ms for a
+ * 1MP source — which is why a pane that waits for one feels slow. The grid has almost always
+ * produced the 512px version of whatever is on screen already, so that paints first and the
+ * larger preview replaces it once ready.
  */
-const BaseThumb = ({ path, reloadTimestamp, hidden, style }: {
-  path: string; reloadTimestamp: number; hidden: boolean; style: React.CSSProperties;
-}) => {
-  const cacheKey = `${path}|${reloadTimestamp}`;
-  const [src, setSrc] = useState<string | null>(() => previewCache.get(cacheKey) ?? null);
+const useProgressiveImage = (
+  path: string, mtime: number | undefined, reloadTimestamp: number, wantOriginal: boolean
+) => {
+  const [src, setSrc] = useState<string | null>(() =>
+    cachedThumbUrl(path, PANE_PREVIEW_SIZE, mtime, reloadTimestamp)
+    ?? cachedThumbUrl(path, GRID_THUMB_SIZE, mtime, reloadTimestamp)
+  );
+  // Tracks how good the current source is, so a late-arriving smaller one cannot replace a
+  // larger one that already painted.
+  const rank = useRef(0);
 
   useEffect(() => {
-    const hit = previewCache.get(cacheKey);
-    if (hit) { setSrc(hit); return; }
-
     let active = true;
-    setSrc(null);
-    scheduleThumbnailGeneration(path, true, 1024)
-      .then(res => {
-        const url = assetSrc(res, reloadTimestamp);
-        if (previewCache.size >= PREVIEW_CACHE_MAX) {
-          previewCache.delete(previewCache.keys().next().value as string);
-        }
-        previewCache.set(cacheKey, url);
-        if (active) setSrc(url);
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [cacheKey, path, reloadTimestamp]);
+    rank.current = 0;
 
-  if (!src) return null;
-  return (
-    <img
-      src={src}
-      alt=""
-      draggable={false}
-      decoding="async"
-      className={`absolute max-w-full max-h-full object-contain pointer-events-none select-none transition-opacity duration-200 ${hidden ? "opacity-0" : "opacity-100"}`}
-      style={style}
-    />
-  );
+    const preview = cachedThumbUrl(path, PANE_PREVIEW_SIZE, mtime, reloadTimestamp);
+    const grid = cachedThumbUrl(path, GRID_THUMB_SIZE, mtime, reloadTimestamp);
+    if (preview) { setSrc(preview); rank.current = 2; }
+    else if (grid) { setSrc(grid); rank.current = 1; }
+    else setSrc(null);
+
+    const offer = (url: string, level: number) => {
+      if (!active || rank.current >= level) return;
+      rank.current = level;
+      setSrc(url);
+    };
+
+    if (!grid && !preview) {
+      resolveThumb(path, GRID_THUMB_SIZE, true, mtime, reloadTimestamp)
+        .then(url => offer(url, 1)).catch(() => {});
+    }
+    if (!preview) {
+      resolveThumb(path, PANE_PREVIEW_SIZE, true, mtime, reloadTimestamp)
+        .then(url => offer(url, 2)).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [path, mtime, reloadTimestamp]);
+
+  // The original is several times the bytes of the preview and no sharper than the pane can
+  // show, so it is fetched only once the user zooms past 1:1 — and kept from then on.
+  const [original, setOriginal] = useState(false);
+  useEffect(() => { setOriginal(false); }, [path, reloadTimestamp]);
+  useEffect(() => { if (wantOriginal) setOriginal(true); }, [wantOriginal]);
+
+  return { src, showOriginal: original };
 };
 
 export const ComparePane = ({
-  label, path, caption, active, transform, reloadTimestamp,
+  label, path, mtime, caption, active, transform, reloadTimestamp,
   onTransform, onActivate, onClear, onContextMenu,
 }: ComparePaneProps) => {
-  const [loaded, setLoaded] = useState(false);
   const dragStart = useRef<{ x: number; y: number } | null>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setLoaded(false);
-    // The element may be reused for a path that is already decoded, in which case onLoad
-    // never fires again — reveal it right away.
-    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) setLoaded(true);
-  }, [path, reloadTimestamp]);
+  const { src, showOriginal } = useProgressiveImage(path ?? "", mtime, reloadTimestamp, transform.scale > 1);
+  const [originalLoaded, setOriginalLoaded] = useState(false);
+  useEffect(() => { setOriginalLoaded(false); }, [path, reloadTimestamp]);
 
   // Drag-to-pan is tracked on the window so the gesture survives the cursor leaving the
   // pane — which it constantly does when panning a zoomed-in image inside a narrow column.
@@ -166,17 +173,30 @@ export const ComparePane = ({
           onContextMenu={(e) => onContextMenu?.(e, path)}
           onDoubleClick={() => onTransform(() => IDENTITY_TRANSFORM)}
         >
-          <BaseThumb path={path} reloadTimestamp={reloadTimestamp} hidden={loaded} style={style} />
-          <img
-            ref={imgRef}
-            key={`${path}-${reloadTimestamp}`}
-            src={assetSrc(path, reloadTimestamp)}
-            alt=""
-            draggable={false}
-            onLoad={() => setLoaded(true)}
-            className={`absolute max-w-full max-h-full object-contain select-none transition-opacity duration-150 ${loaded ? "opacity-100" : "opacity-0"}`}
-            style={style}
-          />
+          {src && (
+            <img
+              src={src}
+              alt=""
+              draggable={false}
+              decoding="async"
+              className={`absolute max-w-full max-h-full object-contain select-none transition-opacity duration-150 ${originalLoaded ? "opacity-0" : "opacity-100"}`}
+              style={style}
+            />
+          )}
+          {showOriginal && (
+            <img
+              key={`${path}-${reloadTimestamp}`}
+              src={assetSrc(path, reloadTimestamp)}
+              alt=""
+              draggable={false}
+              onLoad={() => setOriginalLoaded(true)}
+              className={`absolute max-w-full max-h-full object-contain select-none transition-opacity duration-150 ${originalLoaded ? "opacity-100" : "opacity-0"}`}
+              style={style}
+            />
+          )}
+          {!src && (
+            <div className="w-5 h-5 border-2 border-white/10 border-t-blue-500 rounded-full animate-spin" />
+          )}
         </div>
       ) : (
         <button

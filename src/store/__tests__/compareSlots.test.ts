@@ -146,6 +146,19 @@ describe('compare slots', () => {
     expect(useAppStore.getState().comparePairIndex).toBe(0);
   });
 
+  it('keeps follow mode and a pair walk from fighting over the same slots', () => {
+    useAppStore.getState().setCompareFollow(true);
+    expect(useAppStore.getState().compareFollow).toBe(true);
+
+    useAppStore.getState().setComparePairing(pairing([
+      { a: 'C:/runs/a/1.png', b: 'C:/runs/b/1.png', score: 1 },
+    ]));
+    expect(useAppStore.getState().compareFollow).toBe(false);
+
+    useAppStore.getState().setCompareFollow(true);
+    expect(useAppStore.getState().comparePairing).toBeNull();
+  });
+
   it('drops the pairing when the slots are cleared', () => {
     useAppStore.getState().setComparePairing(pairing([{ a: 'C:/runs/a/1.png', b: 'C:/runs/b/1.png', score: 1 }]));
     useAppStore.getState().clearCompareSlots();

@@ -21,7 +21,8 @@ import { TagClassifier } from "./components/TagClassifier";
 import { ToolkitPanel } from "./components/toolkit/ToolkitPanel";
 
 // New Modular Components
-import { Thumbnail, scheduleThumbnailGeneration } from "./components/Thumbnail";
+import { Thumbnail, scheduleThumbnailGeneration, GRID_THUMB_SIZE } from "./components/Thumbnail";
+import { PANE_PREVIEW_SIZE } from "./components/compare/ComparePane";
 import { SettingsModal } from "./components/SettingsModal";
 import { AppHeader } from "./components/layout/AppHeader";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -32,40 +33,26 @@ import { AppFooter } from "./components/layout/AppFooter";
 // Hidden preloader that warms the browser cache for full-resolution originals around
 // the current image (controlled by the "Image Cache Range" setting), so the viewer can
 // swap from the thumbnail base layer to the full-res original instantly while browsing.
-const ImageCache = ({ images, currentIndex, batchMode, batchRange, reloadTimestamp, cacheSize, isComparing, comparePaths }: {
+const ImageCache = ({ images, currentIndex, batchMode, batchRange, reloadTimestamp, cacheSize, isComparing }: {
   images: any[], currentIndex: number, batchMode: boolean, batchRange: [number, number] | null,
   reloadTimestamp: number, cacheSize: number,
   isComparing: boolean,
-  /** While comparing, the only originals worth warming are the upcoming pair's. */
-  comparePaths: string[]
 }) => {
   const [shouldLoad, setShouldLoad] = useState(false);
   const fullImageIndices = new Set<number>();
   const thumbIndices = new Set<number>();
-  const compareKey = comparePaths.join('|');
 
   useEffect(() => {
     setShouldLoad(false);
     const timer = setTimeout(() => setShouldLoad(true), 150);
     return () => clearTimeout(timer);
-  }, [currentIndex, batchMode, batchRange, compareKey]);
+  }, [currentIndex, batchMode, batchRange]);
 
-  if (!shouldLoad) return null;
+  if (!shouldLoad || images.length === 0) return null;
 
-  // Compare shows a handful of pinned images, not a window of the list, so warming the
-  // batch neighbourhood would just queue reads that compete with the panes.
-  if (isComparing) {
-    if (comparePaths.length === 0) return null;
-    return (
-      <div className="hidden" aria-hidden="true">
-        {comparePaths.map(path => (
-          <img key={`cmp-${path}-${reloadTimestamp}`} src={assetSrc(path, reloadTimestamp)} decoding="async" alt="" />
-        ))}
-      </div>
-    );
-  }
-
-  if (images.length === 0) return null;
+  // Compare panes render a preview rather than the original, and warm their own neighbours;
+  // pulling whole originals in behind them would only compete for the same bandwidth.
+  if (isComparing) return null;
 
   if (batchMode && batchRange) {
     for (let i = 1; i <= cacheSize; i++) {
@@ -121,7 +108,7 @@ function App() {
     folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, indexProgress, twitterSettings, mobileServerSettings, recursive, sortMethod, imageCacheSize,
     setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setBatchMode, setIndexProgress, setTwitterSettings, setRecursive,
     setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap, setBatchMap,
-    batchSubMode, setBatchSubMode, setCompareSlot, compareSlots, comparePairing, comparePairIndex, stepComparePair,
+    batchSubMode, setBatchSubMode, setCompareSlot, compareSlots, comparePairing, comparePairIndex, stepComparePair, compareFollow,
     checkedIndices, clearChecks, sidebarWidth, setSidebarWidth, toggleCheck,
     similaritySearchActive, setSimilaritySearchActive, setSimilaritySearchTags, searchAuthFolders,
     graphMetadataFallback
@@ -743,7 +730,8 @@ function App() {
   const compareSeeded = useRef(false);
   useEffect(() => {
     if (!isComparing) { compareSeeded.current = false; return; }
-    if (compareSeeded.current || images.length === 0) return;
+    // Follow mode fills both slots off the cursor; seeding would only flash a stale pair.
+    if (compareSeeded.current || compareFollow || images.length === 0) return;
     compareSeeded.current = true;
 
     if (useAppStore.getState().compareSlots.some(Boolean)) return;
@@ -753,7 +741,15 @@ function App() {
     const range = batchMap[currentIndex];
     const next = images[range ? range[1] + 1 : currentIndex + 1];
     if (next) setCompareSlot(1, next.path);
-  }, [isComparing, images, currentIndex, batchMap, setCompareSlot]);
+  }, [isComparing, compareFollow, images, currentIndex, batchMap, setCompareSlot]);
+
+  // Follow mode is the mirror of the pair walk below: instead of the cursor chasing the
+  // comparison, the comparison chases the cursor, so browsing the library *is* the compare.
+  useEffect(() => {
+    if (!isComparing || !compareFollow) return;
+    const current = images[currentIndex];
+    if (current) setCompareSlot(0, current.path);
+  }, [isComparing, compareFollow, images, currentIndex, setCompareSlot]);
 
   // Keep the library cursor on the pair's left-hand image, so the Inspector, the grid
   // highlight and any Keep/Trash action follow along as the user steps through the run.
@@ -825,15 +821,6 @@ function App() {
     return [...targets];
   }, [isComparing, comparePairing, comparePairIndex, compareSlotsKey]);
 
-  /**
-   * Originals to warm while comparing — only the next pair. Full-resolution PNGs are the
-   * expensive thing to decode, so warming a wider window costs more than it saves.
-   */
-  const compareNextPaths = useMemo(() => {
-    if (!isComparing) return [];
-    const next = comparePairing?.pairs[comparePairIndex + 1];
-    return next ? [next.a, next.b].filter(Boolean) as string[] : [];
-  }, [isComparing, comparePairing, comparePairIndex]);
 
   // Pre-caching
   useEffect(() => {
@@ -841,8 +828,11 @@ function App() {
     // generations per step, all of them competing with the panes for the same worker pool.
     if (isComparing) {
       const timer = setTimeout(() => {
-        // 1024 is the size the panes ask for — anything else warms the wrong cache entry.
-        comparePreloadPaths.forEach(path => scheduleThumbnailGeneration(path, false, 1024).catch(() => {}));
+        // Exactly the sizes a pane asks for, or the warm-up lands in the wrong cache entry.
+        comparePreloadPaths.forEach(path => {
+          scheduleThumbnailGeneration(path, false, GRID_THUMB_SIZE).catch(() => {});
+          scheduleThumbnailGeneration(path, false, PANE_PREVIEW_SIZE).catch(() => {});
+        });
       }, 300);
       return () => clearTimeout(timer);
     }
@@ -981,7 +971,6 @@ function App() {
         reloadTimestamp={reloadTimestamp}
         cacheSize={imageCacheSize}
         isComparing={isComparing}
-        comparePaths={compareNextPaths}
       />
 
       {showWildcards && <WildcardTools onClose={() => setShowWildcards(false)} images={images} currentIndex={currentIndex} batchRange={batchRange} />}

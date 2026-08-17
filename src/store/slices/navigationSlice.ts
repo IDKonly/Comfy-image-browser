@@ -15,6 +15,8 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   compareActiveSlot: 0,
   comparePairing: null,
   comparePairIndex: 0,
+  compareFollow: false,
+  compareFollowScope: null,
   undoStack: [],
   indexProgress: null,
   batchRange: null,
@@ -91,7 +93,7 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   })),
 
   setComparePairing: (comparePairing) => {
-    set({ comparePairing, comparePairIndex: 0 });
+    set({ comparePairing, comparePairIndex: 0, ...(comparePairing ? { compareFollow: false } : {}) });
     if (comparePairing && comparePairing.pairs.length > 0) get().goToComparePair(0);
   },
 
@@ -107,6 +109,14 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
     // a pair up against while stepping through the run.
     return { comparePairIndex: clamped, compareSlots };
   }),
+
+  // Follow mode drives both slots off the cursor, so a precomputed pair walk would be
+  // fighting it for the same two slots.
+  setCompareFollow: (compareFollow) => set(compareFollow
+    ? { compareFollow, comparePairing: null, comparePairIndex: 0 }
+    : { compareFollow }),
+
+  setCompareFollowScope: (compareFollowScope) => set({ compareFollowScope }),
 
   stepComparePair: (delta) => {
     const { comparePairing, comparePairIndex } = get();
