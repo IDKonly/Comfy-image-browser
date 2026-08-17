@@ -11,6 +11,12 @@ export interface ImageInfo {
 
 export interface ImageMetadata {
   prompt: string | null;
+  /**
+   * What the sampler was actually conditioned on, when a prompt enhancer rewrote the prompt
+   * on the way there. `prompt` stays the user's own input, so the pair is what makes "show me
+   * what the enhancer added" answerable.
+   */
+  enhanced_prompt: string | null;
   negative_prompt: string | null;
   steps: number | null;
   sampler: string | null;
@@ -39,6 +45,7 @@ export interface Shortcuts {
   keep: string;
   batch: string;
   peaking: string;
+  compare: string;
   check: string;
   search: string;
   twitter: string;
@@ -52,6 +59,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   keep: 'k',
   batch: 'b',
   peaking: 'p',
+  compare: 'c',
   check: ' ',
   search: '/',
   twitter: 't',
@@ -70,6 +78,55 @@ export interface TwitterSettings {
 
 export type SortMethod = 'Newest' | 'Oldest' | 'NameAsc' | 'NameDesc';
 export type ViewMode = 'Single' | 'Batch' | 'Peaking';
+
+/**
+ * Sub-mode of the Batch viewer. `grid` is the classic "show the whole batch at once" view;
+ * `compare` pins a handful of images side by side and diffs their generation settings —
+ * for judging one workflow against another when the prompt is (nearly) unchanged.
+ */
+export type BatchSubMode = 'grid' | 'compare';
+
+/** Slot labels shown on the compare panes and on assigned library thumbnails. */
+export const COMPARE_SLOT_LABELS = ['A', 'B', 'C', 'D'] as const;
+export const MAX_COMPARE_SLOTS = COMPARE_SLOT_LABELS.length;
+
+/**
+ * A left-hand image and the right-hand image whose prompt matched it, produced by pairing
+ * the current library against another folder. Workflow experiments are usually run as two
+ * isolated output folders, so this is what turns Compare from a manual picker into a
+ * "step through the whole run" view.
+ */
+export interface ComparePair {
+  a: string;
+  b: string | null;
+  /** Tag overlap of the pair, 0–1. */
+  score: number;
+}
+
+/**
+ * How a pairing was built, so it can be re-run after a threshold change or a re-scan.
+ * `folder` scans an outside folder on demand; `groups` splits the images already listed
+ * (the usual case in recursive mode, where both runs are in the same tree).
+ */
+export type ComparePairingOrigin =
+  | { kind: 'folder'; path: string }
+  | { kind: 'groups'; left: string; right: string };
+
+export interface ComparePairing {
+  origin: ComparePairingOrigin;
+  /** Short description of the two sides, shown in the pair bar. */
+  label: string;
+  pairs: ComparePair[];
+  /** Right-hand images that no left-hand prompt claimed. */
+  unmatchedB: number;
+  /** Images skipped on either side because no prompt could be read. */
+  withoutPrompt: number;
+  /** Images left out because indexing has not reached them yet. */
+  skippedUnindexed: number;
+}
+
+/** Minimum tag overlap for two prompts to be treated as the same generation. */
+export const DEFAULT_PAIR_THRESHOLD = 0.6;
 
 export interface FilterState {
   partial_match: string[];
@@ -188,6 +245,27 @@ export interface NavigationSlice {
   currentMetadata: ImageMetadata | null;
   viewMode: ViewMode;
   batchMode: boolean; // Kept for backward compatibility / quick checks
+  batchSubMode: BatchSubMode;
+  /**
+   * Compare targets, held as paths rather than indices: the compared images are picked
+   * from different batches and often survive a re-scan, a sort change, or a search that
+   * renumbers (or drops) everything in `images`.
+   */
+  compareSlots: (string | null)[];
+  /** Slot that the next library click fills. */
+  compareActiveSlot: number;
+  /** Result of pairing the library against another folder, or null when unpaired. */
+  comparePairing: ComparePairing | null;
+  comparePairIndex: number;
+  /**
+   * Follow mode: slot A tracks whatever the library cursor is on and slot B is resolved to
+   * the closest prompt in scope, so browsing the sidebar is itself the comparison. The
+   * alternative — pinning both sides by hand — only suits a comparison you already know you
+   * want to make.
+   */
+  compareFollow: boolean;
+  /** Folder the follow match is drawn from; null searches everything currently listed. */
+  compareFollowScope: string | null;
   undoStack: UndoAction[];
   indexProgress: IndexProgress | null;
   batchRange: [number, number] | null;
@@ -201,6 +279,21 @@ export interface NavigationSlice {
   insertImage: (info: ImageInfo, index: number) => void;
   setViewMode: (mode: ViewMode) => void;
   setBatchMode: (mode: boolean) => void;
+  setBatchSubMode: (mode: BatchSubMode) => void;
+  setCompareSlot: (slot: number, path: string | null) => void;
+  /** Toggle a path into compare: fills the active slot and advances, or clears it if already pinned. */
+  toggleCompareTarget: (path: string) => void;
+  setCompareActiveSlot: (slot: number) => void;
+  setCompareSlotCount: (count: number) => void;
+  clearCompareSlots: () => void;
+  /** Adopt a pairing and pin its first pair, or pass null to drop the pairing. */
+  setComparePairing: (pairing: ComparePairing | null) => void;
+  /** Jump to a pair (clamped) and pin it into slots A and B. */
+  goToComparePair: (index: number) => void;
+  /** Step by ±1 through the pairs, wrapping at the ends. */
+  stepComparePair: (delta: number) => void;
+  setCompareFollow: (follow: boolean) => void;
+  setCompareFollowScope: (folder: string | null) => void;
   pushUndo: (action: UndoAction) => void;
   popUndo: () => UndoAction | undefined;
   setBatchRange: (range: [number, number] | null) => void;
@@ -219,6 +312,11 @@ export interface SettingsSlice {
   imageCacheSize: number;
   sidebarWidth: number;
   peakingColumns: number;
+  /**
+   * Fill metadata the Image Saver block did not record from the embedded ComfyUI graph.
+   * On by default: it is the only source for images saved by a plain `SaveImage` node.
+   */
+  graphMetadataFallback: boolean;
   setShortcuts: (shortcuts: Shortcuts) => void;
   setTwitterSettings: (settings: TwitterSettings) => void;
   setMobileServerSettings: (settings: MobileServerSettings) => void;
@@ -227,6 +325,7 @@ export interface SettingsSlice {
   setImageCacheSize: (size: number) => void;
   setSidebarWidth: (width: number) => void;
   setPeakingColumns: (columns: number) => void;
+  setGraphMetadataFallback: (enabled: boolean) => void;
 }
 
 export interface WorkshopSlice {

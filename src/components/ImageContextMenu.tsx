@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FolderOpen, Copy, Image as ImageIcon } from "lucide-react";
+import { FolderOpen, Copy, Image as ImageIcon, SplitSquareHorizontal } from "lucide-react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
+import { useAppStore } from "../store/useAppStore";
+import { COMPARE_SLOT_LABELS } from "../store/types";
 
 export interface ImageMenuState {
   x: number;
@@ -68,6 +70,24 @@ export const ImageContextMenu = ({ menu, onClose, showToast }: ImageContextMenuP
     }
   };
 
+  /** Pin into Compare from anywhere, switching the viewer over so the result is visible. */
+  const handleAddToCompare = () => {
+    const path = menu.path;
+    onClose();
+    const state = useAppStore.getState();
+    const slot = state.compareSlots.findIndex(p => p && p.replace(/\\/g, "/").toLowerCase() === path.replace(/\\/g, "/").toLowerCase());
+    if (slot >= 0) {
+      showToast(`Already pinned as ${COMPARE_SLOT_LABELS[slot]}`, "info");
+    } else {
+      const target = state.compareActiveSlot;
+      state.toggleCompareTarget(path);
+      const landed = useAppStore.getState().compareSlots.findIndex(p => p === path);
+      showToast(`Pinned as ${COMPARE_SLOT_LABELS[landed >= 0 ? landed : target]}`, "success");
+    }
+    state.setViewMode("Batch");
+    state.setBatchSubMode("compare");
+  };
+
   const handleCopyPath = async () => {
     onClose();
     try {
@@ -92,6 +112,12 @@ export const ImageContextMenu = ({ menu, onClose, showToast }: ImageContextMenuP
           className="flex items-center gap-2.5 w-full text-left px-4 py-2 text-[11px] font-bold text-neutral-200 hover:bg-blue-600/20 hover:text-blue-300 transition-colors"
         >
           <FolderOpen className="w-3.5 h-3.5 shrink-0" /> Open file location
+        </button>
+        <button
+          onClick={handleAddToCompare}
+          className="flex items-center gap-2.5 w-full text-left px-4 py-2 text-[11px] font-bold text-neutral-200 hover:bg-blue-600/20 hover:text-blue-300 transition-colors"
+        >
+          <SplitSquareHorizontal className="w-3.5 h-3.5 shrink-0" /> Add to Compare
         </button>
         <button
           onClick={handleCopyImage}

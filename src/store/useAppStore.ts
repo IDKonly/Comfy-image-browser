@@ -20,7 +20,7 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'comfy-image-browser-storage',
-      version: 6,
+      version: 7,
       storage: createJSONStorage(() => localStorage),
       migrate: (persistedState: any, version: number) => {
         if (version < 1) {
@@ -74,6 +74,14 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        // v7: the Batch → Compare sub-view and its `compare` shortcut.
+        if (version < 7) {
+          if (persistedState) {
+            persistedState.shortcuts = { ...DEFAULT_SHORTCUTS, ...persistedState.shortcuts };
+            persistedState.batchSubMode = 'grid';
+          }
+        }
+
         return persistedState;
       },
       partialize: (state) => ({
@@ -83,6 +91,7 @@ export const useAppStore = create<AppState>()(
         shortcuts: state.shortcuts,
         viewMode: state.viewMode,
         batchMode: state.batchMode,
+        batchSubMode: state.batchSubMode,
         // Secrets (API keys/tokens) live in the OS keychain, never in localStorage.
         twitterSettings: {
           ...state.twitterSettings,
@@ -98,6 +107,8 @@ export const useAppStore = create<AppState>()(
         imageCacheSize: state.imageCacheSize,
         sidebarWidth: state.sidebarWidth,
         peakingColumns: state.peakingColumns,
+        graphMetadataFallback: state.graphMetadataFallback,
+        compareFollow: state.compareFollow,
         similaritySearchNumTags: state.similaritySearchNumTags,
         searchAuthFolders: state.searchAuthFolders,
       }),

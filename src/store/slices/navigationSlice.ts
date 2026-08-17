@@ -1,4 +1,8 @@
-import { AppSliceCreator, NavigationSlice, UndoAction, ImageInfo } from '../types';
+import { AppSliceCreator, NavigationSlice, UndoAction, ImageInfo, MAX_COMPARE_SLOTS } from '../types';
+
+/** Same file, written either way by the backend and the webview asset layer. */
+const samePath = (a: string | null, b: string | null) =>
+  !!a && !!b && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
 
 export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get) => ({
   images: [],
@@ -6,6 +10,13 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   currentMetadata: null,
   viewMode: 'Single',
   batchMode: false,
+  batchSubMode: 'grid',
+  compareSlots: [null, null],
+  compareActiveSlot: 0,
+  comparePairing: null,
+  comparePairIndex: 0,
+  compareFollow: false,
+  compareFollowScope: null,
   undoStack: [],
   indexProgress: null,
   batchRange: null,
@@ -22,13 +33,134 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
       set({ images, checkedIndices: [] });
     }
   },
-  setCurrentIndex: (index) => set({ currentIndex: index, currentMetadata: null }),
-  setCurrentMetadata: (metadata) => set({ currentMetadata: metadata }),
-  setIndexProgress: (progress) => set({ indexProgress: progress }),
+  // Zustand notifies every subscriber on every `set`, even one that changes nothing — and the
+  // big components subscribe to the whole store, so a redundant write costs a render of the
+  // sidebar and its grid. These are written from effects that re-run on unrelated state
+  // changes and often land on the value already held, so they skip the write entirely.
+  setCurrentIndex: (index) => {
+    if (get().currentIndex === index) return;
+    set({ currentIndex: index, currentMetadata: null });
+  },
+  setCurrentMetadata: (metadata) => {
+    if (get().currentMetadata === metadata) return;
+    set({ currentMetadata: metadata });
+  },
+  setIndexProgress: (progress) => {
+    const prev = get().indexProgress;
+    if (prev && progress
+      && prev.total === progress.total
+      && prev.current === progress.current
+      && prev.is_indexing === progress.is_indexing) return;
+    set({ indexProgress: progress });
+  },
   setViewMode: (mode) => set({ viewMode: mode, batchMode: mode === 'Batch' }),
   setBatchMode: (mode) => set({ batchMode: mode, viewMode: mode ? 'Batch' : 'Single' }),
-  setBatchRange: (batchRange) => set({ batchRange }),
-  setBatchMap: (batchMap) => set({ batchMap }),
+  setBatchSubMode: (batchSubMode) => set({ batchSubMode }),
+
+  setCompareSlot: (slot, path) => set((state) => {
+    if (slot < 0 || slot >= state.compareSlots.length) return {};
+    const compareSlots = [...state.compareSlots];
+    // A given image occupies at most one slot, so re-pinning it moves it rather than
+    // producing a pane compared against itself.
+    if (path) {
+      for (let i = 0; i < compareSlots.length; i++) {
+        if (i !== slot && samePath(compareSlots[i], path)) compareSlots[i] = null;
+      }
+    }
+    compareSlots[slot] = path;
+    return { compareSlots };
+  }),
+
+  toggleCompareTarget: (path) => set((state) => {
+    const compareSlots = [...state.compareSlots];
+    const pinned = compareSlots.findIndex(p => samePath(p, path));
+    if (pinned >= 0) {
+      compareSlots[pinned] = null;
+      return { compareSlots, compareActiveSlot: pinned };
+    }
+    // Prefer the slot the user selected; if it is already taken, fall back to the first
+    // empty one so a second click never silently overwrites the image being looked at.
+    const slot = compareSlots[state.compareActiveSlot] === null
+      ? state.compareActiveSlot
+      : compareSlots.findIndex(p => p === null);
+    const target = slot >= 0 ? slot : state.compareActiveSlot;
+    compareSlots[target] = path;
+    return {
+      compareSlots,
+      compareActiveSlot: (target + 1) % compareSlots.length,
+    };
+  }),
+
+  setCompareActiveSlot: (compareActiveSlot) => set((state) => (
+    compareActiveSlot >= 0 && compareActiveSlot < state.compareSlots.length ? { compareActiveSlot } : {}
+  )),
+
+  setCompareSlotCount: (count) => set((state) => {
+    const next = Math.max(2, Math.min(MAX_COMPARE_SLOTS, count));
+    const compareSlots = Array.from({ length: next }, (_, i) => state.compareSlots[i] ?? null);
+    return { compareSlots, compareActiveSlot: Math.min(state.compareActiveSlot, next - 1) };
+  }),
+
+  clearCompareSlots: () => set((state) => ({
+    compareSlots: state.compareSlots.map(() => null),
+    compareActiveSlot: 0,
+    // The slots now contradict the pairing, so the pair counter would be lying.
+    comparePairing: null,
+    comparePairIndex: 0,
+  })),
+
+  setComparePairing: (comparePairing) => {
+    set({ comparePairing, comparePairIndex: 0, ...(comparePairing ? { compareFollow: false } : {}) });
+    if (comparePairing && comparePairing.pairs.length > 0) get().goToComparePair(0);
+  },
+
+  goToComparePair: (index) => set((state) => {
+    const pairs = state.comparePairing?.pairs ?? [];
+    if (pairs.length === 0) return {};
+    const clamped = Math.max(0, Math.min(pairs.length - 1, index));
+    const pair = pairs[clamped];
+    const compareSlots = [...state.compareSlots];
+    compareSlots[0] = pair.a;
+    if (compareSlots.length > 1) compareSlots[1] = pair.b;
+    // Slots C/D stay as the user left them: they are useful as a fixed reference to hold
+    // a pair up against while stepping through the run.
+    return { comparePairIndex: clamped, compareSlots };
+  }),
+
+  // Follow mode drives both slots off the cursor, so a precomputed pair walk would be
+  // fighting it for the same two slots.
+  setCompareFollow: (compareFollow) => set(compareFollow
+    ? { compareFollow, comparePairing: null, comparePairIndex: 0 }
+    : { compareFollow }),
+
+  setCompareFollowScope: (compareFollowScope) => set({ compareFollowScope }),
+
+  stepComparePair: (delta) => {
+    const { comparePairing, comparePairIndex } = get();
+    const total = comparePairing?.pairs.length ?? 0;
+    if (total === 0) return;
+    get().goToComparePair((((comparePairIndex + delta) % total) + total) % total);
+  },
+  setBatchRange: (batchRange) => {
+    const prev = get().batchRange;
+    if (prev === batchRange) return;
+    if (prev && batchRange && prev[0] === batchRange[0] && prev[1] === batchRange[1]) return;
+    set({ batchRange });
+  },
+
+  // Recomputed from scratch whenever the image list or the prompt index changes, which during
+  // a scan is once a second — and lands on the identical grouping nearly every time.
+  setBatchMap: (batchMap) => {
+    const prev = get().batchMap;
+    const keys = Object.keys(batchMap);
+    const unchanged = keys.length === Object.keys(prev).length && keys.every(k => {
+      const a = prev[k as unknown as number];
+      const b = batchMap[k as unknown as number];
+      return a && b && a[0] === b[0] && a[1] === b[1];
+    });
+    if (unchanged) return;
+    set({ batchMap });
+  },
 
   toggleCheck: (index) => set((state) => {
     const checked = state.checkedIndices.includes(index)
@@ -96,6 +228,13 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
             return i - itemsBefore;
         });
 
+    // A trashed/kept image no longer lives at the pinned path, so drop it from compare
+    // rather than leaving a pane pointing at a file that is gone.
+    const removedPaths = removedImages.map(r => r.info?.path).filter(Boolean) as string[];
+    const compareSlots = state.compareSlots.map(p =>
+      removedPaths.some(removed => samePath(removed, p)) ? null : p
+    );
+
     return {
       images: newImages,
       currentIndex: Math.max(0, nextIndex),
@@ -104,6 +243,7 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
       batchMap: {}, // [Fix] Force re-calculation of batches after removal
       checkedIndices: newCheckedIndices,
       undoStack: newUndoStack,
+      compareSlots,
     };
   }),
 });

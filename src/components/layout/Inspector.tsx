@@ -1,8 +1,10 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Twitter, ExternalLink, Sparkles } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ImageMetadata, useAppStore } from "../../store/useAppStore";
 import { api } from "../../api";
+import { isPromptSyntaxToken } from "../wildcardtools/utils";
+import { diffEnhancement } from "../compare/utils";
 
 interface InspectorProps {
   currentMetadata: ImageMetadata | null;
@@ -29,14 +31,24 @@ export const Inspector = React.memo(({
   const similaritySearchTags = useAppStore(s => s.similaritySearchTags);
   const mobileServerSettings = useAppStore(s => s.mobileServerSettings);
 
+  // What a prompt enhancer contributed on top of the user's own input, when the workflow
+  // recorded its output. Same computation the Compare view's Enhanced tab uses.
+  const enhancement = useMemo(
+    () => diffEnhancement(currentMetadata?.prompt, currentMetadata?.enhanced_prompt),
+    [currentMetadata]
+  );
+
   const handleDanbooruSearch = async () => {
     // Values only needed at click-time are read on demand (not subscribed to).
     const { images, currentIndex, folderPath, workshopFilter } = useAppStore.getState();
     const currentImg = images[currentIndex];
     if (!currentImg) return;
 
-    if (similaritySearchActive && similaritySearchTags.length > 0) {
-      const targetTags = similaritySearchTags.slice(0, 2);
+    // The active similarity search may have ranked a LoRA token to the top (it doesn't exclude
+    // them). Danbooru indexes content tags only, so drop them before reusing that selection.
+    const searchable = similaritySearchTags.filter(tag => !isPromptSyntaxToken(tag));
+    if (similaritySearchActive && searchable.length > 0) {
+      const targetTags = searchable.slice(0, 2);
       const formatted = targetTags.map(tag => tag.replace(/\\/g, '').trim().replace(/\s+/g, '_')).join('+');
       const url = `https://danbooru.donmai.us/posts?tags=${formatted}`;
       try {
@@ -60,7 +72,8 @@ export const Inspector = React.memo(({
         currentImagePath: currentImg.path,
         numTags: 2,
         filter: workshopFilter,
-        activeFolder: folderPath
+        activeFolder: folderPath,
+        excludeSyntaxTokens: true
       });
 
       const targetTags = result.matched_tags;
@@ -136,6 +149,63 @@ export const Inspector = React.memo(({
                 <div className="text-blue-500 text-[9px] font-black uppercase tracking-widest text-left">Prompt</div>
                 <div className="bg-neutral-950 p-4 rounded-2xl leading-relaxed text-[11px] border border-white/5 select-text shadow-inner text-left">
                   {currentMetadata.prompt}
+                </div>
+              </div>
+            )}
+            {enhancement.available && (
+              <div className="space-y-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-emerald-500 text-[9px] font-black uppercase tracking-widest text-left">
+                    Added by enhancer
+                  </span>
+                  <span className="text-[9px] font-mono text-neutral-500">
+                    {enhancement.inputCount} → {enhancement.enhancedCount} tags
+                  </span>
+                </div>
+                <div className="bg-neutral-950 p-4 rounded-2xl border border-white/5 shadow-inner space-y-3 text-left">
+                  {enhancement.added.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {enhancement.added.map(tag => (
+                        <span key={tag} className="text-[9px] font-mono text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 select-text break-all">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[10px] italic text-neutral-600">No tags added.</p>
+                  )}
+
+                  {enhancement.removed.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[9px] font-black uppercase tracking-widest text-amber-500/80">Dropped</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {enhancement.removed.map(tag => (
+                          <span key={tag} className="text-[9px] font-mono text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/20 select-text break-all">
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {enhancement.prose.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-white/5">
+                      <div className="text-[9px] font-black uppercase tracking-widest text-neutral-600">Written description</div>
+                      <p className="text-[10px] leading-relaxed text-neutral-400 select-text">
+                        {enhancement.prose.join(", ")}
+                      </p>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={() => {
+                      navigator.clipboard.writeText(currentMetadata.enhanced_prompt || "");
+                      showToast("Enhanced prompt copied", "success");
+                    }}
+                    className="w-full py-2 bg-neutral-900 hover:bg-neutral-800 border border-white/5 hover:border-white/10 rounded-xl text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-all"
+                  >
+                    Copy full enhanced prompt
+                  </button>
                 </div>
               </div>
             )}

@@ -77,6 +77,41 @@ export interface CropRect {
   height: number;
 }
 
+/** One node of an embedded generation graph, reduced to what is worth diffing. */
+export interface WorkflowNode {
+  id: string;
+  class_type: string;
+  title: string;
+  /** Literal widget values by input name; linked inputs are omitted. */
+  values: Record<string, string>;
+}
+
+export interface WorkflowSummary {
+  available: boolean;
+  /** `prompt` (the executed graph), `workflow` (the UI graph), or `''` when absent. */
+  source: string;
+  nodes: WorkflowNode[];
+}
+
+/** One left-hand image and the right-hand image whose prompt matched it best. */
+export interface PromptPair {
+  a: string;
+  b: string | null;
+  /** Tag overlap, 0–1. */
+  score: number;
+}
+
+export interface PairingResult {
+  pairs: PromptPair[];
+  unmatched_b: string[];
+  matched: number;
+  without_prompt: number;
+  /** Left-hand images dropped because they live inside the folder being paired against. */
+  excluded_overlap: number;
+  /** Images left out because they are not indexed yet; re-pair once the scan finishes. */
+  skipped_unindexed: number;
+}
+
 export interface FilterOptions {
   models: string[];
   samplers: string[];
@@ -116,6 +151,8 @@ export const api = {
   searchSimilarImages: (args: {
     authFolders: string[]; currentImagePath: string; numTags: number;
     filter: FilterState; activeFolder?: string | null;
+    /** Drop `<lora:…>` / `<embedding:…>` tokens before ranking tags (Danbooru search). */
+    excludeSyntaxTokens?: boolean;
   }) =>
     invoke<SimilarityResult>("search_similar_images", {
       authFolders: toBackendPaths(args.authFolders),
@@ -123,6 +160,7 @@ export const api = {
       numTags: args.numTags,
       filter: args.filter,
       activeFolder: args.activeFolder ? toBackendPath(args.activeFolder) : null,
+      excludeSyntaxTokens: args.excludeSyntaxTokens ?? null,
     }),
 
   getTagSuggestions: (folder: string, currentInput: string, recursive: boolean) =>
@@ -134,6 +172,23 @@ export const api = {
   // Metadata
   getMetadata: (path: string) =>
     invoke<ImageMetadata>("get_metadata", { path: toBackendPath(path) }),
+
+  /** Allow gaps in Image Saver metadata to be filled from the embedded ComfyUI graph. */
+  setGraphMetadataFallback: (enabled: boolean) =>
+    invoke<void>("set_graph_metadata_fallback", { enabled }),
+
+  getWorkflowSummary: (path: string) =>
+    invoke<WorkflowSummary>("get_workflow_summary", { path: toBackendPath(path) }),
+
+  pairImagesByPrompt: (args: {
+    pathsA: string[]; pathsB: string[]; folderB: string | null; threshold: number;
+  }) =>
+    invoke<PairingResult>("pair_images_by_prompt", {
+      pathsA: toBackendPaths(args.pathsA),
+      pathsB: toBackendPaths(args.pathsB),
+      folderB: args.folderB ? toBackendPath(args.folderB) : null,
+      threshold: args.threshold,
+    }),
 
   getPromptsMapByPaths: (paths: string[]) =>
     invoke<Record<string, string | null>>("get_prompts_map_by_paths", { paths: toBackendPaths(paths) }),

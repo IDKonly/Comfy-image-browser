@@ -11,6 +11,7 @@ mod secrets;
 mod nsfw;
 mod clipboard;
 mod convert;
+mod compare;
 #[cfg(test)]
 mod benchmarks;
 
@@ -122,6 +123,9 @@ pub fn run() {
             db::get_folder_prompts_map,
             db::get_prompts_map_by_paths,
             metadata::get_metadata,
+            metadata::set_graph_metadata_fallback,
+            compare::get_workflow_summary,
+            compare::pair_images_by_prompt,
             file_ops::delete_to_trash,
             file_ops::move_to_keep,
             file_ops::move_files_to_folder,

@@ -327,6 +327,17 @@ pub async fn scan_directory(
         let mut processed_count = 0;
         let mut last_sort_focus: isize = -1000;
 
+        // Parsing a chunk costs ~1.6ms; the pause between chunks is what keeps this thread
+        // from monopolising the DB mutex and the event channel. It was 5 images per 50ms —
+        // 97 images/sec, 97% of it spent sleeping, which put a 63k-image library at eleven
+        // minutes. Bigger chunks with a short pause do the same job an order of magnitude
+        // faster, and the events below are throttled by wall clock so the frontend sees
+        // fewer of them than before, not more.
+        const CHUNK_SIZE: usize = 24;
+        const CHUNK_PAUSE: std::time::Duration = std::time::Duration::from_millis(4);
+        const EVENT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+        let mut last_event = std::time::Instant::now() - EVENT_INTERVAL;
+
         while !remaining_needs.is_empty() {
             if CURRENT_SCAN_ID.load(Ordering::SeqCst) != scan_id {
                 let _ = app_handle.emit("index-progress", IndexProgress { total, current: processed_count, is_indexing: false });
@@ -342,14 +353,17 @@ pub async fn scan_directory(
                 last_sort_focus = current_focus;
             }
 
-            let chunk_size = 5;
-            let mut batch = Vec::with_capacity(chunk_size);
-            for _ in 0..chunk_size {
+            let mut batch = Vec::with_capacity(CHUNK_SIZE);
+            for _ in 0..CHUNK_SIZE {
                 if let Some(img) = remaining_needs.pop() { batch.push(img); } else { break; }
             }
             if batch.is_empty() { break; }
 
-            let results: Vec<_> = batch.iter().map(|img| (img, read_metadata(&img.path).unwrap_or_default())).collect();
+            // Reading is independent per file and the files are big; the DB lock is taken
+            // once for the whole chunk afterwards.
+            let results: Vec<_> = batch.par_iter()
+                .map(|img| (img, read_metadata(&img.path).unwrap_or_default()))
+                .collect();
 
             {
                 let mut state = db_state.0.lock().unwrap();
@@ -359,10 +373,15 @@ pub async fn scan_directory(
             }
 
             processed_count += batch.len();
-            let _ = app_handle.emit("index-progress", IndexProgress { total, current: processed_count, is_indexing: true });
-            let _ = app_handle.emit("metadata-chunk-updated", ());
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            if last_event.elapsed() >= EVENT_INTERVAL {
+                let _ = app_handle.emit("index-progress", IndexProgress { total, current: processed_count, is_indexing: true });
+                let _ = app_handle.emit("metadata-chunk-updated", ());
+                last_event = std::time::Instant::now();
+            }
+            std::thread::sleep(CHUNK_PAUSE);
         }
+        // The throttle above may have swallowed the last chunk's update.
+        let _ = app_handle.emit("metadata-chunk-updated", ());
         let _ = app_handle.emit("index-progress", IndexProgress { total, current: total, is_indexing: false });
     });
 
@@ -479,6 +498,10 @@ pub fn search_similar_images(
     num_tags: usize,
     filter: crate::wildcard::types::WildcardFilter,
     active_folder: Option<String>,
+    // Danbooru search passes this: LoRA/embedding tokens are unique per image, so they always
+    // win the "rarest tag" ranking below and would be all a booru query ever gets. Similarity
+    // search leaves it unset — there, matching on a shared LoRA is a legitimate signal.
+    exclude_syntax_tokens: Option<bool>,
 ) -> Result<SimilarityResult, String> {
     let state = db_state.0.lock().unwrap();
     let db = state.as_ref().ok_or("Database not initialized")?;
@@ -504,15 +527,19 @@ pub fn search_similar_images(
         return Err("Current image has empty prompt/tags".to_string());
     }
 
-    // 2. Parse current image tags
-    let current_tags: std::collections::HashSet<String> = prompt.split(',')
-        .map(|s| crate::wildcard::utils::remove_unbalanced_braces(s))
-        .filter(|s| !s.trim().is_empty())
-        .collect();
+    // 2. Parse current image tags. split_prompt_tags (not a bare comma split) keeps a trailing
+    //    `tag<lora:...>` from fusing into a single token, so step 3 can drop the LoRA alone.
+    let current_tags: std::collections::HashSet<String> =
+        crate::wildcard::utils::split_prompt_tags(&prompt).into_iter().collect();
     log::info!("[Similarity Search] Parsed tags ({} total): {:?}", current_tags.len(), current_tags);
 
     // 3. Filter current tags using WildcardFilter
-    let filtered_tags = crate::wildcard::filter::apply_filters(current_tags, &filter);
+    let mut filtered_tags = crate::wildcard::filter::apply_filters(current_tags, &filter);
+    if exclude_syntax_tokens.unwrap_or(false) {
+        let before = filtered_tags.len();
+        filtered_tags.retain(|t| !crate::wildcard::utils::is_prompt_syntax_token(t));
+        log::info!("[Similarity Search] Dropped {} LoRA/embedding token(s) from consideration.", before - filtered_tags.len());
+    }
     log::info!("[Similarity Search] Filtered tags (after wildcard filters, {} remaining): {:?}", filtered_tags.len(), filtered_tags);
     if filtered_tags.is_empty() {
         log::warn!("[Similarity Search] END: No tags remaining after applying wildcard filters!");
@@ -602,10 +629,12 @@ pub fn search_similar_images(
         
         if let Some(p) = prompt_opt {
             // Parse this candidate's tags
-            let candidate_tags: std::collections::HashSet<String> = p.split(',')
-                .map(|s: &str| crate::wildcard::utils::remove_unbalanced_braces(s).trim().to_lowercase())
-                .filter(|s: &String| !s.is_empty())
-                .collect();
+            let candidate_tags: std::collections::HashSet<String> =
+                crate::wildcard::utils::split_prompt_tags(&p)
+                    .into_iter()
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s: &String| !s.is_empty())
+                    .collect();
 
             // Check if candidate contains all selected rarest tags
             let contains_all = lower_selected.iter().all(|t| candidate_tags.contains(t));

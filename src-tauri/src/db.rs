@@ -28,12 +28,12 @@ pub fn get_db_status(db_state: tauri::State<'_, DbState>, folder: String) -> Res
     let total_count: i64 = db.conn.query_row("SELECT COUNT(*) FROM images", [], |r| r.get(0)).unwrap_or(0);
     
     let folder_count: i64 = db.conn.query_row(
-        "SELECT COUNT(*) FROM images WHERE (folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)", 
+        &format!("SELECT COUNT(*) FROM images WHERE {}", folder_scope(true, 1)),
         [normalized_folder.clone()], 
         |r| r.get(0)
     ).unwrap_or(0);
     
-    let mut stmt = db.conn.prepare("SELECT path FROM images WHERE (folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE) LIMIT 3").map_err(|e| e.to_string())?;
+    let mut stmt = db.conn.prepare(&format!("SELECT path FROM images WHERE {} LIMIT 3", folder_scope(true, 1))).map_err(|e| e.to_string())?;
     let samples_iter = stmt.query_map([normalized_folder], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
     
     let mut samples = Vec::new();
@@ -122,6 +122,111 @@ pub fn get_folder_prompts_map(db_state: tauri::State<'_, DbState>, folder: Strin
     db.get_folder_prompts(&folder).map_err(|e| e.to_string())
 }
 
+/// SQL for "this folder, and everything beneath it", written so SQLite can serve it from
+/// `idx_folder_nocase`.
+///
+/// The obvious spelling — `folder = ?1 OR folder LIKE ?1 || '/%'` — cannot use an index,
+/// because the LIKE pattern is only known at run time. Every descendant sorts between `P/`
+/// and `P0` ('0' is the byte after '/'), so expressing them as a range gives the planner
+/// something to seek on: a MULTI-INDEX OR over two index lookups instead of a full scan.
+/// Over 63k rows that is 216ms versus 26ms, on a query the folder watcher runs every time
+/// a new image lands.
+fn folder_scope(recursive: bool, idx: usize) -> String {
+    if recursive {
+        format!(
+            "(folder = ?{i} COLLATE NOCASE OR (folder > ?{i} || '/' COLLATE NOCASE AND folder < ?{i} || '0' COLLATE NOCASE))",
+            i = idx
+        )
+    } else {
+        format!("folder = ?{} COLLATE NOCASE", idx)
+    }
+}
+
+/// The same range trick against `path`, for "this file or anything under this directory".
+fn path_scope(idx: usize) -> String {
+    format!(
+        "(path = ?{i} COLLATE NOCASE OR (path > ?{i} || '/' COLLATE NOCASE AND path < ?{i} || '0' COLLATE NOCASE))",
+        i = idx
+    )
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    /// A throwaway database with folders chosen to catch the range trick over-reaching:
+    /// siblings whose names extend the prefix with a byte just below `/`.
+    fn fixture() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute("CREATE TABLE images (path TEXT PRIMARY KEY, folder TEXT)", []).unwrap();
+        for folder in [
+            "C:/out/day",            // the folder itself
+            "C:/out/day/sub",        // a descendant
+            "C:/out/day/sub/deep",   // a deeper descendant
+            "C:/out/day-old",        // sibling: '-' sorts below '/'
+            "C:/out/day.bak",        // sibling: '.' sorts just below '/'
+            "C:/out/day 2",          // sibling: ' ' sorts below '/'
+            "C:/out/day0",           // sibling: '0' is the byte the range stops at
+            "C:/out/DAY/upper",      // descendant differing only in case
+            "C:/out/other",
+        ] {
+            conn.execute("INSERT INTO images (path, folder) VALUES (?1 || '/x.png', ?1)", [folder]).unwrap();
+        }
+        conn
+    }
+
+    fn matched(conn: &Connection, sql_fragment: &str, folder: &str) -> Vec<String> {
+        let sql = format!("SELECT folder FROM images WHERE {} ORDER BY folder", sql_fragment);
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let mut out: Vec<String> = stmt.query_map([folder], |r| r.get(0)).unwrap().filter_map(|r| r.ok()).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn recursive_scope_matches_the_folder_and_its_descendants_only() {
+        let conn = fixture();
+        let got = matched(&conn, &folder_scope(true, 1), "C:/out/day");
+        assert_eq!(got, vec![
+            "C:/out/DAY/upper".to_string(),  // case-insensitive, like the old predicate
+            "C:/out/day".to_string(),
+            "C:/out/day/sub".to_string(),
+            "C:/out/day/sub/deep".to_string(),
+        ], "siblings sharing the prefix must not be swept in");
+    }
+
+    #[test]
+    fn recursive_scope_agrees_with_the_like_spelling_it_replaced() {
+        let conn = fixture();
+        let old = "(folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)";
+        for folder in ["C:/out/day", "C:/out", "C:/out/day0", "C:/out/missing"] {
+            assert_eq!(
+                matched(&conn, &folder_scope(true, 1), folder),
+                matched(&conn, old, folder),
+                "disagreement for {folder}"
+            );
+        }
+    }
+
+    #[test]
+    fn flat_scope_takes_the_folder_alone() {
+        let conn = fixture();
+        assert_eq!(matched(&conn, &folder_scope(false, 1), "C:/out/day"), vec!["C:/out/day".to_string()]);
+    }
+
+    #[test]
+    fn path_scope_agrees_with_the_like_spelling_it_replaced() {
+        let conn = fixture();
+        let sql = |frag: &str| {
+            let mut stmt = conn.prepare(&format!("SELECT path FROM images WHERE {} ORDER BY path", frag)).unwrap();
+            let mut out: Vec<String> = stmt.query_map(["C:/out/day"], |r| r.get(0)).unwrap().filter_map(|r| r.ok()).collect();
+            out.sort();
+            out
+        };
+        assert_eq!(sql(&path_scope(1)), sql("(path LIKE ?1 || '/%' COLLATE NOCASE OR path = ?1 COLLATE NOCASE)"));
+    }
+}
+
 pub struct DB {
     pub conn: Connection,
 }
@@ -154,8 +259,19 @@ impl DB {
             [],
         )?;
 
+        // Added after the table shipped; errors when the column is already present.
+        let _ = conn.execute("ALTER TABLE images ADD COLUMN enhanced_prompt TEXT", []);
+
         conn.execute("CREATE INDEX IF NOT EXISTS idx_folder ON images (folder)", [])?;
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mtime ON images (mtime)", [])?;
+
+        // Every lookup in this file compares paths and folders case-insensitively, and an
+        // index is only usable when its collation matches the comparison's. Without these the
+        // implicit BINARY indexes above are ignored and each `WHERE path = ?1 COLLATE NOCASE`
+        // becomes a full table scan — 191ms per image navigation over a 63k-row table, versus
+        // 7µs once the index applies.
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_path_nocase ON images (path COLLATE NOCASE)", [])?;
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_folder_nocase ON images (folder COLLATE NOCASE)", [])?;
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS tag_counts (
@@ -284,8 +400,8 @@ impl DB {
         {
             let mut stmt = tx.prepare(
                 "INSERT OR REPLACE INTO images 
-                (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw) 
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+                (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw, enhanced_prompt) 
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
             )?;
 
             for (info, meta) in &data {
@@ -308,6 +424,7 @@ impl DB {
                     meta.seed.map(|s| s as i64),
                     meta.model,
                     meta.raw,
+                    meta.enhanced_prompt,
                 ])?;
                 new_prompts.push(meta.prompt.clone());
             }
@@ -327,8 +444,8 @@ impl DB {
 
         self.conn.execute(
             "INSERT OR REPLACE INTO images 
-            (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw) 
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw, enhanced_prompt) 
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 normalized_path,
                 info.name,
@@ -343,6 +460,7 @@ impl DB {
                 meta.seed.map(|s| s as i64),
                 meta.model,
                 meta.raw,
+                meta.enhanced_prompt,
             ],
         )?;
         Ok(())
@@ -401,13 +519,9 @@ impl DB {
     #[allow(dead_code)]
     pub fn get_all_paths_in_folder(&self, folder: &str, recursive: bool) -> Result<Vec<String>> {
         let normalized_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
-        let sql = if recursive {
-            "SELECT path FROM images WHERE (folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)"
-        } else {
-            "SELECT path FROM images WHERE folder = ?1 COLLATE NOCASE"
-        };
+        let sql = format!("SELECT path FROM images WHERE {}", folder_scope(recursive, 1));
 
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![normalized_folder], |row| row.get(0))?;
 
         let mut results = Vec::new();
@@ -440,13 +554,9 @@ impl DB {
 
     pub fn get_all_images_with_tags(&self, root_folder: &str, recursive: bool) -> Result<Vec<ImageInfoWithTags>> {
         let normalized_folder = root_folder.replace("\\", "/").trim_end_matches('/').to_string();
-        let sql = if recursive {
-            "SELECT path, name, mtime, size, prompt, negative_prompt FROM images WHERE (folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)"
-        } else {
-            "SELECT path, name, mtime, size, prompt, negative_prompt FROM images WHERE folder = ?1 COLLATE NOCASE"
-        };
+        let sql = format!("SELECT path, name, mtime, size, prompt, negative_prompt FROM images WHERE {}", folder_scope(recursive, 1));
 
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![normalized_folder], |row| {
             Ok(ImageInfoWithTags {
                 path: row.get(0)?,
@@ -479,13 +589,9 @@ impl DB {
     #[allow(dead_code)]
     pub fn get_images_in_folder_fast(&self, folder: &str, recursive: bool) -> Result<Vec<ImageInfo>> {
         let normalized_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
-        let sql = if recursive {
-            "SELECT path, name, mtime, size FROM images WHERE (folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)"
-        } else {
-            "SELECT path, name, mtime, size FROM images WHERE folder = ?1 COLLATE NOCASE"
-        };
+        let sql = format!("SELECT path, name, mtime, size FROM images WHERE {}", folder_scope(recursive, 1));
 
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![normalized_folder], |row| {
             Ok(ImageInfo {
                 path: row.get(0)?,
@@ -502,13 +608,9 @@ impl DB {
 
     pub fn get_folder_stats(&self, folder: &str, recursive: bool) -> Result<std::collections::HashMap<String, (u64, u64)>> {
         let normalized_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
-        let sql = if recursive {
-            "SELECT path, mtime, size FROM images WHERE (folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)"
-        } else {
-            "SELECT path, mtime, size FROM images WHERE folder = ?1 COLLATE NOCASE"
-        };
+        let sql = format!("SELECT path, mtime, size FROM images WHERE {}", folder_scope(recursive, 1));
 
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![normalized_folder], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -529,11 +631,7 @@ impl DB {
     pub fn get_all_prompts(&self, folder: &str, recursive: bool) -> Result<Vec<String>> {
         let normalized_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
         
-        let folder_condition = if recursive {
-            "(folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)"
-        } else {
-            "folder = ?1 COLLATE NOCASE"
-        };
+        let folder_condition = folder_scope(recursive, 1);
         
         let query = format!(
             "SELECT prompt FROM images WHERE {} AND prompt IS NOT NULL",
@@ -654,7 +752,7 @@ impl DB {
 
     pub fn get_distinct_models(&self, folder: &str) -> Result<Vec<String>> {
         let normalized_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
-        let mut stmt = self.conn.prepare("SELECT DISTINCT model FROM images WHERE (folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE) AND model IS NOT NULL AND model != '' ORDER BY model")?;
+        let mut stmt = self.conn.prepare(&format!("SELECT DISTINCT model FROM images WHERE {} AND model IS NOT NULL AND model != '' ORDER BY model", folder_scope(true, 1)))?;
         let rows = stmt.query_map(params![normalized_folder], |row| row.get(0))?;
         let mut results = Vec::new();
         for r in rows { results.push(r?); }
@@ -663,7 +761,7 @@ impl DB {
 
     pub fn get_distinct_samplers(&self, folder: &str) -> Result<Vec<String>> {
         let normalized_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
-        let mut stmt = self.conn.prepare("SELECT DISTINCT sampler FROM images WHERE (folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE) AND sampler IS NOT NULL AND sampler != '' ORDER BY sampler")?;
+        let mut stmt = self.conn.prepare(&format!("SELECT DISTINCT sampler FROM images WHERE {} AND sampler IS NOT NULL AND sampler != '' ORDER BY sampler", folder_scope(true, 1)))?;
         let rows = stmt.query_map(params![normalized_folder], |row| row.get(0))?;
         let mut results = Vec::new();
         for r in rows { results.push(r?); }
@@ -673,11 +771,7 @@ impl DB {
     pub fn search_advanced(&self, folder: &str, query: &str, model: &str, sampler: &str, sort_method: SortMethod, recursive: bool) -> Result<Vec<ImageInfo>> {
         let normalized_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
         
-        let folder_condition = if recursive {
-            "(folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)"
-        } else {
-            "folder = ?1 COLLATE NOCASE"
-        };
+        let folder_condition = folder_scope(recursive, 1);
 
         let mut sql = format!("SELECT path, name, mtime, size FROM images WHERE {} ", folder_condition);
         let mut params: Vec<String> = vec![normalized_folder];
@@ -758,7 +852,7 @@ impl DB {
             }
             let normalized = folder.replace("\\", "/").trim_end_matches('/').to_string();
             let param_idx = params.len() + 1;
-            sql.push_str(&format!("(path LIKE ?{} || '/%' COLLATE NOCASE OR path = ?{} COLLATE NOCASE)", param_idx, param_idx));
+            sql.push_str(&path_scope(param_idx));
             params.push(normalized);
         }
         sql.push_str(")");
@@ -818,10 +912,34 @@ impl DB {
         Ok(results)
     }
 
+    /// Prompts for many paths at once, keyed by lower-cased forward-slash path.
+    ///
+    /// Deliberately selects only `path, prompt`: `get_metadata` also returns `raw`, which for a
+    /// ComfyUI image is the whole embedded graph (well over 100 KB), so calling it per path to
+    /// collect prompts moves hundreds of megabytes and holds the connection far too long.
+    pub fn get_prompts_map(&self, paths: &[String]) -> Result<HashMap<String, Option<String>>> {
+        let mut results = HashMap::with_capacity(paths.len());
+        if paths.is_empty() { return Ok(results); }
+
+        let clean_paths: Vec<String> = paths.iter().map(|p| p.replace('\\', "/")).collect();
+        for chunk in clean_paths.chunks(500) {
+            let placeholders: String = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!("SELECT path, prompt FROM images WHERE path IN ({}) COLLATE NOCASE", placeholders);
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            for row in rows.flatten() {
+                results.insert(row.0.replace('\\', "/").to_lowercase(), row.1);
+            }
+        }
+        Ok(results)
+    }
+
     pub fn get_metadata(&self, path: &str) -> Result<Option<ImageMetadata>> {
         let normalized_path = path.replace("\\", "/");
         let mut stmt = self.conn.prepare(
-            "SELECT prompt, negative_prompt, steps, sampler, cfg, seed, model, raw 
+            "SELECT prompt, negative_prompt, steps, sampler, cfg, seed, model, raw, enhanced_prompt 
              FROM images WHERE path = ?1 COLLATE NOCASE"
         )?;
         
@@ -836,6 +954,7 @@ impl DB {
                 seed: row.get::<_, Option<i64>>(5)?.map(|s| s as u64),
                 model: row.get(6)?,
                 raw: row.get(7).unwrap_or_default(),
+                enhanced_prompt: row.get(8).unwrap_or_default(),
             }))
         } else {
             Ok(None)
