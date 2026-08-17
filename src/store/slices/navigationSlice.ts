@@ -33,9 +33,26 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
       set({ images, checkedIndices: [] });
     }
   },
-  setCurrentIndex: (index) => set({ currentIndex: index, currentMetadata: null }),
-  setCurrentMetadata: (metadata) => set({ currentMetadata: metadata }),
-  setIndexProgress: (progress) => set({ indexProgress: progress }),
+  // Zustand notifies every subscriber on every `set`, even one that changes nothing — and the
+  // big components subscribe to the whole store, so a redundant write costs a render of the
+  // sidebar and its grid. These are written from effects that re-run on unrelated state
+  // changes and often land on the value already held, so they skip the write entirely.
+  setCurrentIndex: (index) => {
+    if (get().currentIndex === index) return;
+    set({ currentIndex: index, currentMetadata: null });
+  },
+  setCurrentMetadata: (metadata) => {
+    if (get().currentMetadata === metadata) return;
+    set({ currentMetadata: metadata });
+  },
+  setIndexProgress: (progress) => {
+    const prev = get().indexProgress;
+    if (prev && progress
+      && prev.total === progress.total
+      && prev.current === progress.current
+      && prev.is_indexing === progress.is_indexing) return;
+    set({ indexProgress: progress });
+  },
   setViewMode: (mode) => set({ viewMode: mode, batchMode: mode === 'Batch' }),
   setBatchMode: (mode) => set({ batchMode: mode, viewMode: mode ? 'Batch' : 'Single' }),
   setBatchSubMode: (batchSubMode) => set({ batchSubMode }),
@@ -124,8 +141,26 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
     if (total === 0) return;
     get().goToComparePair((((comparePairIndex + delta) % total) + total) % total);
   },
-  setBatchRange: (batchRange) => set({ batchRange }),
-  setBatchMap: (batchMap) => set({ batchMap }),
+  setBatchRange: (batchRange) => {
+    const prev = get().batchRange;
+    if (prev === batchRange) return;
+    if (prev && batchRange && prev[0] === batchRange[0] && prev[1] === batchRange[1]) return;
+    set({ batchRange });
+  },
+
+  // Recomputed from scratch whenever the image list or the prompt index changes, which during
+  // a scan is once a second — and lands on the identical grouping nearly every time.
+  setBatchMap: (batchMap) => {
+    const prev = get().batchMap;
+    const keys = Object.keys(batchMap);
+    const unchanged = keys.length === Object.keys(prev).length && keys.every(k => {
+      const a = prev[k as unknown as number];
+      const b = batchMap[k as unknown as number];
+      return a && b && a[0] === b[0] && a[1] === b[1];
+    });
+    if (unchanged) return;
+    set({ batchMap });
+  },
 
   toggleCheck: (index) => set((state) => {
     const checked = state.checkedIndices.includes(index)

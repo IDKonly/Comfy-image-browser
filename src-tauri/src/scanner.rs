@@ -327,6 +327,17 @@ pub async fn scan_directory(
         let mut processed_count = 0;
         let mut last_sort_focus: isize = -1000;
 
+        // Parsing a chunk costs ~1.6ms; the pause between chunks is what keeps this thread
+        // from monopolising the DB mutex and the event channel. It was 5 images per 50ms —
+        // 97 images/sec, 97% of it spent sleeping, which put a 63k-image library at eleven
+        // minutes. Bigger chunks with a short pause do the same job an order of magnitude
+        // faster, and the events below are throttled by wall clock so the frontend sees
+        // fewer of them than before, not more.
+        const CHUNK_SIZE: usize = 24;
+        const CHUNK_PAUSE: std::time::Duration = std::time::Duration::from_millis(4);
+        const EVENT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+        let mut last_event = std::time::Instant::now() - EVENT_INTERVAL;
+
         while !remaining_needs.is_empty() {
             if CURRENT_SCAN_ID.load(Ordering::SeqCst) != scan_id {
                 let _ = app_handle.emit("index-progress", IndexProgress { total, current: processed_count, is_indexing: false });
@@ -342,14 +353,17 @@ pub async fn scan_directory(
                 last_sort_focus = current_focus;
             }
 
-            let chunk_size = 5;
-            let mut batch = Vec::with_capacity(chunk_size);
-            for _ in 0..chunk_size {
+            let mut batch = Vec::with_capacity(CHUNK_SIZE);
+            for _ in 0..CHUNK_SIZE {
                 if let Some(img) = remaining_needs.pop() { batch.push(img); } else { break; }
             }
             if batch.is_empty() { break; }
 
-            let results: Vec<_> = batch.iter().map(|img| (img, read_metadata(&img.path).unwrap_or_default())).collect();
+            // Reading is independent per file and the files are big; the DB lock is taken
+            // once for the whole chunk afterwards.
+            let results: Vec<_> = batch.par_iter()
+                .map(|img| (img, read_metadata(&img.path).unwrap_or_default()))
+                .collect();
 
             {
                 let mut state = db_state.0.lock().unwrap();
@@ -359,10 +373,15 @@ pub async fn scan_directory(
             }
 
             processed_count += batch.len();
-            let _ = app_handle.emit("index-progress", IndexProgress { total, current: processed_count, is_indexing: true });
-            let _ = app_handle.emit("metadata-chunk-updated", ());
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            if last_event.elapsed() >= EVENT_INTERVAL {
+                let _ = app_handle.emit("index-progress", IndexProgress { total, current: processed_count, is_indexing: true });
+                let _ = app_handle.emit("metadata-chunk-updated", ());
+                last_event = std::time::Instant::now();
+            }
+            std::thread::sleep(CHUNK_PAUSE);
         }
+        // The throttle above may have swallowed the last chunk's update.
+        let _ = app_handle.emit("metadata-chunk-updated", ());
         let _ = app_handle.emit("index-progress", IndexProgress { total, current: total, is_indexing: false });
     });
 
