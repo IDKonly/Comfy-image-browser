@@ -76,6 +76,14 @@ impl ImageMetadata {
 
 pub fn read_metadata<P: AsRef<Path>>(path: P) -> Result<ImageMetadata, String> {
     let path = path.as_ref();
+
+    // The overwhelmingly common case: a PNG whose text sits in the first few chunks. Reading
+    // just those avoids pulling megabytes of pixel data through for every indexed image.
+    // A truncated or otherwise unwalkable file yields None and takes the whole-file path.
+    if let Some(chunks) = stream_png_text_chunks(path) {
+        return Ok(metadata_from_png_chunks(&chunks, || std::fs::read(path).unwrap_or_default()));
+    }
+
     let mut file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).map_err(|e| format!("Failed to read file: {}", e))?;
@@ -104,14 +112,21 @@ pub fn read_metadata<P: AsRef<Path>>(path: P) -> Result<ImageMetadata, String> {
 /// `SaveImage` outputs that carry nothing else — but it can only report what was wired up,
 /// so it is used to fill gaps rather than to override.
 fn read_png_metadata(buf: &[u8]) -> ImageMetadata {
-    let chunks = png_text_chunks(buf);
-    match metadata_from_chunks(&chunks, graph_fallback_enabled()) {
+    metadata_from_png_chunks(&png_text_chunks(buf), || buf.to_vec())
+}
+
+/// Shared tail of both readers: interpret the chunks, and scavenge the raw bytes only when
+/// there was nothing recognisable *and* the file has no graph — so a graph the setting told
+/// us to ignore cannot sneak back in through the byte scan. `whole_file` is called only on
+/// that last path, so the streaming reader never pays for it.
+fn metadata_from_png_chunks(
+    chunks: &HashMap<String, String>,
+    whole_file: impl FnOnce() -> Vec<u8>,
+) -> ImageMetadata {
+    match metadata_from_chunks(chunks, graph_fallback_enabled()) {
         Some(meta) => meta,
-        // Nothing recognisable in the chunks. Scavenging the raw bytes is the last resort for
-        // files that embed their metadata some other way — but only when the file really has
-        // no graph, so a graph we were told to ignore does not sneak back in through it.
         None if !chunks.contains_key("prompt") && !chunks.contains_key("workflow") => {
-            let scavenged = brute_force_search(buf);
+            let scavenged = brute_force_search(&whole_file());
             if scavenged.is_empty() { ImageMetadata::default() } else { parse_universal(&scavenged) }
         }
         None => ImageMetadata::default(),
@@ -145,10 +160,60 @@ fn metadata_from_chunks(chunks: &HashMap<String, String>, use_graph: bool) -> Op
 /// actually did, which is exactly what differs between two runs of "the same" prompt.
 /// Non-PNG files yield an empty map.
 pub fn read_text_chunks<P: AsRef<Path>>(path: P) -> Result<HashMap<String, String>, String> {
+    if let Some(chunks) = stream_png_text_chunks(path.as_ref()) { return Ok(chunks); }
+
     let mut file = File::open(path.as_ref()).map_err(|e| format!("Failed to open file: {}", e))?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).map_err(|e| format!("Failed to read file: {}", e))?;
     Ok(png_text_chunks(&buf))
+}
+
+/// Text chunks read straight off the file, without pulling the pixels in behind them.
+///
+/// PNG stores its text before `IDAT`, so the interesting few hundred KB sit at the front of a
+/// file that is often several MB — these sources average 5.6MB. Walking the chunk headers and
+/// seeking past everything else turns "read 5.6MB and copy it" into "read what we need".
+/// `None` means the file is not a PNG or its structure did not survive the walk, in which case
+/// the caller falls back to the whole-file path.
+fn stream_png_text_chunks(path: &Path) -> Option<HashMap<String, String>> {
+    use std::io::{BufReader, Seek, SeekFrom};
+
+    /// A single text chunk larger than this is not metadata anyone wrote on purpose.
+    const MAX_CHUNK: u32 = 64 * 1024 * 1024;
+
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+
+    let mut signature = [0u8; 8];
+    reader.read_exact(&mut signature).ok()?;
+    if signature != [137, 80, 78, 71, 13, 10, 26, 10] { return None; }
+
+    let mut out = HashMap::new();
+    loop {
+        let mut header = [0u8; 8];
+        if reader.read_exact(&mut header).is_err() { break; }
+        let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let kind = std::str::from_utf8(&header[4..8]).unwrap_or("");
+
+        // Pixels start here; nothing past this point is text.
+        if kind == "IDAT" || kind == "IEND" { break; }
+
+        if ["tEXt", "iTXt", "zTXt"].contains(&kind) {
+            if length > MAX_CHUNK { return None; }
+            let mut data = vec![0u8; length as usize];
+            reader.read_exact(&mut data).ok()?;
+            if let Some(key) = data.split(|&b| b == 0).next() {
+                let key = String::from_utf8_lossy(key).to_string();
+                if let Some(text) = parse_png_chunk(kind, &data) {
+                    out.entry(key).or_insert(text);
+                }
+            }
+            reader.seek(SeekFrom::Current(4)).ok()?; // CRC
+        } else {
+            reader.seek(SeekFrom::Current(length as i64 + 4)).ok()?;
+        }
+    }
+    Some(out)
 }
 
 /// Same, for a buffer already in hand.
@@ -832,6 +897,75 @@ mod tests {
         assert!(enhanced.contains("She wears a purple hood."), "{enhanced}");
         assert!(enhanced.contains("Her expression is confident."), "{enhanced}");
         assert_eq!(meta.model.as_deref(), Some("anima"));
+    }
+
+    /// Build a minimal PNG carrying `chunks` before a dummy IDAT, so the streaming walk can be
+    /// exercised without a fixture file.
+    fn png_with_text(chunks: &[(&str, &str)]) -> Vec<u8> {
+        fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = (data.len() as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&[0, 0, 0, 0]); // CRC, never verified on read
+            out
+        }
+        let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        png.extend(chunk(b"IHDR", &[0; 13]));
+        for (key, text) in chunks {
+            let mut data = key.as_bytes().to_vec();
+            data.push(0);
+            data.extend_from_slice(text.as_bytes());
+            png.extend(chunk(b"tEXt", &data));
+        }
+        // Pixel data the reader must never pull in: big enough that reading it would show.
+        png.extend(chunk(b"IDAT", &vec![7u8; 2 * 1024 * 1024]));
+        png.extend(chunk(b"IEND", &[]));
+        png
+    }
+
+    #[test]
+    fn streams_text_chunks_without_reading_the_pixels() {
+        let dir = std::env::temp_dir().join("comfyview_metadata_tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("streamed.png");
+        std::fs::write(&path, png_with_text(&[
+            ("parameters", "1girl, halo\nNegative prompt: worst\nSteps: 30, Model: anima"),
+            ("prompt", r#"{"1":{"class_type":"KSampler","inputs":{"steps":12}}}"#),
+        ])).unwrap();
+
+        let chunks = stream_png_text_chunks(&path).expect("walkable PNG");
+        assert_eq!(chunks.len(), 2, "both text chunks, and nothing from IDAT");
+        assert!(chunks["parameters"].starts_with("1girl, halo"));
+
+        let meta = read_metadata(&path).unwrap();
+        assert_eq!(meta.prompt.as_deref(), Some("1girl, halo"));
+        assert_eq!(meta.model.as_deref(), Some("anima"));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_truncated_png_falls_back_instead_of_guessing() {
+        let dir = std::env::temp_dir().join("comfyview_metadata_tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("truncated.png");
+        let full = png_with_text(&[("parameters", "1girl\nSteps: 30")]);
+        // Cut inside the tEXt chunk's data: signature 8 + IHDR 25 + chunk header 8 = 41.
+        std::fs::write(&path, &full[..50]).unwrap();
+
+        assert!(stream_png_text_chunks(&path).is_none(), "an unwalkable file yields nothing");
+        // read_metadata still answers, via the whole-file path.
+        let _ = read_metadata(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_non_png_is_not_claimed_by_the_streaming_reader() {
+        let dir = std::env::temp_dir().join("comfyview_metadata_tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("not.png");
+        std::fs::write(&path, b"\xff\xd8not a png at all").unwrap();
+        assert!(stream_png_text_chunks(&path).is_none());
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

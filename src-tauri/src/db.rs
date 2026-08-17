@@ -160,6 +160,14 @@ impl DB {
         conn.execute("CREATE INDEX IF NOT EXISTS idx_folder ON images (folder)", [])?;
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mtime ON images (mtime)", [])?;
 
+        // Every lookup in this file compares paths and folders case-insensitively, and an
+        // index is only usable when its collation matches the comparison's. Without these the
+        // implicit BINARY indexes above are ignored and each `WHERE path = ?1 COLLATE NOCASE`
+        // becomes a full table scan — 191ms per image navigation over a 63k-row table, versus
+        // 7µs once the index applies.
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_path_nocase ON images (path COLLATE NOCASE)", [])?;
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_folder_nocase ON images (folder COLLATE NOCASE)", [])?;
+
         conn.execute(
             "CREATE TABLE IF NOT EXISTS tag_counts (
                 tag TEXT PRIMARY KEY,
