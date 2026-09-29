@@ -83,6 +83,10 @@
         }
         .header-btn.accent { color: var(--blue); border-color: rgba(59,130,246,0.3); background: rgba(59,130,246,0.1); }
         .header-btn.live-on { color: #f87171; border-color: rgba(248,113,113,0.4); background: rgba(248,113,113,0.12); }
+        /* Behind the live edge: there is somewhere to go, so the button reads as an action
+           rather than as a state. Amber, not red — red means "you are watching it happen". */
+        .header-btn.live-behind { color: #fbbf24; border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.12); }
+        .live-count { font-variant-numeric: tabular-nums; margin-left: 0.2rem; opacity: 0.85; }
         .live-dot { display: inline-block; width: 0.45rem; height: 0.45rem; border-radius: 999px; background: #f87171; margin-right: 0.25rem; animation: livePulse 1.4s ease-in-out infinite; }
         @keyframes livePulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }
 
@@ -130,6 +134,14 @@
         .subfolder-name { font-size: 0.75rem; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
         #browseImageList { display: flex; flex-direction: column; gap: 0.75rem; padding-top: 1rem; margin-top: 0.5rem; border-top: 1px solid var(--border); }
+
+        /* Feed order + what the current filter is holding back */
+        .sort-row { display: flex; align-items: center; gap: 0.4rem; }
+        .sort-label { font-size: 0.6rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.14em; color: var(--fg-faint); margin-right: 0.15rem; }
+        .sort-btn { font-size: 0.6rem; font-weight: 900; text-transform: uppercase; color: var(--fg-faint); border: 1px solid var(--border-strong); padding: 0.3rem 0.65rem; border-radius: 999px; }
+        .sort-btn.on { color: var(--blue); border-color: rgba(59,130,246,0.35); background: rgba(59,130,246,0.12); }
+        .browse-note { font-size: 0.65rem; color: var(--fg-faint); margin: 0; line-height: 1.5; }
+        .browse-note b { color: var(--fg-dim); font-weight: 700; }
         .cta {
             padding: 1rem; border-radius: 1rem; font-weight: 900; text-transform: uppercase;
             letter-spacing: 0.15em; font-size: 0.75rem; transition: transform 0.12s ease;
@@ -137,6 +149,86 @@
         .cta:active { transform: scale(0.96); }
         .cta-primary { background: var(--blue-600); color: #fff; box-shadow: 0 10px 25px rgba(37,99,235,0.25); }
         .cta-secondary { background: var(--bg-elev); border: 1px solid var(--border-strong); color: #60a5fa; }
+
+        /* ---------- Grid (masonry) ---------- */
+        #gridView { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+        #gridScroll {
+            flex: 1; min-height: 0; overflow-y: auto; position: relative;
+            -webkit-overflow-scrolling: touch; overflow-anchor: none; overscroll-behavior-y: contain;
+        }
+        .grid-top { display: flex; align-items: center; gap: 0.4rem; padding: 0.55rem 0.5rem 0.2rem; }
+        .grid-top .browse-note { flex: 1; min-width: 0; }
+        #gridTopSentinel { height: 1px; }
+        /* Tiles are placed by script (left/top/width/height); only those near the viewport exist. */
+        #grid { position: relative; }
+        .tile {
+            position: absolute; border-radius: 0.6rem; overflow: hidden; background: var(--bg-elev);
+            transition: transform 0.18s ease, opacity 0.22s ease;
+            -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+        }
+        .tile-img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 0.2s ease; pointer-events: none; }
+        .tile-img.loaded { opacity: 1; }
+        .tile-check {
+            position: absolute; top: 0.4rem; right: 0.4rem; width: 1.35rem; height: 1.35rem; border-radius: 50%;
+            border: 2px solid rgba(255,255,255,0.85); background: rgba(0,0,0,0.3);
+            display: none; align-items: center; justify-content: center; color: #fff; font-size: 0.7rem; font-weight: 900;
+        }
+        #grid.selecting .tile-check { display: flex; }
+        .tile.selected { transform: scale(0.92); }
+        .tile.selected .tile-check { background: var(--blue-600); border-color: var(--blue-600); }
+        .tile.selected::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--blue); border-radius: 0.6rem; pointer-events: none; }
+        .tile-x {
+            position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+            background: rgba(127,29,29,0.55); color: #fecaca; font-size: 2rem; font-weight: 900; pointer-events: none;
+        }
+        .tile.marked .tile-x { display: flex; }
+        /* Cull mode: unmarked tiles the user has scrolled past, i.e. what "keep the rest" would keep */
+        .tile.reviewed::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--green); opacity: 0.85; z-index: 1; }
+        .tile.leaving { opacity: 0; transform: scale(0.6); }
+        .tile.fresh { outline: 2px solid #f87171; outline-offset: -2px; }
+        #gridEnd { text-align: center; color: var(--fg-ghost); font-size: 0.6rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.15em; padding: 1.2rem 0 calc(6rem + var(--safe-b)); }
+
+        #gridBar {
+            position: absolute; left: 0.5rem; right: 0.5rem; bottom: calc(0.6rem + var(--safe-b)); z-index: 30;
+            display: flex; align-items: center; gap: 0.4rem; padding: 0.45rem;
+            border-radius: 0.9rem; background: rgba(28,28,28,0.97); border: 1px solid var(--border-strong);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+        }
+        .bar-count { flex: 1; min-width: 0; padding-left: 0.4rem; font-size: 0.72rem; font-weight: 900; white-space: nowrap; }
+        .bar-count.red { color: #f87171; flex: 0 0 auto; }
+        .bar-btn { padding: 0.6rem 0.7rem; border-radius: 0.6rem; font-size: 0.68rem; font-weight: 900; white-space: nowrap; }
+        .bar-btn.trash { background: rgba(239,68,68,0.15); color: #f87171; }
+        .bar-btn.keep { background: var(--blue-600); color: #fff; }
+        .bar-btn.wide { flex: 1; }
+        .bar-btn.ghost { color: var(--fg-dim); padding: 0.6rem 0.5rem; }
+        #newPill {
+            position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(4.6rem + var(--safe-b)); z-index: 31;
+            padding: 0.45rem 0.9rem; border-radius: 999px; font-size: 0.65rem; font-weight: 900;
+            color: #f87171; background: rgba(28,28,28,0.97); border: 1px solid rgba(248,113,113,0.4);
+        }
+
+        /* ---------- Live slideshow ---------- */
+        #liveView { flex: 1; min-height: 0; position: relative; background: #000; display: flex; flex-direction: column; }
+        #liveProg { height: 2px; width: 0; background: #f87171; flex-shrink: 0; }
+        #liveStage { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: pan-y; }
+        .live-layer {
+            position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+            opacity: 0; transition: opacity 0.45s ease, transform 0.28s ease; pointer-events: none; user-select: none;
+        }
+        .live-layer.front { opacity: 1; }
+        #liveWait {
+            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+            color: var(--fg-faint); font-size: 0.7rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.15em;
+            pointer-events: none; text-align: center; padding: 0 2rem;
+        }
+        #livePaused {
+            position: absolute; top: 0.8rem; left: 50%; transform: translateX(-50%); z-index: 12;
+            padding: 0.3rem 0.8rem; border-radius: 999px; background: rgba(20,20,20,0.85); border: 1px solid var(--border-strong);
+            font-size: 0.6rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.1em; color: var(--fg-dim);
+        }
+        #liveStrip { display: flex; gap: 4px; padding: 0.4rem 0.5rem calc(0.6rem + var(--safe-b)); overflow-x: auto; flex-shrink: 0; min-height: 3.6rem; }
+        .strip-item { width: 2.2rem; height: 2.9rem; border-radius: 0.35rem; flex-shrink: 0; object-fit: cover; opacity: 0.5; background: var(--bg-elev); }
+        .strip-item.current { opacity: 1; outline: 2px solid #f87171; outline-offset: -2px; }
 
         /* ---------- Viewer feed ---------- */
         #viewerView { flex: 1; min-height: 0; position: relative; background: #000; }
@@ -149,6 +241,7 @@
             overflow-anchor: none; /* we anchor scroll manually when prepending earlier posts */
         }
         #feedStartMarker { height: 1px; flex-shrink: 0; }
+        #feedTrimSpacer { height: 0; flex-shrink: 0; }
         .feed-post {
             scroll-snap-align: start;
             height: 100%; width: 100%;
@@ -222,7 +315,40 @@
         .status-overlay.keep { color: var(--blue); text-shadow: 0 0 20px rgba(59,130,246,0.5); }
         .status-overlay.trash { color: var(--red); text-shadow: 0 0 20px rgba(239,68,68,0.5); }
 
-        #feedEndMarker { height: 10rem; display: flex; align-items: center; justify-content: center; color: var(--fg-faint); font-size: 0.65rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.2em; }
+        /* End of the loaded feed: doubles as the refresh control, since the newest generations are
+           exactly what the user came to the end of the feed looking for. Full height and a snap
+           target, like the posts — otherwise mandatory snapping rests on the last post and the
+           scroller never reaches its own bottom, which is what the pull gesture is measured from. */
+        #feedEndMarker {
+            height: 100%; flex-shrink: 0; scroll-snap-align: start;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.9rem;
+            color: var(--fg-faint); font-size: 0.65rem; font-weight: 900;
+            text-transform: uppercase; letter-spacing: 0.2em; text-align: center;
+            padding: 0 1.5rem var(--safe-b);
+        }
+        #endRefreshBtn {
+            display: flex; align-items: center; gap: 0.45rem;
+            font-size: 0.65rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.1em;
+            color: var(--blue); background: rgba(59,130,246,0.12);
+            border: 1px solid rgba(59,130,246,0.3); padding: 0.6rem 1.1rem; border-radius: 999px;
+        }
+        #endRefreshBtn.busy { opacity: 0.5; }
+        #endMarkerHint { color: var(--fg-ghost); font-size: 0.6rem; letter-spacing: 0.1em; }
+        .spin { display: inline-block; animation: spin 0.9s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* Drag-up-past-the-end affordance for the same refresh */
+        #pullHint {
+            position: absolute; left: 50%; bottom: calc(1.25rem + var(--safe-b));
+            transform: translateX(-50%); display: flex; align-items: center; gap: 0.5rem;
+            padding: 0.5rem 0.9rem; border-radius: 999px;
+            background: rgba(20,20,20,0.9); border: 1px solid var(--border-strong);
+            backdrop-filter: blur(10px); box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            font-size: 0.62rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.1em;
+            color: var(--fg-dim); opacity: 0; pointer-events: none; z-index: 30;
+            transition: opacity 0.12s ease;
+        }
+        #pullHint.armed { color: var(--blue); border-color: rgba(59,130,246,0.4); }
 
         /* ---------- Toasts ---------- */
         #toastLayer {
@@ -309,9 +435,11 @@
         </div>
 
         <div class="header-actions">
-            <button id="liveBtn" class="header-btn" title="Live feed: show new images as they are added to this folder">LIVE</button>
+            <button id="liveBtn" class="header-btn" title="Live: a slideshow of new images as they are added to this folder">LIVE</button>
             <button id="sfwBtn" class="header-btn" title="Toggle SFW mode (hide NSFW images)">SFW</button>
-            <button id="swapBtn" class="header-btn">Side</button>
+            <button id="cullBtn" class="header-btn hidden" title="Cull: tap to mark rejects, scroll past the rest">Cull</button>
+            <button id="selectBtn" class="header-btn hidden" title="Select images">Select</button>
+            <button id="swapBtn" class="header-btn hidden">Side</button>
             <button id="backBtn" class="header-btn accent hidden">Back</button>
         </div>
     </header>
@@ -339,13 +467,52 @@
             </div>
             <div id="browseList" class="list"></div>
             <div id="browseImageList">
+                <div class="sort-row">
+                    <span class="sort-label">Order</span>
+                    <button class="sort-btn" data-sort="name">Name</button>
+                    <button class="sort-btn" data-sort="mtime">Created</button>
+                </div>
+                <p id="browseNote" class="browse-note hidden"></p>
                 <button id="resumeBtn" class="cta cta-secondary hidden">Resume Session</button>
-                <button id="startGradingBtn" class="cta cta-primary">Start Feed</button>
+                <button id="startGradingBtn" class="cta cta-primary">Open Grid</button>
             </div>
+        </div>
+
+        <div id="gridView" class="hidden">
+            <div id="gridScroll">
+                <div class="grid-top">
+                    <p id="gridNote" class="browse-note"></p>
+                    <span class="sort-label">Cols</span>
+                    <button class="sort-btn" data-cols="2">2</button>
+                    <button class="sort-btn" data-cols="3">3</button>
+                    <button class="sort-btn" data-cols="4">4</button>
+                </div>
+                <div id="gridTopSentinel"></div>
+                <div id="grid"></div>
+                <div id="gridEnd"></div>
+            </div>
+            <button id="newPill" class="hidden"></button>
+            <div id="gridBar" class="hidden"></div>
+        </div>
+
+        <div id="liveView" class="hidden">
+            <div id="liveProg"></div>
+            <div id="liveStage">
+                <img class="live-layer" id="liveA" alt="">
+                <img class="live-layer" id="liveB" alt="">
+                <div id="liveWait"></div>
+                <div id="livePaused" class="hidden">Paused — tap to resume</div>
+                <div class="swipe-hint left"><span>🗑️</span><span class="hint-label">Trash</span></div>
+                <div class="swipe-hint right"><span>⭐</span><span class="hint-label">Keep</span></div>
+                <div id="liveInfo" class="post-info"><p id="liveName" class="post-name"></p></div>
+                <div id="liveActions" class="action-sidebar"></div>
+            </div>
+            <div id="liveStrip"></div>
         </div>
 
         <div id="viewerView" class="hidden">
             <div id="feedContainer"></div>
+            <div id="pullHint"><span id="pullIcon">↻</span><span id="pullText">Pull to refresh</span></div>
         </div>
     </main>
 
@@ -355,31 +522,65 @@
     (function () {
         "use strict";
 
+        /* `images` is addressed by SERVER index, not by arrival order: the folder listing is
+           paged, so entries below `loadedStart` or at/above `loadedEnd` simply aren't in hand
+           yet. Post ids, the counter, Resume and jump-to-number all speak that same index. */
         const state = {
             view: 'root',
             pathStack: [],
             currentFolderPath: null,
+            sort: localStorage.getItem('cv_sort') === 'mtime' ? 'mtime' : 'name',
             images: [],
-            renderedCount: 0,
-            chunkSize: 5,
+            total: 0,
+            loadedStart: 0,
+            loadedEnd: 0,
+            hasMore: false,      // the folder continues past what we hold
+            hasEarlier: false,   // ...and before it
+            hiddenNsfw: 0,
+            hiddenUnknown: 0,
+            renderedCount: 0,   // exclusive upper bound of rendered indices
+            firstRendered: 0,   // lowest rendered index
             visibleIndex: 0,
             btnSide: localStorage.getItem('cv_btn_side') || 'right',
             sfw: localStorage.getItem('cv_sfw') === '1',
             live: localStorage.getItem('cv_live') === '1',
             liveSource: null,
             liveFolder: null,
-            firstRendered: 0,
             knownPaths: new Set(),
+            actedPaths: new Set(),   // classified away, so no longer in the folder we page against
+            pixelLoaded: new Set(),  // indices whose <img> currently holds a decoded image
+            trimmedAbove: 0,         // posts above the first rendered one, stood in for by the spacer
             loadingEarlier: false,
-            checkingNew: false,
+            loadingMore: false,
+            extending: false,
+            refreshing: false,
             topObserver: null,
             visibilityObserver: null,
             infiniteObserver: null,
-            pendingUndo: null
+            pendingUndo: null,
+            overlays: [],       // open zoom/modal close handlers, so Back dismisses them
+            // Bumped on every session (re)start; page loads from an older session bail out
+            // instead of merging into the feed the user is now looking at.
+            sessionToken: 0
         };
 
+        const PAGE = 60;           // folder entries per /api/images request
+        const CHUNK = 5;           // posts rendered per step
+        /* Posts are rendered — and their images fetched — this far beyond the one on screen.
+           Both matter: a post with no element can't hold pixels, and a post whose pixels start
+           downloading only once it is on screen shows a black frame until it arrives. */
+        const RENDER_AHEAD = 8;
+        const PIXEL_AHEAD = 4;     // upcoming posts holding a decoded image
+        const PIXEL_BEHIND = 2;    // ...and passed ones, for scrolling back
+        const PIXEL_SCAN = 40;     // how far to look past classified posts when picking the window
         const SWIPE_COMMIT = 90;   // px to commit a horizontal swipe
+        const PULL_COMMIT = 72;    // px to commit a pull-up-to-refresh
         const UNDO_MS = 4500;
+        /* Posts kept as elements on either side of the one on screen. Past this they are removed,
+           and rebuilt from `images` if scrolled back to: a session hundreds of posts long otherwise
+           holds hundreds of posts' elements, listeners and compositor layers. */
+        const POSTS_BEHIND = 20;
+        const POSTS_AHEAD = 30;    // counted past RENDER_AHEAD
 
         const $ = id => document.getElementById(id);
         const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
@@ -390,6 +591,70 @@
             const parts = p.split(/[\\/]/).filter(Boolean);
             return parts.length > 2 ? '.../' + parts.slice(-2).join('/') : parts.join('/');
         }
+
+        /* ---------------- History ----------------
+           The whole app lives at one URL, so the browser's own controls have to be wired up by
+           hand. Without this, Android's Back button left the site instead of leaving the feed,
+           and a pull-to-reload dropped the user back at the folder list. Each view gets a history
+           entry carrying its own hash, so Back walks feed -> folder -> parent -> roots, a reload
+           re-enters the view it was in, and a folder URL can be shared or bookmarked. */
+        function hashFor(view, path) {
+            return view === 'root' ? '#/' : '#/' + view + '?p=' + encodeURIComponent(path || '');
+        }
+
+        function parseHash() {
+            const m = /^#\/(browse|grid|feed|live)\?p=(.+)$/.exec(location.hash || '');
+            if (!m) return { v: 'root', p: null, stack: [] };
+            let p = '';
+            try { p = decodeURIComponent(m[2]); } catch (e) { p = ''; }
+            if (!p) return { v: 'root', p: null, stack: [] };
+            return { v: m[1], p: p, stack: [p] };
+        }
+
+        // How many entries WE pushed. At 0 there is nothing of ours behind us (the user opened
+        // this URL directly), so Back has to be simulated rather than delegated to the browser.
+        function currentDepth() {
+            return (history.state && typeof history.state.d === 'number') ? history.state.d : 0;
+        }
+
+        function viewState(view, path, depth) {
+            return { v: view, p: path, stack: state.pathStack.slice(), d: depth };
+        }
+
+        function pushView(view, path) {
+            history.pushState(viewState(view, path, currentDepth() + 1), '', hashFor(view, path));
+        }
+
+        function replaceView(view, path) {
+            history.replaceState(viewState(view, path, currentDepth()), '', hashFor(view, path));
+        }
+
+        /** Back that cannot fall out of the app: with no entry of ours behind us, rewrite this one. */
+        function goBackOr(view, path) {
+            if (currentDepth() > 0) { history.back(); return; }
+            replaceView(view, path);
+            applyView({ v: view, p: path, stack: state.pathStack.slice() });
+        }
+
+        /* Overlays (zoom, jump) take a history entry of their own so Back closes the overlay
+           instead of leaving the feed underneath it. */
+        function openOverlay(onClose) {
+            state.overlays.push(onClose);
+            history.pushState({ v: 'overlay', d: currentDepth() + 1 }, '', location.hash);
+        }
+
+        function dismissOverlay() {
+            if (state.overlays.length) history.back(); // popstate runs the close handler
+        }
+
+        window.addEventListener('popstate', e => {
+            if (state.overlays.length) {
+                const onClose = state.overlays.pop();
+                if (onClose) onClose();
+                return;
+            }
+            applyView(e.state || parseHash());
+        });
 
         /* ---------------- Toasts ---------------- */
         function showToast(message, opts) {
@@ -444,19 +709,146 @@
                 input.min = String(min); input.max = String(max); input.value = String(def);
                 const actions = el('div', 'modal-actions');
                 const cancel = el('button', 'modal-btn cancel'); cancel.textContent = 'Cancel';
+                // In a folder of thousands, "the newest one" is the destination that actually
+                // gets asked for — typing the number is the long way round.
+                const latest = el('button', 'modal-btn cancel'); latest.textContent = 'Latest';
                 const confirm = el('button', 'modal-btn confirm'); confirm.textContent = 'Go';
-                actions.appendChild(cancel); actions.appendChild(confirm);
+                actions.appendChild(cancel); actions.appendChild(latest); actions.appendChild(confirm);
                 card.appendChild(h); card.appendChild(input); card.appendChild(actions);
                 overlay.appendChild(card);
                 document.body.appendChild(overlay);
                 input.focus(); input.select();
 
-                function close(val) { overlay.remove(); resolve(val); }
+                // Every exit — Cancel, the backdrop, Go, or the Back button — leaves through the
+                // same history pop, so the entry pushed for this overlay is never left behind.
+                let pending = null;
+                openOverlay(() => { overlay.remove(); resolve(pending); });
+                function close(val) { pending = val; dismissOverlay(); }
                 cancel.addEventListener('click', () => close(null));
                 overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
+                latest.addEventListener('click', () => close(String(max)));
                 confirm.addEventListener('click', () => close(input.value));
                 input.addEventListener('keydown', e => { if (e.key === 'Enter') close(input.value); });
             });
+        }
+
+        /* ---------------- Folder listing API ---------------- */
+        function imageUrl(path) { return '/api/image?path=' + encodeURIComponent(path); }
+
+        /** One page of a folder's listing — everything the feed knows about a folder starts here. */
+        async function fetchImages(params) {
+            params = params || {};
+            const q = new URLSearchParams();
+            q.set('folder', params.folder || state.currentFolderPath);
+            q.set('sort', state.sort);
+            q.set('limit', String(params.limit != null ? params.limit : PAGE));
+            if (state.sfw) q.set('sfw', '1');
+            if (params.offset != null) q.set('offset', String(params.offset));
+            if (params.tail) q.set('tail', '1');
+            if (params.locate) q.set('locate', params.locate);
+            if (params.after) q.set('after', params.after);
+            if (params.before) q.set('before', params.before);
+            const resp = await fetch('/api/images?' + q.toString());
+            if (!resp.ok) throw new Error(await resp.text());
+            return await resp.json();
+        }
+
+        /* Position is remembered by PATH, not by index: classifying images out of a folder
+           renumbers everything behind them, so a stored index came back pointing at a different
+           picture. The index is kept only as a fallback for when that path is gone. */
+        function positionKey(folder) { return 'cv_pos_' + folder; }
+
+        function savePosition(index) {
+            const img = state.images[index];
+            if (!img || !state.currentFolderPath) return;
+            try {
+                localStorage.setItem(positionKey(state.currentFolderPath),
+                    JSON.stringify({ path: img.path, index: index, name: img.name }));
+            } catch (e) {}
+        }
+
+        function readPosition(folder) {
+            const raw = localStorage.getItem(positionKey(folder));
+            if (!raw) return null;
+            if (/^\d+$/.test(raw)) return { path: null, index: parseInt(raw, 10) }; // older format
+            try {
+                const saved = JSON.parse(raw);
+                return (saved && typeof saved.index === 'number') ? saved : null;
+            } catch (e) { return null; }
+        }
+
+        /* ---------------- Views ---------------- */
+        /** Drive the UI from a history entry. The single place any view is entered from. */
+        function applyView(st) {
+            if ((st.v === 'feed' || st.v === 'grid' || st.v === 'live') && st.p) {
+                state.pathStack = (st.stack && st.stack.length) ? st.stack.slice() : [st.p];
+                if (st.v === 'feed') showFeed(st.p);
+                else if (st.v === 'grid') showGrid(st.p);
+                else showLive(st.p);
+            } else if (st.v === 'browse' && st.p) {
+                state.pathStack = (st.stack && st.stack.length) ? st.stack.slice() : [st.p];
+                showBrowse(st.p);
+            } else {
+                showRoot();
+            }
+        }
+
+        /** Show exactly one of the main views, and the header controls that belong to it. */
+        function showOnly(id) {
+            ['rootView', 'browseView', 'gridView', 'viewerView', 'liveView'].forEach(v =>
+                $(v).classList.toggle('hidden', v !== id));
+            $('cullBtn').classList.toggle('hidden', id !== 'gridView');
+            $('selectBtn').classList.toggle('hidden', id !== 'gridView');
+            $('swapBtn').classList.toggle('hidden', id !== 'viewerView');
+            $('progressBar').parentElement.classList.toggle('hidden', id !== 'viewerView');
+        }
+
+        /** Leaving the folder altogether: nothing of it stays alive in the background. */
+        function leaveFolder() {
+            teardownFeed();
+            teardownLive();
+            teardownGrid();
+            stopLive();
+            live.arrivals = [];
+        }
+
+        function showRoot() {
+            leaveFolder();
+            state.view = 'root';
+            syncLiveBtn();
+            state.currentFolderPath = null;
+            state.pathStack = [];
+            showOnly('rootView');
+            $('backBtn').classList.add('hidden');
+            $('indexDisplay').classList.add('hidden');
+            $('title').classList.remove('hidden');
+            init();
+        }
+
+        function showBrowse(path) {
+            leaveFolder();
+            state.view = 'browse';
+            syncLiveBtn();
+            state.currentFolderPath = path;
+            if (!state.pathStack.length) state.pathStack = [path];
+            showOnly('browseView');
+            $('backBtn').classList.remove('hidden');
+            $('indexDisplay').classList.add('hidden');
+            $('title').classList.add('hidden');
+            refreshBrowse();
+        }
+
+        /** Enter the feed for `path`, picking up wherever this folder was left off. */
+        function showFeed(path) {
+            teardownLive();
+            if (grid.folder && grid.folder !== path) teardownGrid();
+            state.view = 'feed';
+            state.currentFolderPath = path;
+            showOnly('viewerView');
+            $('backBtn').classList.remove('hidden');
+            $('title').classList.add('hidden');
+            const saved = readPosition(path);
+            startSession(saved ? { locate: saved.path, index: saved.index } : { index: 0 });
         }
 
         /* ---------------- Root / browse ---------------- */
@@ -476,7 +868,7 @@
             const k = el('p', 'folder-kicker ' + kickerCls); k.textContent = kicker;
             const p = el('p', 'folder-path'); p.textContent = formatPath(path);
             card.appendChild(k); card.appendChild(p);
-            card.addEventListener('click', () => enterFolder(path));
+            card.addEventListener('click', () => openFolder(path, true));
             return card;
         }
 
@@ -497,26 +889,31 @@
             }
         }
 
-        async function enterFolder(path) {
-            state.view = 'browse';
+        /** Open `path` in the browse view. `fresh` starts a new path stack (a root was picked). */
+        function openFolder(path, fresh) {
+            state.pathStack = fresh ? [path] : state.pathStack.concat([path]);
             state.currentFolderPath = path;
-            state.pathStack.push(path);
-            $('rootView').classList.add('hidden');
-            $('browseView').classList.remove('hidden');
-            $('backBtn').classList.remove('hidden');
-            $('title').classList.add('hidden');
-            await refreshBrowse();
+            pushView('browse', path);
+            showBrowse(path);
         }
 
         async function refreshBrowse() {
-            try {
-                const path = state.currentFolderPath;
-                const parts = path.split(/[\\/]/).filter(Boolean);
-                $('browseTitle').textContent = parts.slice(-2).join(' / ') || path;
+            const path = state.currentFolderPath;
+            const parts = path.split(/[\\/]/).filter(Boolean);
+            $('browseTitle').textContent = parts.slice(-2).join(' / ') || path;
+            syncSortRow();
 
-                const subfolders = await (await fetch('/api/subfolders?path=' + encodeURIComponent(path))).json();
-                const sfwParam = state.sfw ? '&sfw=1' : '';
-                state.images = await (await fetch('/api/images?folder=' + encodeURIComponent(path) + sfwParam)).json();
+            const startBtn = $('startGradingBtn'), resumeBtn = $('resumeBtn'), note = $('browseNote');
+            try {
+                const saved = readPosition(path);
+                const [subfolders, page] = await Promise.all([
+                    fetch('/api/subfolders?path=' + encodeURIComponent(path)).then(r => r.json()),
+                    // limit=1: this screen needs the counts and where Resume would land, not a
+                    // listing. The feed itself pages in what it renders.
+                    fetchImages({ folder: path, limit: 1, locate: saved && saved.path })
+                ]);
+                // A back/forward press during the fetch means this answer is for the wrong folder.
+                if (state.view !== 'browse' || state.currentFolderPath !== path) return;
 
                 const browseList = $('browseList'); browseList.replaceChildren();
                 subfolders.forEach(f => {
@@ -524,19 +921,29 @@
                     const ico = el('span'); ico.textContent = '📁'; ico.style.fontSize = '1.1rem';
                     const name = el('span', 'subfolder-name'); name.textContent = f.name;
                     card.appendChild(ico); card.appendChild(name);
-                    card.addEventListener('click', () => navigateInto(f.path));
+                    card.addEventListener('click', () => openFolder(f.path, false));
                     browseList.appendChild(card);
                 });
 
-                const startBtn = $('startGradingBtn'), resumeBtn = $('resumeBtn');
-                if (state.images && state.images.length > 0) {
+                const notes = [];
+                if (page.hiddenNsfw) notes.push('SFW mode is hiding <b>' + page.hiddenNsfw + '</b>.');
+                if (page.hiddenUnknown) {
+                    notes.push('<b>' + page.hiddenUnknown + '</b> hidden as unjudged — index this '
+                        + 'folder from Settings to see them in SFW mode.');
+                }
+                note.innerHTML = notes.join(' ');
+                note.classList.toggle('hidden', notes.length === 0);
+
+                if (page.total > 0) {
                     startBtn.classList.remove('hidden');
-                    startBtn.textContent = 'Start Feed (' + state.images.length + ' images)';
-                    const savedIndex = parseInt(localStorage.getItem('cv_pos_' + path) || '0', 10);
-                    if (savedIndex > 0 && savedIndex < state.images.length) {
+                    startBtn.textContent = 'Open Grid (' + page.total + ' images)';
+                    const at = saved
+                        ? (page.locateIndex != null ? page.locateIndex : Math.min(saved.index, page.total - 1))
+                        : 0;
+                    if (at > 0) {
                         resumeBtn.classList.remove('hidden');
-                        resumeBtn.textContent = 'Resume from #' + (savedIndex + 1);
-                        resumeBtn.onclick = () => startSession(savedIndex);
+                        resumeBtn.textContent = (page.locateIndex != null ? 'Resume from #' : 'Resume near #') + (at + 1);
+                        resumeBtn.onclick = () => openGrid({ locate: saved.path, index: saved.index });
                     } else { resumeBtn.classList.add('hidden'); }
                 } else {
                     startBtn.classList.add('hidden');
@@ -544,63 +951,1038 @@
                 }
             } catch (e) {
                 console.error(e);
+                startBtn.classList.add('hidden');
+                resumeBtn.classList.add('hidden');
                 showToast("Failed to load folder content.", { error: true });
             }
         }
 
-        function navigateInto(path) { state.currentFolderPath = path; state.pathStack.push(path); refreshBrowse(); }
-
         $('upBtn').addEventListener('click', () => {
             if (state.pathStack.length > 1) {
+                // The entry behind us IS the parent folder, so let the browser walk back to it.
                 state.pathStack.pop();
-                state.currentFolderPath = state.pathStack[state.pathStack.length - 1];
-                refreshBrowse();
-            } else { goBack(); }
+                goBackOr('browse', state.pathStack[state.pathStack.length - 1]);
+            } else {
+                goBackOr('root', null);
+            }
         });
 
-        /* ---------------- Feed session ---------------- */
-        function startSession(startIndex) {
-            startIndex = startIndex || 0;
-            if (!state.images || state.images.length === 0) { showToast("No images to display."); return; }
-            commitPendingUndo();
+        /* ---------------- Grid (masonry) ----------------
+           The folder's main view: many images at once, classified in batches. It keeps its own
+           list of items keyed by path rather than the feed's server numbering — nothing here is
+           addressed by index, so classifying images out of the folder never renumbers anything.
 
-            state.view = 'viewer';
-            stopLive();
-            $('browseView').classList.add('hidden');
-            $('viewerView').classList.remove('hidden');
+           Layout is arithmetic, not DOM: every item gets a column and a box (x, y, h) from its
+           pixel size, shortest column first, and only the tiles within a couple of screens of the
+           viewport exist as elements at all. A folder of thousands scrolled end to end therefore
+           holds the same few dozen tiles as a fresh one — keeping every tile in the DOM grew the
+           page by ~11 nodes and several MB of layer memory per image. */
+        const LONG_PRESS_MS = 420;       // hold to start selecting (and painting)
+        const REPAINT_PRESS_MS = 260;    // ...shorter once already selecting
+        const FALLBACK_W = 832, FALLBACK_H = 1216;
+        const TILE_GAP = 4;
+        const TILE_ABOVE = 1.0;          // screens of tiles kept above the viewport...
+        const TILE_BELOW = 1.5;          // ...and below it (thumbnails fetched ahead of the scroll)
+
+        const grid = {
+            folder: null, sort: null, sfw: null,
+            built: false,
+            token: 0,                    // bumped on (re)build; stale page loads bail out
+            items: [],                   // folder order; classified ones keep `acted` until pruned
+            byPath: new Map(),
+            cols: clampCols(parseInt(localStorage.getItem('cv_cols'), 10)),
+            // Layout (recomputed from `items`, never read back from the DOM)
+            boxes: new Map(),            // path -> {it, col, x, y, h}
+            colLists: [],                // per column: its boxes, top to bottom
+            colY: [], colW: 0,
+            laidWidth: 0,                // container width the layout was computed for; 0 = stale
+            tiles: new Map(),            // path -> element, only for boxes near the viewport
+            total: 0,                    // images still in the folder (server total, kept current)
+            startOffset: 0,              // server offset of the first item held
+            hasMore: false, hasEarlier: false,
+            loading: false, loadingEarlier: false,
+            hiddenNsfw: 0, hiddenUnknown: 0,
+            mode: 'browse',              // 'browse' | 'select' | 'cull'
+            selected: new Set(),
+            marked: new Set(),           // cull: marked for trash
+            cullTop: 0, reviewedY: 0,    // cull: the scrolled-past band "keep the rest" applies to
+            reviewed: new Set(),         // cull: paths that band currently covers
+            pendingUndo: null,
+            returnAnchor: null,          // where to put the user back after the viewer / slideshow
+            unseen: 0,                   // live arrivals below the fold
+            bottomObserver: null, topObserver: null,
+            savedAt: 0
+        };
+
+        function clampCols(n) { return n >= 2 && n <= 4 ? n : 3; }
+
+        function thumbUrl(it) {
+            return '/api/thumb?path=' + encodeURIComponent(it.path) + '&v=' + (it.mtime || 0);
+        }
+
+        function makeItem(img) {
+            return { path: img.path, name: img.name, mtime: img.mtime || 0, w: img.w || 0, h: img.h || 0, acted: false };
+        }
+
+        /** Open the grid for the current folder, pushing a history entry for it. */
+        function openGrid(opts) {
+            pushView('grid', state.currentFolderPath);
+            showGrid(state.currentFolderPath, opts || { index: 0 });
+        }
+
+        function showGrid(path, opts) {
+            teardownFeed();   // back from the viewer: saves its position, commits its undo
+            teardownLive();
+            state.view = 'grid';
+            state.currentFolderPath = path;
+            if (!state.pathStack.length) state.pathStack = [path];
+            showOnly('gridView');
+            $('backBtn').classList.remove('hidden');
             $('indexDisplay').classList.remove('hidden');
+            $('title').classList.add('hidden');
+
+            const reusable = !opts && grid.built && grid.folder === path
+                && grid.sort === state.sort && grid.sfw === state.sfw;
+            if (reusable) {
+                // Whatever the viewer classified has left the folder: drop those tiles too. Its
+                // undo was committed on the way out, so they can go for good.
+                let gone = 0;
+                state.actedPaths.forEach(p => {
+                    const it = grid.byPath.get(p);
+                    if (it && !it.acted) { it.acted = true; it.actedAt = 0; gone++; }
+                });
+                state.actedPaths = new Set();
+                grid.total = Math.max(0, grid.total - gone);
+                gridLayout(false);
+                restoreAnchor(grid.returnAnchor);
+            } else {
+                if (!opts) {
+                    const saved = readPosition(path);
+                    opts = saved ? { locate: saved.path, index: saved.index } : {};
+                }
+                buildGrid(path, opts);
+            }
+            syncGridChrome();
+            syncGridBar();
+            startLiveViewer();
+            syncLiveBtn();
+        }
+
+        function resetGrid() {
+            commitGridUndo();
+            grid.token++;
+            ['bottomObserver', 'topObserver'].forEach(k => {
+                if (grid[k]) { grid[k].disconnect(); grid[k] = null; }
+            });
+            grid.items = []; grid.byPath = new Map();
+            grid.boxes = new Map(); grid.colLists = []; grid.colY = []; grid.laidWidth = 0;
+            grid.tiles = new Map();
+            grid.selected = new Set(); grid.marked = new Set(); grid.reviewed = new Set();
+            grid.mode = 'browse'; grid.built = false; grid.unseen = 0; grid.returnAnchor = null;
+            grid.hasMore = false; grid.hasEarlier = false; grid.loading = false; grid.loadingEarlier = false;
+            $('grid').replaceChildren();
+            $('grid').style.height = '';
+            $('grid').classList.remove('selecting');
+            $('newPill').classList.add('hidden');
+            syncGridBar();
+        }
+
+        /** Leaving the folder's grid for good (browse, root, another folder). */
+        function teardownGrid() {
+            if (!grid.folder) return;
+            if (grid.marked.size) showToast('Discarded ' + grid.marked.size + ' cull mark' + (grid.marked.size > 1 ? 's' : '') + '.');
+            resetGrid();
+            grid.folder = null;
+        }
+
+        async function buildGrid(path, opts) {
+            resetGrid();
+            grid.folder = path; grid.sort = state.sort; grid.sfw = state.sfw;
+            const token = grid.token;
+            const sc = $('gridScroll');
+            sc.scrollTop = 0;
+            $('gridEnd').textContent = 'Loading…';
+
+            let page;
+            try {
+                page = await fetchImages(opts.locate
+                    ? { folder: path, locate: opts.locate }
+                    : { folder: path, offset: Math.max(0, (opts.index || 0) - 6) });
+            } catch (e) {
+                console.error(e);
+                if (token === grid.token) $('gridEnd').textContent = 'Failed to load';
+                showToast('Failed to load this folder.', { error: true });
+                return;
+            }
+            if (token !== grid.token) return;
+
+            grid.total = page.total;
+            grid.hiddenNsfw = page.hiddenNsfw || 0;
+            grid.hiddenUnknown = page.hiddenUnknown || 0;
+            grid.startOffset = page.offset;
+            grid.hasMore = !!page.hasMore;
+            grid.hasEarlier = page.offset > 0;
+            page.images.forEach(img => {
+                if (grid.byPath.has(img.path)) return;
+                const it = makeItem(img);
+                grid.items.push(it); grid.byPath.set(it.path, it);
+            });
+            grid.built = true;
+            gridLayout(false);
+            syncGridChrome();
+
+            if (opts.locate) {
+                const box = grid.boxes.get(opts.locate);
+                if (box) { sc.scrollTop = boxTop(box) - TILE_GAP; renderWindow(); }
+                else showToast('That image is gone — resuming nearby.');
+            }
+
+            // Observed only once positioned (the scroll above is synchronous), so the first check
+            // sees where the user actually is.
+            grid.bottomObserver = new IntersectionObserver(entries => {
+                if (entries[0].isIntersecting) gridLoadMore();
+            }, { root: sc, rootMargin: '0px 0px 1200px 0px' });
+            grid.topObserver = new IntersectionObserver(entries => {
+                if (entries[0].isIntersecting) gridLoadEarlier();
+            }, { root: sc, rootMargin: '800px 0px 0px 0px' });
+            grid.bottomObserver.observe($('gridEnd'));
+            grid.topObserver.observe($('gridTopSentinel'));
+        }
+
+        /* ---- Layout ---- */
+        function tileRatio(it) { return (it.h || FALLBACK_H) / (it.w || FALLBACK_W); }
+
+        /** Give `it` a box in the shortest column. Needs a current layout (`laidWidth`). */
+        function placeBox(it) {
+            let k = 0;
+            for (let c = 1; c < grid.colY.length; c++) if (grid.colY[c] < grid.colY[k] - 0.5) k = c;
+            const box = { it: it, col: k, x: TILE_GAP + k * (grid.colW + TILE_GAP), y: grid.colY[k], h: grid.colW * tileRatio(it) };
+            grid.colY[k] += box.h + TILE_GAP;
+            grid.colLists[k].push(box);
+            grid.boxes.set(it.path, box);
+        }
+
+        function syncGridHeight() {
+            $('grid').style.height = Math.ceil(Math.max(TILE_GAP, ...grid.colY)) + 'px';
+        }
+
+        /** Classified items are only kept while their undo can still bring them back. */
+        function pruneActed() {
+            const cutoff = Date.now() - UNDO_MS - 1000;
+            if (!grid.items.some(it => it.acted && (it.actedAt || 0) < cutoff)) return;
+            grid.items = grid.items.filter(it => {
+                if (it.acted && (it.actedAt || 0) < cutoff) { grid.byPath.delete(it.path); return false; }
+                return true;
+            });
+        }
+
+        /** Compute every box again (shortest column first) and redraw the window. */
+        function gridLayout(keepAnchor) {
+            const anchor = keepAnchor ? gridAnchor() : null;
+            const w = $('grid').clientWidth;
+            if (!w) { grid.laidWidth = 0; return; }   // hidden: laid out when next shown
+            pruneActed();
+            grid.colW = (w - TILE_GAP * (grid.cols + 1)) / grid.cols;
+            grid.colY = []; grid.colLists = [];
+            for (let c = 0; c < grid.cols; c++) { grid.colY.push(TILE_GAP); grid.colLists.push([]); }
+            grid.boxes = new Map();
+            grid.items.forEach(it => { if (!it.acted) placeBox(it); });
+            grid.laidWidth = w;
+            syncGridHeight();
+            $('grid').classList.toggle('selecting', grid.mode === 'select');
+            if (anchor) restoreAnchor(anchor);
+            else renderWindow();
+        }
+
+        /** Add items to the end of a current layout (paging, live arrivals). */
+        function appendBoxes(items) {
+            if (!grid.laidWidth || grid.laidWidth !== $('grid').clientWidth) { gridLayout(true); return; }
+            items.forEach(placeBox);
+            syncGridHeight();
+            renderWindow();
+        }
+
+        function boxTop(box) { return box.y + $('grid').offsetTop; }
+
+        /** The first box in `list` whose bottom is below `y` (boxes in a column are in y order). */
+        function firstBelow(list, y) {
+            let a = 0, b = list.length;
+            while (a < b) { const m = (a + b) >> 1; if (list[m].y + list[m].h < y) a = m + 1; else b = m; }
+            return a;
+        }
+
+        function makeTile(it) {
+            const tile = el('div', 'tile');
+            tile.dataset.path = it.path;
+            const img = el('img', 'tile-img');
+            img.alt = '';
+            img.decoding = 'async';
+            img.draggable = false;
+            img.addEventListener('load', () => {
+                img.classList.add('loaded');
+                if (!it.w && img.naturalWidth) {
+                    // No header dimensions from the server: take the thumbnail's shape instead.
+                    it.w = img.naturalWidth; it.h = img.naturalHeight;
+                    scheduleRelayout();
+                }
+            });
+            img.src = thumbUrl(it);
+            const check = el('span', 'tile-check'); check.textContent = '✓';
+            const x = el('span', 'tile-x'); x.textContent = '✕';
+            tile.appendChild(img); tile.appendChild(check); tile.appendChild(x);
+            return tile;
+        }
+
+        let relayoutTimer = null;
+        function scheduleRelayout() {
+            if (relayoutTimer) return;
+            relayoutTimer = setTimeout(() => { relayoutTimer = null; if (state.view === 'grid') gridLayout(true); }, 150);
+        }
+
+        /** Keep elements for exactly the boxes near the viewport: create what scrolled in, drop what
+            scrolled out (its thumbnail goes with it), and move the rest to their current box. */
+        function renderWindow() {
+            if (!grid.laidWidth) return;
+            const sc = $('gridScroll'), g = $('grid');
+            const vh = sc.clientHeight || window.innerHeight;
+            const top = sc.scrollTop - g.offsetTop;
+            const lo = top - vh * TILE_ABOVE, hi = top + vh * (1 + TILE_BELOW);
+            const want = new Map();
+            grid.colLists.forEach(list => {
+                for (let i = firstBelow(list, lo); i < list.length && list[i].y <= hi; i++) want.set(list[i].it.path, list[i]);
+            });
+            grid.tiles.forEach((tile, path) => {
+                if (!want.has(path)) { tile.remove(); grid.tiles.delete(path); }
+            });
+            want.forEach((box, path) => {
+                let tile = grid.tiles.get(path);
+                if (!tile) { tile = makeTile(box.it); grid.tiles.set(path, tile); g.appendChild(tile); }
+                if (tile._box !== box) {
+                    tile._box = box;
+                    tile.style.left = box.x + 'px';
+                    tile.style.top = box.y + 'px';
+                    tile.style.width = grid.colW + 'px';
+                    tile.style.height = box.h + 'px';
+                }
+                tile.classList.toggle('selected', grid.selected.has(path));
+                tile.classList.toggle('marked', grid.marked.has(path));
+                tile.classList.toggle('reviewed', grid.mode === 'cull' && grid.reviewed.has(path));
+                tile.classList.toggle('fresh', !!box.it.fresh);
+            });
+        }
+
+        /** The box at the top of the viewport, and how far below the top it sits. */
+        function gridAnchor() {
+            const sc = $('gridScroll');
+            if (!grid.laidWidth || !sc.clientHeight) return null;
+            const top = sc.scrollTop - $('grid').offsetTop;
+            let best = null;
+            grid.colLists.forEach(list => {
+                const b = list[firstBelow(list, top + 1)];
+                if (b && (!best || b.y < best.y)) best = b;
+            });
+            return best ? { path: best.it.path, offset: boxTop(best) - sc.scrollTop } : null;
+        }
+
+        function restoreAnchor(anchor) {
+            if (anchor && grid.laidWidth) {
+                let box = grid.boxes.get(anchor.path);
+                if (!box) {
+                    // Classified away: settle on the next image that is still here.
+                    const i = grid.items.findIndex(it => it.path === anchor.path);
+                    for (let j = Math.max(0, i); j < grid.items.length && !box; j++) box = grid.boxes.get(grid.items[j].path);
+                }
+                if (box) $('gridScroll').scrollTop = boxTop(box) - anchor.offset;
+            }
+            renderWindow();
+        }
+
+        function setCols(n) {
+            n = clampCols(n);
+            if (n === grid.cols) return;
+            grid.cols = n;
+            try { localStorage.setItem('cv_cols', String(n)); } catch (e) {}
+            gridLayout(true);
+            syncGridChrome();
+            if (grid.mode === 'cull') {
+                // Tiles changed places: the band starts over from this screen (marks are kept).
+                grid.cullTop = $('gridScroll').scrollTop;
+                grid.reviewedY = reviewLine();
+                syncGridBar();
+            }
+        }
+        document.querySelectorAll('[data-cols]').forEach(b =>
+            b.addEventListener('click', () => setCols(parseInt(b.dataset.cols, 10))));
+
+        // A rotated phone is a different width: every box changes.
+        window.addEventListener('resize', () => {
+            if (state.view === 'grid' && grid.laidWidth && grid.laidWidth !== $('grid').clientWidth) scheduleRelayout();
+        });
+
+        function syncGridChrome() {
+            document.querySelectorAll('[data-cols]').forEach(b =>
+                b.classList.toggle('on', parseInt(b.dataset.cols, 10) === grid.cols));
+            if (state.view === 'grid') $('counter').textContent = Math.max(0, grid.total) + ' left';
+            const notes = [];
+            if (grid.hiddenNsfw) notes.push('SFW hides <b>' + grid.hiddenNsfw + '</b>');
+            if (grid.hiddenUnknown) notes.push('<b>' + grid.hiddenUnknown + '</b> unjudged hidden');
+            $('gridNote').innerHTML = notes.join(' · ');
+            $('gridEnd').textContent = !grid.built ? 'Loading…'
+                : grid.hasMore ? 'Loading more…'
+                : !grid.boxes.size ? 'No images here'
+                : 'End of folder';
+        }
+
+        /* ---- Paging ---- */
+        function gridTailAnchor() {
+            for (let i = grid.items.length - 1; i >= 0; i--) if (!grid.items[i].acted) return grid.items[i].path;
+            return null;
+        }
+        function gridHeadAnchor() {
+            for (let i = 0; i < grid.items.length; i++) if (!grid.items[i].acted) return grid.items[i].path;
+            return null;
+        }
+        function heldCount() { let n = 0; grid.items.forEach(it => { if (!it.acted) n++; }); return n; }
+
+        function endVisible() {
+            const sc = $('gridScroll');
+            return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 1200;
+        }
+
+        /** Page in what follows the last image held. At the end of the folder the same request
+            is the check for newly generated images, so arriving at the bottom picks those up. */
+        async function gridLoadMore() {
+            if (grid.loading || !grid.built || state.view !== 'grid') return;
+            grid.loading = true;
+            const token = grid.token;
+            let again = false;
+            try {
+                const page = await fetchImages({
+                    folder: grid.folder, after: gridTailAnchor(), offset: grid.startOffset + heldCount()
+                });
+                if (token !== grid.token) return;
+                grid.total = page.total;
+                const fresh = [];
+                page.images.forEach(img => {
+                    if (grid.byPath.has(img.path)) return;
+                    const it = makeItem(img);
+                    grid.items.push(it); grid.byPath.set(it.path, it);
+                    fresh.push(it);
+                });
+                grid.hasMore = !!page.hasMore;
+                if (fresh.length) appendBoxes(fresh);
+                syncGridChrome();
+                if (grid.mode === 'cull') syncGridBar();
+                // The observer fires on change only: a short page can leave the end still in view.
+                again = grid.hasMore && endVisible();
+            } catch (e) {
+                console.error('Failed to load more images:', e);
+            } finally {
+                grid.loading = false;
+            }
+            if (again) gridLoadMore();
+        }
+
+        /** Resumed mid-folder: page in what comes before, keeping the view where it is. */
+        async function gridLoadEarlier() {
+            if (grid.loadingEarlier || !grid.hasEarlier || !grid.built) return;
+            grid.loadingEarlier = true;
+            const token = grid.token;
+            try {
+                const page = await fetchImages({
+                    folder: grid.folder, before: gridHeadAnchor(),
+                    offset: Math.max(0, grid.startOffset - PAGE), limit: PAGE
+                });
+                if (token !== grid.token) return;
+                const fresh = page.images.filter(img => !grid.byPath.has(img.path)).map(makeItem);
+                fresh.forEach(it => grid.byPath.set(it.path, it));
+                grid.items = fresh.concat(grid.items);
+                grid.startOffset = page.offset;
+                grid.hasEarlier = page.offset > 0 && fresh.length > 0;
+                grid.total = page.total;
+                if (fresh.length) {
+                    const sc = $('gridScroll'), before = sc.scrollTop;
+                    gridLayout(true);
+                    // The cull band is measured from the top, and everything just moved down.
+                    const d = sc.scrollTop - before;
+                    grid.cullTop += d; grid.reviewedY += d;
+                }
+                syncGridChrome();
+            } catch (e) {
+                console.error('Failed to load earlier images:', e);
+            } finally {
+                grid.loadingEarlier = false;
+            }
+        }
+
+        /* ---- Scrolling: the tile window, position, the cull band, the new-arrivals pill ---- */
+        (function setupGridScroll() {
+            const sc = $('gridScroll');
+            // Scroll events come at most once a frame; the window is cheap enough to follow each.
+            sc.addEventListener('scroll', () => {
+                if (state.view !== 'grid') return;
+                renderWindow();
+                if (grid.mode === 'cull') {
+                    const line = reviewLine();
+                    if (line > grid.reviewedY) { grid.reviewedY = line; syncGridBar(); }
+                }
+                if (grid.unseen && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) {
+                    grid.unseen = 0;
+                    $('newPill').classList.add('hidden');
+                }
+                const now = Date.now();
+                if (now - grid.savedAt > 400) { grid.savedAt = now; saveGridPosition(); }
+            }, { passive: true });
+            $('newPill').addEventListener('click', () => {
+                sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+                grid.unseen = 0;
+                $('newPill').classList.add('hidden');
+            });
+        })();
+
+        /** The bottom of what the user can see, above the action bar. */
+        function reviewLine() {
+            const sc = $('gridScroll'), bar = $('gridBar');
+            const barH = bar.classList.contains('hidden') ? 0 : bar.offsetHeight + 12;
+            return sc.scrollTop + sc.clientHeight - barH;
+        }
+
+        /* Position is shared with the viewer (same key, same {path, index} shape): wherever the
+           user last was in this folder, either view resumes there. */
+        function saveGridPosition() {
+            const a = gridAnchor();
+            if (!a || !grid.folder) return;
+            const i = grid.items.findIndex(it => it.path === a.path);
+            const it = grid.items[i];
+            try {
+                localStorage.setItem(positionKey(grid.folder),
+                    JSON.stringify({ path: a.path, index: grid.startOffset + Math.max(0, i), name: it && it.name }));
+            } catch (e) {}
+        }
+
+        /* ---- Modes: browse / select / cull ---- */
+        function setGridMode(m) {
+            if (grid.mode === m) m = 'browse';
+            grid.mode = m;
+            grid.selected = new Set(); grid.marked = new Set(); grid.reviewed = new Set();
+            $('grid').classList.toggle('selecting', m === 'select');
+            syncGridBar();   // shows the bar first, so the review line below accounts for it
+            if (m === 'cull') {
+                // Only what is on screen from now on counts as looked at.
+                grid.cullTop = $('gridScroll').scrollTop;
+                grid.reviewedY = reviewLine();
+                syncGridBar();
+            }
+            renderWindow();
+        }
+        $('selectBtn').addEventListener('click', () => setGridMode('select'));
+        $('cullBtn').addEventListener('click', () => setGridMode('cull'));
+
+        function setSelected(tile, on) {
+            const p = tile.dataset.path;
+            if (on) grid.selected.add(p); else grid.selected.delete(p);
+            tile.classList.toggle('selected', on);
+            syncGridBar();
+        }
+
+        function toggleMark(tile) {
+            const p = tile.dataset.path;
+            const on = !grid.marked.has(p);
+            if (on) grid.marked.add(p); else grid.marked.delete(p);
+            tile.classList.toggle('marked', on);
+            vibrate(on ? 8 : 4);
+            syncGridBar();
+        }
+
+        /** Cull: unmarked boxes inside the band the user has scrolled through since cull began. */
+        function reviewedKeepers() {
+            const out = [];
+            const off = $('grid').offsetTop;
+            grid.colLists.forEach(list => {
+                for (let i = firstBelow(list, grid.cullTop - off); i < list.length; i++) {
+                    const b = list[i], t = b.y + off;
+                    if (t + b.h > grid.reviewedY) break;
+                    if (t >= grid.cullTop - TILE_GAP && !grid.marked.has(b.it.path)) out.push(b.it.path);
+                }
+            });
+            return out;
+        }
+
+        function barBtn(cls, label, onClick) {
+            const b = el('button', 'bar-btn ' + cls);
+            b.textContent = label;
+            b.addEventListener('click', onClick);
+            return b;
+        }
+
+        function syncGridBar() {
+            const bar = $('gridBar');
+            $('selectBtn').classList.toggle('accent', grid.mode === 'select');
+            $('cullBtn').classList.toggle('live-on', grid.mode === 'cull');
+            if (state.view !== 'grid' || grid.mode === 'browse') {
+                bar.classList.add('hidden');
+                if (grid.reviewed.size) { grid.reviewed = new Set(); grid.tiles.forEach(t => t.classList.remove('reviewed')); }
+                return;
+            }
+            bar.classList.remove('hidden');
+            bar.replaceChildren();
+            if (grid.mode === 'select') {
+                const n = grid.selected.size;
+                const count = el('span', 'bar-count'); count.textContent = n + ' selected';
+                bar.appendChild(count);
+                bar.appendChild(barBtn('trash', '🗑️ Trash', () => n && gridClassify([{ action: 'trash', paths: [...grid.selected] }])));
+                bar.appendChild(barBtn('keep', '⭐ Keep', () => n && gridClassify([{ action: 'keep', paths: [...grid.selected] }])));
+                bar.appendChild(barBtn('ghost', '✕', () => setGridMode('browse')));
+                return;
+            }
+            // cull
+            grid.reviewed = new Set(reviewedKeepers());
+            grid.tiles.forEach((t, p) => t.classList.toggle('reviewed', grid.reviewed.has(p)));
+            const m = grid.marked.size, k = grid.reviewed.size;
+            const count = el('span', 'bar-count red'); count.textContent = '✕ ' + m;
+            bar.appendChild(count);
+            bar.appendChild(barBtn('trash', 'Trash ' + m, () => m && gridClassify(
+                [{ action: 'trash', paths: [...grid.marked] }], { stay: true })));
+            bar.appendChild(barBtn('keep wide', 'Trash ' + m + ' + keep ' + k, () => {
+                const keep = reviewedKeepers();
+                if (!m && !keep.length) return;
+                gridClassify([{ action: 'trash', paths: [...grid.marked] }, { action: 'keep', paths: keep }], { stay: true });
+            }));
+            bar.appendChild(barBtn('ghost', '✕', () => setGridMode('browse')));
+        }
+
+        /* ---- Gestures: tap, long-press, drag-paint, pinch ---- */
+        function onTileTap(tile) {
+            if (grid.mode === 'select') setSelected(tile, !grid.selected.has(tile.dataset.path));
+            else if (grid.mode === 'cull') toggleMark(tile);
+            else openViewer(tile.dataset.path);
+        }
+
+        (function setupGridGestures() {
+            const g = $('grid'), sc = $('gridScroll');
+            let down = null, lpTimer = null, painting = null, moved = false;
+            let autoDir = 0, autoRaf = 0;
+
+            function clearPress() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } }
+
+            function autoScroll() {
+                if (!autoDir || painting === null) { autoRaf = 0; return; }
+                sc.scrollTop += autoDir * 10;
+                autoRaf = requestAnimationFrame(autoScroll);
+            }
+
+            g.addEventListener('contextmenu', e => e.preventDefault());
+
+            g.addEventListener('pointerdown', e => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                const tile = e.target.closest('.tile');
+                if (!tile) return;
+                down = { x: e.clientX, y: e.clientY, tile: tile, id: e.pointerId };
+                moved = false; painting = null;
+                clearPress();
+                if (grid.mode === 'cull') return;   // cull is tap-only: every drag is a scroll
+                lpTimer = setTimeout(() => {
+                    lpTimer = null;
+                    if (!down || moved) return;
+                    if (grid.mode !== 'select') setGridMode('select');
+                    painting = !grid.selected.has(tile.dataset.path);
+                    setSelected(tile, painting);
+                    vibrate(12);
+                }, grid.mode === 'select' ? REPAINT_PRESS_MS : LONG_PRESS_MS);
+            });
+
+            g.addEventListener('pointermove', e => {
+                if (!down || e.pointerId !== down.id) return;
+                if (!moved && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) {
+                    moved = true;
+                    clearPress();
+                }
+                if (painting === null) return;
+                const hit = document.elementFromPoint(e.clientX, e.clientY);
+                const tile = hit && hit.closest && hit.closest('.tile');
+                if (tile && grid.selected.has(tile.dataset.path) !== painting) setSelected(tile, painting);
+                // Dragging near an edge keeps going: selecting a long run shouldn't need a lift.
+                const r = sc.getBoundingClientRect();
+                autoDir = e.clientY > r.bottom - 60 ? 1 : e.clientY < r.top + 50 ? -1 : 0;
+                if (autoDir && !autoRaf) autoRaf = requestAnimationFrame(autoScroll);
+            });
+
+            function end(cancelled) {
+                if (!down) return;
+                clearPress();
+                if (!cancelled && !moved && painting === null) onTileTap(down.tile);
+                down = null; painting = null; autoDir = 0;
+            }
+            g.addEventListener('pointerup', () => end(false));
+            g.addEventListener('pointercancel', () => end(true));
+
+            // Once painting, the finger belongs to the selection, not to the scroller.
+            g.addEventListener('touchmove', e => { if (painting !== null) e.preventDefault(); }, { passive: false });
+
+            // Pinch: spread for bigger tiles (fewer columns), squeeze for more.
+            let pinch = null;
+            const span = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+            sc.addEventListener('touchstart', e => {
+                if (e.touches.length === 2) {
+                    pinch = { d0: span(e.touches), ratio: 1 };
+                    clearPress(); down = null; painting = null;
+                }
+            }, { passive: true });
+            sc.addEventListener('touchmove', e => {
+                if (!pinch || e.touches.length !== 2) return;
+                e.preventDefault();
+                pinch.ratio = span(e.touches) / pinch.d0;
+            }, { passive: false });
+            sc.addEventListener('touchend', e => {
+                if (!pinch || e.touches.length > 0) return;
+                if (pinch.ratio > 1.2) setCols(grid.cols - 1);
+                else if (pinch.ratio < 0.83) setCols(grid.cols + 1);
+                pinch = null;
+            });
+        })();
+
+        /* ---- Batch classify + undo ---- */
+        async function postAction(body) {
+            const resp = await fetch('/api/action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            if (!resp.ok) throw new Error(await resp.text());
+            return await resp.json();
+        }
+
+        function commitGridUndo() {
+            const p = grid.pendingUndo;
+            if (!p) return;
+            grid.pendingUndo = null;
+            if (p.toast) p.toast.dismiss();
+        }
+
+        /** Move whole groups out of the folder (`[{action, paths}]`), with one undo for all of them. */
+        async function gridClassify(groups, opts) {
+            opts = opts || {};
+            commitGridUndo();
+            groups = groups.filter(g => g.paths.length);
+            if (!groups.length) return;
+            const token = grid.token;
+            groups.forEach(g => g.paths.forEach(p => {
+                const t = grid.tiles.get(p);
+                if (t) t.classList.add('leaving');
+            }));
+            vibrate(groups.some(g => g.action === 'trash') ? [10, 30, 10] : 12);
+
+            let failed = 0;
+            for (const g of groups) {
+                try {
+                    const res = await postAction({ paths: g.paths, action: g.action });
+                    g.done = res.done || [];
+                    failed += (res.failed || []).length;
+                } catch (e) {
+                    console.error('Batch action failed:', e);
+                    g.done = [];
+                    failed += g.paths.length;
+                }
+            }
+            if (token !== grid.token) return;   // the grid was rebuilt meanwhile
+
+            const moved = new Set();
+            groups.forEach(g => g.done.forEach(p => moved.add(p)));
+            grid.tiles.forEach((t, p) => { if (!moved.has(p)) t.classList.remove('leaving'); });   // still here
+            const anchor = gridAnchor();
+            const now = Date.now();
+            moved.forEach(p => {
+                const it = grid.byPath.get(p);
+                if (it) { it.acted = true; it.actedAt = now; }
+                grid.selected.delete(p); grid.marked.delete(p);
+            });
+            grid.total = Math.max(0, grid.total - moved.size);
+
+            if (!(opts.stay && grid.mode === 'cull')) {
+                grid.mode = 'browse';
+                grid.selected = new Set();
+            }
+            gridLayout(false);
+            restoreAnchor(anchor);
+            if (grid.mode === 'cull') {
+                // Carry on culling from here: the next band starts at the current screen.
+                grid.cullTop = $('gridScroll').scrollTop;
+                grid.reviewedY = reviewLine();
+            }
+            syncGridBar();
+            syncGridChrome();
+            renderWindow();
+            if (grid.hasMore && endVisible()) gridLoadMore();
+
+            if (failed) showToast(failed + " couldn't be moved.", { error: true });
+            if (!moved.size) return;
+            const parts = [];
+            groups.forEach(g => {
+                if (g.done.length) parts.push((g.action === 'keep' ? 'Kept ' : 'Trashed ') + g.done.length);
+            });
+            const rec = { groups: groups.filter(g => g.done.length), toast: null };
+            rec.toast = showToast(parts.join(' · '), {
+                actionLabel: 'Undo',
+                countSeconds: Math.round(UNDO_MS / 1000),
+                duration: UNDO_MS,
+                onAction: () => { if (grid.pendingUndo === rec) grid.pendingUndo = null; gridUndo(rec.groups); },
+                onTimeout: () => { if (grid.pendingUndo === rec) grid.pendingUndo = null; }
+            });
+            grid.pendingUndo = rec;
+        }
+
+        async function gridUndo(groups) {
+            const token = grid.token;
+            let restored = 0, failed = 0;
+            for (const g of groups) {
+                try {
+                    const res = await postAction({ paths: g.done, action: 'undo', prevAction: g.action });
+                    failed += (res.failed || []).length;
+                    (res.done || []).forEach(p => {
+                        const it = grid.byPath.get(p);
+                        if (it && token === grid.token) { it.acted = false; restored++; }
+                    });
+                } catch (e) {
+                    console.error('Undo failed:', e);
+                    failed += g.done.length;
+                }
+            }
+            if (failed) showToast('Undo failed for ' + failed + '.', { error: true });
+            if (token !== grid.token || !restored) return;
+            grid.total += restored;
+            vibrate(8);
+            if (state.view === 'grid') gridLayout(true);
+            else grid.laidWidth = 0;
+            syncGridBar();
+            syncGridChrome();
+        }
+
+        /** A classification made outside the grid (the slideshow): flag the item; the grid lays
+            itself out again when it is next shown. `back` is its undo. */
+        function gridForget(path, back) {
+            const it = grid.byPath.get(path);
+            if (!it || it.acted === !back) return;
+            it.acted = !back;
+            it.actedAt = Date.now();
+            grid.laidWidth = 0;
+            grid.total = Math.max(0, grid.total + (back ? 1 : -1));
+        }
+
+        /* ---- Into the viewer and back ---- */
+        function openViewer(path) {
+            grid.returnAnchor = gridAnchor();
+            saveGridPosition();
+            commitGridUndo();
+            startFeed({ locate: path });
+        }
+
+        /** A live arrival: goes at the end of the grid, which is where the folder grows. */
+        function gridAddLive(img) {
+            if (!grid.built || grid.byPath.has(img.path)) return;
+            grid.total += 1;
+            // Still paging through: it will come in with the page that reaches it.
+            if (grid.hasMore) { syncGridChrome(); return; }
+            const it = makeItem(img);
+            it.fresh = true;
+            grid.items.push(it); grid.byPath.set(it.path, it);
+            if (state.view === 'grid') appendBoxes([it]);
+            else grid.laidWidth = 0;   // laid out when the grid is next shown
+            syncGridChrome();
+            if (state.view === 'grid') {
+                const sc = $('gridScroll');
+                if (sc.scrollHeight - sc.scrollTop - sc.clientHeight > 200) {
+                    grid.unseen++;
+                    const pill = $('newPill');
+                    pill.textContent = grid.unseen + ' new ↓';
+                    pill.classList.remove('hidden');
+                }
+            }
+        }
+
+        /* ---------------- Feed session ----------------
+           Feed positions are the client's OWN sequence, not the server's. Every image the user
+           keeps or trashes leaves the folder and pulls every later server index down one, so
+           numbering drifts the moment classification starts; pages are therefore anchored to a
+           path the client already holds, and placed at the client's own next slot. */
+
+        /** Merge a listing page into `images` at client index `at`. Returns how many were new. */
+        function mergePage(page, at) {
+            let added = 0;
+            page.images.forEach((img, k) => {
+                if (!state.knownPaths.has(img.path)) { state.knownPaths.add(img.path); added++; }
+                state.images[at + k] = img;
+            });
+            if (page.images.length) {
+                const last = at + page.images.length;
+                if (state.loadedEnd === state.loadedStart) {           // first page of a session
+                    state.loadedStart = at; state.loadedEnd = last;
+                } else {
+                    if (at < state.loadedStart) state.loadedStart = at;
+                    if (last > state.loadedEnd) state.loadedEnd = last;
+                }
+            }
+            state.total = page.total;
+            state.hiddenNsfw = page.hiddenNsfw || 0;
+            state.hiddenUnknown = page.hiddenUnknown || 0;
+            return added;
+        }
+
+        /** The last/first entry we hold that is still in the folder — a page anchor the server
+            can find. Classified images have moved to _Keep/_Trash and would not be. */
+        function tailAnchor() {
+            for (let i = state.loadedEnd - 1; i >= state.loadedStart; i--) {
+                const img = state.images[i];
+                if (img && !state.actedPaths.has(img.path)) return img.path;
+            }
+            return null;
+        }
+
+        function headAnchor() {
+            for (let i = state.loadedStart; i < state.loadedEnd; i++) {
+                const img = state.images[i];
+                if (img && !state.actedPaths.has(img.path)) return img.path;
+            }
+            return null;
+        }
+
+        /** Fetch the page that continues the loaded range. True when it grew. */
+        async function loadNextPage() {
+            if (state.loadingMore || !state.hasMore) return false;
+            state.loadingMore = true;
+            const token = state.sessionToken;
+            try {
+                // `offset` is only the fallback for when the anchor itself has left the folder.
+                const page = await fetchImages({ after: tailAnchor(), offset: state.loadedEnd });
+                if (token !== state.sessionToken) return false;
+                const before = state.loadedEnd;
+                mergePage(page, state.loadedEnd);
+                state.hasMore = !!page.hasMore;
+                return state.loadedEnd > before;
+            } catch (e) {
+                console.error('Failed to load more images:', e);
+                return false;
+            } finally { state.loadingMore = false; }
+        }
+
+        function teardownFeed() {
+            if (state.view === 'feed') savePosition(state.visibleIndex);
+            state.sessionToken++;   // in-flight page loads for this feed stop mattering
+            commitPendingUndo();
+            if (state.infiniteObserver) state.infiniteObserver.disconnect();
+            if (state.visibilityObserver) state.visibilityObserver.disconnect();
+            if (state.topObserver) state.topObserver.disconnect();
+            state.trimmedAbove = 0;
+            state.pixelLoaded = new Set();
+            $('feedContainer').replaceChildren();
+            $('indexDisplay').classList.add('hidden');
+        }
+
+        /** Enter the feed for the current folder, pushing a history entry for it. */
+        function startFeed(opts) {
+            pushView('feed', state.currentFolderPath);
+            state.view = 'feed';
+            showOnly('viewerView');
+            startSession(opts);
+        }
+
+        /** (Re)build the feed for the current folder. `locate` (a path) wins over `index`. */
+        async function startSession(opts) {
+            opts = opts || {};
+            commitPendingUndo();
+            const token = ++state.sessionToken;
+            const folder = state.currentFolderPath;
+            $('indexDisplay').classList.remove('hidden');
+            // Stop the outgoing session's observers now: they would otherwise keep firing against
+            // the feed still on screen while the first page of the new one is in flight.
+            if (state.infiniteObserver) state.infiniteObserver.disconnect();
+            if (state.visibilityObserver) state.visibilityObserver.disconnect();
+            if (state.topObserver) state.topObserver.disconnect();
+
+            let page;
+            try {
+                page = await fetchImages(opts.tail
+                    ? { tail: true }
+                    : opts.locate
+                        ? { locate: opts.locate }
+                        : { offset: Math.max(0, (opts.index || 0) - 2) });
+            } catch (e) {
+                console.error(e);
+                showToast('Failed to load this folder.', { error: true });
+                return;
+            }
+            if (token !== state.sessionToken) return;   // the user moved on while we fetched
+
+            if (page.total === 0) {
+                showToast(page.hiddenNsfw || page.hiddenUnknown
+                    ? 'Nothing to show — SFW mode is hiding everything here.'
+                    : 'No images to display.');
+                goBackOr('browse', folder);
+                return;
+            }
+
+            let startIndex;
+            if (opts.tail) {
+                // The server served the last page, so the newest image is its last entry —
+                // no index arithmetic, and nothing to be stale about.
+                startIndex = page.offset + page.images.length - 1;
+            } else if (opts.locate && page.locateIndex != null) {
+                startIndex = page.locateIndex;
+            } else {
+                if (opts.locate) {
+                    // Where we left off is gone: classified away, renamed, or filtered out.
+                    showToast('That image is gone — resuming nearby.');
+                }
+                startIndex = Math.max(0, Math.min(opts.index || 0, page.total - 1));
+                const loaded = startIndex >= page.offset && startIndex < page.offset + page.images.length;
+                if (!loaded) {
+                    try {
+                        page = await fetchImages({ offset: Math.max(0, startIndex - 2) });
+                    } catch (e) {
+                        startIndex = page.offset;   // stay with the page we already have
+                    }
+                    if (token !== state.sessionToken) return;
+                }
+            }
+
+            state.view = 'feed';
+            state.currentFolderPath = folder;
+            state.images = [];
+            state.knownPaths = new Set();
+            state.actedPaths = new Set();
+            state.pixelLoaded = new Set();
+            state.loadedStart = 0; state.loadedEnd = 0; state.total = 0;
+            // The session adopts the server's numbering here, and keeps its own from then on.
+            mergePage(page, page.offset);
+            state.hasMore = !!page.hasMore;
+            state.hasEarlier = page.offset > 0;
+            startIndex = Math.max(state.loadedStart, Math.min(startIndex, state.loadedEnd - 1));
 
             const container = $('feedContainer');
             container.replaceChildren();
             const startMarker = el('div'); startMarker.id = 'feedStartMarker';
             container.appendChild(startMarker);
-            const endMarker = el('div'); endMarker.id = 'feedEndMarker'; endMarker.textContent = 'End of folder';
-            container.appendChild(endMarker);
+            const spacer = el('div'); spacer.id = 'feedTrimSpacer';
+            container.appendChild(spacer);
+            state.trimmedAbove = 0;
+            container.appendChild(buildEndMarker());
 
-            state.knownPaths = new Set(state.images.map(i => i.path));
             state.firstRendered = startIndex;   // earlier posts load on scroll up
             state.renderedCount = startIndex;   // later posts load on scroll down
             state.visibleIndex = startIndex;
             state.loadingEarlier = false;
-            state.checkingNew = false;
+            state.loadingMore = false;
+            state.refreshing = false;
             updateCounter();
 
-            if (state.infiniteObserver) state.infiniteObserver.disconnect();
-            if (state.visibilityObserver) state.visibilityObserver.disconnect();
-            if (state.topObserver) state.topObserver.disconnect();
-
-            // Scroll DOWN: render later posts, or — once everything is rendered — re-check the
-            // folder for newly generated images and append them.
+            // Scroll DOWN: render what's loaded, page in more, or — once the whole folder is on
+            // screen — re-check it for images generated since.
             state.infiniteObserver = new IntersectionObserver(entries => {
-                if (entries[0].isIntersecting) {
-                    if (state.renderedCount < state.images.length) loadMorePosts();
-                    else checkForNewImages();
-                }
+                if (entries[0].isIntersecting) extendFeedDown();
             }, { root: container, rootMargin: '0px 0px 1000px 0px' });
 
             // Scroll UP: render earlier posts so the start index is no longer a floor.
             state.topObserver = new IntersectionObserver(entries => {
-                if (entries[0].isIntersecting) loadEarlierPosts();
+                if (entries[0].isIntersecting) extendFeedUp();
             }, { root: container, rootMargin: '1000px 0px 0px 0px' });
 
             state.visibilityObserver = new IntersectionObserver(entries => {
@@ -610,21 +1992,58 @@
                         if (!isNaN(idx)) {
                             state.visibleIndex = idx;
                             updateCounter();
-                            localStorage.setItem('cv_pos_' + state.currentFolderPath, idx);
+                            savePosition(idx);
+                            syncPixelWindow();
+                            ensureRenderAhead();
+                            trimFeed();
                         }
                     }
                 });
             }, { root: container, threshold: 0.6 });
 
-            loadMorePosts();
-            state.infiniteObserver.observe(endMarker);
+            renderPostsDown(CHUNK);
+            syncPixelWindow();
+            ensureRenderAhead();   // build the buffer up front, not on the first scroll
+            state.infiniteObserver.observe($('feedEndMarker'));
             state.topObserver.observe(startMarker);
 
             requestAnimationFrame(() => {
-                const firstPost = document.getElementById('post-' + startIndex);
+                const firstPost = $('post-' + startIndex);
                 if (firstPost) firstPost.scrollIntoView({ behavior: 'instant', block: 'start' });
-                if (state.live) startLiveViewer();
+                startLiveViewer();
             });
+        }
+
+        function buildEndMarker() {
+            const marker = el('div'); marker.id = 'feedEndMarker';
+            const btn = el('button'); btn.id = 'endRefreshBtn';
+            const icon = el('span'); icon.id = 'endRefreshIcon'; icon.textContent = '↻';
+            const label = el('span'); label.id = 'endRefreshLabel'; label.textContent = 'Check for new images';
+            btn.appendChild(icon); btn.appendChild(label);
+            btn.addEventListener('click', () => refreshFeed({}));
+            const hint = el('div'); hint.id = 'endMarkerHint';
+            marker.appendChild(btn); marker.appendChild(hint);
+            return marker;
+        }
+
+        /* The end card means two different things and must not look like one. Mid-folder — the
+           user simply out-scrolled the loader — it says so and offers nothing to press; only at
+           the real end of the folder does it become the refresh control. */
+        function syncEndHint() {
+            const hint = $('endMarkerHint'), btn = $('endRefreshBtn');
+            const more = state.hasMore || state.renderedCount < state.loadedEnd;
+            if (btn) btn.classList.toggle('hidden', more);
+            if (!hint) return;
+            hint.textContent = more
+                ? 'Loading more…' + (state.total ? ' (' + state.total + ' in folder)' : '')
+                : 'End of folder — drag up to refresh';
+        }
+
+        function setRefreshBusy(busy) {
+            const btn = $('endRefreshBtn'), icon = $('endRefreshIcon'), label = $('endRefreshLabel');
+            if (btn) btn.classList.toggle('busy', busy);
+            if (icon) icon.classList.toggle('spin', busy);
+            if (label) label.textContent = busy ? 'Checking…' : 'Check for new images';
         }
 
         function createPostElement(imgData, index) {
@@ -633,12 +2052,14 @@
             post.dataset.path = imgData.path;
             post.id = 'post-' + index;
 
+            // No src yet: syncPixelWindow decides which posts hold pixels (see below).
             const img = el('img', 'post-image');
-            img.src = '/api/image?path=' + encodeURIComponent(imgData.path);
+            img.dataset.unloaded = '1';
             img.alt = imgData.name;
             img.decoding = 'async';
             img.addEventListener('load', () => img.classList.add('loaded'));
             img.addEventListener('error', () => {
+                if (img.dataset.unloaded === '1') return;   // we dropped the src ourselves
                 if (post.querySelector('.post-error')) return;
                 const err = el('div', 'post-error');
                 const ico = el('div', 'ico'); ico.textContent = '⚠️';
@@ -686,7 +2107,7 @@
             const a = document.createElement('a');
             // &dl=1 makes the server send Content-Disposition: attachment so mobile browsers
             // save the file (with its original name) instead of opening it inline.
-            a.href = '/api/image?path=' + encodeURIComponent(path) + '&dl=1';
+            a.href = imageUrl(path) + '&dl=1';
             a.download = name || path.split('/').pop() || 'image.png';
             document.body.appendChild(a);
             a.click();
@@ -694,79 +2115,349 @@
             showToast('Saving image…');
         }
 
-        function loadMorePosts(count) {
-            if (state.renderedCount >= state.images.length) return;
-            const container = $('feedContainer');
-            const endMarker = $('feedEndMarker');
-            const limit = count ? Math.min(state.renderedCount + count, state.images.length) : Math.min(state.renderedCount + state.chunkSize, state.images.length);
+        /* Full-resolution images are what ends a long mobile session: a few hundred decoded
+           bitmaps and the tab is gone. Posts stay in the DOM — the scroll box keeps its height
+           and the user's position — but only a window around the visible one holds pixels. */
+        function loadPostPixels(index) {
+            if (state.pixelLoaded.has(index)) return;
+            const post = $('post-' + index);
+            if (!post) return;
+            const img = post.querySelector('.post-image');
+            if (!img) return;
+            state.pixelLoaded.add(index);
+            if (!img.getAttribute('src')) {
+                delete img.dataset.unloaded;
+                img.src = imageUrl(post.dataset.path);
+            }
+        }
+
+        function unloadPostPixels(index) {
+            state.pixelLoaded.delete(index);
+            const post = $('post-' + index);
+            if (!post) return;
+            const img = post.querySelector('.post-image');
+            if (!img || !img.getAttribute('src')) return;
+            img.dataset.unloaded = '1';   // set first: dropping the src can fire `error`
+            img.classList.remove('loaded');
+            img.removeAttribute('src');
+        }
+
+        /* Which posts hold pixels: a few upcoming ones and a couple passed, counted over posts the
+           user can actually still see. Classified posts are skipped — their file has moved out of
+           the folder, so loading them costs a request that 404s and, worse, spends a window slot
+           that should have gone to the next real image. */
+        function pixelWindowIndices() {
+            const keep = new Set();
+            let ahead = 0;
+            for (let i = state.visibleIndex; i < state.renderedCount && ahead <= PIXEL_AHEAD
+                    && i < state.visibleIndex + PIXEL_SCAN; i++) {
+                const post = $('post-' + i);
+                if (!post || post.style.display === 'none') continue;
+                keep.add(i); ahead++;
+            }
+            let behind = 0;
+            for (let i = state.visibleIndex - 1; i >= state.firstRendered && behind < PIXEL_BEHIND
+                    && i > state.visibleIndex - PIXEL_SCAN; i--) {
+                const post = $('post-' + i);
+                if (!post || post.style.display === 'none') continue;
+                keep.add(i); behind++;
+            }
+            return keep;
+        }
+
+        function syncPixelWindow() {
+            const keep = pixelWindowIndices();
+            state.pixelLoaded.forEach(i => { if (!keep.has(i)) unloadPostPixels(i); });
+            keep.forEach(i => loadPostPixels(i));
+        }
+
+        /** Render up to `count` more of the posts already loaded. Returns how many were added. */
+        function renderPostsDown(count) {
+            const container = $('feedContainer'), endMarker = $('feedEndMarker');
+            const limit = Math.min(state.renderedCount + (count || CHUNK), state.loadedEnd);
+            let rendered = 0;
             for (let i = state.renderedCount; i < limit; i++) {
+                if (!state.images[i]) break;   // a hole: stop rather than render blanks
+                if (state.actedPaths.has(state.images[i].path)) {
+                    // Classified, and its post since trimmed away: the file has left the folder.
+                    state.renderedCount = i + 1;
+                    continue;
+                }
                 const post = createPostElement(state.images[i], i);
                 container.insertBefore(post, endMarker);
                 if (state.visibilityObserver) state.visibilityObserver.observe(post);
+                state.renderedCount = i + 1;
+                rendered++;
             }
-            state.renderedCount = limit;
-            if (state.renderedCount >= state.images.length) endMarker.textContent = "✨ End of Feed";
+            if (rendered) syncPixelWindow();
+            syncEndHint();
+            return rendered;
+        }
+
+        /* Keep RENDER_AHEAD posts standing beyond the one on screen, paging the folder in as
+           needed. Driven by the visible index rather than only by the end marker coming into
+           view: tying it to the marker left the frontier barely a post ahead of the user, so the
+           feed handed out black frames and dropped them onto the end card mid-folder. */
+        async function ensureRenderAhead() {
+            if (state.extending || state.view !== 'feed') return;
+            state.extending = true;
+            try {
+                while (state.renderedCount - state.visibleIndex <= RENDER_AHEAD) {
+                    if (state.renderedCount < state.loadedEnd) {
+                        if (!renderPostsDown(CHUNK)) break;
+                        continue;
+                    }
+                    if (!state.hasMore) break;
+                    if (!await loadNextPage()) break;
+                }
+            } finally { state.extending = false; }
+        }
+
+        /** The end marker came into view: catch rendering up, or look for images generated since. */
+        async function extendFeedDown() {
+            if (state.renderedCount < state.loadedEnd || state.hasMore) {
+                await ensureRenderAhead();
+                return;
+            }
+            refreshFeed({ silent: true });
         }
 
         // Prepend the previous chunk of images above the current first post, keeping the user's
         // scroll position fixed (posts are full-height, so we just compensate by the added height).
-        function loadEarlierPosts() {
-            if (state.loadingEarlier || state.firstRendered <= 0) return;
+        async function extendFeedUp() {
+            if (state.loadingEarlier || state.trimmedAbove) return;   // trimmed posts come back via refillAbove
+            if (state.firstRendered <= state.loadedStart && !state.hasEarlier) return;
             state.loadingEarlier = true;
-            const container = $('feedContainer');
-            const startMarker = $('feedStartMarker');
-            const start = Math.max(0, state.firstRendered - state.chunkSize);
+            const token = state.sessionToken;
+            try {
+                if (state.firstRendered <= state.loadedStart && state.hasEarlier) {
+                    const room = state.loadedStart;   // client slots below 0 don't exist
+                    if (room === 0) { state.hasEarlier = false; return; }
+                    const page = await fetchImages({
+                        before: headAnchor(),
+                        offset: Math.max(0, state.loadedStart - PAGE),
+                        limit: Math.min(PAGE, room)
+                    });
+                    if (token !== state.sessionToken) return;
+                    const overflowed = page.images.length > room;
+                    if (overflowed) page.images = page.images.slice(page.images.length - room);
+                    state.hasEarlier = page.offset > 0 || overflowed;
+                    mergePage(page, state.loadedStart - page.images.length);
+                }
+                const start = Math.max(state.loadedStart, state.firstRendered - CHUNK);
+                if (start >= state.firstRendered) return;
 
-            const prevTop = container.scrollTop;
-            const prevHeight = container.scrollHeight;
-            const prevBehavior = container.style.scrollBehavior;
-            container.style.scrollBehavior = 'auto';
+                const container = $('feedContainer');
+                const startMarker = $('feedStartMarker');
+                const prevTop = container.scrollTop;
+                const prevHeight = container.scrollHeight;
+                const prevBehavior = container.style.scrollBehavior;
+                container.style.scrollBehavior = 'auto';
 
-            const frag = document.createDocumentFragment();
-            for (let i = start; i < state.firstRendered; i++) {
-                frag.appendChild(createPostElement(state.images[i], i));
-            }
-            startMarker.after(frag); // insert between the start marker and the current first post
-            for (let i = start; i < state.firstRendered; i++) {
-                const p = document.getElementById('post-' + i);
-                if (p && state.visibilityObserver) state.visibilityObserver.observe(p);
-            }
-            state.firstRendered = start;
+                const frag = document.createDocumentFragment();
+                for (let i = start; i < state.firstRendered; i++) {
+                    const img = state.images[i];
+                    if (img && !state.actedPaths.has(img.path)) frag.appendChild(createPostElement(img, i));
+                }
+                $('feedTrimSpacer').after(frag); // above the current first post (the spacer is empty here)
+                for (let i = start; i < state.firstRendered; i++) {
+                    const p = $('post-' + i);
+                    if (p && state.visibilityObserver) state.visibilityObserver.observe(p);
+                }
+                state.firstRendered = start;
 
-            container.scrollTop = prevTop + (container.scrollHeight - prevHeight);
-            container.style.scrollBehavior = prevBehavior;
-            state.loadingEarlier = false;
+                container.scrollTop = prevTop + (container.scrollHeight - prevHeight);
+                container.style.scrollBehavior = prevBehavior;
+                syncPixelWindow();
+            } catch (e) {
+                console.error('Failed to load earlier images:', e);
+            } finally { state.loadingEarlier = false; }
         }
 
-        // Reaching the end of the feed: re-scan the folder and append any images added since.
-        async function checkForNewImages() {
-            if (state.checkingNew || !state.currentFolderPath) return;
-            state.checkingNew = true;
+        /* ---------------- Trimming ----------------
+           Only a window of posts around the visible one stays in the DOM. Posts far above are
+           swapped for one spacer of the same height (every post is one screen tall), so nothing
+           above the viewport changes size and the scroll position never has to be corrected —
+           correcting it mid-fling lost the fling's target and threw the user to the end. Scrolling
+           back up into the spacer rebuilds posts from its bottom edge, shrinking it by as much.
+           Posts far below — left behind by a long scroll back up — are simply dropped, and
+           renderPostsDown rebuilds them on the way down again. */
+        function syncTrimSpacer() {
+            const sp = $('feedTrimSpacer');
+            if (sp) sp.style.height = state.trimmedAbove ? 'calc(100% * ' + state.trimmedAbove + ')' : '0';
+        }
+
+        /** Remove post `i`. True when it took up a screen (it was showing, not classified away). */
+        function dropPost(i) {
+            const post = $('post-' + i);
+            if (!post) return false;
+            if (state.pendingUndo && state.pendingUndo.post === post) { commitPendingUndo(); return false; }   // removes it
+            const tall = post.style.display !== 'none';
+            if (state.visibilityObserver) state.visibilityObserver.unobserve(post);
+            unloadPostPixels(i);
+            post.remove();
+            return tall;
+        }
+
+        function trimFeed() {
+            if (state.view !== 'feed' || state.loadingEarlier) return;
+            const cutTop = state.visibleIndex - POSTS_BEHIND;
+            if (cutTop - state.firstRendered >= CHUNK) {
+                for (let i = state.firstRendered; i < cutTop; i++) if (dropPost(i)) state.trimmedAbove++;
+                state.firstRendered = cutTop;
+                syncTrimSpacer();
+            }
+            const cutBottom = state.visibleIndex + RENDER_AHEAD + POSTS_AHEAD;
+            if (state.renderedCount - cutBottom >= CHUNK) {
+                for (let i = cutBottom; i < state.renderedCount; i++) dropPost(i);
+                state.renderedCount = cutBottom;
+                syncEndHint();
+            }
+        }
+
+        /** Rebuild trimmed posts while the spacer reaches within a screen and a half of the view. */
+        function refillAbove() {
+            if (!state.trimmedAbove || state.view !== 'feed') return;
+            const c = $('feedContainer'), sp = $('feedTrimSpacer');
+            const edge = c.getBoundingClientRect().top - c.clientHeight * 1.5;
+            let added = 0;
+            while (state.trimmedAbove > 0 && sp.getBoundingClientRect().bottom > edge) {
+                let i = state.firstRendered - 1;
+                while (i >= state.loadedStart && state.images[i] && state.actedPaths.has(state.images[i].path)) i--;
+                if (i < state.loadedStart || !state.images[i]) { state.trimmedAbove = 0; break; }   // nothing left to put back
+                const post = createPostElement(state.images[i], i);
+                sp.after(post);
+                if (state.visibilityObserver) state.visibilityObserver.observe(post);
+                state.firstRendered = i;
+                state.trimmedAbove--;
+                syncTrimSpacer();
+                added++;
+            }
+            if (added) syncPixelWindow();
+        }
+        $('feedContainer').addEventListener('scroll', refillAbove, { passive: true });
+
+        /* Re-check the folder for images added since the feed loaded. Reached three ways: dragging
+           up past the end, tapping the end marker, and automatically on arriving at the end. */
+        async function refreshFeed(opts) {
+            opts = opts || {};
+            if (state.refreshing || state.view !== 'feed' || !state.currentFolderPath) return;
+            state.refreshing = true;
+            const token = state.sessionToken;
+            setRefreshBusy(true);
             try {
-                const sfwParam = state.sfw ? '&sfw=1' : '';
-                const latest = await (await fetch('/api/images?folder=' + encodeURIComponent(state.currentFolderPath) + sfwParam)).json();
-                if (Array.isArray(latest)) {
-                    const added = latest.filter(i => !state.knownPaths.has(i.path));
-                    if (added.length) {
-                        if (state.live) {
-                            added.forEach(i => onLiveImage(i.path, i.name));
-                        } else {
-                            added.forEach(i => state.knownPaths.add(i.path));
-                            state.images = state.images.concat(added);
-                            $('feedEndMarker').textContent = 'End of folder';
-                            loadMorePosts();
-                        }
+                // "New" means the folder gained images past the last one we hold — not merely that
+                // we hadn't paged this far yet. Anchoring the request to that last image makes the
+                // two cases the same request: what comes back is what follows it, whenever it got
+                // there, no matter how much was classified away in between.
+                const from = state.loadedEnd;
+                const wasAtEnd = !state.hasMore;
+                const page = await fetchImages({ after: tailAnchor(), offset: from });
+                if (token !== state.sessionToken) return;
+                const added = mergePage(page, from);
+                state.hasMore = !!page.hasMore;
+                if (added > 0) {
+                    renderPostsDown(wasAtEnd ? Math.max(CHUNK, added) : CHUNK);
+                    // An explicit refresh at the end is a request to SEE them, not just load them.
+                    if (!opts.silent && wasAtEnd) scrollToIndex(from);
+                    ensureRenderAhead();
+                }
+                updateCounter();
+                syncEndHint();
+                if (!opts.silent) {
+                    if (wasAtEnd) {
+                        showToast(added ? 'Added ' + added + ' new image' + (added > 1 ? 's' : '') : 'No new images');
+                        vibrate(added ? 12 : 6);
+                    } else {
+                        showToast('Loaded ' + added + ' more');
+                        vibrate(6);
                     }
                 }
-            } catch (_) {} finally { state.checkingNew = false; }
+            } catch (e) {
+                console.error('Refresh failed:', e);
+                if (!opts.silent) showToast('Refresh failed.', { error: true });
+            } finally {
+                state.refreshing = false;
+                setRefreshBusy(false);
+            }
+        }
+
+        function scrollToIndex(index) {
+            const post = $('post-' + index);
+            if (post) post.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
 
         function updateCounter() {
-            const total = state.images.length;
-            const current = Math.min(state.visibleIndex + 1, total);
+            // The folder shrinks as images are classified out of it, but the user's position in
+            // this session's sequence doesn't — so the denominator never drops below where they are.
+            const total = Math.max(state.total, state.loadedEnd);
+            const current = total ? Math.min(state.visibleIndex + 1, total) : 0;
             $('counter').textContent = current + ' / ' + total;
             $('progressBar').style.width = (total ? (current / total * 100) : 0) + '%';
+            // The LIVE button reports the distance to the newest image, so it changes with
+            // every scroll and every arrival.
+            syncLiveBtn();
         }
+
+        /* ---------------- Pull up past the end to refresh ----------------
+           The end of the feed is where the newest generations would appear, so the gesture that
+           asks for more is the one already aimed at it: keep dragging up once there's nothing
+           left to scroll. */
+        (function setupPullToRefresh() {
+            const container = $('feedContainer');
+            const hint = $('pullHint');
+            let tracking = false, startY = 0, dist = 0;
+
+            const atBottom = () =>
+                container.scrollHeight - container.clientHeight - container.scrollTop <= 8;
+
+            function render() {
+                const armed = dist >= PULL_COMMIT;
+                hint.style.opacity = dist > 4 ? String(Math.min(dist / PULL_COMMIT, 1)) : '0';
+                hint.style.transform = 'translateX(-50%) translateY(' + (-Math.min(dist, 90) * 0.35) + 'px)';
+                hint.classList.toggle('armed', armed);
+                $('pullText').textContent = armed ? 'Release to refresh' : 'Pull to refresh';
+                $('pullIcon').style.transform = 'rotate(' + Math.min(dist * 3, 360) + 'deg)';
+            }
+
+            function reset() {
+                dist = 0; tracking = false;
+                hint.style.opacity = '0';
+                hint.classList.remove('armed');
+                hint.style.transform = 'translateX(-50%)';
+            }
+
+            container.addEventListener('touchstart', e => {
+                if (e.touches.length !== 1) { reset(); return; }
+                tracking = atBottom();
+                startY = e.touches[0].clientY;
+                dist = 0;
+            }, { passive: true });
+
+            container.addEventListener('touchmove', e => {
+                if (!tracking || e.touches.length !== 1) return;
+                const dy = e.touches[0].clientY - startY;   // negative = dragging up
+                if (dy >= 0 || !atBottom()) {
+                    // Scrolled back into the feed: re-arm from wherever the finger is now.
+                    if (dist) reset();
+                    tracking = atBottom();
+                    startY = e.touches[0].clientY;
+                    return;
+                }
+                e.preventDefault();   // nothing left to scroll; the drag is ours
+                dist = Math.min(-dy * 0.6, 120);
+                render();
+            }, { passive: false });
+
+            container.addEventListener('touchend', () => {
+                if (!tracking) return;
+                const commit = dist >= PULL_COMMIT;
+                reset();
+                if (commit) refreshFeed({});
+            });
+
+            container.addEventListener('touchcancel', reset);
+        })();
 
         function nextPostAfter(post) {
             let n = post.nextElementSibling;
@@ -827,6 +2518,9 @@
                 return;
             }
 
+            // The file has left the folder, so it can no longer anchor a page request.
+            state.actedPaths.add(path);
+
             // Fly out, then hide (keep in DOM so it can be restored on undo).
             post.style.transform = 'scale(0.9) translateY(-50px)';
             post.style.opacity = '0';
@@ -835,9 +2529,9 @@
                 if (!state.pendingUndo || state.pendingUndo.post !== post) return;
                 post.style.display = 'none';
                 if (state.visibilityObserver) state.visibilityObserver.unobserve(post);
-                const visible = $('feedContainer').querySelectorAll('.feed-post:not([data-acting="1"])');
-                if (visible.length < 3) loadMorePosts();
+                unloadPostPixels(index);
                 recalcVisibleIndex();
+                ensureRenderAhead();
             }, 280);
 
             const seconds = Math.round(UNDO_MS / 1000);
@@ -867,25 +2561,39 @@
                 return;
             }
             state.pendingUndo = null;
-            const status = $('status-' + post.dataset.index);
+            state.actedPaths.delete(path);   // back in the folder, usable as an anchor again
+            const index = parseInt(post.dataset.index, 10);
+            const status = $('status-' + index);
             if (status) status.classList.remove('show');
             post.style.display = '';
             post.style.transform = '';
             post.style.opacity = '';
             post.dataset.acting = '';
             if (state.visibilityObserver) state.visibilityObserver.observe(post);
+            loadPostPixels(index);
             post.scrollIntoView();
             vibrate(8);
             recalcVisibleIndex();
         }
 
+        /** Which post the viewport is on now that one has been taken out of the flow. */
         function recalcVisibleIndex() {
-            const posts = Array.from($('feedContainer').querySelectorAll('.feed-post'))
-                .filter(p => p.style.display !== 'none');
-            if (posts.length > 0) {
-                const idx = parseInt(posts[0].dataset.index, 10);
-                if (!isNaN(idx)) { state.visibleIndex = idx; updateCounter(); }
-            }
+            const container = $('feedContainer');
+            const rect = container.getBoundingClientRect();
+            const mid = rect.top + rect.height / 2;
+            let best = null;
+            container.querySelectorAll('.feed-post').forEach(p => {
+                if (p.style.display === 'none') return;
+                const r = p.getBoundingClientRect();
+                if (mid >= r.top && mid < r.bottom) best = p;
+            });
+            if (!best) return;
+            const idx = parseInt(best.dataset.index, 10);
+            if (isNaN(idx)) return;
+            state.visibleIndex = idx;
+            updateCounter();
+            savePosition(idx);
+            syncPixelWindow();
         }
 
         /* ---------------- Swipe + double-tap ---------------- */
@@ -945,7 +2653,7 @@
             });
         }
 
-        $('startGradingBtn').addEventListener('click', () => startSession(0));
+        $('startGradingBtn').addEventListener('click', () => openGrid({ index: 0 }));
 
         function syncSfwBtn() {
             const btn = $('sfwBtn');
@@ -956,20 +2664,75 @@
             state.sfw = !state.sfw;
             localStorage.setItem('cv_sfw', state.sfw ? '1' : '0');
             syncSfwBtn();
-            // Re-fetch the current browse view so the feed list reflects the filter.
-            if (state.currentFolderPath && state.view === 'browse') refreshBrowse();
+            if (!state.currentFolderPath) return;
+            if (state.view === 'browse') {
+                refreshBrowse();
+            } else if (state.view === 'feed') {
+                // The filter decides which images exist, and therefore every index: rebuild the
+                // session around the image on screen rather than leave stale numbering behind.
+                const current = state.images[state.visibleIndex];
+                startSession({ locate: current && current.path, index: state.visibleIndex });
+            } else if (state.view === 'grid') {
+                const a = gridAnchor();
+                buildGrid(state.currentFolderPath, a ? { locate: a.path } : {});
+            }
+            // The stream is judged server-side per connection: reconnect with the new setting.
+            if (state.liveSource) { stopLive(); startLiveViewer(); }
         });
         syncSfwBtn();
 
-        /* ---------------- Live feed (SSE → viewer) ---------------- */
-        // Live streaming surfaces in the VIEWER: new images are appended to the feed and, when
-        // the user is at the live edge (viewing the latest image), focus jumps to the new one.
-        // If the user has scrolled back to review earlier images, new ones are appended silently
-        // and picked up when they scroll/return to the end (or via the end-of-feed refresh).
+        /* Feed order. Ascending either way, so a new generation always lands at the end — which
+           is where LIVE appends, where the auto-refresh looks, and where the pull gesture is. */
+        function syncSortRow() {
+            document.querySelectorAll('.sort-btn[data-sort]').forEach(b => {
+                b.classList.toggle('on', b.dataset.sort === state.sort);
+            });
+        }
+        document.querySelectorAll('.sort-btn[data-sort]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (state.sort === btn.dataset.sort) return;
+                state.sort = btn.dataset.sort;
+                localStorage.setItem('cv_sort', state.sort);
+                syncSortRow();
+                if (state.view === 'browse') refreshBrowse();
+            });
+        });
+        syncSortRow();
+
+        /* ---------------- Live: stream + slideshow ----------------
+           LIVE is a slideshow of what the folder is generating right now. Every arrival from the
+           stream is queued and shown in turn, full screen, for LIVE_DWELL; once the queue is empty
+           the slideshow rests on the newest image until the next one lands. Each slide can be
+           kept or trashed on the spot.
+
+           The stream itself outlives the slideshow: while LIVE is on and a folder is open (grid,
+           viewer or slideshow), arrivals are also added to the end of the grid and the feed. The
+           header button reads red while that is the case, and pressing it there turns LIVE off. */
+        const LIVE_DWELL = 2500;
+        const STRIP_MAX = 12;
+
+        const live = {
+            queue: [],          // arrivals waiting for their turn on screen
+            arrivals: [],       // recent arrivals for the filmstrip (newest last)
+            showing: null,      // the item on screen
+            front: 'liveA',     // which <img> layer is on top
+            paused: false,
+            timer: null,
+            wake: null,         // screen wake lock, where the browser grants one
+            swipeAt: 0
+        };
+
         function syncLiveBtn() {
             const btn = $('liveBtn');
-            btn.classList.toggle('live-on', state.live);
-            btn.innerHTML = state.live ? '<span class="live-dot"></span>LIVE' : 'LIVE';
+            btn.classList.toggle('live-on', !!state.live);
+            btn.classList.remove('live-behind');
+            if (state.live) {
+                btn.innerHTML = '<span class="live-dot"></span>LIVE';
+                btn.title = state.view === 'live' ? 'Stop live and go back.' : 'Following new images. Tap to stop.';
+            } else {
+                btn.innerHTML = 'LIVE';
+                btn.title = 'Watch new images as a slideshow while they are generated.';
+            }
         }
 
         function stopLive() {
@@ -977,84 +2740,331 @@
             state.liveFolder = null;
         }
 
+        /** Stream the current folder while LIVE is on and the folder is open in some view. */
         function startLiveViewer() {
-            if (!state.live || state.view !== 'viewer' || !state.currentFolderPath) { stopLive(); return; }
+            const open = state.view === 'grid' || state.view === 'feed' || state.view === 'live';
+            if (!state.live || !open || !state.currentFolderPath) { stopLive(); return; }
             if (state.liveSource && state.liveFolder === state.currentFolderPath) return; // already streaming
             stopLive();
             state.liveFolder = state.currentFolderPath;
-            const src = new EventSource('/api/feed?folder=' + encodeURIComponent(state.currentFolderPath));
+            // sfw=1 makes the server judge each arrival before streaming it; without it the toggle
+            // filtered only the listing, and a new NSFW image walked straight into the feed.
+            const src = new EventSource('/api/feed?folder=' + encodeURIComponent(state.currentFolderPath)
+                + (state.sfw ? '&sfw=1' : ''));
             src.addEventListener('new-image', (e) => {
-                try { const d = JSON.parse(e.data); onLiveImage(d.path, d.name); } catch (_) {}
+                try { onLiveImage(JSON.parse(e.data)); } catch (_) {}
             });
             state.liveSource = src; // EventSource auto-reconnects on transient errors
         }
 
-        let liveQueue = [];
-        let isLiveProcessing = false;
+        function onLiveImage(d) {
+            if (!d || !d.path) return;
+            const img = { path: d.path, name: d.name || d.path.split('/').pop(), mtime: d.mtime || 0, w: d.w || 0, h: d.h || 0 };
 
-        function processLiveQueue() {
-            if (isLiveProcessing || liveQueue.length === 0) return;
-            isLiveProcessing = true;
-            
-            const lastIdx = liveQueue.shift();
-            // Ensure posts are rendered 1 by 1 up to lastIdx
-            while (state.renderedCount <= lastIdx && state.renderedCount < state.images.length) {
-                loadMorePosts(1);
-            }
-            
-            const post = document.getElementById('post-' + lastIdx);
-            if (!post) {
-                isLiveProcessing = false;
-                processLiveQueue();
-                return;
-            }
-            const img = post.querySelector('.post-image');
-            
-            const doScroll = () => {
-                post.scrollIntoView({ behavior: 'smooth' });
-                state.visibleIndex = lastIdx;
+            // The viewer: appended silently at the end, where the user will scroll to it.
+            if (state.view === 'feed' && !state.knownPaths.has(img.path)) {
+                state.knownPaths.add(img.path);
+                state.total += 1;
+                if (!state.hasMore) {
+                    state.images[state.loadedEnd] = img;
+                    state.loadedEnd += 1;
+                    ensureRenderAhead();
+                }
                 updateCounter();
-                
-                // Allow time for smooth scroll to finish so visibilityObserver doesn't 
-                // incorrectly revert visibleIndex to a previous post and break atEdge logic.
-                setTimeout(() => {
-                    state.visibleIndex = lastIdx;
-                    updateCounter();
-                    isLiveProcessing = false;
-                    processLiveQueue();
-                }, 500);
-            };
+                syncEndHint();
+            }
 
-            if (img && !img.complete) {
-                img.addEventListener('load', doScroll, { once: true });
-                img.addEventListener('error', doScroll, { once: true });
-            } else {
-                doScroll();
+            // The grid, whether on screen or waiting behind the viewer / slideshow.
+            if (grid.folder === state.currentFolderPath) gridAddLive(img);
+
+            // The slideshow.
+            if (live.arrivals.some(a => a.path === img.path)) return;
+            live.arrivals.push(img);
+            if (live.arrivals.length > STRIP_MAX * 3) live.arrivals.splice(0, live.arrivals.length - STRIP_MAX * 3);
+            if (state.view === 'live') {
+                live.queue.push(img);
+                renderStrip();
+                syncLiveStatus();
+                livePump();
             }
         }
 
-        function onLiveImage(path, name) {
-            if (!path || state.knownPaths.has(path)) return;
-            const atEdge = state.visibleIndex >= state.images.length - 1 || isLiveProcessing || liveQueue.length > 0;
-            state.knownPaths.add(path);
-            state.images.push({ path, name: name || path.split('/').pop() });
-            $('feedEndMarker').textContent = 'End of folder';
-            
-            if (atEdge) {
-                const lastIdx = state.images.length - 1;
-                liveQueue.push(lastIdx);
-                processLiveQueue();
-            }
+        function setLive(on) {
+            state.live = on;
+            localStorage.setItem('cv_live', on ? '1' : '0');
+            if (on) startLiveViewer(); else stopLive();
+            syncLiveBtn();
+        }
+
+        function openLive() {
+            if (state.view === 'grid') { grid.returnAnchor = gridAnchor(); saveGridPosition(); }
+            pushView('live', state.currentFolderPath);
+            showLive(state.currentFolderPath);
         }
 
         $('liveBtn').addEventListener('click', () => {
-            state.live = !state.live;
-            localStorage.setItem('cv_live', state.live ? '1' : '0');
-            syncLiveBtn();
-            if (state.view === 'viewer') { if (state.live) startLiveViewer(); else stopLive(); }
-            else if (state.live) showToast('Live focus will follow new images in the feed view.');
+            if (!state.currentFolderPath || state.view === 'root') { showToast('Open a folder first.'); return; }
+            if (state.view === 'live') {
+                setLive(false);
+                showToast('Live off.');
+                goBackOr('grid', state.currentFolderPath);
+                return;
+            }
+            // On, and watching from the grid or the viewer: this is the off switch.
+            if (state.live) { setLive(false); showToast('Live off.'); return; }
+            setLive(true);
+            openLive();
         });
         syncLiveBtn();
+
+        function showLive(path) {
+            teardownFeed();
+            if (grid.folder && grid.folder !== path) teardownGrid();
+            state.view = 'live';
+            state.currentFolderPath = path;
+            if (!state.pathStack.length) state.pathStack = [path];
+            showOnly('liveView');
+            $('backBtn').classList.remove('hidden');
+            $('indexDisplay').classList.remove('hidden');
+            $('title').classList.add('hidden');
+            $('liveActions').className = 'action-sidebar ' + (state.btnSide === 'right' ? 'sidebar-right' : 'sidebar-left');
+            $('liveInfo').className = 'post-info ' + (state.btnSide === 'right' ? 'info-left' : 'info-right');
+
+            live.queue = [];
+            live.paused = false;
+            $('livePaused').classList.add('hidden');
+            if (!state.live) setLive(true);   // reached by URL: the slideshow is nothing without the stream
+            startLiveViewer();
+            syncLiveBtn();
+            requestWakeLock();
+            renderStrip();
+            syncLiveStatus();
+
+            // Open on the newest image already there, so there is something to look at while
+            // waiting — the slideshow then carries on from it.
+            if (!live.showing) {
+                $('liveWait').textContent = 'Waiting for new images…';
+                fetchImages({ folder: path, tail: true, limit: 1 }).then(page => {
+                    const img = page.images[page.images.length - 1];
+                    if (state.view !== 'live' || live.showing || live.queue.length || !img) return;
+                    liveShow(img);
+                }).catch(() => {});
+            }
+        }
+
+        /** Leave the slideshow (to any other view). The stream is not touched here. */
+        function teardownLive() {
+            if (live.timer) { clearTimeout(live.timer); live.timer = null; }
+            live.queue = [];
+            live.showing = null;
+            ['liveA', 'liveB'].forEach(id => {
+                const img = $(id);
+                img.classList.remove('front');
+                img.style.transform = '';
+                img.removeAttribute('src');
+            });
+            setProgress(false);
+            releaseWakeLock();
+        }
+
+        function syncLiveStatus() {
+            if (state.view !== 'live') return;
+            const c = $('counter');
+            if (live.paused) c.textContent = 'Paused' + (live.queue.length ? ' · ' + live.queue.length + ' queued' : '');
+            else if (live.queue.length) c.innerHTML = '<span class="live-dot"></span>' + live.queue.length + ' queued';
+            else c.innerHTML = '<span class="live-dot"></span>Following';
+        }
+
+        function setProgress(on) {
+            const p = $('liveProg');
+            p.style.transition = 'none';
+            p.style.width = '0';
+            if (!on) return;
+            void p.offsetWidth;   // restart the transition from zero
+            p.style.transition = 'width ' + LIVE_DWELL + 'ms linear';
+            p.style.width = '100%';
+        }
+
+        /** Cross-fade `img` in over whatever is on screen. */
+        function liveShow(img) {
+            live.showing = img;
+            const backId = live.front === 'liveA' ? 'liveB' : 'liveA';
+            const back = $(backId), front = $(live.front);
+            back.style.transform = '';
+            const swap = () => {
+                if (live.showing !== img || state.view !== 'live') return;
+                back.classList.add('front');
+                front.classList.remove('front');
+                live.front = backId;
+                // The outgoing layer lets go of its pixels once it has faded out.
+                setTimeout(() => { if (!front.classList.contains('front')) front.removeAttribute('src'); }, 500);
+            };
+            back.onload = swap;
+            back.onerror = swap;
+            back.src = imageUrl(img.path);
+            $('liveName').textContent = img.name;
+            $('liveWait').textContent = '';
+            renderStrip();
+            // Warm the cache for the next one, so its turn isn't spent downloading.
+            if (live.queue.length) { const pre = new Image(); pre.src = imageUrl(live.queue[0].path); }
+        }
+
+        /** Show the next queued arrival, if its turn has come. */
+        function livePump() {
+            if (state.view !== 'live' || live.paused || live.timer) return;
+            if (!live.queue.length) { syncLiveStatus(); return; }
+            liveShow(live.queue.shift());
+            syncLiveStatus();
+            setProgress(true);
+            live.timer = setTimeout(() => {
+                live.timer = null;
+                setProgress(false);
+                livePump();
+            }, LIVE_DWELL);
+        }
+
+        function setPaused(on) {
+            live.paused = on;
+            $('livePaused').classList.toggle('hidden', !on);
+            if (on) {
+                if (live.timer) { clearTimeout(live.timer); live.timer = null; }
+                setProgress(false);
+            }
+            syncLiveStatus();
+            if (!on) livePump();
+        }
+
+        function renderStrip() {
+            const strip = $('liveStrip');
+            strip.replaceChildren();
+            live.arrivals.slice(-STRIP_MAX).forEach(it => {
+                const t = el('img', 'strip-item' + (live.showing && live.showing.path === it.path ? ' current' : ''));
+                t.src = thumbUrl(it);
+                t.alt = '';
+                t.addEventListener('click', () => { setPaused(true); liveShow(it); });
+                strip.appendChild(t);
+            });
+            strip.scrollLeft = strip.scrollWidth;
+        }
+
+        /** Keep or trash the slide on screen, then carry on with the queue. */
+        async function liveAction(action) {
+            const it = live.showing;
+            if (!it) return;
+            const layer = $(live.front);
+            layer.style.transform = 'translateX(' + (action === 'keep' ? 40 : -40) + '%) rotate(' + (action === 'keep' ? 6 : -6) + 'deg)';
+            vibrate(action === 'keep' ? 12 : [10, 30, 10]);
+            let res;
+            try {
+                res = await postAction({ paths: [it.path], action: action });
+                if (!res.done || !res.done.length) throw new Error((res.failed && res.failed[0] && res.failed[0].error) || 'failed');
+            } catch (e) {
+                showToast('Action failed: ' + e.message, { error: true });
+                layer.style.transform = '';
+                return;
+            }
+            if (live.showing === it) {
+                live.showing = null;
+                layer.classList.remove('front');
+                $('liveName').textContent = '';
+            }
+            live.arrivals = live.arrivals.filter(a => a.path !== it.path);
+            gridForget(it.path, false);
+            renderStrip();
+            showToast(action === 'keep' ? 'Kept ⭐' : 'Trashed 🗑️', {
+                actionLabel: 'Undo',
+                countSeconds: Math.round(UNDO_MS / 1000),
+                duration: UNDO_MS,
+                onAction: () => liveUndo(it, action)
+            });
+            if (live.timer) { clearTimeout(live.timer); live.timer = null; }
+            setProgress(false);
+            if (live.queue.length && !live.paused) livePump();
+            else if (!live.showing) { $('liveWait').textContent = 'Waiting for new images…'; syncLiveStatus(); }
+        }
+
+        async function liveUndo(it, prevAction) {
+            try {
+                const res = await postAction({ paths: [it.path], action: 'undo', prevAction: prevAction });
+                if (!res.done || !res.done.length) throw new Error('failed');
+            } catch (e) {
+                showToast('Undo failed.', { error: true });
+                return;
+            }
+            gridForget(it.path, true);
+            live.arrivals.push(it);
+            vibrate(8);
+            if (state.view === 'live') { setPaused(true); liveShow(it); }
+        }
+
+        (function setupLiveControls() {
+            const actions = $('liveActions');
+            actions.appendChild(makeActionBtn('keep', '⭐', 'Keep', () => liveAction('keep')));
+            actions.appendChild(makeActionBtn('trash', '🗑️', 'Trash', () => liveAction('trash')));
+
+            const stage = $('liveStage');
+            // Tap anywhere else on the slide: pause / resume.
+            stage.addEventListener('click', e => {
+                if (e.target.closest('button') || Date.now() - live.swipeAt < 400) return;
+                setPaused(!live.paused);
+            });
+
+            // Swipe right keeps, left trashes — the same gesture as the viewer.
+            const hintL = stage.querySelector('.swipe-hint.left'), hintR = stage.querySelector('.swipe-hint.right');
+            let sx = 0, sy = 0, dx = 0, swiping = false, decided = false;
+            stage.addEventListener('touchstart', e => {
+                if (e.touches.length !== 1 || !live.showing) return;
+                sx = e.touches[0].clientX; sy = e.touches[0].clientY; dx = 0; swiping = false; decided = false;
+            }, { passive: true });
+            stage.addEventListener('touchmove', e => {
+                if (e.touches.length !== 1 || !live.showing) return;
+                dx = e.touches[0].clientX - sx;
+                const dy = e.touches[0].clientY - sy;
+                if (!decided) {
+                    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.3) { swiping = true; decided = true; }
+                    else if (Math.abs(dy) > 12) decided = true;
+                }
+                if (!swiping) return;
+                e.preventDefault();
+                $(live.front).style.transition = 'none';
+                $(live.front).style.transform = 'translateX(' + dx + 'px) rotate(' + (dx / 25) + 'deg)';
+                const prog = Math.min(Math.abs(dx) / SWIPE_COMMIT, 1);
+                hintR.style.opacity = dx > 0 ? (0.28 + prog * 0.72) : '';
+                hintL.style.opacity = dx < 0 ? (0.28 + prog * 0.72) : '';
+                hintR.classList.toggle('active', dx > 0 && prog >= 1);
+                hintL.classList.toggle('active', dx < 0 && prog >= 1);
+            }, { passive: false });
+            stage.addEventListener('touchend', () => {
+                if (!swiping) return;
+                live.swipeAt = Date.now();
+                swiping = false;
+                hintL.style.opacity = ''; hintR.style.opacity = '';
+                hintL.classList.remove('active'); hintR.classList.remove('active');
+                const layer = $(live.front);
+                layer.style.transition = '';
+                if (Math.abs(dx) >= SWIPE_COMMIT) liveAction(dx > 0 ? 'keep' : 'trash');
+                else layer.style.transform = '';
+            });
+        })();
+
+        /* Keeping the screen on is what a slideshow is for; browsers only grant it on https (or
+           localhost), so on a LAN http address this quietly does nothing. */
+        async function requestWakeLock() {
+            try {
+                if ('wakeLock' in navigator && !live.wake) {
+                    live.wake = await navigator.wakeLock.request('screen');
+                    live.wake.addEventListener('release', () => { live.wake = null; });
+                }
+            } catch (e) { live.wake = null; }
+        }
+        function releaseWakeLock() {
+            try { if (live.wake) live.wake.release(); } catch (e) {}
+            live.wake = null;
+        }
+        // The lock is dropped whenever the page is hidden; take it back on return.
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && state.view === 'live') requestWakeLock();
+        });
 
         $('swapBtn').addEventListener('click', () => {
             state.btnSide = state.btnSide === 'right' ? 'left' : 'right';
@@ -1068,12 +3078,15 @@
         });
 
         $('indexDisplay').addEventListener('click', async () => {
-            if (state.view !== 'viewer') return;
-            const val = await promptNumber('Jump to image (1 – ' + state.images.length + ')', state.visibleIndex + 1, 1, state.images.length);
-            if (val != null) {
-                const newIdx = parseInt(val, 10) - 1;
-                if (!isNaN(newIdx) && newIdx >= 0 && newIdx < state.images.length) startSession(newIdx);
-            }
+            const reach = Math.max(state.total, state.loadedEnd);
+            if (state.view !== 'feed' || reach === 0) return;
+            const val = await promptNumber('Jump to image (1 – ' + reach + ')', state.visibleIndex + 1, 1, reach);
+            if (val == null) return;
+            const newIdx = parseInt(val, 10) - 1;
+            if (isNaN(newIdx) || newIdx < 0 || newIdx >= reach) return;
+            // Same view, new anchor: rewrite the entry instead of stacking one per jump.
+            replaceView('feed', state.currentFolderPath);
+            startSession({ index: newIdx });
         });
 
         /* ---------------- Zoom overlay (pinch + double-tap + pan) ---------------- */
@@ -1081,7 +3094,7 @@
         function openZoom(path) {
             const overlay = el('div'); overlay.id = 'zoomOverlay';
             const img = el('img'); img.id = 'zoomImg';
-            img.src = '/api/image?path=' + encodeURIComponent(path);
+            img.src = imageUrl(path);
             const close = el('button'); close.id = 'zoomClose'; close.textContent = '✕';
             const hint = el('div'); hint.id = 'zoomHint'; hint.textContent = 'Pinch / double-tap to zoom';
             overlay.appendChild(img); overlay.appendChild(close); overlay.appendChild(hint);
@@ -1131,40 +3144,21 @@
                 }
             });
 
-            function closeZoom() { overlay.remove(); zoom = null; }
-            close.addEventListener('click', closeZoom);
-            overlay.addEventListener('click', e => { if (e.target === overlay && zoom && zoom.scale <= 1) closeZoom(); });
+            // Registered with the history stack, so the phone's Back button closes the zoom
+            // rather than leaving the feed underneath it.
+            openOverlay(() => { overlay.remove(); zoom = null; });
+            close.addEventListener('click', dismissOverlay);
+            overlay.addEventListener('click', e => {
+                if (e.target === overlay && zoom && zoom.scale <= 1) dismissOverlay();
+            });
         }
 
         /* ---------------- Navigation ---------------- */
-        $('backBtn').addEventListener('click', () => { if (state.view === 'viewer') goBackToBrowse(); else goBack(); });
-
-        function goBackToBrowse() {
-            commitPendingUndo();
-            stopLive();
-            state.view = 'browse';
-            $('viewerView').classList.add('hidden');
-            $('browseView').classList.remove('hidden');
-            $('indexDisplay').classList.add('hidden');
-            if (state.infiniteObserver) state.infiniteObserver.disconnect();
-            if (state.visibilityObserver) state.visibilityObserver.disconnect();
-            if (state.topObserver) state.topObserver.disconnect();
-            refreshBrowse();
-        }
-
-        function goBack() {
-            commitPendingUndo();
-            stopLive();
-            state.view = 'root';
-            state.pathStack = [];
-            $('rootView').classList.remove('hidden');
-            $('browseView').classList.add('hidden');
-            $('viewerView').classList.add('hidden');
-            $('backBtn').classList.add('hidden');
-            $('indexDisplay').classList.add('hidden');
-            $('title').classList.remove('hidden');
-            init();
-        }
+        $('backBtn').addEventListener('click', () => {
+            if (state.view === 'feed' || state.view === 'live') goBackOr('grid', state.currentFolderPath);
+            else if (state.view === 'grid') goBackOr('browse', state.currentFolderPath);
+            else goBackOr('root', null);
+        });
 
         // Show the "Add to Home Screen" hint only in a normal browser tab (not when already
         // launched standalone), and remember dismissal. This is the address-bar-free path now
@@ -1182,7 +3176,14 @@
             });
         })();
 
-        init();
+        // Enter whatever view the URL names. A reload, a shared link or a restored tab all come
+        // back here, and `replaceState` stamps the entry so `currentDepth()` starts from 0.
+        (function bootstrap() {
+            const initial = parseHash();
+            state.pathStack = initial.stack.slice();
+            replaceView(initial.v, initial.p);
+            applyView(initial);
+        })();
     })();
 </script>
 </body>

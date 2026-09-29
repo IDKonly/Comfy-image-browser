@@ -53,6 +53,11 @@ fn get_logs() -> Result<String, String> {
     Ok(lines[start..].join("\n"))
 }
 
+/// The mobile server alone, over one folder — see `src/bin/mobile-bench.rs`.
+pub fn run_mobile_bench(folder: String, port: u16, html: Option<std::path::PathBuf>) {
+    mobile_server::run_bench(folder, port, html)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = setup_logging();
@@ -73,8 +78,7 @@ pub fn run() {
         handle: None,
         app_handle: None,
         feed_tx: tokio::sync::broadcast::channel(256).0,
-        feed_watcher: None,
-        feed_folder: None,
+        feed_watchers: std::collections::HashMap::new(),
     }));
 
     tauri::Builder::default()

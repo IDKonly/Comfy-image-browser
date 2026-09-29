@@ -47,10 +47,32 @@ pub struct ServerHandle {
 /// active folder the event belongs to, so each SSE subscriber can ignore events for folders
 /// other than the one it is watching.
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FeedEvent {
     pub folder: String,
     pub path: String,
     pub name: String,
+    /// Epoch millis, so the client can order live arrivals the same way `sort=mtime` does.
+    pub mtime: u64,
+    /// Pixel size, so a live arrival takes its real shape in the grid straight away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    /// SFW verdict decided once, here, at discovery time — a subscriber in SFW mode then costs
+    /// a flag test instead of a metadata read per connection. Not sent to the client.
+    #[serde(skip)]
+    pub nsfw: bool,
+}
+
+/// A folder watcher plus the number of `/api/feed` streams currently relying on it. Watchers are
+/// per folder rather than one global one: two phones (or a phone mid-reconnect) can be watching
+/// different folders, and re-targeting a single watcher silently killed the other one's feed.
+pub struct FeedWatch {
+    /// Held only to keep the watcher alive; dropping this entry stops watching the folder.
+    #[allow(dead_code)]
+    pub watcher: notify::RecommendedWatcher,
+    pub subscribers: usize,
 }
 
 pub struct GlobalMobileState {
@@ -60,13 +82,16 @@ pub struct GlobalMobileState {
     pub app_handle: Option<tauri::AppHandle>,
     /// Broadcast channel fanning live-feed events out to every connected `/api/feed` stream.
     pub feed_tx: broadcast::Sender<FeedEvent>,
-    /// The single active folder watcher. Re-targeted as mobile clients change folders, so the
-    /// feed always follows whatever folder the phone is currently browsing.
-    pub feed_watcher: Option<notify::RecommendedWatcher>,
-    pub feed_folder: Option<String>,
+    /// Active watchers, keyed by normalized (forward-slash) folder.
+    pub feed_watchers: std::collections::HashMap<String, FeedWatch>,
 }
 
 pub type SharedState = Arc<Mutex<GlobalMobileState>>;
+
+/// Query flags arrive as strings; treat the usual truthy spellings as set.
+fn truthy(v: &Option<String>) -> bool {
+    matches!(v.as_deref(), Some("1") | Some("true"))
+}
 
 #[derive(Deserialize)]
 pub struct SubfoldersQuery {
@@ -80,6 +105,32 @@ pub struct ImagesQuery {
     /// are excluded from the feed.
     #[serde(default)]
     pub sfw: Option<String>,
+    /// "name" (default) or "mtime". Both ascending, so a freshly generated image always lands at
+    /// the end of the feed — the direction the viewer scrolls toward and refreshes at.
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// "1"/"true" serves the LAST `limit` entries instead of the page at `offset`. This is what
+    /// pull-to-refresh at the end of the feed asks for.
+    #[serde(default)]
+    pub tail: Option<String>,
+    /// A path to find in the current ordering. The page returned contains it and `locateIndex`
+    /// reports where it landed — how Resume survives images moving in and out of the folder.
+    #[serde(default)]
+    pub locate: Option<String>,
+    /// Page anchors: serve the entries directly after / before this path in the ordering.
+    ///
+    /// Paging by number breaks under the feed's own actions — every image sent to `_Keep` or
+    /// `_Trash` leaves the folder and pulls every later index down one, so "give me offset 120"
+    /// silently skips as many images as the user just classified. Anchoring to a path the client
+    /// actually holds keeps the sequence continuous no matter how much moved underneath it.
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default)]
+    pub before: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -92,27 +143,249 @@ pub struct ImageQuery {
 }
 
 #[derive(Deserialize)]
-pub struct FeedQuery {
-    pub folder: String,
+pub struct ThumbQuery {
+    pub path: String,
 }
 
-/// Is `p` a real image we want to surface in the live feed? Excludes hidden/system subfolders
-/// (`_Trash`, `_Keep`, dotfolders) so re-shelving an image doesn't re-announce it.
-fn is_feed_image(p: &Path) -> bool {
-    let ext_ok = p
-        .extension()
+#[derive(Deserialize)]
+pub struct FeedQuery {
+    pub folder: String,
+    /// "1"/"true": drop images judged NSFW instead of streaming them. Without this the SFW
+    /// toggle only filtered the browse listing, and a live arrival walked straight past it.
+    #[serde(default)]
+    pub sfw: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageEntry {
+    pub path: String,
+    pub name: String,
+    /// Modification time in epoch millis; 0 when the filesystem wouldn't say.
+    pub mtime: u64,
+    /// Pixel size, so the grid can reserve each tile's box before its thumbnail arrives. Read
+    /// (from the file header) only for the entries of the page being served, never for the whole
+    /// listing; absent when the header can't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+}
+
+/// One page of a folder's images. `total` counts the whole (SFW-filtered) ordering, so the client
+/// can show real progress and know where the end is without holding every entry.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImagesPage {
+    pub total: usize,
+    pub offset: usize,
+    pub images: Vec<ImageEntry>,
+    pub locate_index: Option<usize>,
+    /// Whether the ordering continues past this page. The client asks this rather than comparing
+    /// counts, because its own numbering drifts from the server's as images are classified away.
+    pub has_more: bool,
+    /// Whether an `after`/`before` anchor was found. False means the anchor itself left the folder
+    /// and the page fell back to `offset`, so the client can expect a seam.
+    pub anchor_found: bool,
+    /// SFW mode only: how many images a keyword match hid...
+    pub hidden_nsfw: usize,
+    /// ...and how many were hidden because their prompt could not be read at all.
+    pub hidden_unknown: usize,
+}
+
+const DEFAULT_PAGE: usize = 60;
+const MAX_PAGE: usize = 500;
+
+/// SFW mode judges an image from its indexed prompt. For images the index hasn't seen — the
+/// just-generated ones the live feed exists for — the prompt is read off the file instead. That
+/// read is bounded: at most `SFW_PARSE_BUDGET` files per request, and skipped altogether when a
+/// folder is so far from indexed that parsing a way through it would stall the request.
+const SFW_PARSE_BUDGET: usize = 150;
+const SFW_PARSE_GIVE_UP: usize = 600;
+
+fn is_image_ext(p: &Path) -> bool {
+    p.extension()
         .map(|e| {
             let e = e.to_string_lossy().to_lowercase();
             e == "png" || e == "jpg" || e == "jpeg" || e == "webp"
         })
-        .unwrap_or(false);
-    if !ext_ok {
+        .unwrap_or(false)
+}
+
+/// `p` with `root` and the separator after it removed, or the whole path when `p` is not under
+/// `root`. Case-insensitive on Windows, where the same folder reaches us in either case.
+fn strip_root<'a>(p_norm: &'a str, root_norm: &str) -> &'a str {
+    let root = root_norm.trim_end_matches('/');
+    if root.is_empty() {
+        return p_norm;
+    }
+    let cut = root.len();
+    if p_norm.len() > cut && p_norm.as_bytes()[cut] == b'/' && p_norm[..cut].eq_ignore_ascii_case(root)
+    {
+        &p_norm[cut + 1..]
+    } else {
+        p_norm
+    }
+}
+
+/// Is `p` a real image we want to surface in the live feed?
+///
+/// Hidden/system buckets (`_Trash`, `_Keep`, dotfolders) are skipped so re-shelving an image
+/// doesn't re-announce it — but only for the path *below* `root_norm`. The watched folder's own
+/// path may legitimately contain such a segment (`D:/AI/_comfy/output`, `C:/Users/me/.comfy`),
+/// and testing the absolute path there silenced the live feed for the whole folder.
+fn is_feed_image(p: &Path, root_norm: &str) -> bool {
+    if !is_image_ext(p) {
         return false;
     }
-    !p.components().any(|c| {
-        let s = c.as_os_str().to_string_lossy();
-        s.starts_with('_') || s.starts_with('.')
-    })
+    let p_norm = p.to_string_lossy().replace('\\', "/");
+    !strip_root(&p_norm, root_norm)
+        .split('/')
+        .any(|s| s.starts_with('_') || s.starts_with('.'))
+}
+
+fn mtime_millis(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// What SFW mode concluded about one image.
+enum Verdict {
+    Sfw,
+    Nsfw,
+    /// Nothing could be read about it. Hidden, because a feed the user put in SFW mode must not
+    /// surface an image it was unable to judge.
+    Unknown,
+}
+
+/// The inputs an SFW pass needs: the keyword matcher, and the prompts the index already knows
+/// (keyed by lowercase basename — filenames are unique within a folder, which sidesteps
+/// separator and normalization differences between disk paths and DB-stored ones).
+struct SfwCtx {
+    matcher: crate::nsfw::NsfwMatcher,
+    indexed: std::collections::HashMap<String, Option<String>>,
+}
+
+impl SfwCtx {
+    /// `budget` is the shared allowance of on-demand metadata reads, decremented as they happen.
+    fn judge(&self, path: &Path, lower_name: &str, budget: &mut usize) -> Verdict {
+        if self.matcher.is_nsfw(None, Some(lower_name)) {
+            return Verdict::Nsfw;
+        }
+        // A row in the index is authoritative, including one that recorded no prompt.
+        if let Some(prompt) = self.indexed.get(lower_name) {
+            return if self.matcher.is_nsfw(prompt.as_deref(), None) {
+                Verdict::Nsfw
+            } else {
+                Verdict::Sfw
+            };
+        }
+        if *budget == 0 {
+            return Verdict::Unknown;
+        }
+        *budget -= 1;
+        match crate::metadata::read_metadata(path) {
+            Ok(meta) => {
+                if self.matcher.is_nsfw(meta.prompt.as_deref(), None) {
+                    Verdict::Nsfw
+                } else {
+                    Verdict::Sfw
+                }
+            }
+            Err(_) => Verdict::Unknown,
+        }
+    }
+}
+
+struct Listing {
+    entries: Vec<ImageEntry>,
+    hidden_nsfw: usize,
+    hidden_unknown: usize,
+}
+
+/// Every image in `folder` (non-recursive) in feed order, with SFW mode already applied.
+///
+/// Filtering happens over the whole ordering rather than per page: a hidden image shifts every
+/// index behind it, and the client addresses images by index (`offset`, Resume, jump-to-number).
+fn list_folder_images(folder: &str, sort_mtime: bool, sfw: Option<&SfwCtx>) -> Listing {
+    let mut candidates: Vec<(ImageEntry, String)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !is_image_ext(&p) {
+                continue;
+            }
+            let name = match p.file_name() {
+                Some(n) => n.to_string_lossy().to_string(),
+                None => continue,
+            };
+            let mtime = entry.metadata().as_ref().map(mtime_millis).unwrap_or(0);
+            let lower = name.to_lowercase();
+            candidates.push((
+                ImageEntry { path: p.to_string_lossy().to_string(), name, mtime, w: None, h: None },
+                lower,
+            ));
+        }
+    }
+
+    if sort_mtime {
+        candidates.sort_by(|a, b| a.0.mtime.cmp(&b.0.mtime).then_with(|| a.1.cmp(&b.1)));
+    } else {
+        candidates.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    }
+
+    let Some(ctx) = sfw else {
+        return Listing {
+            entries: candidates.into_iter().map(|(e, _)| e).collect(),
+            hidden_nsfw: 0,
+            hidden_unknown: 0,
+        };
+    };
+
+    // A folder this far from indexed can't be parsed out of within a request; hide what the
+    // index doesn't cover and let the client say so, rather than blocking on thousands of reads.
+    let unindexed = candidates.iter().filter(|(_, l)| !ctx.indexed.contains_key(l)).count();
+    let mut budget = if unindexed > SFW_PARSE_GIVE_UP { 0 } else { SFW_PARSE_BUDGET };
+    if budget == 0 && unindexed > 0 {
+        log::warn!(
+            "SFW mode: {} of {} images in {} are not indexed; hiding them unjudged",
+            unindexed,
+            candidates.len(),
+            folder
+        );
+    }
+
+    let mut out = Listing { entries: Vec::new(), hidden_nsfw: 0, hidden_unknown: 0 };
+    for (entry, lower) in candidates {
+        match ctx.judge(Path::new(&entry.path), &lower, &mut budget) {
+            Verdict::Sfw => out.entries.push(entry),
+            Verdict::Nsfw => out.hidden_nsfw += 1,
+            Verdict::Unknown => out.hidden_unknown += 1,
+        }
+    }
+    out
+}
+
+/// SFW verdict for a file the index cannot be expected to know: a live-feed arrival is seconds
+/// old, so its prompt is read straight off the file. An unreadable file counts as NSFW.
+fn judge_live_file(nsfw_tags: &[String], path: &Path, name: &str) -> bool {
+    let matcher = crate::nsfw::NsfwMatcher::new(nsfw_tags);
+    if matcher.is_empty() {
+        return false;
+    }
+    if matcher.is_nsfw(None, Some(&name.to_lowercase())) {
+        return true;
+    }
+    match crate::metadata::read_metadata(path) {
+        Ok(meta) => matcher.is_nsfw(meta.prompt.as_deref(), None),
+        Err(e) => {
+            log::debug!("Live feed: can't read metadata of {:?} ({}); treating as NSFW", path, e);
+            true
+        }
+    }
 }
 
 /// Asynchronously waits until `path` is completely written by an external generator (e.g. ComfyUI).
@@ -207,27 +480,55 @@ async fn is_image_complete(path: &Path) -> bool {
     true
 }
 
-/// Point the single live-feed watcher at `folder` (recursive), recreating it only when the
-/// target actually changes. New image files under the folder are broadcast to feed_tx.
-fn ensure_feed_watcher(state: &SharedState, folder: &str) {
+/// One `/api/feed` stream's claim on a folder watcher. Held by the stream, so the watcher is
+/// released exactly when the last subscriber for that folder disconnects.
+pub struct FeedSubscription {
+    state: SharedState,
+    folder: String,
+}
+
+impl Drop for FeedSubscription {
+    fn drop(&mut self) {
+        let mut gs = self.state.lock().unwrap();
+        if let Some(w) = gs.feed_watchers.get_mut(&self.folder) {
+            w.subscribers = w.subscribers.saturating_sub(1);
+            if w.subscribers == 0 {
+                gs.feed_watchers.remove(&self.folder);
+                log::info!("Live feed stopped watching {}", self.folder);
+            }
+        }
+    }
+}
+
+/// Watch `folder_norm` (recursive) for the caller's stream, sharing an existing watcher when one
+/// is already up for that folder. New image files are broadcast to feed_tx, each carrying the SFW
+/// verdict so subscribers don't each have to read the file.
+fn acquire_feed_watcher(state: &SharedState, folder_norm: &str) -> Option<FeedSubscription> {
     let handle = match tokio::runtime::Handle::try_current() {
         Ok(h) => h,
         Err(e) => {
             log::error!("Failed to get tokio runtime handle for feed watcher: {}", e);
-            return;
+            return None;
         }
     };
 
-    let normalized = folder.replace('\\', "/");
+    let claim = || FeedSubscription {
+        state: Arc::clone(state),
+        folder: folder_norm.to_string(),
+    };
+
     let tx = {
-        let gs = state.lock().unwrap();
-        if gs.feed_folder.as_deref() == Some(normalized.as_str()) && gs.feed_watcher.is_some() {
-            return; // already watching this folder
+        let mut gs = state.lock().unwrap();
+        if let Some(w) = gs.feed_watchers.get_mut(folder_norm) {
+            w.subscribers += 1;
+            return Some(claim());
         }
         gs.feed_tx.clone()
     };
 
-    let folder_for_cb = normalized.clone();
+    let root = folder_norm.to_string();
+    // Weak, so a live watcher's callback doesn't keep the state it lives in alive through itself.
+    let weak_state = Arc::downgrade(state);
     let mut watcher = match notify::RecommendedWatcher::new(
         move |res: notify::Result<notify::Event>| {
             let event = match res {
@@ -238,26 +539,51 @@ fn ensure_feed_watcher(state: &SharedState, folder: &str) {
                 return;
             }
             for p in event.paths {
-                if is_feed_image(&p) {
-                    let tx = tx.clone();
-                    let folder_for_cb = folder_for_cb.clone();
-                    let path_buf = p.clone();
-                    handle.spawn(async move {
-                        if wait_for_file_complete(path_buf.clone()).await {
-                            let name = path_buf
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let path = path_buf.to_string_lossy().replace('\\', "/");
-                            log::debug!("Live feed event ready: {} ({} subscribers)", path, tx.receiver_count());
-                            let _ = tx.send(FeedEvent {
-                                folder: folder_for_cb,
-                                path,
-                                name,
-                            });
-                        }
-                    });
+                if !is_feed_image(&p, &root) {
+                    continue;
                 }
+                let tx = tx.clone();
+                let root = root.clone();
+                let weak_state = weak_state.clone();
+                let path_buf = p.clone();
+                handle.spawn(async move {
+                    if !wait_for_file_complete(path_buf.clone()).await {
+                        return;
+                    }
+                    let name = path_buf
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let nsfw_tags = match weak_state.upgrade() {
+                        Some(s) => s.lock().unwrap().settings.nsfw_tags.clone(),
+                        None => return,
+                    };
+                    let judged = {
+                        let path_buf = path_buf.clone();
+                        let name = name.clone();
+                        tokio::task::spawn_blocking(move || {
+                            judge_live_file(&nsfw_tags, &path_buf, &name)
+                        })
+                        .await
+                        .unwrap_or(true)
+                    };
+                    let mtime = tokio::fs::metadata(&path_buf)
+                        .await
+                        .map(|m| mtime_millis(&m))
+                        .unwrap_or(0);
+                    // The file is complete by now (waited for above), so its header is readable.
+                    let (w, h) = image::image_dimensions(&path_buf)
+                        .map(|(w, h)| (Some(w), Some(h)))
+                        .unwrap_or((None, None));
+                    let path = path_buf.to_string_lossy().replace('\\', "/");
+                    log::debug!(
+                        "Live feed event ready: {} (nsfw={}, {} subscribers)",
+                        path,
+                        judged,
+                        tx.receiver_count()
+                    );
+                    let _ = tx.send(FeedEvent { folder: root, path, name, mtime, w, h, nsfw: judged });
+                });
             }
         },
         notify::Config::default(),
@@ -265,7 +591,7 @@ fn ensure_feed_watcher(state: &SharedState, folder: &str) {
         Ok(w) => w,
         Err(e) => {
             log::warn!("Failed to create feed watcher: {}", e);
-            return;
+            return None;
         }
     };
 
@@ -273,25 +599,37 @@ fn ensure_feed_watcher(state: &SharedState, folder: &str) {
     // phone sends may use `/` (root/recent folders are stored normalized) or `\` (subfolders
     // from read_dir), so convert to the platform separator before watching.
     let watch_target: String = if std::path::MAIN_SEPARATOR == '\\' {
-        normalized.replace('/', "\\")
+        folder_norm.replace('/', "\\")
     } else {
-        normalized.clone()
+        folder_norm.to_string()
     };
     if let Err(e) = watcher.watch(Path::new(&watch_target), RecursiveMode::Recursive) {
         log::warn!("Failed to watch feed folder {}: {}", watch_target, e);
-        return;
+        return None;
     }
     log::info!("Live feed watching {} (recursive)", watch_target);
 
     let mut gs = state.lock().unwrap();
-    gs.feed_watcher = Some(watcher); // dropping the previous watcher stops the old folder
-    gs.feed_folder = Some(normalized);
+    match gs.feed_watchers.entry(folder_norm.to_string()) {
+        // Another connection for this folder won the race; ours drops with this branch.
+        std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().subscribers += 1,
+        std::collections::hash_map::Entry::Vacant(e) => {
+            e.insert(FeedWatch { watcher, subscribers: 1 });
+        }
+    }
+    Some(claim())
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionRequest {
-    pub path: String,
+    /// One image. Answered in plain text, as it always was.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// A batch (the grid's multi-select and cull). Answered with a JSON [`BatchResult`], because a
+    /// batch can half-succeed and the client has to know which tiles to put back.
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
     pub action: String,
     /// For the `undo` action: which bucket the file was moved into ("keep" | "trash").
     #[serde(default)]
@@ -300,8 +638,11 @@ pub struct ActionRequest {
 
 /// Helper to check if a path is within approved roots
 fn is_path_authorized(path: &Path, gs: &GlobalMobileState) -> bool {
-    let mut roots: Vec<PathBuf> = gs.settings.authorized_folders.iter().map(PathBuf::from).collect();
-    roots.extend(gs.state.recent_folders.iter().map(PathBuf::from));
+    is_under_roots(path, gs.settings.authorized_folders.iter().chain(gs.state.recent_folders.iter()))
+}
+
+fn is_under_roots<'a>(path: &Path, roots: impl Iterator<Item = &'a String>) -> bool {
+    let roots: Vec<PathBuf> = roots.map(PathBuf::from).collect();
 
     // Normalize target path: handle Windows prefix and case
     let target = match path.canonicalize() {
@@ -347,6 +688,7 @@ pub async fn start_server(shared_state: SharedState) {
         .route("/api/subfolders", get(get_subfolders_handler))
         .route("/api/images", get(get_images_handler))
         .route("/api/image", get(get_image_handler))
+        .route("/api/thumb", get(get_thumb_handler))
         .route("/api/feed", get(get_feed_handler))
         .route("/api/action", post(post_action_handler))
         .layer(CorsLayer::permissive())
@@ -373,8 +715,40 @@ pub async fn start_server(shared_state: SharedState) {
     }
 }
 
-async fn root_handler() -> Html<&'static str> {
-    Html(include_str!("mobile_index.html"))
+/// Dev harness (`--bin mobile-bench`): the real mobile server over one folder, without the Tauri
+/// app around it — so the page, listing and thumbnails can be measured against real files.
+/// Keep/Trash need the app's database and answer "App handle not available" here.
+pub fn run_bench(folder: String, port: u16, html: Option<PathBuf>) {
+    if let Some(h) = html {
+        let _ = BENCH_HTML.set(h);
+    }
+    let state: SharedState = Arc::new(Mutex::new(GlobalMobileState {
+        settings: MobileServerSettings {
+            enabled: true,
+            port,
+            local_only: true,
+            authorized_folders: vec![folder.clone()],
+            nsfw_tags: Vec::new(),
+        },
+        state: MobileState { recent_folders: Vec::new(), authorized_folders: vec![folder] },
+        handle: None,
+        app_handle: None,
+        feed_tx: broadcast::channel(256).0,
+        feed_watchers: std::collections::HashMap::new(),
+    }));
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(start_server(state));
+}
+
+/// Set by the bench harness only: serve the page from disk, so edits show on reload without a
+/// rebuild. The app never sets it and always serves the copy compiled in.
+static BENCH_HTML: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+async fn root_handler() -> Html<std::borrow::Cow<'static, str>> {
+    if let Some(page) = BENCH_HTML.get().and_then(|p| std::fs::read_to_string(p).ok()) {
+        return Html(page.into());
+    }
+    Html(include_str!("mobile_index.html").into())
 }
 
 async fn get_state_handler(State(state): State<SharedState>) -> Json<MobileState> {
@@ -418,81 +792,112 @@ async fn get_images_handler(
     State(state): State<SharedState>,
     Query(query): Query<ImagesQuery>,
 ) -> impl IntoResponse {
-    let path = Path::new(&query.folder);
-
-    let sfw_mode = matches!(query.sfw.as_deref(), Some("1") | Some("true"));
+    let folder = query.folder.clone();
 
     // Pull what we need from shared state (auth, NSFW keywords, app handle) under one lock.
     let (nsfw_tags, app_handle) = {
         let gs = state.lock().unwrap();
-        if !is_path_authorized(path, &gs) {
-            log::warn!("Access denied for images: {:?}", path);
+        if !is_path_authorized(Path::new(&folder), &gs) {
+            log::warn!("Access denied for images: {:?}", folder);
             return (StatusCode::FORBIDDEN, "Access denied").into_response();
         }
         (gs.settings.nsfw_tags.clone(), gs.app_handle.clone())
     };
 
-    // Build a filename -> NSFW lookup only when SFW mode is requested. Keyed by lowercase
-    // basename (filenames are unique within a folder) to sidestep path-separator/normalization
-    // differences between disk paths and DB-stored paths. Images not found in the index are
-    // treated as SFW (shown) so a stale/partial index never blanks the feed.
-    let nsfw_names: Option<std::collections::HashSet<String>> = if sfw_mode {
-        let matcher = crate::nsfw::NsfwMatcher::new(&nsfw_tags);
-        if matcher.is_empty() {
-            None
-        } else if let Some(app) = app_handle {
-            let db_state = app.state::<DbState>();
-            let guard = db_state.0.lock().unwrap();
-            match guard.as_ref().map(|db| db.get_folder_prompts(&query.folder)) {
-                Some(Ok(prompts)) => {
-                    let mut set = std::collections::HashSet::new();
-                    for (p, prompt) in prompts {
-                        let base = Path::new(&p)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_lowercase())
-                            .unwrap_or_default();
-                        if base.is_empty() {
-                            continue;
-                        }
-                        if matcher.is_nsfw(prompt.as_deref(), Some(&base)) {
-                            set.insert(base);
+    let sfw_mode = truthy(&query.sfw);
+    let sort_mtime = query.sort.as_deref() == Some("mtime");
+    let tail = truthy(&query.tail);
+    let limit = query.limit.unwrap_or(DEFAULT_PAGE).min(MAX_PAGE);
+    let offset_req = query.offset.unwrap_or(0);
+    let locate = query.locate.clone();
+    let after = query.after.clone();
+    let before = query.before.clone();
+
+    // Listing a folder, querying the index and reading prompts off disk are all blocking work.
+    // Left on the async worker, one big folder listing stalled every other request behind it —
+    // including the SSE live feed.
+    let page = tokio::task::spawn_blocking(move || {
+        let sfw = if sfw_mode {
+            let matcher = crate::nsfw::NsfwMatcher::new(&nsfw_tags);
+            if matcher.is_empty() {
+                None // no keywords configured: nothing is NSFW, so nothing to filter
+            } else {
+                let mut indexed = std::collections::HashMap::new();
+                if let Some(app) = &app_handle {
+                    let db_state = app.state::<DbState>();
+                    let guard = db_state.0.lock().unwrap();
+                    if let Some(Ok(prompts)) = guard.as_ref().map(|db| db.get_folder_prompts(&folder)) {
+                        for (p, prompt) in prompts {
+                            let base = Path::new(&p)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_lowercase())
+                                .unwrap_or_default();
+                            if !base.is_empty() {
+                                indexed.insert(base, prompt);
+                            }
                         }
                     }
-                    Some(set)
                 }
-                _ => None,
+                Some(SfwCtx { matcher, indexed })
             }
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
 
-    let mut images = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if let Some(ext) = p.extension() {
-                let ext = ext.to_string_lossy().to_lowercase();
-                if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" {
-                    let name = p.file_name().unwrap().to_string_lossy().to_string();
-                    if let Some(blocked) = &nsfw_names {
-                        if blocked.contains(&name.to_lowercase()) {
-                            continue;
-                        }
-                    }
-                    images.push(serde_json::json!({
-                        "path": p.to_string_lossy(),
-                        "name": name
-                    }));
-                }
-            }
+        let listing = list_folder_images(&folder, sort_mtime, sfw.as_ref());
+        let total = listing.entries.len();
+
+        // Resume and paging both ask by path rather than by index, so that classifying images out
+        // of the folder — which shifts every index behind them — doesn't land the user somewhere
+        // else, and doesn't make the next page skip whatever was classified.
+        let find = |want: &str| {
+            let want = want.replace('\\', "/");
+            listing
+                .entries
+                .iter()
+                .position(|e| e.path.replace('\\', "/").eq_ignore_ascii_case(&want))
+        };
+        let locate_index = locate.as_deref().and_then(&find);
+        let after_index = after.as_deref().and_then(&find);
+        let before_index = before.as_deref().and_then(&find);
+
+        let (offset, end) = if tail {
+            (total.saturating_sub(limit), total)
+        } else if let Some(i) = locate_index {
+            let o = i.saturating_sub(2); // a couple of posts of run-up above the resumed image
+            (o, o.saturating_add(limit).min(total))
+        } else if let Some(i) = after_index {
+            let o = (i + 1).min(total);
+            (o, o.saturating_add(limit).min(total))
+        } else if let Some(i) = before_index {
+            let e = i.min(total);
+            (e.saturating_sub(limit), e)
+        } else {
+            let o = offset_req.min(total);
+            (o, o.saturating_add(limit).min(total))
+        };
+
+        let asked_for_anchor = after.is_some() || before.is_some();
+        ImagesPage {
+            total,
+            offset,
+            images: with_dimensions(&listing.entries[offset..end]),
+            locate_index,
+            has_more: end < total,
+            anchor_found: !asked_for_anchor || after_index.is_some() || before_index.is_some(),
+            hidden_nsfw: listing.hidden_nsfw,
+            hidden_unknown: listing.hidden_unknown,
+        }
+    })
+    .await;
+
+    match page {
+        Ok(page) => Json(page).into_response(),
+        Err(e) => {
+            log::error!("Failed to list images: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, "Failed to list folder").into_response()
         }
     }
-
-    images.sort_by(|a, b| a["name"].as_str().unwrap().cmp(b["name"].as_str().unwrap()));
-    Json(images).into_response()
 }
 
 async fn get_image_handler(State(state): State<SharedState>, Query(query): Query<ImageQuery>) -> Response {
@@ -510,7 +915,7 @@ async fn get_image_handler(State(state): State<SharedState>, Query(query): Query
                        else if query.path.to_lowercase().ends_with(".webp") { "image/webp" }
                        else { "image/jpeg" };
             let mut builder = Response::builder().header(axum::http::header::CONTENT_TYPE, mime);
-            if matches!(query.dl.as_deref(), Some("1") | Some("true")) {
+            if truthy(&query.dl) {
                 // Force a download with the original filename. RFC 5987 filename* covers
                 // non-ASCII names (e.g. Korean) for browsers that support it.
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "image".into());
@@ -527,9 +932,68 @@ async fn get_image_handler(State(state): State<SharedState>, Query(query): Query
     }
 }
 
+/// Edge of the grid's thumbnails. A 3-column phone grid tile is ~130 CSS px, so 384 still covers a
+/// 2-column layout on a 3x screen without shipping the multi-megabyte original.
+const THUMB_SIZE: u32 = 384;
+
+/// Thumbnails generated at once. A freshly opened grid asks for a screenful together; decoding
+/// that many full-size PNGs in parallel starved the desktop app itself.
+fn thumb_permits() -> &'static tokio::sync::Semaphore {
+    static PERMITS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    PERMITS.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
+/// The grid's tile image: a cached JPEG thumbnail (shared with the desktop app's cache). The client
+/// appends `v=<mtime>` to the URL, so an edited file gets a new URL and caching it forever is safe.
+async fn get_thumb_handler(State(state): State<SharedState>, Query(query): Query<ThumbQuery>) -> Response {
+    {
+        let gs = state.lock().unwrap();
+        if !is_path_authorized(Path::new(&query.path), &gs) {
+            return (StatusCode::FORBIDDEN, "Access denied").into_response();
+        }
+    }
+
+    let Ok(_permit) = thumb_permits().acquire().await else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Shutting down").into_response();
+    };
+    let path = query.path.clone();
+    let data = tokio::task::spawn_blocking(move || {
+        crate::thumbnails::thumbnail_file(&path, THUMB_SIZE).and_then(|p| std::fs::read(p).map_err(|e| e.to_string()))
+    })
+    .await;
+
+    match data {
+        Ok(Ok(bytes)) => Response::builder()
+            .header(axum::http::header::CONTENT_TYPE, "image/jpeg")
+            .header(axum::http::header::CACHE_CONTROL, "private, max-age=31536000, immutable")
+            .body(axum::body::Body::from(bytes))
+            .unwrap(),
+        Ok(Err(e)) => {
+            log::warn!("Thumbnail failed for {:?}: {}", query.path, e);
+            (StatusCode::INTERNAL_SERVER_ERROR, "Failed to make thumbnail").into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// `entries` with their pixel size filled in from the file headers. Cheap enough per page (a header
+/// read each) and pointless for the whole listing, which is why it is applied only to the slice.
+fn with_dimensions(entries: &[ImageEntry]) -> Vec<ImageEntry> {
+    entries
+        .iter()
+        .map(|e| {
+            let (w, h) = match image::image_dimensions(&e.path) {
+                Ok((w, h)) => (Some(w), Some(h)),
+                Err(_) => (None, None),
+            };
+            ImageEntry { w, h, ..e.clone() }
+        })
+        .collect()
+}
+
 /// Server-Sent Events stream of new images appearing in `folder` (recursive). The phone opens
-/// this for whatever folder it is currently browsing; the watcher re-targets accordingly, so
-/// the live feed follows the phone even as the ComfyUI output folder changes.
+/// this for whatever folder it is currently browsing, and each folder gets its own watcher for as
+/// long as someone is streaming it — so two phones on two folders both keep their live feed.
 async fn get_feed_handler(
     State(state): State<SharedState>,
     Query(query): Query<FeedQuery>,
@@ -542,84 +1006,147 @@ async fn get_feed_handler(
         }
     }
 
-    ensure_feed_watcher(&state, &folder);
-
     let normalized = folder.replace('\\', "/");
+    let Some(subscription) = acquire_feed_watcher(&state, &normalized) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to watch folder").into_response();
+    };
+    let sfw_mode = truthy(&query.sfw);
     let rx = { state.lock().unwrap().feed_tx.subscribe() };
 
+    // `subscription` is moved into the closure and so lives exactly as long as the stream: the
+    // watcher is released when the client disconnects.
     let stream = BroadcastStream::new(rx).filter_map(move |res| match res {
-        Ok(ev) if ev.folder == normalized => match Event::default().event("new-image").json_data(&ev) {
-            Ok(e) => Some(Ok::<Event, Infallible>(e)),
-            Err(_) => None,
-        },
-        // Ignore events for other folders and Lagged notifications.
+        Ok(ev) if ev.folder == subscription.folder => {
+            if sfw_mode && ev.nsfw {
+                return None;
+            }
+            match Event::default().event("new-image").json_data(&ev) {
+                Ok(e) => Some(Ok::<Event, Infallible>(e)),
+                Err(_) => None,
+            }
+        }
+        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
+            // The client will pick these up from its next end-of-feed refresh.
+            log::warn!("Live feed subscriber lagged, {} event(s) dropped", n);
+            None
+        }
+        // Events for other folders.
         _ => None,
     });
 
     Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }
 
+/// Where an image sits after `action`, if the action moves it: `_Keep` / `_Trash` beside it.
+fn bucket_path(original: &Path, prev_action: Option<&str>) -> Result<PathBuf, String> {
+    let subdir = match prev_action {
+        Some("keep") => "_Keep",
+        Some("trash") => "_Trash",
+        _ => return Err("Missing or invalid prevAction for undo".to_string()),
+    };
+    match (original.parent(), original.file_name()) {
+        (Some(parent), Some(name)) => Ok(parent.join(subdir).join(name)),
+        _ => Err("Invalid path for undo".to_string()),
+    }
+}
+
+/// Outcome of a batch action: which paths moved and which did not, so the client can put back
+/// exactly the tiles whose file is still where it was.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchResult {
+    pub done: Vec<String>,
+    pub failed: Vec<BatchFailure>,
+}
+
+#[derive(Serialize)]
+pub struct BatchFailure {
+    pub path: String,
+    pub error: String,
+}
+
+/// Apply one action to one image. Errors carry the status the single-path API answers with.
+fn apply_action(
+    authorized: &dyn Fn(&Path) -> bool,
+    db_state: &DbState,
+    path_str: &str,
+    action: &str,
+    prev_action: Option<&str>,
+) -> Result<(), (StatusCode, String)> {
+    use crate::file_ops;
+    let original = PathBuf::from(path_str);
+
+    // For `undo`, the file currently lives in the _Keep/_Trash bucket, so that is the
+    // path that exists on disk and must be authorized (the original does not exist yet).
+    let undo_current = if action == "undo" {
+        Some(bucket_path(&original, prev_action).map_err(|e| (StatusCode::BAD_REQUEST, e))?)
+    } else {
+        None
+    };
+    let auth_path: &Path = undo_current.as_deref().unwrap_or(&original);
+    if !authorized(auth_path) {
+        log::warn!("Access denied for action: {:?} with path: {:?}", action, auth_path);
+        return Err((StatusCode::FORBIDDEN, "Access denied".to_string()));
+    }
+
+    log::info!("Executing mobile action: {} on {:?}", action, original);
+    let result = match action {
+        "keep" => file_ops::move_to_keep_impl(db_state, vec![path_str.to_string()]),
+        "trash" => file_ops::delete_to_trash_impl(db_state, vec![path_str.to_string()]),
+        "skip" => Ok(()),
+        "undo" => {
+            let current = undo_current.expect("undo_current set for undo action");
+            file_ops::undo_move_impl(db_state, path_str, &current.to_string_lossy())
+        }
+        _ => return Err((StatusCode::BAD_REQUEST, "Invalid action".to_string())),
+    };
+    result.map_err(|e| {
+        log::error!("Action failed: {}", e);
+        (StatusCode::INTERNAL_SERVER_ERROR, e)
+    })
+}
+
+/// Apply one action to each of `paths`, independently: one file that won't move doesn't strand the
+/// rest, and the answer says which did.
+fn apply_batch(
+    authorized: &dyn Fn(&Path) -> bool,
+    db_state: &DbState,
+    paths: Vec<String>,
+    action: &str,
+    prev_action: Option<&str>,
+) -> BatchResult {
+    let mut out = BatchResult::default();
+    for p in paths {
+        match apply_action(authorized, db_state, &p, action, prev_action) {
+            Ok(()) => out.done.push(p),
+            Err((_, error)) => out.failed.push(BatchFailure { path: p, error }),
+        }
+    }
+    out
+}
+
 async fn post_action_handler(
     State(state): State<SharedState>,
     Json(payload): Json<ActionRequest>,
 ) -> impl IntoResponse {
-    use crate::file_ops;
-
-    let path_str = payload.path.clone();
-    let original = PathBuf::from(&path_str);
-
-    // For `undo`, the file currently lives in the _Keep/_Trash bucket, so that is the
-    // path that exists on disk and must be authorized (the original does not exist yet).
-    let undo_current: Option<PathBuf> = if payload.action == "undo" {
-        let subdir = match payload.prev_action.as_deref() {
-            Some("keep") => "_Keep",
-            Some("trash") => "_Trash",
-            _ => return (StatusCode::BAD_REQUEST, "Missing or invalid prevAction for undo").into_response(),
-        };
-        match (original.parent(), original.file_name()) {
-            (Some(parent), Some(name)) => Some(parent.join(subdir).join(name)),
-            _ => return (StatusCode::BAD_REQUEST, "Invalid path for undo").into_response(),
-        }
-    } else {
-        None
+    let app_handle = { state.lock().unwrap().app_handle.clone() };
+    let Some(app) = app_handle else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "App handle not available").into_response();
     };
+    let db_state = app.state::<DbState>();
+    let prev = payload.prev_action.as_deref();
+    let authorized = |p: &Path| is_path_authorized(p, &state.lock().unwrap());
 
-    let auth_path: &Path = undo_current.as_deref().unwrap_or(&original);
+    if let Some(paths) = payload.paths {
+        return Json(apply_batch(&authorized, db_state.inner(), paths, &payload.action, prev)).into_response();
+    }
 
-    let app_handle = {
-        let gs = state.lock().unwrap();
-        if !is_path_authorized(auth_path, &gs) {
-            log::warn!("Access denied for action: {:?} with path: {:?}", payload.action, auth_path);
-            return (StatusCode::FORBIDDEN, "Access denied").into_response();
-        }
-        gs.app_handle.clone()
+    let Some(path) = payload.path else {
+        return (StatusCode::BAD_REQUEST, "Missing path").into_response();
     };
-
-    if let Some(app) = app_handle {
-        let db_state = app.state::<DbState>();
-
-        log::info!("Executing mobile action: {} on {:?}", payload.action, original);
-
-        let result = match payload.action.as_str() {
-            "keep" => file_ops::move_to_keep_impl(db_state.inner(), vec![path_str]),
-            "trash" => file_ops::delete_to_trash_impl(db_state.inner(), vec![path_str]),
-            "skip" => Ok(()),
-            "undo" => {
-                let current = undo_current.expect("undo_current set for undo action");
-                file_ops::undo_move_impl(db_state.inner(), &path_str, &current.to_string_lossy())
-            }
-            _ => Err("Invalid action".to_string()),
-        };
-
-        match result {
-            Ok(_) => (StatusCode::OK, "Action processed").into_response(),
-            Err(e) => {
-                log::error!("Action failed: {}", e);
-                (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()
-            }
-        }
-    } else {
-        (StatusCode::INTERNAL_SERVER_ERROR, "App handle not available").into_response()
+    match apply_action(&authorized, db_state.inner(), &path, &payload.action, prev) {
+        Ok(()) => (StatusCode::OK, "Action processed").into_response(),
+        Err((code, e)) => (code, e).into_response(),
     }
 }
 
@@ -661,6 +1188,139 @@ pub async fn update_mobile_server(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feed_image_ignores_the_watch_roots_own_path() {
+        // The bucket check must only look below the root: these roots would otherwise silence
+        // the live feed for every image in them.
+        assert!(is_feed_image(Path::new("D:/AI/_comfy/output/a.png"), "D:/AI/_comfy/output"));
+        assert!(is_feed_image(Path::new("C:/Users/me/.comfy/out/a.png"), "C:/Users/me/.comfy/out"));
+        // Windows hands the callback back whatever case it likes.
+        assert!(is_feed_image(Path::new(r"d:\AI\_comfy\output\a.png"), "D:/AI/_comfy/output"));
+    }
+
+    #[test]
+    fn feed_image_still_skips_buckets_below_the_root() {
+        assert!(!is_feed_image(Path::new("D:/out/_Trash/a.png"), "D:/out"));
+        assert!(!is_feed_image(Path::new("D:/out/_Keep/a.png"), "D:/out"));
+        assert!(!is_feed_image(Path::new("D:/out/.cache/a.png"), "D:/out"));
+        assert!(is_feed_image(Path::new("D:/out/batch1/a.png"), "D:/out"));
+    }
+
+    #[test]
+    fn feed_image_requires_an_image_extension() {
+        assert!(!is_feed_image(Path::new("D:/out/a.txt"), "D:/out"));
+        assert!(!is_feed_image(Path::new("D:/out/a.png.tmp"), "D:/out"));
+        assert!(is_feed_image(Path::new("D:/out/a.WEBP"), "D:/out"));
+    }
+
+    #[test]
+    fn action_request_takes_one_path_or_a_batch() {
+        let one: ActionRequest = serde_json::from_str(r#"{"path":"D:/o/a.png","action":"keep"}"#).unwrap();
+        assert_eq!(one.path.as_deref(), Some("D:/o/a.png"));
+        assert!(one.paths.is_none());
+
+        let batch: ActionRequest = serde_json::from_str(
+            r#"{"paths":["D:/o/a.png","D:/o/b.png"],"action":"undo","prevAction":"trash"}"#,
+        )
+        .unwrap();
+        assert!(batch.path.is_none());
+        assert_eq!(batch.paths.unwrap().len(), 2);
+        assert_eq!(batch.prev_action.as_deref(), Some("trash"));
+    }
+
+    #[test]
+    fn undo_looks_in_the_bucket_the_action_used() {
+        let o = Path::new("D:/o/a.png");
+        assert_eq!(bucket_path(o, Some("keep")).unwrap(), Path::new("D:/o/_Keep/a.png"));
+        assert_eq!(bucket_path(o, Some("trash")).unwrap(), Path::new("D:/o/_Trash/a.png"));
+        assert!(bucket_path(o, None).is_err());
+        assert!(bucket_path(o, Some("skip")).is_err());
+    }
+
+    #[test]
+    fn dimensions_are_read_for_the_served_slice() {
+        let dir = std::env::temp_dir().join(format!("cv_dims_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.png");
+        image::RgbImage::new(8, 12).save(&a).unwrap();
+        let entry = |p: &Path| ImageEntry {
+            path: p.to_string_lossy().to_string(),
+            name: "x".into(),
+            mtime: 0,
+            w: None,
+            h: None,
+        };
+        let out = with_dimensions(&[entry(&a), entry(&dir.join("missing.png"))]);
+        assert_eq!((out[0].w, out[0].h), (Some(8), Some(12)));
+        // Unreadable: left out of the JSON rather than failing the page.
+        assert_eq!((out[1].w, out[1].h), (None, None));
+        assert!(!serde_json::to_string(&out[1]).unwrap().contains("\"w\""));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The batch path end to end on real files: keep and trash move what they can and report
+    /// what they couldn't, and undo brings the moved files back.
+    #[test]
+    fn batch_actions_move_files_and_undo_restores_them() {
+        let root = std::env::temp_dir().join(format!("cv_batch_{}", std::process::id()));
+        let dir = root.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| {
+            let p = dir.join(n);
+            image::RgbImage::new(4, 4).save(&p).unwrap();
+            p.to_string_lossy().to_string()
+        };
+        let (a, b, c) = (file("a.png"), file("b.png"), file("c.png"));
+        let outside = std::env::temp_dir().join(format!("cv_batch_out_{}.png", std::process::id()));
+        image::RgbImage::new(4, 4).save(&outside).unwrap();
+
+        // The server's own root check, over just this folder.
+        let roots = vec![dir.to_string_lossy().to_string()];
+        let authorized = |p: &Path| is_under_roots(p, roots.iter());
+        let db = DbState(Mutex::new(Some(crate::db::DB::open(&root.join("t.db")).unwrap())));
+
+        // Trash two, one of which is outside the authorized folder.
+        let r = apply_batch(&authorized, &db, vec![a.clone(), outside.to_string_lossy().to_string()], "trash", None);
+        assert_eq!(r.done, vec![a.clone()]);
+        assert_eq!(r.failed.len(), 1);
+        assert!(dir.join("_Trash/a.png").exists() && !dir.join("a.png").exists());
+        assert!(outside.exists(), "an unauthorized file is never touched");
+
+        // Keep two at once.
+        let r = apply_batch(&authorized, &db, vec![b.clone(), c.clone()], "keep", None);
+        assert_eq!(r.done.len(), 2);
+        assert!(r.failed.is_empty());
+        assert!(dir.join("_Keep/b.png").exists() && dir.join("_Keep/c.png").exists());
+
+        // Undo each group; an undo for a file that never moved fails on its own.
+        let r = apply_batch(&authorized, &db, vec![b.clone(), c.clone()], "undo", Some("keep"));
+        assert_eq!(r.done.len(), 2);
+        let r = apply_batch(&authorized, &db, vec![a.clone(), b.clone()], "undo", Some("trash"));
+        assert_eq!(r.done, vec![a.clone()]);
+        assert_eq!(r.failed.len(), 1);
+        for p in [&a, &b, &c] {
+            assert!(Path::new(p).exists(), "{} back in place", p);
+        }
+
+        drop(db);
+        std::fs::remove_file(&outside).ok();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn strip_root_falls_back_to_the_whole_path() {
+        // Not under the root: judge the whole path rather than silently accepting it.
+        assert_eq!(strip_root("D:/other/_Trash/a.png", "D:/out"), "D:/other/_Trash/a.png");
+        // A root that is a string prefix but not a path prefix.
+        assert_eq!(strip_root("D:/outtakes/a.png", "D:/out"), "D:/outtakes/a.png");
+        assert_eq!(strip_root("D:/out/a.png", "D:/out/"), "a.png");
+    }
 }
 
 #[tauri::command]
