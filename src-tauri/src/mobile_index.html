@@ -981,6 +981,7 @@
         const REPAINT_PRESS_MS = 260;    // ...shorter once already selecting
         const FALLBACK_W = 832, FALLBACK_H = 1216;
         const TILE_GAP = 4;
+        const GRID_PAGE = 150;           // tiles are small: fetch more per request than the viewer
         const TILE_ABOVE = 1.0;          // screens of tiles kept above the viewport...
         const TILE_BELOW = 1.5;          // ...and below it (thumbnails fetched ahead of the scroll)
 
@@ -1106,8 +1107,8 @@
             let page;
             try {
                 page = await fetchImages(opts.locate
-                    ? { folder: path, locate: opts.locate }
-                    : { folder: path, offset: Math.max(0, (opts.index || 0) - 6) });
+                    ? { folder: path, locate: opts.locate, limit: GRID_PAGE }
+                    : { folder: path, offset: Math.max(0, (opts.index || 0) - 6), limit: GRID_PAGE });
             } catch (e) {
                 console.error(e);
                 if (token === grid.token) $('gridEnd').textContent = 'Failed to load';
@@ -1358,7 +1359,7 @@
             let again = false;
             try {
                 const page = await fetchImages({
-                    folder: grid.folder, after: gridTailAnchor(), offset: grid.startOffset + heldCount()
+                    folder: grid.folder, after: gridTailAnchor(), offset: grid.startOffset + heldCount(), limit: GRID_PAGE
                 });
                 if (token !== grid.token) return;
                 grid.total = page.total;
@@ -1391,7 +1392,7 @@
             try {
                 const page = await fetchImages({
                     folder: grid.folder, before: gridHeadAnchor(),
-                    offset: Math.max(0, grid.startOffset - PAGE), limit: PAGE
+                    offset: Math.max(0, grid.startOffset - GRID_PAGE), limit: GRID_PAGE
                 });
                 if (token !== grid.token) return;
                 const fresh = page.images.filter(img => !grid.byPath.has(img.path)).map(makeItem);

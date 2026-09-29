@@ -306,6 +306,95 @@ struct Listing {
     hidden_unknown: usize,
 }
 
+/// A folder's listing, kept between requests, with a path -> position index for the anchors.
+///
+/// Every page request used to list the whole folder again — read it, stat and sort every entry,
+/// and in SFW mode load every prompt the index has for it and judge each one — and then find its
+/// anchor by walking the result comparing normalised copies of every path. Paging through a
+/// folder of tens of thousands that way costs the whole folder per page. The listing only changes
+/// when files arrive, leave or are renamed, and each of those updates the directory's own
+/// modification time, which is what the cache is checked against.
+struct CachedListing {
+    folder: String,
+    sort_mtime: bool,
+    sfw_key: Option<u64>,
+    dir_mtime: Option<std::time::SystemTime>,
+    /// When it was listed. Trusted only if that was well after the directory's last change — a
+    /// change in the same clock tick as the listing would otherwise go unseen.
+    listed_at: std::time::SystemTime,
+    at: std::time::Instant,
+    listing: Arc<Listing>,
+    index: Arc<std::collections::HashMap<String, usize>>,
+}
+
+/// How long a listing is trusted even when the directory claims not to have changed (filesystems
+/// that don't keep directory times), and — shorter — when SFW mode hid images it could not judge
+/// yet, which the index may be able to judge a moment later.
+const LISTING_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+const LISTING_TTL_UNJUDGED: std::time::Duration = std::time::Duration::from_secs(3);
+const LISTING_CACHE_SLOTS: usize = 4;
+/// A directory changed this recently isn't cached at all. Its time is only as fine as the system
+/// clock's tick (~15ms on Windows), so two changes inside one tick leave the same time behind —
+/// and a listing taken between them would look current after the second.
+const LISTING_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn listing_cache() -> &'static Mutex<Vec<CachedListing>> {
+    static CACHE: std::sync::OnceLock<Mutex<Vec<CachedListing>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Paths as the anchors compare them: separators and case don't matter.
+fn path_key(p: &str) -> String {
+    p.replace('\\', "/").to_lowercase()
+}
+
+/// The folder's listing (and its path index), from the cache while the directory is unchanged.
+/// `sfw` is only called on a miss: building it reads every prompt the index has for the folder.
+fn cached_listing(
+    folder: &str,
+    sort_mtime: bool,
+    sfw_key: Option<u64>,
+    sfw: impl FnOnce() -> Option<SfwCtx>,
+) -> (Arc<Listing>, Arc<std::collections::HashMap<String, usize>>) {
+    let dir_mtime = std::fs::metadata(folder).and_then(|m| m.modified()).ok();
+    let settled = dir_mtime
+        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+        .is_some_and(|age| age >= LISTING_SETTLE);
+    if settled {
+        let cache = listing_cache().lock().unwrap();
+        if let Some(c) = cache.iter().find(|c| c.folder == folder && c.sort_mtime == sort_mtime && c.sfw_key == sfw_key) {
+            let ttl = if c.listing.hidden_unknown > 0 { LISTING_TTL_UNJUDGED } else { LISTING_TTL };
+            let listed_after_change = dir_mtime
+                .and_then(|t| c.listed_at.duration_since(t).ok())
+                .is_some_and(|gap| gap >= std::time::Duration::from_secs(1));
+            if c.dir_mtime == dir_mtime && listed_after_change && c.at.elapsed() < ttl {
+                return (c.listing.clone(), c.index.clone());
+            }
+        }
+    }
+    let ctx = sfw();
+    let listed_at = std::time::SystemTime::now();
+    let listing = Arc::new(list_folder_images(folder, sort_mtime, ctx.as_ref()));
+    let index: Arc<std::collections::HashMap<String, usize>> =
+        Arc::new(listing.entries.iter().enumerate().map(|(i, e)| (path_key(&e.path), i)).collect());
+    let mut cache = listing_cache().lock().unwrap();
+    cache.retain(|c| !(c.folder == folder && c.sort_mtime == sort_mtime && c.sfw_key == sfw_key));
+    cache.push(CachedListing {
+        folder: folder.to_string(),
+        sort_mtime,
+        sfw_key,
+        dir_mtime,
+        listed_at,
+        at: std::time::Instant::now(),
+        listing: listing.clone(),
+        index: index.clone(),
+    });
+    if cache.len() > LISTING_CACHE_SLOTS {
+        cache.remove(0);
+    }
+    (listing, index)
+}
+
 /// Every image in `folder` (non-recursive) in feed order, with SFW mode already applied.
 ///
 /// Filtering happens over the whole ordering rather than per page: a hidden image shifts every
@@ -816,47 +905,50 @@ async fn get_images_handler(
     // Listing a folder, querying the index and reading prompts off disk are all blocking work.
     // Left on the async worker, one big folder listing stalled every other request behind it —
     // including the SSE live feed.
+    // Which SFW judgement a cached listing was made under: the keyword list, or none at all.
+    let sfw_key = sfw_mode.then(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        nsfw_tags.hash(&mut h);
+        h.finish()
+    });
+
+    // Listing a folder, querying the index and reading prompts off disk are all blocking work.
+    // Left on the async worker, one big folder listing stalled every other request behind it —
+    // including the SSE live feed.
     let page = tokio::task::spawn_blocking(move || {
-        let sfw = if sfw_mode {
+        let (listing, index) = cached_listing(&folder, sort_mtime, sfw_key, || {
+            if !sfw_mode {
+                return None;
+            }
             let matcher = crate::nsfw::NsfwMatcher::new(&nsfw_tags);
             if matcher.is_empty() {
-                None // no keywords configured: nothing is NSFW, so nothing to filter
-            } else {
-                let mut indexed = std::collections::HashMap::new();
-                if let Some(app) = &app_handle {
-                    let db_state = app.state::<DbState>();
-                    let guard = db_state.0.lock().unwrap();
-                    if let Some(Ok(prompts)) = guard.as_ref().map(|db| db.get_folder_prompts(&folder)) {
-                        for (p, prompt) in prompts {
-                            let base = Path::new(&p)
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_lowercase())
-                                .unwrap_or_default();
-                            if !base.is_empty() {
-                                indexed.insert(base, prompt);
-                            }
+                return None; // no keywords configured: nothing is NSFW, so nothing to filter
+            }
+            let mut indexed = std::collections::HashMap::new();
+            if let Some(app) = &app_handle {
+                let db_state = app.state::<DbState>();
+                let guard = db_state.0.lock().unwrap();
+                if let Some(Ok(prompts)) = guard.as_ref().map(|db| db.get_folder_prompts(&folder)) {
+                    for (p, prompt) in prompts {
+                        let base = Path::new(&p)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        if !base.is_empty() {
+                            indexed.insert(base, prompt);
                         }
                     }
                 }
-                Some(SfwCtx { matcher, indexed })
             }
-        } else {
-            None
-        };
-
-        let listing = list_folder_images(&folder, sort_mtime, sfw.as_ref());
+            Some(SfwCtx { matcher, indexed })
+        });
         let total = listing.entries.len();
 
         // Resume and paging both ask by path rather than by index, so that classifying images out
         // of the folder — which shifts every index behind them — doesn't land the user somewhere
         // else, and doesn't make the next page skip whatever was classified.
-        let find = |want: &str| {
-            let want = want.replace('\\', "/");
-            listing
-                .entries
-                .iter()
-                .position(|e| e.path.replace('\\', "/").eq_ignore_ascii_case(&want))
-        };
+        let find = |want: &str| index.get(&path_key(want)).copied();
         let locate_index = locate.as_deref().and_then(&find);
         let after_index = after.as_deref().and_then(&find);
         let before_index = before.as_deref().and_then(&find);
@@ -1311,6 +1403,32 @@ mod tests {
         drop(db);
         std::fs::remove_file(&outside).ok();
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The cached listing follows the folder: an added, renamed or removed file shows up on the
+    /// next request, without waiting out the TTL.
+    #[test]
+    fn listing_cache_sees_files_come_and_go() {
+        let dir = std::env::temp_dir().join(format!("cv_cache_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_string_lossy().to_string();
+        let names = || {
+            let (l, index) = cached_listing(&folder, false, None, || None);
+            assert_eq!(index.len(), l.entries.len());
+            l.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+        };
+        image::RgbImage::new(2, 2).save(dir.join("a.png")).unwrap();
+        assert_eq!(names(), vec!["a.png"]);
+        assert_eq!(names(), vec!["a.png"]); // served from the cache
+        image::RgbImage::new(2, 2).save(dir.join("b.png")).unwrap();
+        assert_eq!(names(), vec!["a.png", "b.png"]);
+        std::fs::rename(dir.join("b.png"), dir.join("c.png")).unwrap();
+        assert_eq!(names(), vec!["a.png", "c.png"]);
+        std::fs::remove_file(dir.join("a.png")).unwrap();
+        assert_eq!(names(), vec!["c.png"]);
+        let (_, index) = cached_listing(&folder, false, None, || None);
+        assert_eq!(index.get(&path_key(&dir.join("C.PNG").to_string_lossy())), Some(&0), "anchors ignore case and separators");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
