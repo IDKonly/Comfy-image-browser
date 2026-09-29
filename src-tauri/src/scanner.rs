@@ -15,6 +15,76 @@ use notify::{Watcher, RecursiveMode, Config};
 lazy_static! {
     static ref CURRENT_SCAN_ID: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
     static ref CURRENT_FOCUS_INDEX: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+    /// The folder listing the front-end was last given (by a scan or a watcher event), keyed by
+    /// folder, depth and order, so a watcher event can send what changed instead of all of it.
+    static ref LAST_LISTING: Mutex<Option<(String, Vec<ImageInfo>)>> = Mutex::new(None);
+}
+
+/// A change to the open folder, relative to the listing last sent.
+///
+/// The watcher used to resend the whole folder on every change. A Tauri event reaches the page as
+/// a script with the payload inlined, so in a folder of 30k images each generated image cost the
+/// UI thread ~170ms just to receive a 3.6MB listing (~0.5s at 100k), before comparing any of it.
+/// `removed` are paths to drop, `added` the entries to insert at their index in the new listing
+/// (a changed file is removed and re-added, since under a date sort it can also move). `total` and
+/// `checksum` describe the whole new listing, so the page can tell it applied the change to the
+/// same list and fall back to a full scan when it didn't.
+#[derive(Serialize, Clone, Debug)]
+pub struct FolderDelta {
+    pub folder: String,
+    pub removed: Vec<String>,
+    pub added: Vec<(usize, ImageInfo)>,
+    pub total: usize,
+    pub checksum: u32,
+}
+
+/// Above this many changed entries the full listing is sent instead: it is no bigger by then, and
+/// the page's apply step is linear per entry.
+const MAX_DELTA: usize = 2000;
+
+fn listing_key(folder: &str, recursive: bool, sort: SortMethod) -> String {
+    format!("{}|{}|{:?}", folder, recursive, sort)
+}
+
+/// Order-independent digest of a listing's paths (FNV-1a over UTF-16 code units, XOR-combined) —
+/// the page computes the same over its own list after applying a delta.
+pub fn listing_checksum(images: &[ImageInfo]) -> u32 {
+    images.iter().fold(0u32, |acc, img| {
+        let mut h: u32 = 0x811c9dc5;
+        for u in img.path.encode_utf16() {
+            h ^= u as u32;
+            h = h.wrapping_mul(0x01000193);
+        }
+        acc ^ h
+    })
+}
+
+/// What changed from `prev` to `next` (both in listing order), or None when nothing did.
+fn listing_delta(folder: &str, prev: &[ImageInfo], next: &[ImageInfo]) -> Option<FolderDelta> {
+    let before: HashMap<&str, (u64, u64)> = prev.iter().map(|i| (i.path.as_str(), (i.mtime, i.size))).collect();
+    let now: std::collections::HashSet<&str> = next.iter().map(|i| i.path.as_str()).collect();
+    let mut removed: Vec<String> = prev.iter().filter(|i| !now.contains(i.path.as_str())).map(|i| i.path.clone()).collect();
+    let mut added = Vec::new();
+    for (idx, img) in next.iter().enumerate() {
+        match before.get(img.path.as_str()) {
+            Some(&(m, s)) if m == img.mtime && s == img.size => {}
+            Some(_) => { removed.push(img.path.clone()); added.push((idx, img.clone())); }
+            None => added.push((idx, img.clone())),
+        }
+    }
+    if removed.is_empty() && added.is_empty() {
+        if prev.iter().zip(next).all(|(a, b)| a.path == b.path) {
+            return None;
+        }
+        // Same entries in a different order: say so the long way.
+        removed = prev.iter().map(|i| i.path.clone()).collect();
+        added = next.iter().cloned().enumerate().collect();
+    }
+    Some(FolderDelta { folder: folder.to_string(), removed, added, total: next.len(), checksum: listing_checksum(next) })
+}
+
+fn remember_listing(key: String, images: &[ImageInfo]) {
+    *LAST_LISTING.lock().unwrap() = Some((key, images.to_vec()));
 }
 
 #[tauri::command]
@@ -162,11 +232,30 @@ fn setup_watcher(app_handle: tauri::AppHandle, path: &Path, is_recursive: bool) 
                             let mut images = disk_entries.clone();
                             sort_images(&mut images, sort_method);
 
-                            let _ = app.emit("folder-updated", ScanResult {
-                                images: images.clone(),
-                                initial_index: 0,
-                                folder: folder_str.clone(),
-                            });
+                            // Send only what changed since the listing the page already has; the
+                            // whole folder only when there is no such listing or most of it changed.
+                            let key = listing_key(&folder_str, is_recursive, sort_method);
+                            let delta = {
+                                let last = LAST_LISTING.lock().unwrap();
+                                match last.as_ref() {
+                                    Some((k, prev)) if *k == key => Some(listing_delta(&folder_str, prev, &images)),
+                                    _ => None,
+                                }
+                            };
+                            match delta {
+                                Some(None) => {}   // nothing the page shows has changed
+                                Some(Some(d)) if d.added.len() + d.removed.len() <= MAX_DELTA => {
+                                    let _ = app.emit("folder-delta", d);
+                                }
+                                _ => {
+                                    let _ = app.emit("folder-updated", ScanResult {
+                                        images: images.clone(),
+                                        initial_index: 0,
+                                        folder: folder_str.clone(),
+                                    });
+                                }
+                            }
+                            remember_listing(key, &images);
 
                             let db_state = app.state::<DbState>();
                             let mut state = db_state.0.lock().unwrap();
@@ -276,6 +365,7 @@ pub async fn scan_directory(
 
     let mut images = disk_entries.clone();
     sort_images(&mut images, method);
+    remember_listing(listing_key(&root_str, is_recursive, method), &images);
 
     let target_str = target_file.map(|t| t.to_string_lossy().to_string().replace("\\", "/"));
     let mut initial_index = 0;
@@ -706,4 +796,67 @@ pub fn get_batch_range(db_state: tauri::State<'_, DbState>, paths: Vec<String>, 
     while start > 0 { if let Some(p) = get_prompt(start - 1) { if p == target_prompt { start -= 1; continue; } } break; }
     while end < paths.len() - 1 { if let Some(p) = get_prompt(end + 1) { if p == target_prompt { end += 1; continue; } } break; }
     Ok((start, end))
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::*;
+
+    fn img(p: &str, m: u64) -> ImageInfo {
+        ImageInfo { path: p.to_string(), name: p.rsplit('/').next().unwrap().to_string(), mtime: m, size: 10 }
+    }
+
+    /// The page's side of a delta: drop `removed`, then insert `added` in index order (past the
+    /// end appends, as `splice` does).
+    fn apply(list: &[ImageInfo], d: &FolderDelta) -> Vec<ImageInfo> {
+        let gone: std::collections::HashSet<&str> = d.removed.iter().map(|s| s.as_str()).collect();
+        let mut out: Vec<ImageInfo> = list.iter().filter(|i| !gone.contains(i.path.as_str())).cloned().collect();
+        for (idx, i) in &d.added { let at = (*idx).min(out.len()); out.insert(at, i.clone()); }
+        out
+    }
+
+    fn paths(l: &[ImageInfo]) -> Vec<&str> { l.iter().map(|i| i.path.as_str()).collect() }
+
+    #[test]
+    fn a_new_image_is_sent_alone_and_lands_in_place() {
+        let prev = vec![img("F/a.png", 1), img("F/c.png", 3)];
+        let next = vec![img("F/a.png", 1), img("F/b.png", 2), img("F/c.png", 3)];
+        let d = listing_delta("F", &prev, &next).unwrap();
+        assert!(d.removed.is_empty());
+        assert_eq!(d.added.len(), 1);
+        let got = apply(&prev, &d);
+        assert_eq!(paths(&got), vec!["F/a.png", "F/b.png", "F/c.png"]);
+        assert_eq!((got.len(), listing_checksum(&got)), (d.total, d.checksum));
+    }
+
+    #[test]
+    fn removals_and_changed_files_apply_to_the_same_listing() {
+        // Newest first: b was rewritten (newer mtime) and moves to the front; c is gone; d is new.
+        let prev = vec![img("F/c.png", 3), img("F/b.png", 2), img("F/a.png", 1)];
+        let next = vec![img("F/b.png", 9), img("F/d.png", 4), img("F/a.png", 1)];
+        let d = listing_delta("F", &prev, &next).unwrap();
+        let got = apply(&prev, &d);
+        assert_eq!(got.iter().map(|i| (i.path.as_str(), i.mtime)).collect::<Vec<_>>(), vec![("F/b.png", 9), ("F/d.png", 4), ("F/a.png", 1)]);
+        assert_eq!(listing_checksum(&got), d.checksum);
+    }
+
+    #[test]
+    fn no_change_sends_nothing_and_a_stale_list_is_detectable() {
+        let prev = vec![img("F/a.png", 1), img("F/b.png", 2)];
+        assert!(listing_delta("F", &prev, &prev).is_none());
+        let reordered = vec![img("F/b.png", 2), img("F/a.png", 1)];
+        assert_eq!(paths(&apply(&prev, &listing_delta("F", &prev, &reordered).unwrap())), vec!["F/b.png", "F/a.png"]);
+        let next = vec![img("F/a.png", 1), img("F/b.png", 2), img("F/c.png", 3)];
+        let d = listing_delta("F", &prev, &next).unwrap();
+        // A page whose list had already lost b (say, trashed from the app) comes out short: the
+        // total and checksum no longer match, which is its cue to rescan.
+        let stale = apply(&[img("F/a.png", 1)], &d);
+        assert!(stale.len() != d.total || listing_checksum(&stale) != d.checksum);
+    }
+
+    /// The page's checksum (App.tsx) hashes UTF-16 code units; a non-ASCII path must agree.
+    #[test]
+    fn checksum_of_a_known_path() {
+        assert_eq!(listing_checksum(&[img("E:/출력/a.png", 1)]), 0xa7ea_5459);
+    }
 }

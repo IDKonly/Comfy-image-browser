@@ -48,6 +48,35 @@ export interface ScanResult {
   folder: string;
 }
 
+/**
+ * What changed in the open folder since the listing the page was last sent (`folder-delta`).
+ * Drop `removed`, then insert each of `added` at its index, in order; `total` and `checksum`
+ * (see `listingChecksum`) describe the whole resulting list, so a page whose list had drifted
+ * can tell and rescan instead.
+ */
+export interface FolderDelta {
+  folder: string;
+  removed: string[];
+  added: [number, ImageInfo][];
+  total: number;
+  checksum: number;
+}
+
+/** Order-independent digest of a listing's paths — the same as `listing_checksum` in scanner.rs. */
+export const listingChecksum = (images: { path: string }[]): number => {
+  let acc = 0;
+  for (const img of images) {
+    const p = img.path;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < p.length; i++) {
+      h ^= p.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    acc ^= h;
+  }
+  return acc >>> 0;
+};
+
 export interface SimilarityResult {
   images: ImageInfo[];
   matched_tags: string[];
@@ -192,6 +221,14 @@ export const api = {
 
   getPromptsMapByPaths: (paths: string[]) =>
     invoke<Record<string, string | null>>("get_prompts_map_by_paths", { paths: toBackendPaths(paths) }),
+
+  /** One number per path, in order: equal numbers share a prompt, 0 = no prompt known yet. */
+  getBatchKeys: (paths: string[]) =>
+    invoke<number[]>("get_batch_keys", { paths: toBackendPaths(paths) }),
+
+  /** Pixel [width, height] per path, in order; [0, 0] where the header can't be read. */
+  getImageDimensions: (paths: string[]) =>
+    invoke<[number, number][]>("get_image_dimensions", { paths: toBackendPaths(paths) }),
 
   // File operations
   deleteToTrash: (paths: string[]) =>

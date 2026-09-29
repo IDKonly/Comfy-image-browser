@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { api, assetSrc } from "./api";
+import { api, assetSrc, listingChecksum } from "./api";
+import type { FolderDelta } from "./api";
+import type { ImageInfo } from "./store/types";
 import { runWildcardPipeline } from "./api/wildcardPipeline";
 import { settingsStore } from "./api/settings";
 import type { WildcardPipelineSettings } from "./store/types";
@@ -193,49 +195,46 @@ function App() {
   }, []);
   
   // 배치 지도 업데이트 (프롬프트 기반 그룹화)
-  const updateBatchMap = useCallback(async (currentImages: any[]) => {
+  //
+  // Batches are runs of neighbours that share a prompt, so all this needs per image is which
+  // prompt it has — a number from `get_batch_keys`, kept per path+mtime. Only images without one
+  // are asked about: a new image costs one lookup instead of every prompt in the folder, which
+  // for 30k images was ~18MB per change. `refreshUnknown` re-asks the ones still at 0 (no prompt
+  // indexed yet), for when the indexer has written more.
+  const batchKeys = useRef(new Map<string, number>());
+  const batchMapSeq = useRef(0);
+  const updateBatchMap = useCallback(async (currentImages: any[], refreshUnknown = false) => {
+    const seq = ++batchMapSeq.current;
     if (currentImages.length === 0) {
         setBatchMap({});
         return;
     }
     try {
-        // 경로 기반 프롬프트 맵 가져오기 (O(1) 조회를 위해)
-        const paths = currentImages.map((img: any) => img.path);
-        const rawPromptMap = await api.getPromptsMapByPaths(paths);
-        
-        // Normalize keys to lowercase for robust matching
-        const promptMap: Record<string, string | null> = {};
-        for (const [k, v] of Object.entries(rawPromptMap)) {
-            promptMap[k.replace(/\\/g, '/').toLowerCase()] = v;
+        const keys = batchKeys.current;
+        const keyOf = (img: any) => `${img.path}|${img.mtime}`;
+        const ask: any[] = [];
+        for (const img of currentImages) {
+            const k = keys.get(keyOf(img));
+            if (k === undefined || (refreshUnknown && k === 0)) ask.push(img);
         }
-        
+        if (ask.length) {
+            const got = await api.getBatchKeys(ask.map((img: any) => img.path));
+            if (keys.size + ask.length > 400000) keys.clear();   // other folders' leftovers
+            ask.forEach((img, i) => keys.set(keyOf(img), got[i] ?? 0));
+        }
+        if (seq !== batchMapSeq.current) return;   // a newer listing is already on its way
+
+        // 동일 프롬프트를 가진 '연속된' 이미지를 묶음 (프롬프트가 없는 이미지는 개별로 취급)
         const newMap: Record<number, [number, number]> = {};
         let i = 0;
         while (i < currentImages.length) {
-            let start = i;
+            const start = i;
+            const key = keys.get(keyOf(currentImages[i])) ?? 0;
             let end = i;
-            
-            // 현재 이미지의 프롬프트 (정규화: null/empty 체크 및 슬래시 변환)
-            const currentPath = currentImages[i].path.replace(/\\/g, '/').toLowerCase();
-            const currentPrompt = (promptMap[currentPath] || "").trim() || null;
-            
-            // 동일 프롬프트를 가진 '연속된' 이미지를 찾음
-            // (정렬 순서가 바뀌면 배치도 그에 맞춰 재계산되어야 함)
-            while (end + 1 < currentImages.length) {
-                const nextPath = currentImages[end + 1].path.replace(/\\/g, '/').toLowerCase();
-                const nextPrompt = (promptMap[nextPath] || "").trim() || null;
-                
-                // 프롬프트가 같고 둘 다 존재할 때만 묶음 (null끼리는 묶지 않음 - 개별로 취급)
-                if (currentPrompt !== null && nextPrompt !== null && currentPrompt === nextPrompt) {
-                    end++;
-                } else {
-                    break;
-                }
+            if (key !== 0) {
+                while (end + 1 < currentImages.length && (keys.get(keyOf(currentImages[end + 1])) ?? 0) === key) end++;
             }
-            
-            for (let k = start; k <= end; k++) {
-                newMap[k] = [start, end];
-            }
+            for (let k = start; k <= end; k++) newMap[k] = [start, end];
             i = end + 1;
         }
         setBatchMap(newMap);
@@ -246,10 +245,10 @@ function App() {
   const lastMapUpdate = useRef(0);
   const mapUpdateTimer = useRef<number | null>(null);
 
-  const triggerBatchMapUpdate = useCallback((currentImages: any[], immediate = false) => {
+  const triggerBatchMapUpdate = useCallback((currentImages: any[], immediate = false, refreshUnknown = false) => {
     if (immediate) {
         if (mapUpdateTimer.current) clearTimeout(mapUpdateTimer.current);
-        updateBatchMap(currentImages);
+        updateBatchMap(currentImages, refreshUnknown);
         lastMapUpdate.current = Date.now();
         return;
     }
@@ -257,12 +256,12 @@ function App() {
     const now = Date.now();
     if (now - lastMapUpdate.current > 1000) {
         if (mapUpdateTimer.current) clearTimeout(mapUpdateTimer.current);
-        updateBatchMap(currentImages);
+        updateBatchMap(currentImages, refreshUnknown);
         lastMapUpdate.current = now;
     } else {
         if (mapUpdateTimer.current) clearTimeout(mapUpdateTimer.current);
         mapUpdateTimer.current = window.setTimeout(() => {
-            updateBatchMap(currentImages);
+            updateBatchMap(currentImages, refreshUnknown);
             lastMapUpdate.current = Date.now();
         }, 500);
     }
@@ -601,6 +600,35 @@ function App() {
         } catch {}
       }
     });
+    /** Show a new listing of the open folder, staying on the image being viewed if it is still there. */
+    const applyFolderListing = (newImages: ImageInfo[], initialIndex: number) => {
+      const state = useAppStore.getState();
+      const currentImages = state.images;
+      const currentIdx = state.currentIndex;
+
+      let targetIndex = initialIndex;
+      if (currentImages.length > 0 && currentIdx !== undefined && currentImages[currentIdx]) {
+          const currentPath = currentImages[currentIdx].path;
+          const newIndex = newImages.findIndex((img: any) => img.path === currentPath);
+          if (newIndex !== -1) {
+              targetIndex = newIndex;
+
+              // 현재 이미지가 유지된다면 metadata를 초기화하지 않고 목록만 업데이트
+              setImages(newImages);
+              // store의 setCurrentIndex 호출 시 currentMetadata가 null로 초기화되는 것을 방지하기 위해
+              // 직접 currentIndex 상태만 업데이트하거나, 혹은 path가 같으면 인덱스만 조용히 갱신
+              if (targetIndex !== currentIdx) {
+                  setCurrentIndex(targetIndex);
+              }
+              return;
+          }
+      }
+
+      // 이미지가 바뀌었거나 찾을 수 없는 경우에만 전체 갱신
+      setImages(newImages);
+      setCurrentIndex(targetIndex);
+    };
+
     const unlistenUpdate = listen('folder-updated', async (event: any) => {
       if (isOperating.current) return;
       
@@ -620,32 +648,36 @@ function App() {
         if (isSearchingRef.current) {
             await handleSearchRef.current();
         } else {
-            const currentImages = state.images;
-            const currentIdx = state.currentIndex;
-            
-            let targetIndex = payload.initial_index !== undefined ? payload.initial_index : 0;
-            if (currentImages.length > 0 && currentIdx !== undefined && currentImages[currentIdx]) {
-                const currentPath = currentImages[currentIdx].path;
-                const newIndex = payload.images.findIndex((img: any) => img.path === currentPath);
-                if (newIndex !== -1) {
-                    targetIndex = newIndex;
-                    
-                    // 현재 이미지가 유지된다면 metadata를 초기화하지 않고 목록만 업데이트
-                    setImages(payload.images);
-                    // store의 setCurrentIndex 호출 시 currentMetadata가 null로 초기화되는 것을 방지하기 위해 
-                    // 직접 currentIndex 상태만 업데이트하거나, 혹은 path가 같으면 인덱스만 조용히 갱신
-                    if (targetIndex !== currentIdx) {
-                        setCurrentIndex(targetIndex);
-                    }
-                    return;
-                }
-            }
-            
-            // 이미지가 바뀌었거나 찾을 수 없는 경우에만 전체 갱신
-            setImages(payload.images);
-            setCurrentIndex(targetIndex);
+            applyFolderListing(payload.images, payload.initial_index !== undefined ? payload.initial_index : 0);
         }
       }
+    });
+
+    // Most watcher events arrive as a delta (scanner.rs `FolderDelta`): applied to the list the
+    // page already has and checked against the listing it should produce. A list that has drifted
+    // from the watcher's — it was mid-operation, say — comes out different, and the folder is
+    // rescanned instead.
+    const unlistenDelta = listen('folder-delta', async (event: any) => {
+      if (isOperating.current) return;
+      const d = event.payload as FolderDelta;
+      const state = useAppStore.getState();
+      if (state.similaritySearchActive) return;
+      if (!(d.folder === state.folderPath || state.recursive)) return;
+      if (isSearchingRef.current) {
+          await handleSearchRef.current();
+          return;
+      }
+      const gone = new Set(d.removed);
+      const next = gone.size ? state.images.filter(img => !gone.has(img.path)) : state.images.slice();
+      for (const [idx, info] of d.added) next.splice(Math.min(idx, next.length), 0, info);
+      if (next.length === d.total && listingChecksum(next) === d.checksum) {
+          applyFolderListing(next, 0);
+          return;
+      }
+      console.warn("[folder-delta] listing out of step with the watcher; rescanning");
+      if (!state.folderPath) return;
+      const result = await api.scanDirectory(state.folderPath, state.sortMethod, state.recursive);
+      applyFolderListing(result.images, result.initial_index);
     });
 
     const unlistenChunk = listen('metadata-chunk-updated', () => {
@@ -663,13 +695,14 @@ function App() {
         
         // [Batch Mode Fix] Re-calculate batch map as more prompts become available in DB
         if (state.batchMode) {
-            triggerBatchMapUpdate(state.images);
+            triggerBatchMapUpdate(state.images, false, true);
         }
     });
 
     return () => { 
         unlistenProgress.then(f => f()); 
-        unlistenUpdate.then(f => f()); 
+        unlistenUpdate.then(f => f());
+        unlistenDelta.then(f => f());
         unlistenChunk.then(f => f());
     };
   }, [setIndexProgress, setImages, setCurrentMetadata, triggerBatchMapUpdate]);

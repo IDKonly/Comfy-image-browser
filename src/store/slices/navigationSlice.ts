@@ -190,21 +190,29 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   }),
 
   removeImages: (indices, undoType) => set((state) => {
-    const sortedIndices = [...indices].sort((a, b) => b - a);
-    const removedImages: { info: ImageInfo, index: number }[] = [];
+    // One pass over the list, whatever the number removed: splicing each index out and asking
+    // `indices.includes` per image was O(removed × images) — seconds for a few thousand
+    // classified out of a folder of tens of thousands.
+    const gone = new Set(indices);
+    const ascending = [...gone].sort((a, b) => a - b);
+    /** How many removed indices lie below `i`. */
+    const removedBelow = (i: number) => {
+      let lo = 0, hi = ascending.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (ascending[mid] < i) lo = mid + 1; else hi = mid; }
+      return lo;
+    };
 
-    let newImages = [...state.images];
-    for (const index of sortedIndices) {
-      removedImages.push({ info: newImages[index], index });
-      newImages.splice(index, 1);
-    }
+    // In original order, which is the order Undo restores them in.
+    const removedImages: { info: ImageInfo, index: number }[] =
+      ascending.map(index => ({ info: state.images[index], index }));
+    const newImages = state.images.filter((_, i) => !gone.has(i));
 
     let newUndoStack = state.undoStack;
     if (undoType) {
         const targetFolder = undoType === 'keep' ? '_Keep' : undoType === 'trash' ? '_Trash' : '';
         const undoAction: UndoAction = {
             type: undoType,
-            originalImages: removedImages.reverse(), // Restore in original order
+            originalImages: removedImages, // Restore in original order
             targetFolder
         };
         // Push synchronously within the same state update to avoid the prior
@@ -213,20 +221,15 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
     }
 
     let nextIndex = state.currentIndex;
-    if (indices.includes(state.currentIndex)) {
-        const firstDeletedIndex = Math.min(...indices);
-        nextIndex = Math.min(firstDeletedIndex, newImages.length - 1);
+    if (gone.has(state.currentIndex)) {
+        nextIndex = Math.min(ascending[0], newImages.length - 1);
     } else {
-        const itemsBefore = indices.filter(i => i < state.currentIndex).length;
-        nextIndex = Math.max(0, state.currentIndex - itemsBefore);
+        nextIndex = Math.max(0, state.currentIndex - removedBelow(state.currentIndex));
     }
 
     const newCheckedIndices = state.checkedIndices
-        .filter(i => !indices.includes(i))
-        .map(i => {
-            const itemsBefore = indices.filter(idx => idx < i).length;
-            return i - itemsBefore;
-        });
+        .filter(i => !gone.has(i))
+        .map(i => i - removedBelow(i));
 
     // A trashed/kept image no longer lives at the pinned path, so drop it from compare
     // rather than leaving a pane pointing at a file that is gone.

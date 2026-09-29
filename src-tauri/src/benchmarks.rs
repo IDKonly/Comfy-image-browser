@@ -41,6 +41,9 @@ mod benchmarks {
             .into_iter()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_file())
+            // test/ also holds scripts (the mobile mock and touch checks), which aren't images.
+            .filter(|e| e.path().extension().and_then(|x| x.to_str())
+                .is_some_and(|x| ["png", "jpg", "jpeg", "webp"].contains(&x.to_lowercase().as_str())))
             .map(|e| e.path().to_string_lossy().to_string())
             .take(5)
             .collect();

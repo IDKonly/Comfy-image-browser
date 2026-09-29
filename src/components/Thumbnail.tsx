@@ -161,9 +161,11 @@ interface ThumbnailProps {
   onContextMenu?: (e: React.MouseEvent) => void;
   fit?: "cover" | "contain";
   delay?: number;
+  /** Floor on the box's height while loading; 0 where the caller sizes the box exactly. */
+  minHeight?: number;
 }
 
-export const Thumbnail = ({ path, mtime, reloadTimestamp, className, onClick, onContextMenu, fit = "cover", delay = 100 }: ThumbnailProps) => {
+export const Thumbnail = ({ path, mtime, reloadTimestamp, className, onClick, onContextMenu, fit = "cover", delay = 100, minHeight = 100 }: ThumbnailProps) => {
   const initialCached = thumbUrlCache.get(thumbCacheKey(path, GRID_THUMB_SIZE, mtime, reloadTimestamp)) ?? null;
   const [src, setSrc] = useState<string | null>(initialCached);
   const [loading, setLoading] = useState(!initialCached);
@@ -228,12 +230,14 @@ export const Thumbnail = ({ path, mtime, reloadTimestamp, className, onClick, on
       className={`overflow-hidden bg-neutral-900 flex items-center justify-center relative ${className || ""}`}
       onClick={onClick}
       onContextMenu={onContextMenu}
-      style={{ minHeight: '100px' }}
+      style={{ minHeight: `${minHeight}px` }}
     >
       {src && (
         <img 
           src={src} 
           key={src}
+          decoding="async"
+          draggable={false}
           className={`w-full h-full ${fit === "cover" ? 'object-cover' : 'object-contain'} transition-all duration-300 ${!isCorrectPath || loading ? 'opacity-40 scale-95 blur-sm' : 'opacity-100 scale-100 blur-0'} animate-in fade-in`} 
           onError={() => {
              const fallback = assetSrc(path);
