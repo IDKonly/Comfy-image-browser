@@ -18,7 +18,15 @@ mod benchmarks;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
+/// Past this size the log is set aside (as `app.log.1`) when the app starts, rather than growing
+/// for good — it was never trimmed, and at debug level it reached tens of MB.
+const LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+
 fn setup_logging() -> Result<(), fern::InitError> {
+    let log = std::path::Path::new("app.log");
+    if std::fs::metadata(log).map(|m| m.len() > LOG_ROTATE_BYTES).unwrap_or(false) {
+        let _ = std::fs::rename(log, "app.log.1");
+    }
     fern::Dispatch::new()
         .format(|out, message, record| {
             out.finish(format_args!(
@@ -47,9 +55,21 @@ fn get_logs() -> Result<String, String> {
     if !path.exists() {
         return Ok("No log file found.".to_string());
     }
-    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let lines: Vec<&str> = content.lines().collect();
-    let start = if lines.len() > 100 { lines.len() - 100 } else { 0 };
+    // Only the end of the file: the debug panel asks every 2s, and reading the whole log each
+    // time allocated its full size (tens of MB) just to keep the last 100 lines.
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL_BYTES: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES))).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::with_capacity(TAIL_BYTES.min(len) as usize);
+    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let content = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = content.lines().collect();
+    if len > TAIL_BYTES && !lines.is_empty() {
+        lines.remove(0); // the read began mid-line
+    }
+    let start = lines.len().saturating_sub(100);
     Ok(lines[start..].join("\n"))
 }
 

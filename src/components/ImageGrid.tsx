@@ -24,8 +24,16 @@ const OVERSCAN_ROWS_ABOVE = 0.5;
 const OVERSCAN_ROWS_BELOW = 1.5;
 const FALLBACK_RATIO = 1;        // height/width until an image's size is known
 
-// Pixel sizes by path+mtime, for the session. Shared, so switching folders and back is instant.
+// Pixel sizes by path+mtime, shared so switching folders and back is instant. Bounded: keyed by
+// mtime, every regenerated file adds an entry, and every folder visited stays otherwise.
 const dimsCache = new Map<string, [number, number]>();
+const DIMS_CACHE_MAX = 150_000;
+/** Over the cap, forget every size but the current folder's. */
+const pruneDims = (images: ImageInfo[]) => {
+  if (dimsCache.size <= DIMS_CACHE_MAX) return;
+  const keep = new Set(images.map(dimsKey));
+  for (const k of dimsCache.keys()) if (!keep.has(k)) dimsCache.delete(k);
+};
 const dimsKey = (img: ImageInfo) => `${img.path}|${img.mtime}`;
 const ratioOf = (img: ImageInfo) => {
   const d = dimsCache.get(dimsKey(img));
@@ -42,6 +50,7 @@ function useImageSizes(images: ImageInfo[], focus: number): number {
   focusRef.current = focus;
 
   useEffect(() => {
+    pruneDims(images);
     const missing: number[] = [];
     images.forEach((img, i) => { if (!dimsCache.has(dimsKey(img))) missing.push(i); });
     if (!missing.length) return;

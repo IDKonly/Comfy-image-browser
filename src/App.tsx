@@ -202,6 +202,7 @@ function App() {
   // for 30k images was ~18MB per change. `refreshUnknown` re-asks the ones still at 0 (no prompt
   // indexed yet), for when the indexer has written more.
   const batchKeys = useRef(new Map<string, number>());
+  const BATCH_KEYS_MAX = 150_000;
   const batchMapSeq = useRef(0);
   const updateBatchMap = useCallback(async (currentImages: any[], refreshUnknown = false) => {
     const seq = ++batchMapSeq.current;
@@ -219,8 +220,13 @@ function App() {
         }
         if (ask.length) {
             const got = await api.getBatchKeys(ask.map((img: any) => img.path));
-            if (keys.size + ask.length > 400000) keys.clear();   // other folders' leftovers
             ask.forEach((img, i) => keys.set(keyOf(img), got[i] ?? 0));
+            // Bounded: over the cap, only the current listing's keys are kept (other folders'
+            // and superseded mtimes would otherwise stay for the whole session).
+            if (keys.size > BATCH_KEYS_MAX) {
+                const keep = new Set(currentImages.map(keyOf));
+                for (const k of keys.keys()) if (!keep.has(k)) keys.delete(k);
+            }
         }
         if (seq !== batchMapSeq.current) return;   // a newer listing is already on its way
 
