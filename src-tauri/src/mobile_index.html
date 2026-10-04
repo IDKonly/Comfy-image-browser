@@ -86,6 +86,19 @@
         /* Behind the live edge: there is somewhere to go, so the button reads as an action
            rather than as a state. Amber, not red — red means "you are watching it happen". */
         .header-btn.live-behind { color: #fbbf24; border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.12); }
+
+        /* Touch targets. These controls are drawn small so the header and the order rows fit a
+           phone's width, but measured they stood 22–25px tall — half a fingertip, so taps landed
+           beside them (the toast's Undo among them). Each gets an invisible hit area reaching past
+           its edges, mostly up and down and sideways only into the gap to its neighbours, so how
+           they look does not change. A handful of elements, unlike a pseudo-element per grid tile. */
+        .header-btn, .sort-btn, #upBtn, .install-hint button, .toast .toast-action { position: relative; }
+        .header-btn::before, #upBtn::before, .toast .toast-action::before {
+            content: ""; position: absolute; inset: -0.5rem -0.15rem;
+        }
+        .install-hint button::before { content: ""; position: absolute; inset: -0.5rem -0.4rem; }
+        /* 6px, not 8: the first row of tiles starts 7px below the Cols buttons. */
+        .sort-btn::before { content: ""; position: absolute; inset: -0.38rem -0.15rem; }
         .live-count { font-variant-numeric: tabular-nums; margin-left: 0.2rem; opacity: 0.85; }
         .live-dot { display: inline-block; width: 0.45rem; height: 0.45rem; border-radius: 999px; background: #f87171; margin-right: 0.25rem; animation: livePulse 1.4s ease-in-out infinite; }
         @keyframes livePulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }
