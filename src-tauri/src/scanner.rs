@@ -970,17 +970,40 @@ mod rescan_worker_tests {
         });
         let stop = StopOnDrop(queue.clone());
 
-        for _ in 0..200 { queue.mark_dirty(); std::thread::sleep(Duration::from_millis(1)); }
+        // The burst is timed, not counted: a 1 ms sleep can take 15 ms on Windows, and under a
+        // loaded test run 200 of them stretched the burst long enough for 8 honest rescans.
+        let start = std::time::Instant::now();
+        let mut marks = 0usize;
+        while start.elapsed() < Duration::from_millis(200) {
+            queue.mark_dirty();
+            marks += 1;
+            std::thread::yield_now();
+        }
+        let burst = start.elapsed();
         std::thread::sleep(Duration::from_millis(400));
         let after_burst = runs.load(Ordering::SeqCst);
-        assert!((1..=6).contains(&after_burst), "{after_burst} rescans for one burst");
+        // A rescan starts at most once per settle + rescan (90 ms) while the burst lasts, and
+        // once more after it: never once per event.
+        let ceiling = burst.as_millis() as usize / 90 + 2;
+        assert!((1..=ceiling).contains(&after_burst), "{after_burst} rescans for a {burst:?} burst (ceiling {ceiling})");
+        assert!(after_burst * 10 < marks, "{after_burst} rescans for {marks} events");
 
-        // Marked while a rescan is running: one more follows it.
+        // Marked while a rescan is running: one more follows it. Waited for, not slept on — a
+        // fixed sleep under load could land both marks before the worker cleared the flag, and it
+        // would rightly merge them into one rescan.
+        let wait_for = |n: usize| {
+            let start = std::time::Instant::now();
+            while runs.load(Ordering::SeqCst) < n && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            runs.load(Ordering::SeqCst)
+        };
         queue.mark_dirty();
-        std::thread::sleep(Duration::from_millis(50));
+        // The count goes up as a rescan starts, and the rescan then takes 60 ms.
+        assert!(wait_for(after_burst + 1) > after_burst, "no rescan after a mark");
         queue.mark_dirty();
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(runs.load(Ordering::SeqCst) >= after_burst + 2);
+        let total = wait_for(after_burst + 2);
+        assert!(total >= after_burst + 2, "a mark during a rescan was lost ({total} after {after_burst})");
 
         drop(stop);
         worker.join().unwrap();
