@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useMemo, memo } from "react";
-import { ZoomIn, ZoomOut, Maximize, Scan, RotateCcw, Scissors } from "lucide-react";
+import { ZoomIn, ZoomOut, Maximize, Scan, Scissors } from "lucide-react";
 import { assetSrc } from "../api";
 import { Thumbnail, scheduleThumbnailGeneration, notifyMainImageChange } from "./Thumbnail";
 
@@ -165,12 +165,30 @@ export const ZoomPanViewer = memo(({
     }
   }, [currentPath, reloadTimestamp]);
 
-  const handleWheel = (e: React.WheelEvent) => {
-    if (batchMode) return;
-    e.preventDefault();
-    const delta = -Math.sign(e.deltaY) * 0.15;
-    setScale(s => Math.min(Math.max(0.1, s + delta), 10));
-  };
+  // Wheel zoom keeps the point under the cursor where it is, so zooming in on a face lands on
+  // the face instead of the image centre. Bound natively: React registers wheel listeners as
+  // passive, where preventDefault() is ignored.
+  const view = useRef({ scale, position });
+  view.current = { scale, position };
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || batchMode) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const { scale: s, position: p } = view.current;
+      const next = Math.min(Math.max(0.1, s - Math.sign(e.deltaY) * 0.15), 10);
+      if (next === s) return;
+      // Cursor relative to the stage centre, which is where the untransformed image is centred.
+      const r = el.getBoundingClientRect();
+      const mx = e.clientX - (r.left + r.width / 2);
+      const my = e.clientY - (r.top + r.height / 2);
+      const k = next / s;
+      setScale(next);
+      setPosition({ x: mx - (mx - p.x) * k, y: my - (my - p.y) * k });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [batchMode]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (batchMode) return;
@@ -243,19 +261,19 @@ export const ZoomPanViewer = memo(({
     <div 
       ref={containerRef}
       className={`relative w-full h-full overflow-hidden flex items-center justify-center bg-transparent group ${className}`}
-      onWheel={handleWheel}
     >
       {!batchMode && (
         <div className="absolute top-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 bg-neutral-900/80 backdrop-blur-md rounded-full border border-white/10 opacity-0 group-hover:opacity-100 transition-all duration-300 z-50 shadow-2xl translate-y-2 group-hover:translate-y-0">
-            <button onClick={() => setScale(s => Math.max(0.1, s - 0.5))} className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomOut className="w-4 h-4 text-white" /></button>
+            {/* Equal steps both ways: −0.5 / +0.2 meant zooming out and back in never returned to 100%. */}
+            <button onClick={() => setScale(s => Math.max(0.1, s - 0.25))} title="Zoom out" aria-label="Zoom out" className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomOut className="w-4 h-4 text-white" /></button>
             <span className="text-[10px] font-mono text-neutral-400 w-10 text-center select-none">{Math.round(scale * 100)}%</span>
-            <button onClick={() => setScale(s => Math.min(10, s + 0.2))} className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomIn className="w-4 h-4 text-white" /></button>
+            <button onClick={() => setScale(s => Math.min(10, s + 0.25))} title="Zoom in" aria-label="Zoom in" className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomIn className="w-4 h-4 text-white" /></button>
             <div className="w-px h-4 bg-white/10 mx-1" />
-            <button onClick={() => { setScale(1); setPosition({x:0,y:0}); }} className="p-2 hover:bg-white/10 rounded-full transition-colors"><Maximize className="w-4 h-4 text-white" /></button>
-            <button onClick={() => setScale(scale === 1 ? 2 : 1)} className="p-2 hover:bg-white/10 rounded-full transition-colors"><Scan className="w-4 h-4 text-white" /></button>
-            <button onClick={() => { setScale(1); setPosition({x:0,y:0}); }} className="p-2 hover:bg-white/10 rounded-full transition-colors"><RotateCcw className="w-4 h-4 text-white" /></button>
+            <button onClick={() => { setScale(1); setPosition({x:0,y:0}); }} title="Fit to view (reset zoom and position)" aria-label="Fit to view" className="p-2 hover:bg-white/10 rounded-full transition-colors"><Maximize className="w-4 h-4 text-white" /></button>
+            {/* A separate "reset" button used to sit here doing exactly what Fit does. */}
+            <button onClick={() => { if (scale === 1) setScale(2); else { setScale(1); setPosition({x:0,y:0}); } }} title="Toggle 200% / fit" aria-label="Toggle 200% zoom" className="p-2 hover:bg-white/10 rounded-full transition-colors"><Scan className="w-4 h-4 text-white" /></button>
             <div className="w-px h-4 bg-white/10 mx-1" />
-            <button onClick={onBatchCrop} className="p-2 hover:bg-blue-600/50 hover:text-white rounded-full transition-all text-blue-400"><Scissors className="w-4 h-4" /></button>
+            <button onClick={onBatchCrop} title="Batch crop this image" aria-label="Batch crop" className="p-2 hover:bg-blue-600/50 hover:text-white rounded-full transition-all text-blue-400"><Scissors className="w-4 h-4" /></button>
         </div>
       )}
 

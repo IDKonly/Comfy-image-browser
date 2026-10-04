@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, confirm } from '@tauri-apps/plugin-dialog';
 import { ArrowLeftRight, FileImage, FolderOpen, X } from 'lucide-react';
 import { useToast } from '../Toast';
 import { api } from '../../api';
@@ -59,6 +59,12 @@ export const ConverterPanel = () => {
 
   const run = async () => {
     if (files.length === 0) { showToast('No files selected', 'error'); return; }
+    // The only step in the Toolkit that destroys files outright gets the same confirmation as
+    // every other permanent delete in the app, not just a hint under a switch.
+    if (deleteOriginal && !(await confirm(
+      `Convert ${files.length} file${files.length !== 1 ? 's' : ''} and permanently delete the original${files.length !== 1 ? 's' : ''}? This cannot be undone.`,
+      { title: 'Delete source files', kind: 'warning' },
+    ))) return;
     setRunning(true);
     setResult(null);
     try {

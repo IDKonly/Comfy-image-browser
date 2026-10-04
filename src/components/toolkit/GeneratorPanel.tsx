@@ -91,8 +91,9 @@ export const GeneratorPanel = () => {
   };
 
   const copyAll = () => {
-    navigator.clipboard.writeText(prompts.map(p => p.text).join('\n'));
-    showToast('Copied all prompts', 'success');
+    navigator.clipboard.writeText(prompts.map(p => p.text).join('\n'))
+      .then(() => showToast(`Copied ${prompts.length} prompt(s)`, 'success'))
+      .catch(e => showToast(`Copy failed: ${e}`, 'error'));
   };
 
   const exportAll = async () => {

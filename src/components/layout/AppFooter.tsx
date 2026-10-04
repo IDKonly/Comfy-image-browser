@@ -15,7 +15,7 @@ export const AppFooter = ({
 }: AppFooterProps) => {
   return (
     <footer className="px-6 h-10 bg-neutral-950 border-t border-white/5 text-[10px] text-neutral-600 flex items-center justify-between shrink-0 z-10 font-medium">
-      <div className="truncate font-mono italic opacity-50 w-1/4">
+      <div className="truncate font-mono italic opacity-50 w-1/4" title={folderPath || undefined}>
         {folderPath || 'No Folder Selected'}
       </div>
       

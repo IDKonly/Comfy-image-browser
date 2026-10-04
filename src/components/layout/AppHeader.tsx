@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FolderOpen, Layers, Wand2, Dices, Settings, Database, LayoutGrid, Columns, Square, ChevronDown, Clock, Check, ShieldAlert, Wrench, SplitSquareHorizontal } from "lucide-react";
 import { BatchSubMode, ViewMode } from "../../store/useAppStore";
+import { useEscapeLayer } from "../ui";
 
 interface AppHeaderProps {
   viewMode: ViewMode;
@@ -18,6 +19,9 @@ interface AppHeaderProps {
   handleKeep: () => void;
   handleDelete: () => void;
   isTrashFolder: boolean;
+  /** How many images Keep/Trash will move: the checked ones, else the batch, else 1. */
+  actionCount: number;
+  checkedCount: number;
   setShowSettings: (v: boolean) => void;
   handleOpenFolder: () => void;
   shortcuts: any;
@@ -45,6 +49,8 @@ export const AppHeader = ({
   handleKeep,
   handleDelete,
   isTrashFolder,
+  actionCount,
+  checkedCount,
   setShowSettings,
   handleOpenFolder,
   shortcuts,
@@ -55,6 +61,14 @@ export const AppHeader = ({
 }: AppHeaderProps) => {
   const [recentOpen, setRecentOpen] = useState(false);
   const recentRef = useRef<HTMLDivElement>(null);
+
+  // Say what Keep/Trash will touch before it moves: checked images win over the batch.
+  const scope = checkedCount > 0
+    ? `the ${checkedCount} checked image${checkedCount === 1 ? '' : 's'}`
+    : actionCount > 1 ? `this batch of ${actionCount}` : 'this image';
+  const countSuffix = actionCount > 1 || checkedCount > 0 ? ` · ${actionCount}` : '';
+
+  useEscapeLayer(() => setRecentOpen(false), recentOpen);
 
   useEffect(() => {
     if (!recentOpen) return;
@@ -194,7 +208,7 @@ export const AppHeader = ({
           </button>
           <button
             onClick={() => setShowToolkit(true)}
-            title="Pipeline · Prompt Generator · Image Converter"
+            title="Pipeline · Generator · Converter"
             className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-neutral-800 hover:border-white/5 hover:text-white"
           >
             <Wrench className="w-3.5 h-3.5 text-emerald-400" /> Toolkit
@@ -223,17 +237,22 @@ export const AppHeader = ({
 
           {images.length > 0 && (
             <div className="flex items-center gap-1 bg-neutral-950 p-1.5 rounded-xl border border-white/5 shadow-inner min-h-[48px] shrink-0">
-              <button 
-                onClick={handleKeep} 
+              <button
+                onClick={handleKeep}
+                title={`Move ${scope} to _Keep (${shortcuts.keep})`}
                 className="flex items-center gap-1.5 px-4 py-2 min-h-[38px] bg-[#142319] border border-transparent hover:border-green-500/30 hover:bg-[#1a3322] rounded-lg text-[9px] font-bold uppercase text-green-400 transition-all shadow-sm shrink-0"
               >
-                Keep
+                Keep{countSuffix}
               </button>
-              <button 
-                onClick={handleDelete} 
+              <button
+                onClick={handleDelete}
+                title={isTrashFolder
+                  ? `Permanently delete ${scope} — this is the _Trash folder (${shortcuts.delete})`
+                  : `Move ${scope} to _Trash (${shortcuts.delete})`}
                 className={`flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-lg text-[9px] border border-transparent font-bold uppercase transition-all shadow-sm shrink-0 ${isTrashFolder ? 'bg-red-900/40 text-red-400 border-red-500/30' : 'bg-[#2a0e0e] text-red-400 hover:bg-[#3d1414] hover:border-red-500/30'}`}
               >
-                Trash
+                {/* Inside _Trash the same button deletes for good; it should not read as a move. */}
+                {isTrashFolder ? 'Delete' : 'Trash'}{countSuffix}
               </button>
               <div className="w-px h-3 bg-white/10 mx-1 my-auto shrink-0" />
               <button 

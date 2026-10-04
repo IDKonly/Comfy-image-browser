@@ -23,9 +23,12 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   batchMap: {},
   checkedIndices: [],
 
+  // Checks follow their images by path through any new listing (a watcher update, a re-sort),
+  // in every view: they are shown and acted on in every view, so dropping them outside Peaking
+  // made a selection vanish whenever a new render landed in the folder.
   setImages: (images) => {
-    const { viewMode, checkedIndices, images: prevImages } = get();
-    if (viewMode === 'Peaking' && checkedIndices.length > 0) {
+    const { checkedIndices, images: prevImages } = get();
+    if (checkedIndices.length > 0) {
       const checkedPaths = new Set(checkedIndices.map(i => prevImages[i]?.path).filter(Boolean));
       const newChecked = images.map((img, i) => checkedPaths.has(img.path) ? i : -1).filter(i => i >= 0);
       set({ images, checkedIndices: newChecked });
@@ -184,6 +187,9 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   },
 
   insertImage: (info, index) => set((state) => {
+    // Undo moves the file back before re-inserting it, and the folder watcher can list it again
+    // first (or a reload already did): inserting again would show the image twice.
+    if (state.images.some(img => img.path === info.path)) return {};
     const newImages = [...state.images];
     newImages.splice(index, 0, info);
     return { images: newImages };

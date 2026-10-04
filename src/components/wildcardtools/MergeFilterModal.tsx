@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import { splitCommaOrNewline } from "./utils";
+import { useEscapeLayer } from "../ui";
 
 interface MergeFilterModalProps {
   onMerge: (tags: string[]) => void;
@@ -10,6 +11,8 @@ interface MergeFilterModalProps {
 /** Small modal to paste comma/newline-separated tags and merge them into a filter list. */
 export const MergeFilterModal = ({ onMerge, onClose }: MergeFilterModalProps) => {
   const [input, setInput] = useState("");
+  // Without a layer of its own, Esc here fell through to the Workshop and closed it instead.
+  useEscapeLayer(() => onClose());
 
   const processMerge = () => {
     const tags = splitCommaOrNewline(input);
@@ -22,7 +25,7 @@ export const MergeFilterModal = ({ onMerge, onClose }: MergeFilterModalProps) =>
       <div className="bg-neutral-900 border border-white/10 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
         <div className="p-6 border-b border-white/5 flex items-center justify-between">
           <h3 className="text-xs font-black uppercase tracking-widest text-white">Merge Tags</h3>
-          <button onClick={onClose} className="p-2 hover:bg-white/5 rounded-full"><X className="w-4 h-4" /></button>
+          <button onClick={onClose} className="p-2 hover:bg-white/5 rounded-full" title="Close (Esc)" aria-label="Close"><X className="w-4 h-4" /></button>
         </div>
         <div className="p-6 space-y-4">
             <p className="text-[10px] text-neutral-300 font-bold uppercase">Paste tags (comma or newline separated)</p>

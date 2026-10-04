@@ -246,12 +246,23 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
     setRegisters(ns);
   };
 
+  /**
+   * Imports replace the editor wholesale. Lines typed or edited by hand would vanish without a
+   * trace, so ask first whenever there is something to lose.
+   */
+  const okToReplaceLines = async (source: string) => {
+    const filled = lines.filter(l => l.trim()).length;
+    if (filled === 0) return true;
+    return await dialogConfirm(`Replace the ${filled} line${filled === 1 ? '' : 's'} in the editor with the prompts from ${source}?`);
+  };
+
   // Import folder prompts
   const importDirect = async () => {
-    if (isTauri && !folderPath) { 
-      showToast("Select a folder in ComfyView first", "error"); 
-      return; 
+    if (isTauri && !folderPath) {
+      showToast("Select a folder in ComfyView first", "error");
+      return;
     }
+    if (!(await okToReplaceLines("the open folder"))) return;
     setIsRunning(true);
     try {
         const raw: string[] = isTauri
@@ -280,10 +291,11 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
 
   // Import filtered prompts (from active images workshop)
   const importFiltered = async () => {
-    if (isTauri && (!rawImages || rawImages.length === 0)) { 
-      showToast("No active images loaded in workshop", "error"); 
-      return; 
+    if (isTauri && (!rawImages || rawImages.length === 0)) {
+      showToast("No active images loaded in workshop", "error");
+      return;
     }
+    if (!(await okToReplaceLines("the Workshop images"))) return;
     setIsRunning(true);
     try {
         const targetPaths = rawImages.map(img => img.path);

@@ -175,9 +175,12 @@ const Tile = memo(function Tile({ img, idx, left, top, width, height, isCurrent,
         onContextMenu={(e) => onContext?.(e, img.path)}
         className={`w-full h-full rounded-lg border-2 transition-all duration-150 ${border}`}
       />
-      {isPeaking && isChecked && <div className="absolute inset-0 rounded-lg bg-blue-500/20 pointer-events-none" />}
-      {isPeaking && isChecked && (
-        <div className="absolute top-2 left-2 w-5 h-5 rounded-full flex items-center justify-center shadow-lg pointer-events-none bg-blue-600 animate-in zoom-in-75 duration-150">
+      {/* Checks are drawn in every view, not only Peaking: Space checks in any view, and Keep/Trash
+          act on the checked images first — an invisible check used to send a different image to
+          _Trash than the one on screen. */}
+      {isChecked && <div className="absolute inset-0 rounded-lg bg-blue-500/20 pointer-events-none" />}
+      {isChecked && (
+        <div className={`absolute top-2 ${compareLabel ? 'right-2' : 'left-2'} w-5 h-5 rounded-full flex items-center justify-center shadow-lg pointer-events-none bg-blue-600 animate-in zoom-in-75 duration-150`}>
           <Check className="w-3 h-3 text-white" />
         </div>
       )}

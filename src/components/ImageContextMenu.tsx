@@ -4,6 +4,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import { useAppStore } from "../store/useAppStore";
 import { COMPARE_SLOT_LABELS } from "../store/types";
+import { useEscapeLayer } from "./ui";
 
 export interface ImageMenuState {
   x: number;
@@ -38,15 +39,12 @@ export const ImageContextMenu = ({ menu, onClose, showToast }: ImageContextMenuP
     setPos({ x: Math.max(margin, x), y: Math.max(margin, y) });
   }, [menu]);
 
+  useEscapeLayer(() => onClose(), !!menu);
+
   useEffect(() => {
     if (!menu) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
     window.addEventListener("scroll", onClose, true);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", onClose, true);
-    };
+    return () => window.removeEventListener("scroll", onClose, true);
   }, [menu, onClose]);
 
   if (!menu) return null;

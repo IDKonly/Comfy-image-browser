@@ -1,6 +1,7 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { X } from "lucide-react";
 import { IconButton } from "./IconButton";
+import { useEscapeLayer } from "./escapeLayer";
 
 interface ModalLayoutProps {
   onClose: () => void;
@@ -37,13 +38,9 @@ export const ModalLayout = ({
   backdropClass = "bg-black/80 backdrop-blur-xl",
   closeOnBackdrop = true,
 }: ModalLayoutProps) => {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  // Only while this is the top-most window: a modal opened over a tool panel must not take
+  // the panel down with it.
+  useEscapeLayer(() => onClose());
 
   return (
     <div

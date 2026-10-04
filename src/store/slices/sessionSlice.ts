@@ -13,11 +13,12 @@ export const createSessionSlice: AppSliceCreator<SessionSlice> = (set) => ({
     return {
       folderPath: path,
       recentFolders: recent,
-      undoStack: [],
-      checkedIndices: [],
       similaritySearchActive: false,
       similaritySearchTags: [],
-      ...(movedFolder ? { comparePairing: null, comparePairIndex: 0 } : {}),
+      // Undo and checks belong to a folder. Reloading the same one (R) used to wipe them too,
+      // so a Trash followed by a reload could no longer be undone; the listing that follows a
+      // reload re-maps checks by path (setImages).
+      ...(movedFolder ? { undoStack: [], checkedIndices: [], comparePairing: null, comparePairIndex: 0 } : {}),
     };
   }),
   setRecentFolders: (recentFolders) => set({ recentFolders }),

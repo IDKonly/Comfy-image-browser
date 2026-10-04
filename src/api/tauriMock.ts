@@ -94,12 +94,17 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
     if (MOCK_N && cmd === "get_image_dimensions") {
       return (args?.paths ?? []).map((p: string) => { const i = mockIndexOf(p); return i < 0 ? [0, 0] : mockDims(i); });
     }
-    if (MOCK_N && (cmd === "get_prompts_map_by_paths" || cmd === "get_batch_keys")) {
-      // Four-image batches, like a generator run with batch size 4.
+    // Four-image batches, like a generator run with batch size 4. `get_batch_keys` answers in the
+    // order asked (api.getBatchKeys reads it by index); a by-path object left every key unset, so
+    // Batch mode showed every mock image as a batch of one.
+    if (MOCK_N && cmd === "get_batch_keys") {
+      return (args?.paths ?? []).map((p: string) => Math.floor(mockIndexOf(p) / 4) + 1);
+    }
+    if (MOCK_N && cmd === "get_prompts_map_by_paths") {
       const out: Record<string, any> = {};
       for (const p of args?.paths ?? []) {
         const i = mockIndexOf(p);
-        out[p] = cmd === "get_batch_keys" ? Math.floor(i / 4) + 1 : `1girl, prompt number ${Math.floor(i / 4)}, `.repeat(12);
+        out[p] = `1girl, prompt number ${Math.floor(i / 4)}, `.repeat(12);
       }
       return out;
     }

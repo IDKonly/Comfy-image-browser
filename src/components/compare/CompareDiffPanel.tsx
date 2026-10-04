@@ -127,6 +127,8 @@ export const CompareDiffPanel = ({
   const [showShared, setShowShared] = useState(false);
 
   const prompt = useMemo(() => diffPrompts(metaA?.prompt, metaB?.prompt), [metaA, metaB]);
+  const hasPromptA = !!metaA?.prompt?.trim();
+  const hasPromptB = !!metaB?.prompt?.trim();
   const params = useMemo(() => diffParams(metaA, metaB), [metaA, metaB]);
   const workflow = useMemo(() => diffWorkflows(workflowA, workflowB), [workflowA, workflowB]);
   const enhancedA = useMemo(() => diffEnhancement(metaA?.prompt, metaA?.enhanced_prompt), [metaA]);
@@ -175,10 +177,19 @@ export const CompareDiffPanel = ({
         {loading ? (
           <Empty>Reading metadata…</Empty>
         ) : tab === "prompt" ? (
-          prompt.identical ? (
+          // Two missing prompts compare as "identical", which read as a confident verdict about
+          // images the index knows nothing about yet.
+          !hasPromptA && !hasPromptB ? (
+            <Empty>Neither image has a recorded prompt — it may not be indexed yet, or was saved without one.</Empty>
+          ) : prompt.identical ? (
             <Empty>Both prompts carry the same tags — check the Workflow tab for what actually changed.</Empty>
           ) : (
             <div className="grid grid-cols-2 gap-4">
+              {(!hasPromptA || !hasPromptB) && (
+                <p className="col-span-2 text-[10px] italic text-amber-500/80">
+                  {hasPromptA ? labelB : labelA} has no recorded prompt, so every tag of the other shows up as a difference.
+                </p>
+              )}
               <div>
                 <SectionTitle>
                   <span className="text-amber-400">− Only in {labelA}</span> ({prompt.onlyA.length})

@@ -240,8 +240,10 @@ export const api = {
   moveFilesToFolder: (paths: string[], folderName: string) =>
     invoke<void>("move_files_to_folder", { paths: toBackendPaths(paths), folderName }),
 
+  /** Resolves to where the file was restored: `originalPath`, or a free name beside it when
+   *  another file has taken that name since (the backend never restores over a file). */
   undoMove: (originalPath: string, currentPath: string) =>
-    invoke<void>("undo_move", { originalPath: toBackendPath(originalPath), currentPath: toBackendPath(currentPath) }),
+    invoke<string | null>("undo_move", { originalPath: toBackendPath(originalPath), currentPath: toBackendPath(currentPath) }),
 
   autoClassify: (root: string, recursive: boolean) =>
     invoke<AutoClassifyResult>("auto_classify", { root: toBackendPath(root), recursive }),

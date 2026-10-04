@@ -31,6 +31,7 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { Inspector } from "./components/layout/Inspector";
 import { ImageContextMenu, ImageMenuState } from "./components/ImageContextMenu";
 import { AppFooter } from "./components/layout/AppFooter";
+import { isTypingTarget, ErrorBoundary } from "./components/ui";
 
 // Hidden preloader that warms the browser cache for full-resolution originals around
 // the current image (controlled by the "Image Cache Range" setting), so the viewer can
@@ -108,7 +109,7 @@ const ImageCache = ({ images, currentIndex, batchMode, batchRange, reloadTimesta
 function App() {
   const { 
     folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, indexProgress, twitterSettings, mobileServerSettings, recursive, sortMethod, imageCacheSize,
-    setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setBatchMode, setIndexProgress, setTwitterSettings, setRecursive,
+    setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setIndexProgress, setTwitterSettings, setRecursive,
     setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap, setBatchMap,
     batchSubMode, setBatchSubMode, setCompareSlot, compareSlots, comparePairing, comparePairIndex, stepComparePair, compareFollow,
     checkedIndices, clearChecks, sidebarWidth, setSidebarWidth, toggleCheck,
@@ -304,6 +305,9 @@ function App() {
   const [viewerTagCounts, setViewerTagCounts] = useState<Record<string, number>>({});
 
   const showWildcardsRef = useRef(showWildcards);
+  // Any window that sits over the library, for listeners registered once (drag-drop).
+  const overlayOpenRef = useRef(false);
+  overlayOpenRef.current = showSettings || showTagClassifier || showToolkit || showBatchCrop || showViewerRefiner;
   const isTrashFolder = folderPath?.split(/[\\/]/).pop()?.toLowerCase() === '_trash';
   const isComparing = viewMode === 'Batch' && batchSubMode === 'compare';
   const compareSlotsKey = compareSlots.join('|');
@@ -362,10 +366,19 @@ function App() {
     showToast("Reloaded and Re-indexed", 'info');
   }, [folderPath, sortMethod, recursive, currentIndex, setFolderPath, setImages, setCurrentMetadata, showToast]);
 
-  const handleOpenBatchCrop = useCallback(() => setShowBatchCrop(true), []);
+  const [cropTarget, setCropTarget] = useState<ImageInfo | null>(null);
+  const handleOpenBatchCrop = useCallback(() => {
+    const img = useAppStore.getState().images[useAppStore.getState().currentIndex];
+    if (!img) return;
+    setCropTarget(img);
+    setShowBatchCrop(true);
+  }, []);
 
-  const handleSearch = async (overrideFilters?: { model: string, sampler: string }, overrideSort?: SortMethod) => {
+  const handleSearch = async (overrideFilters?: { model: string, sampler: string }, overrideSort?: SortMethod, overrideQuery?: string) => {
     if (!folderPath && !searchAuthFolders) return;
+    // The query state set in the same event as this call has not landed yet, so a caller that
+    // just changed it passes the new text along.
+    const query = overrideQuery ?? searchQuery;
     
     // Clear similarity search when a regular search is performed
     if (similaritySearchActive) {
@@ -379,7 +392,7 @@ function App() {
     }
     const filters = overrideFilters || activeFilters;
     const currentSort = overrideSort || sortMethod;
-    if (!searchQuery.trim() && !filters.model && !filters.sampler && !searchAuthFolders) {
+    if (!query.trim() && !filters.model && !filters.sampler && !searchAuthFolders) {
       setIsSearching(false);
       const result = await api.scanDirectory(folderPath!, currentSort, recursive);
       setImages(result.images);
@@ -389,7 +402,7 @@ function App() {
     
     const authFoldersList = searchAuthFolders ? mobileServerSettings.authorizedFolders : null;
     const results = await api.searchAdvancedImages({
-        folder: folderPath || "", query: searchQuery, model: filters.model, sampler: filters.sampler, sortMethod: currentSort, recursive,
+        folder: folderPath || "", query, model: filters.model, sampler: filters.sampler, sortMethod: currentSort, recursive,
         authFolders: authFoldersList
     });
     setImages(results);
@@ -399,6 +412,12 @@ function App() {
   // Keep refs in sync so the folder-updated listener always sees the live search state.
   isSearchingRef.current = isSearching;
   handleSearchRef.current = handleSearch;
+
+  /** Empty the search box and go back to the folder (or to whatever the filters still select). */
+  const clearSearch = () => {
+    setSearchQuery("");
+    if (isSearching) handleSearch(undefined, undefined, "");
+  };
 
   const handleSimilaritySearch = useCallback(async (numTags: number) => {
     if (images.length === 0 || !images[currentIndex]) return;
@@ -496,7 +515,7 @@ function App() {
         } else {
             removeImages(targets, 'trash');
             api.deleteToTrash(pathsToDelete).catch(e => showToast(`Failed: ${e}`, 'error'));
-            showToast("Moved to _Trash", 'info');
+            showToast(targets.length > 1 ? `Moved ${targets.length} images to _Trash` : "Moved to _Trash", 'info');
             if (checkedIndices.length > 0) clearChecks();
         }
     } finally {
@@ -517,25 +536,58 @@ function App() {
     try {
         removeImages(targets, 'keep');
         api.moveToKeep(pathsToKeep).catch(e => showToast(`Failed: ${e}`, 'error'));
-        showToast("Moved to _Keep", 'success');
+        showToast(targets.length > 1 ? `Moved ${targets.length} images to _Keep` : "Moved to _Keep", 'success');
         if (checkedIndices.length > 0) clearChecks();
     } finally {
         setTimeout(() => { isOperating.current = false; }, 500);
     }
   }, [images, currentIndex, batchMode, batchRange, isComparing, removeImages, showToast, checkedIndices, clearChecks]);
 
+  // Each file is restored on its own: one that cannot come back (deleted from _Trash by hand,
+  // say) used to stop the loop, and the files after it stayed moved while the action was
+  // already gone from the stack.
   const handleUndo = useCallback(async () => {
     const action = useAppStore.getState().popUndo();
     if (!action) { showToast("Nothing to undo", "info"); return; }
-    try {
-      for (const item of action.originalImages) {
-        const fileName = item.info.path.split(/[\\/]/).pop();
-        const currentPath = `${item.info.path.substring(0, item.info.path.lastIndexOf(fileName!) - 1)}/${action.targetFolder}/${fileName}`;
-        await api.undoMove(item.info.path, currentPath.replace(/\/\//g, '/'));
-        useAppStore.getState().insertImage(item.info, item.index);
+    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+    let restored = 0;
+    const renamed: string[] = [];
+    const failed: string[] = [];
+    for (const item of action.originalImages) {
+      const original = item.info.path;
+      const cut = Math.max(original.lastIndexOf('/'), original.lastIndexOf('\\'));
+      const dir = original.slice(0, cut);
+      const fileName = original.slice(cut + 1);
+      try {
+        const currentPath = `${dir}/${action.targetFolder}/${fileName}`.replace(/\/\//g, '/');
+        const landed = (await api.undoMove(original, currentPath)) || original;
+        restored++;
+        // The backend never restores over a file that has taken the name since; it picks a
+        // free one beside it, and the listing has to show that name.
+        const landedName = landed.split(/[\\/]/).pop() || fileName;
+        const info = landedName === fileName
+          ? item.info
+          : { ...item.info, path: `${dir}${original[cut] ?? '/'}${landedName}`, name: landedName };
+        if (landedName !== fileName) renamed.push(landedName);
+        // Only into the listing the image belongs to: an action recorded during a similarity
+        // search can be undone after the folder listing is back, and its images may live in
+        // other authorized folders.
+        const { folderPath: folder, recursive: rec, similaritySearchActive: similar } = useAppStore.getState();
+        const parent = norm(dir), root = folder ? norm(folder) : null;
+        if (similar || !root || parent === root || (rec && parent.startsWith(root + '/'))) {
+          useAppStore.getState().insertImage(info, item.index);
+        }
+      } catch (e: any) {
+        failed.push(`${fileName}: ${e}`);
       }
+    }
+    if (failed.length > 0) {
+      showToast(`Undo restored ${restored} of ${action.originalImages.length} — ${failed.join('; ')}`, "error");
+    } else if (renamed.length > 0) {
+      showToast(`Undid ${action.type} — restored as ${renamed.join(', ')} (the original name is taken now)`, "info");
+    } else {
       showToast(`Undid ${action.type} operation`, "success");
-    } catch (e: any) { showToast(`Undo failed: ${e}`, "error"); }
+    }
   }, [showToast]);
 
   // With a folder pairing active, Compare's unit of navigation is the pair, not the image —
@@ -564,12 +616,19 @@ function App() {
     const unlisten = listen('tauri://drag-drop', async (event: any) => {
       if (showWildcardsRef.current || document.querySelector('[data-wildcard-modal]')) return;
       const paths = (event.payload as any).paths as string[];
-      if (paths && paths.length > 0) {
-        try {
-          const result = await api.scanDirectory(paths[0], sortMethod, recursive);
-          setFolderPath(result.folder); setImages(result.images); setCurrentIndex(result.initial_index);
-          showToast(`Loaded ${result.images.length} images`, 'success');
-        } catch (e) {}
+      if (!paths || paths.length === 0) return;
+      // A drop onto Settings, the Classifier or the Toolkit used to swap the library behind
+      // them for the dropped folder, out of sight. Say why nothing happened instead.
+      if (overlayOpenRef.current) {
+        showToast("Close the open window to load a dropped folder into the library", "info");
+        return;
+      }
+      try {
+        const result = await api.scanDirectory(paths[0], sortMethod, recursive);
+        setFolderPath(result.folder); setImages(result.images); setCurrentIndex(result.initial_index);
+        showToast(`Loaded ${result.images.length} images`, 'success');
+      } catch (e) {
+        showToast(`Could not open ${paths[0]}: ${e}`, 'error');
       }
     });
     return () => { unlisten.then(f => f()); };
@@ -813,34 +872,48 @@ function App() {
     } else setImageSrc(null);
   }, [currentIndex, images, reloadTimestamp, setCurrentMetadata]);
 
-  // Shortcuts
+  // Shortcuts. The handler is rebuilt every render and read through a ref, so it always sees the
+  // current state. Its old dependency list left out `showToolkit`: the first key pressed after
+  // opening the Toolkit still acted on the library behind it, and after closing it every key
+  // stayed dead until something else re-ran the effect.
+  const shortcutHandler = useRef<(e: KeyboardEvent) => void>(() => {});
+  shortcutHandler.current = (e: KeyboardEvent) => {
+    if (isTypingTarget(document.activeElement) || showSettings || showWildcards || showBatchCrop || showViewerRefiner || showTagClassifier || showToolkit) return;
+    // The debugger is a floating panel, not a dialog: its shortcut toggles it both ways, and the
+    // viewer's keys keep working while it is open (they used to be blocked, and Ctrl+Alt+D with
+    // them, so the panel could only be closed with the mouse).
+    if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'd') { setShowDebug(prev => !prev); return; }
+    if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); handleUndo(); return; }
+    // Everything below is a bare key. With Ctrl/Alt/Meta held the key belongs to the system:
+    // Ctrl+C, copying a prompt out of the Inspector, used to switch the viewer to Compare.
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const key = e.key.toLowerCase();
+    const s = shortcuts;
+    let handled = true;
+    if (images.length === 0) handled = false;
+    else if (key === s.next.toLowerCase() || e.key === s.next) nextImage();
+    else if (key === s.prev.toLowerCase() || e.key === s.prev) prevImage();
+    else if (key === s.delete.toLowerCase() || e.key === s.delete) handleDelete();
+    else if (key === s.keep.toLowerCase()) handleKeep();
+    else if (key === s.batch.toLowerCase()) setViewMode(viewMode === 'Batch' ? 'Single' : 'Batch');
+    else if (key === s.peaking.toLowerCase()) setViewMode(viewMode === 'Peaking' ? 'Single' : 'Peaking');
+    else if (s.compare && key === s.compare.toLowerCase()) {
+      if (isComparing) setBatchSubMode('grid');
+      else { setViewMode('Batch'); setBatchSubMode('compare'); }
+    }
+    else if (key === s.check.toLowerCase()) { e.preventDefault(); toggleCheck(currentIndex); }
+    else if (key === s.twitter.toLowerCase()) handleTwitterUpload();
+    else if (key === s.random.toLowerCase()) handleRandom();
+    else if (key === s.search.toLowerCase()) { e.preventDefault(); document.getElementById('search-input')?.focus(); }
+    else handled = false;
+    // Reload comes last, so a shortcut the user assigned to R is not shadowed by it.
+    if (!handled && key === 'r') handleReload();
+  };
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA' || showSettings || showWildcards || showBatchCrop || showViewerRefiner || showDebug || showTagClassifier || showToolkit) return;
-      if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'd') { setShowDebug(prev => !prev); return; }
-      if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); handleUndo(); return; }
-      if (e.key.toLowerCase() === 'r') { handleReload(); return; }
-      if (images.length === 0) return;
-      const key = e.key.toLowerCase();
-      const s = shortcuts;
-      if (key === s.next.toLowerCase() || e.key === s.next) nextImage();
-      else if (key === s.prev.toLowerCase() || e.key === s.prev) prevImage();
-      else if (key === s.delete.toLowerCase() || e.key === s.delete) handleDelete();
-      else if (key === s.keep.toLowerCase()) handleKeep();
-      else if (key === s.batch.toLowerCase()) setViewMode(viewMode === 'Batch' ? 'Single' : 'Batch');
-      else if (key === s.peaking.toLowerCase()) setViewMode(viewMode === 'Peaking' ? 'Single' : 'Peaking');
-      else if (s.compare && key === s.compare.toLowerCase()) {
-        if (isComparing) setBatchSubMode('grid');
-        else { setViewMode('Batch'); setBatchSubMode('compare'); }
-      }
-      else if (key === s.check.toLowerCase()) { e.preventDefault(); toggleCheck(currentIndex); }
-      else if (key === s.twitter.toLowerCase()) handleTwitterUpload();
-      else if (key === s.random.toLowerCase()) handleRandom();
-      else if (key === s.search.toLowerCase()) { e.preventDefault(); document.getElementById('search-input')?.focus(); }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [images.length, currentIndex, viewMode, batchMode, batchRange, isComparing, shortcuts, showSettings, showWildcards, showBatchCrop, showViewerRefiner, showDebug, showTagClassifier, handleKeep, handleDelete, handleUndo, handleTwitterUpload, handleRandom, handleReload, nextImage, prevImage, setViewMode, setBatchMode, setBatchSubMode]);
+    const onKeyDown = (e: KeyboardEvent) => shortcutHandler.current(e);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   /**
    * The images Compare will want next: the pinned pair plus its immediate neighbours in the
@@ -893,6 +966,11 @@ function App() {
     return () => clearTimeout(timer);
   }, [currentIndex, images, batchMode, batchRange, isComparing, comparePreloadPaths]);
 
+  // What Keep/Trash will act on — the checked images, else the batch, else the current one —
+  // so the buttons can say so before anything is moved.
+  const actionCount = checkedIndices.length > 0 ? checkedIndices.length
+    : batchMode && batchRange && !isComparing ? batchRange[1] - batchRange[0] + 1 : 1;
+
   return (
     <div className="flex flex-col h-screen bg-neutral-950 text-neutral-100 font-sans overflow-hidden">
       <AppHeader
@@ -901,6 +979,7 @@ function App() {
         recursive={recursive} setRecursive={setRecursive} 
         handleRandom={handleRandom} handleClassifyNsfw={handleClassifyNsfw} images={images}
         handleKeep={handleKeep} handleDelete={handleDelete} isTrashFolder={isTrashFolder}
+        actionCount={actionCount} checkedCount={checkedIndices.length}
         setShowSettings={setShowSettings} handleOpenFolder={handleOpenFolder} shortcuts={shortcuts}
         setWorkshopTargetPaths={setWorkshopTargetPaths} setShowTagClassifier={setShowTagClassifier}
         setShowToolkit={setShowToolkit}
@@ -909,7 +988,7 @@ function App() {
 
       <main className="flex-1 overflow-hidden flex relative z-0">
         <Sidebar 
-          searchQuery={searchQuery} setSearchQuery={setSearchQuery} handleSearch={handleSearch}
+          searchQuery={searchQuery} setSearchQuery={setSearchQuery} handleSearch={handleSearch} onClearSearch={clearSearch}
           handleAutoClassify={handleAutoClassify} showFilters={showFilters} setShowFilters={setShowFilters}
           activeFilters={activeFilters} folderPath={folderPath} handleFilterChange={(f: any) => { setActiveFilters(f); handleSearch(f); }}
           isSearching={isSearching} moveSearchResults={async () => {
@@ -938,7 +1017,9 @@ function App() {
 
         <section className="flex-1 flex flex-col bg-[#050505] overflow-hidden relative group">
           {isComparing ? (
-            <CompareView reloadTimestamp={reloadTimestamp} onImageContextMenu={openImageMenu} />
+            <ErrorBoundary name="Compare" inline onClose={() => setBatchSubMode('grid')}>
+              <CompareView reloadTimestamp={reloadTimestamp} onImageContextMenu={openImageMenu} />
+            </ErrorBoundary>
           ) : images.length > 0 && images[currentIndex] ? (
             <div className="relative w-full h-full flex items-center justify-center p-0 overflow-hidden group">
               <ZoomPanViewer 
@@ -958,16 +1039,22 @@ function App() {
                 <>
                     <div className="absolute top-6 right-6 flex flex-col gap-2 z-50 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
                         <button onClick={() => {
-                            if (!currentMetadata?.prompt) return;
+                            if (!currentMetadata?.prompt) {
+                                showToast("This image has no recorded prompt to refine", "info");
+                                return;
+                            }
                             const tags = splitPromptTags(currentMetadata.prompt);
                             const counts: Record<string, number> = {};
                             tags.forEach((t: string) => counts[t] = 1);
                             setViewerTagCounts(counts); setShowViewerRefiner(true);
-                        }} className="p-3 bg-neutral-900/80 backdrop-blur-md border border-white/10 rounded-2xl hover:bg-blue-600/20 hover:border-blue-500/50 hover:text-blue-400 transition-all shadow-2xl"><Filter className="w-5 h-5" /></button>
+                        }}
+                        title="Refine tags — exclude this image's tags from Workshop runs"
+                        aria-label="Refine tags"
+                        className="p-3 bg-neutral-900/80 backdrop-blur-md border border-white/10 rounded-2xl hover:bg-blue-600/20 hover:border-blue-500/50 hover:text-blue-400 transition-all shadow-2xl"><Filter className="w-5 h-5" /></button>
                     </div>
 
-                    <button onClick={prevImage} className="absolute left-6 z-30 p-4 rounded-2xl bg-neutral-900/80 text-white opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 shadow-2xl backdrop-blur-xl"><ChevronLeft className="w-8 h-8" /></button>
-                    <button onClick={nextImage} className="absolute right-6 z-30 p-4 rounded-2xl bg-neutral-900/80 text-white opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 shadow-2xl backdrop-blur-xl"><ChevronRight className="w-8 h-8" /></button>
+                    <button onClick={prevImage} title={`Previous (${shortcuts.prev})`} aria-label="Previous image" className="absolute left-6 z-30 p-4 rounded-2xl bg-neutral-900/80 text-white opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 shadow-2xl backdrop-blur-xl"><ChevronLeft className="w-8 h-8" /></button>
+                    <button onClick={nextImage} title={`Next (${shortcuts.next})`} aria-label="Next image" className="absolute right-6 z-30 p-4 rounded-2xl bg-neutral-900/80 text-white opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 shadow-2xl backdrop-blur-xl"><ChevronRight className="w-8 h-8" /></button>
                     <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-30 bg-neutral-900/90 px-6 py-2 rounded-full text-[11px] font-bold border border-white/10 backdrop-blur-2xl shadow-2xl flex items-center gap-4"><span className="opacity-50">{images[currentIndex].name}</span><div className="w-px h-3 bg-white/10" /><span className="text-blue-400">{(images[currentIndex].size / 1024 / 1024).toFixed(2)} MB</span></div>
                   </>
                 )}
@@ -981,22 +1068,26 @@ function App() {
         </section>
 
         {viewMode !== 'Peaking' && (
-          <Inspector 
-            currentMetadata={currentMetadata} handleTwitterUpload={handleTwitterUpload} 
-            shortcuts={shortcuts} showToast={showToast}
-            onSimilaritySearch={handleSimilaritySearch}
-            onClearSimilaritySearch={handleClearSimilaritySearch}
-          />
+          <ErrorBoundary name="Inspector" inline inlineClassName="w-80 shrink-0 border-l border-white/5 bg-neutral-900">
+            <Inspector
+              currentMetadata={currentMetadata} handleTwitterUpload={handleTwitterUpload}
+              shortcuts={shortcuts} showToast={showToast}
+              onSimilaritySearch={handleSimilaritySearch}
+              onClearSimilaritySearch={handleClearSimilaritySearch}
+            />
+          </ErrorBoundary>
         )}
       </main>
 
-      <SettingsModal 
-        show={showSettings} onClose={() => setShowSettings(false)}
-        shortcuts={shortcuts} setShortcuts={setShortcuts}
-        twitterSettings={twitterSettings} setTwitterSettings={setTwitterSettings}
-        folderPath={folderPath} sortMethod={sortMethod} recursive={recursive}
-        setImages={setImages} showToast={showToast}
-      />
+      <ErrorBoundary name="Settings" onClose={() => setShowSettings(false)}>
+        <SettingsModal
+          show={showSettings} onClose={() => setShowSettings(false)}
+          shortcuts={shortcuts} setShortcuts={setShortcuts}
+          twitterSettings={twitterSettings} setTwitterSettings={setTwitterSettings}
+          folderPath={folderPath} sortMethod={sortMethod} recursive={recursive}
+          setImages={setImages} showToast={showToast}
+        />
+      </ErrorBoundary>
 
       <ImageContextMenu menu={imageMenu} onClose={() => setImageMenu(null)} showToast={showToast} />
 
@@ -1012,44 +1103,67 @@ function App() {
         isComparing={isComparing}
       />
 
-      {showWildcards && <WildcardTools onClose={() => setShowWildcards(false)} images={images} currentIndex={currentIndex} batchRange={batchRange} />}
-      
-      {showTagClassifier && <TagClassifier onClose={() => setShowTagClassifier(false)} initialData="" />}
-      {showToolkit && <ToolkitPanel onClose={() => setShowToolkit(false)} />}
-
-      {showViewerRefiner && (
-        <TagRefiner 
-            tagCounts={viewerTagCounts} filter={workshopFilter}
-            onClose={() => setShowViewerRefiner(false)}
-            onApply={async (excluded) => {
-                setWorkshopFilter({...workshopFilter, exact_match: excluded});
-                setShowViewerRefiner(false);
-                try {
-                    await api.writeFilterFile('default_exact_exclusion.txt', excluded.join(', '));
-                    showToast(`Saved ${excluded.length} exclusions`, 'success');
-                } catch (e: any) { showToast(`Save failed: ${e}`, 'error'); }
-            }}
-        />
+      {showWildcards && (
+        <ErrorBoundary name="Workshop" onClose={() => setShowWildcards(false)}>
+          <WildcardTools onClose={() => setShowWildcards(false)} images={images} currentIndex={currentIndex} batchRange={batchRange} />
+        </ErrorBoundary>
       )}
 
-      {showDebug && <DebugPanel folderPath={folderPath} onClose={() => setShowDebug(false)} />}
+      {showTagClassifier && (
+        <ErrorBoundary name="Classifier" onClose={() => setShowTagClassifier(false)}>
+          <TagClassifier onClose={() => setShowTagClassifier(false)} initialData="" />
+        </ErrorBoundary>
+      )}
+      {showToolkit && (
+        <ErrorBoundary name="Toolkit" onClose={() => setShowToolkit(false)}>
+          <ToolkitPanel onClose={() => setShowToolkit(false)} />
+        </ErrorBoundary>
+      )}
 
-      {showBatchCrop && images[currentIndex] && (
-        <BatchCropModule
-          src={assetSrc(images[currentIndex].path)}
-          onClose={() => setShowBatchCrop(false)}
-          onSave={async (rects, fillColor) => {
-            try {
-              showToast(`Processing ${rects.length} crops...`, 'info');
-              const paths = await api.processBatchCrop(
-                images[currentIndex].path,
-                rects.map(r => ({ x: r.x, y: r.y, width: r.width, height: r.height })),
-                fillColor as [number, number, number] | null
-              );
-              setShowBatchCrop(false); showToast(`Saved ${paths.length} crops`, "success");
-            } catch (e: any) { showToast(e.toString(), "error"); }
-          }}
-        />
+      {showViewerRefiner && (
+        <ErrorBoundary name="Refine Tags" onClose={() => setShowViewerRefiner(false)}>
+          <TagRefiner
+              tagCounts={viewerTagCounts} filter={workshopFilter}
+              onClose={() => setShowViewerRefiner(false)}
+              onApply={async (excluded) => {
+                  setWorkshopFilter({...workshopFilter, exact_match: excluded});
+                  setShowViewerRefiner(false);
+                  try {
+                      await api.writeFilterFile('default_exact_exclusion.txt', excluded.join(', '));
+                      showToast(`Saved ${excluded.length} exclusions`, 'success');
+                  } catch (e: any) { showToast(`Save failed: ${e}`, 'error'); }
+              }}
+          />
+        </ErrorBoundary>
+      )}
+
+      {showDebug && (
+        <ErrorBoundary name="Debugger" onClose={() => setShowDebug(false)}>
+          <DebugPanel folderPath={folderPath} onClose={() => setShowDebug(false)} />
+        </ErrorBoundary>
+      )}
+
+      {/* The crop works on the image it was opened for: a folder update while it is open can
+          move the cursor, and the boxes drawn for one image used to be cut out of another. */}
+      {showBatchCrop && cropTarget && (
+        <ErrorBoundary name="Batch Crop" onClose={() => setShowBatchCrop(false)}>
+          <BatchCropModule
+            src={assetSrc(cropTarget.path)}
+            fileName={cropTarget.name}
+            onClose={() => setShowBatchCrop(false)}
+            onSave={async (rects, fillColor) => {
+              try {
+                showToast(`Processing ${rects.length} crops...`, 'info');
+                const paths = await api.processBatchCrop(
+                  cropTarget.path,
+                  rects.map(r => ({ x: r.x, y: r.y, width: r.width, height: r.height })),
+                  fillColor as [number, number, number] | null
+                );
+                setShowBatchCrop(false); showToast(`Saved ${paths.length} crops`, "success");
+              } catch (e: any) { showToast(e.toString(), "error"); }
+            }}
+          />
+        </ErrorBoundary>
       )}
     </div>
   );
