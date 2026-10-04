@@ -303,6 +303,9 @@ export interface NavigationSlice {
   setCheckedIndices: (indices: number[]) => void;
 }
 
+/** The Single and Batch views' sidebar before it could be resized: wide enough for two columns. */
+export const DEFAULT_SIDEBAR_WIDTH = 288;
+
 export interface SettingsSlice {
   shortcuts: Shortcuts;
   twitterSettings: TwitterSettings;
@@ -312,6 +315,12 @@ export interface SettingsSlice {
   imageCacheSize: number;
   sidebarWidth: number;
   peakingColumns: number;
+  /** Single view's library sidebar: its width in px (dragged at its edge) and column count. */
+  singleSidebarWidth: number;
+  singleColumns: number;
+  /** The same for the Batch view, kept separately. */
+  batchSidebarWidth: number;
+  batchColumns: number;
   /**
    * Fill metadata the Image Saver block did not record from the embedded ComfyUI graph.
    * On by default: it is the only source for images saved by a plain `SaveImage` node.
@@ -325,6 +334,10 @@ export interface SettingsSlice {
   setImageCacheSize: (size: number) => void;
   setSidebarWidth: (width: number) => void;
   setPeakingColumns: (columns: number) => void;
+  setSingleSidebarWidth: (width: number) => void;
+  setSingleColumns: (columns: number) => void;
+  setBatchSidebarWidth: (width: number) => void;
+  setBatchColumns: (columns: number) => void;
   setGraphMetadataFallback: (enabled: boolean) => void;
 }
 

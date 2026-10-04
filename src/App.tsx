@@ -5,7 +5,7 @@ import type { ImageInfo } from "./store/types";
 import { runWildcardPipeline } from "./api/wildcardPipeline";
 import { settingsStore } from "./api/settings";
 import type { WildcardPipelineSettings } from "./store/types";
-import { DEFAULT_PIPELINE_SETTINGS } from "./store/types";
+import { DEFAULT_PIPELINE_SETTINGS, DEFAULT_SIDEBAR_WIDTH } from "./store/types";
 import { open, confirm, message } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { Image as ImageIcon, ChevronLeft, ChevronRight, Filter } from "lucide-react";
@@ -106,44 +106,75 @@ const ImageCache = ({ images, currentIndex, batchMode, batchRange, reloadTimesta
   );
 };
 
+// In Single and Batch the sidebar can be dragged wider, but keeps room beside it for the
+// Inspector (w-80) and a viewer still worth looking at.
+const SIDEBAR_MIN = 200;
+const VIEWER_RESERVED = 320 + 360;
+const clampSidebar = (x: number) =>
+  Math.max(SIDEBAR_MIN, Math.min(x, window.innerWidth - VIEWER_RESERVED));
+
 function App() {
-  const { 
+  const {
     folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, indexProgress, twitterSettings, mobileServerSettings, recursive, sortMethod, imageCacheSize,
     setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setIndexProgress, setTwitterSettings, setRecursive,
     setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap, setBatchMap,
     batchSubMode, setBatchSubMode, setCompareSlot, compareSlots, comparePairing, comparePairIndex, stepComparePair, compareFollow,
-    checkedIndices, clearChecks, sidebarWidth, setSidebarWidth, toggleCheck,
+    checkedIndices, clearChecks, sidebarWidth, singleSidebarWidth, setSingleSidebarWidth, batchSidebarWidth, setBatchSidebarWidth, toggleCheck,
     similaritySearchActive, setSimilaritySearchActive, setSimilaritySearchTags, searchAuthFolders,
     graphMetadataFallback
   } = useAppStore();
 
   const { showToast } = useToast();
 
-  // Sidebar Resizing
+  // Sidebar resizing. Each view keeps its own width. While dragging, the width lives here (one
+  // update per frame) and is stored on release, instead of rewriting the saved settings on every
+  // mouse move.
   const isResizing = useRef(false);
+  const dragX = useRef<number | null>(null);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     isResizing.current = true;
+    dragX.current = null;
     document.body.style.cursor = 'col-resize';
   }, []);
 
   useEffect(() => {
+    const widthAt = (x: number) => useAppStore.getState().viewMode === 'Peaking'
+      ? Math.max(100, Math.min(window.innerWidth * 0.8, x))
+      : clampSidebar(x);
+    let frame = 0;
     const handleMouseMove = (e: MouseEvent) => {
       if (!isResizing.current) return;
-      const newWidth = Math.max(100, Math.min(window.innerWidth * 0.8, e.clientX));
-      setSidebarWidth(newWidth);
+      dragX.current = e.clientX;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (dragX.current != null) setDragWidth(widthAt(dragX.current));
+      });
     };
     const handleMouseUp = () => {
+      if (!isResizing.current) return;
       isResizing.current = false;
       document.body.style.cursor = 'default';
+      if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      setDragWidth(null);
+      // A click, or the first half of a double-click, moved nothing.
+      if (dragX.current == null) return;
+      const width = widthAt(dragX.current);
+      const s = useAppStore.getState();
+      if (s.viewMode === 'Single') s.setSingleSidebarWidth(width);
+      else if (s.viewMode === 'Batch') s.setBatchSidebarWidth(width);
+      else s.setSidebarWidth(width);
     };
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [setSidebarWidth]);
+  }, []);
 
   // Mobile Server Sync — push settings + recent folders to the backend whenever
   // either changes. Only surface a success toast when the user actually changed the
@@ -1004,16 +1035,24 @@ function App() {
           setCurrentIndex={setCurrentIndex} reloadTimestamp={reloadTimestamp}
           onImageContextMenu={openImageMenu}
           className="h-full"
-          style={{ width: viewMode === 'Peaking' ? `${sidebarWidth}px` : '288px' }}
+          style={
+            viewMode === 'Peaking' ? { width: `${dragWidth ?? sidebarWidth}px` }
+            // Capped by the window too, so a width saved on a wider screen can't squeeze the viewer out.
+            : { width: `${dragWidth ?? (viewMode === 'Batch' ? batchSidebarWidth : singleSidebarWidth)}px`, maxWidth: `max(${SIDEBAR_MIN}px, calc(100% - ${VIEWER_RESERVED}px))` }
+          }
         />
 
-        {/* Resizable Divider - Peaking Mode Only */}
-        {viewMode === 'Peaking' && (
-            <div 
-            onMouseDown={handleMouseDown}
-            className={`w-1.5 h-full cursor-col-resize hover:bg-blue-600/50 active:bg-blue-600 transition-colors z-50 shrink-0 border-x border-black/20 ${isResizing.current ? 'bg-blue-600' : 'bg-transparent'}`}
-            />
-        )}
+        {/* Resizable divider; each view keeps its own width */}
+        <div
+          onMouseDown={handleMouseDown}
+          onDoubleClick={viewMode === 'Peaking' ? undefined
+            : () => (viewMode === 'Batch' ? setBatchSidebarWidth : setSingleSidebarWidth)(DEFAULT_SIDEBAR_WIDTH)}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          title={viewMode === 'Peaking' ? 'Drag to resize the grid' : 'Drag to resize the sidebar · double-click to reset'}
+          className={`w-1.5 h-full cursor-col-resize hover:bg-blue-600/50 active:bg-blue-600 transition-colors z-50 shrink-0 border-x border-black/20 ${dragWidth != null ? 'bg-blue-600' : 'bg-transparent'}`}
+        />
 
         <section className="flex-1 flex flex-col bg-[#050505] overflow-hidden relative group">
           {isComparing ? (

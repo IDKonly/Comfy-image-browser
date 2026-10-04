@@ -12,6 +12,31 @@ const SORT_LABELS: Record<SortMethod, string> = {
   NameDesc: 'Name Z→A',
 };
 
+const MAX_COLUMNS = 12;
+
+/** − n + for how many columns the library grid shows (each view keeps its own). */
+const ColumnStepper = ({ value, onChange }: { value: number; onChange: (columns: number) => void }) => (
+  <div role="group" aria-label="Columns" className="flex items-center gap-1 bg-white/5 rounded px-1.5 py-1 shrink-0">
+    <button
+      onClick={() => onChange(Math.max(1, value - 1))}
+      disabled={value <= 1}
+      className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white transition-colors disabled:opacity-30 disabled:hover:text-neutral-400"
+      title="Fewer columns"
+    >
+      <Minus className="w-3 h-3" />
+    </button>
+    <span className="text-[9px] font-black text-neutral-300 w-4 text-center" title={`${value} column${value === 1 ? '' : 's'}`}>{value}</span>
+    <button
+      onClick={() => onChange(Math.min(MAX_COLUMNS, value + 1))}
+      disabled={value >= MAX_COLUMNS}
+      className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white transition-colors disabled:opacity-30 disabled:hover:text-neutral-400"
+      title="More columns"
+    >
+      <Plus className="w-3 h-3" />
+    </button>
+  </div>
+);
+
 interface SidebarProps {
   searchQuery: string;
   setSearchQuery: (v: string) => void;
@@ -61,7 +86,7 @@ export const Sidebar = ({
   const {
     sortMethod, setSortMethod, recursive, checkedIndices, clearChecks, setCheckedIndices, viewMode,
     searchAuthFolders, setSearchAuthFolders, similaritySearchActive, setSimilaritySearchActive,
-    peakingColumns, setPeakingColumns,
+    peakingColumns, setPeakingColumns, singleColumns, setSingleColumns, batchColumns, setBatchColumns,
   } = useAppStore();
   const [suggestions, setSuggestions] = useState<[string, number][]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -209,9 +234,10 @@ export const Sidebar = ({
       </div>
 
       <div className="flex-1 overflow-hidden flex flex-col">
-        <div className="p-4 flex items-center justify-between border-b border-white/5 bg-solid-panel h-14 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-black uppercase text-neutral-200 tracking-tighter">Library View</span>
+        {/* A size container: in a narrow sidebar the label gives way to the controls. */}
+        <div className="p-4 flex items-center justify-between gap-2 border-b border-white/5 bg-solid-panel h-14 shrink-0 [container-type:inline-size]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`text-[10px] font-black uppercase text-neutral-200 tracking-tighter truncate ${viewMode === 'Peaking' ? '[@container(max-width:325px)]:hidden' : '[@container(max-width:250px)]:hidden'}`}>Library View</span>
             {viewMode === 'Peaking' && images.length > 0 && (
                 <div className="flex items-center gap-1.5">
                     <button
@@ -223,30 +249,20 @@ export const Sidebar = ({
                     >
                         {checkedIndices.length === images.length ? 'Unselect All' : 'Select All'}
                     </button>
-                    <div className="flex items-center gap-1 bg-white/5 rounded px-1.5 py-1">
-                        <button
-                            onClick={() => setPeakingColumns(Math.max(1, peakingColumns - 1))}
-                            className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white transition-colors"
-                            title="Fewer columns"
-                        >
-                            <Minus className="w-3 h-3" />
-                        </button>
-                        <span className="text-[9px] font-black text-neutral-300 w-4 text-center">{peakingColumns}</span>
-                        <button
-                            onClick={() => setPeakingColumns(Math.min(12, peakingColumns + 1))}
-                            className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white transition-colors"
-                            title="More columns"
-                        >
-                            <Plus className="w-3 h-3" />
-                        </button>
-                    </div>
+                    <ColumnStepper value={peakingColumns} onChange={setPeakingColumns} />
                 </div>
+            )}
+            {viewMode === 'Single' && images.length > 0 && (
+                <ColumnStepper value={singleColumns} onChange={setSingleColumns} />
+            )}
+            {viewMode === 'Batch' && images.length > 0 && (
+                <ColumnStepper value={batchColumns} onChange={setBatchColumns} />
             )}
           </div>
           <button
             onClick={() => setSortMethod(sortMethod === 'Newest' ? 'Oldest' : sortMethod === 'Oldest' ? 'NameAsc' : sortMethod === 'NameAsc' ? 'NameDesc' : 'Newest')}
             title="Sort order — click to cycle: newest, oldest, name A→Z, name Z→A"
-            className="text-[9px] font-black uppercase text-blue-400 hover:text-blue-300 min-h-[44px] h-11 px-2 flex items-center"
+            className="text-[9px] font-black uppercase text-blue-400 hover:text-blue-300 min-h-[44px] h-11 px-2 flex items-center shrink-0 whitespace-nowrap"
           >
             {SORT_LABELS[sortMethod] ?? sortMethod}
           </button>

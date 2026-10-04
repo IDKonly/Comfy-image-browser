@@ -15,7 +15,6 @@ const normalizePath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
  * dozen elements whether the folder has a hundred images or a hundred thousand.
  */
 const GAP = 6;
-const MIN_COLUMN = 120;          // Viewer/Batch: as many columns as fit at this width
 // Rendered beyond the viewport, in rows (one column width ≈ one row): about as much as the old
 // list's one-row overscan. Every tile is a thumbnail with its own spinner and transitions, so a
 // generous margin costs more in rendering than it saves in pop-in — a screen either side made
@@ -209,6 +208,8 @@ export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, r
   const toggleCheck = useAppStore(s => s.toggleCheck);
   const viewMode = useAppStore(s => s.viewMode);
   const peakingColumns = useAppStore(s => s.peakingColumns);
+  const singleColumns = useAppStore(s => s.singleColumns);
+  const batchColumns = useAppStore(s => s.batchColumns);
   const batchSubMode = useAppStore(s => s.batchSubMode);
   const compareSlots = useAppStore(s => s.compareSlots);
   const toggleCompareTarget = useAppStore(s => s.toggleCompareTarget);
@@ -237,7 +238,8 @@ export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, r
   }, []);
 
   const sizesVersion = useImageSizes(images, currentIndex);
-  const columnCount = isPeaking ? Math.max(1, peakingColumns) : Math.max(1, Math.floor(size.width / MIN_COLUMN));
+  // Each view keeps its own column count, set from the sidebar header.
+  const columnCount = Math.max(1, isPeaking ? peakingColumns : viewMode === 'Batch' ? batchColumns : singleColumns);
   const layout = useMemo(
     () => computeLayout(images, size.width, columnCount),
     // eslint-disable-next-line react-hooks/exhaustive-deps
