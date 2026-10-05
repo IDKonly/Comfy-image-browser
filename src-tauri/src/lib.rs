@@ -9,6 +9,7 @@ mod twitter;
 mod crop;
 mod mobile_server;
 mod preference_lab;
+mod nas_client;
 mod secrets;
 mod nsfw;
 mod clipboard;
@@ -277,7 +278,7 @@ pub fn run() {
             authorized_folders: Vec::new(),
         },
         handle: None,
-        app_handle: None,
+        host: None,
         feed_tx: tokio::sync::broadcast::channel(256).0,
         feed_watchers: std::collections::HashMap::new(),
     }));
@@ -375,6 +376,11 @@ pub fn run() {
             crop::process_batch_crop,
             mobile_server::update_mobile_server,
             mobile_server::get_local_ip,
+            nas_client::nas_load_config,
+            nas_client::nas_save_config,
+            nas_client::nas_roots,
+            nas_client::nas_subfolders,
+            nas_client::nas_move,
             convert::convert_to_webp,
             convert::convert_to_png,
             shrink::shrink_metadata

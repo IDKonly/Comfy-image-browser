@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FolderOpen, Copy, Image as ImageIcon, SplitSquareHorizontal } from "lucide-react";
+import { FolderOpen, Copy, Image as ImageIcon, SplitSquareHorizontal, HardDrive } from "lucide-react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import { useAppStore } from "../store/useAppStore";
 import { COMPARE_SLOT_LABELS } from "../store/types";
 import { useEscapeLayer } from "./ui";
+import { openNasMove } from "./NasMoveDialog";
 
 export interface ImageMenuState {
   x: number;
@@ -86,6 +87,16 @@ export const ImageContextMenu = ({ menu, onClose, showToast }: ImageContextMenuP
     state.setBatchSubMode("compare");
   };
 
+  /** The checked images when this one is among them, else just this one. */
+  const handleMoveToNas = () => {
+    const path = menu.path;
+    onClose();
+    const { images, checkedIndices } = useAppStore.getState();
+    const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+    const checked = checkedIndices.map(i => images[i]?.path).filter((p): p is string => !!p);
+    openNasMove(checked.some(p => norm(p) === norm(path)) ? checked : [path]);
+  };
+
   const handleCopyPath = async () => {
     onClose();
     try {
@@ -122,6 +133,12 @@ export const ImageContextMenu = ({ menu, onClose, showToast }: ImageContextMenuP
           className="flex items-center gap-2.5 w-full text-left px-4 py-2 text-[11px] font-bold text-neutral-200 hover:bg-blue-600/20 hover:text-blue-300 transition-colors"
         >
           <ImageIcon className="w-3.5 h-3.5 shrink-0" /> Copy image
+        </button>
+        <button
+          onClick={handleMoveToNas}
+          className="flex items-center gap-2.5 w-full text-left px-4 py-2 text-[11px] font-bold text-neutral-200 hover:bg-blue-600/20 hover:text-blue-300 transition-colors"
+        >
+          <HardDrive className="w-3.5 h-3.5 shrink-0" /> Move to NAS…
         </button>
         <button
           onClick={handleCopyPath}

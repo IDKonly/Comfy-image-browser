@@ -62,7 +62,7 @@ fn move_into_bucket(db: &DB, dir: &Path, src: &Path) -> Result<PathBuf, String> 
 }
 
 /// Helper to validate if paths are within the authorized root directory.
-fn validate_paths(paths: &[String], watcher_state: &tauri::State<'_, WatcherState>) -> Result<PathBuf, String> {
+pub(crate) fn validate_paths(paths: &[String], watcher_state: &tauri::State<'_, WatcherState>) -> Result<PathBuf, String> {
     let ws = watcher_state.0.lock().unwrap();
     let current_root = ws.current_path.as_ref()
         .ok_or("No directory is currently open")?;

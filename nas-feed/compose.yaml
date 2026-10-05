@@ -1,0 +1,25 @@
+# Synology Container Manager → Project → Create, path /volume2/docker/comfy-feed, this file.
+# Load the image first (Container Manager → Image → Import → comfy-feed.tar.gz), or build it
+# from the repository root with `docker build -f nas-feed/Dockerfile -t comfy-feed .`.
+services:
+  comfy-feed:
+    image: comfy-feed:latest
+    container_name: comfy-feed
+    restart: unless-stopped
+    # The NAS user that should own uploaded files and _Keep/_Trash moves (id <user> over SSH).
+    user: "1026:100"
+    environment:
+      - TZ=Asia/Seoul
+      # The folders the phone may browse; uploads from the desktop app go below them.
+      - FEED_ROOTS=/images
+      # Required to open the page and to upload. Pick a long random string and enter the same
+      # one in the desktop app (Settings → NAS Server).
+      - FEED_TOKEN=change-me
+      # - FEED_NSFW_TAGS=nsfw,nude
+    volumes:
+      # Left side: the NAS folder with the images. Change it to yours.
+      - /volume2/docker/comfy-feed/images:/images
+      - /volume2/docker/comfy-feed/data:/data
+      - /volume2/docker/comfy-feed/cache:/cache
+    ports:
+      - "4882:4882"

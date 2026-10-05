@@ -40,7 +40,7 @@ pub struct ImageMetadata {
 /// saved without one showing no metadata at all.
 static GRAPH_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-#[tauri::command]
+#[cfg_attr(not(feed_standalone), tauri::command)]
 pub fn set_graph_metadata_fallback(enabled: bool) {
     GRAPH_FALLBACK.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
@@ -693,8 +693,10 @@ fn parse_params_into(params_line: &str, meta: &mut ImageMetadata) {
     if let Some(v) = map.get("Model") { meta.model = Some(v.clone()); }
 }
 
+#[cfg(not(feed_standalone))]
 use crate::db::DbState;
 
+#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub fn get_metadata(db_state: tauri::State<'_, DbState>, path: String) -> Result<ImageMetadata, String> {
     // 1. DB 캐시 확인 (최우선)

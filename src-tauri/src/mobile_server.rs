@@ -14,9 +14,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
-use tauri::Manager;
 use notify::{EventKind, RecursiveMode, Watcher};
-use crate::db::DbState;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -79,7 +77,9 @@ pub struct GlobalMobileState {
     pub settings: MobileServerSettings,
     pub state: MobileState,
     pub handle: Option<ServerHandle>,
-    pub app_handle: Option<tauri::AppHandle>,
+    /// Who the server runs inside: the desktop app or the standalone NAS server. `None` until the
+    /// app first configures the server; actions then answer that the host isn't available.
+    pub host: Option<Arc<dyn FeedHost>>,
     /// Broadcast channel fanning live-feed events out to every connected `/api/feed` stream.
     pub feed_tx: broadcast::Sender<FeedEvent>,
     /// Active watchers, keyed by normalized (forward-slash) folder.
@@ -87,6 +87,21 @@ pub struct GlobalMobileState {
 }
 
 pub type SharedState = Arc<Mutex<GlobalMobileState>>;
+
+/// What the server needs from whoever runs it. The desktop app answers from its image index and
+/// moves files through the viewer's own file operations, so the index follows every move; the
+/// standalone NAS server (`nas-feed/`) keeps its own prompt cache and moves plain files.
+pub trait FeedHost: Send + Sync {
+    /// Prompts already known for the images directly in `folder`, keyed by path. Images missing
+    /// from the map are judged by reading the file, within the SFW parse budget.
+    fn folder_prompts(&self, folder: &str) -> std::collections::HashMap<String, Option<String>>;
+    /// Move `path` into the `_Keep` folder beside it.
+    fn keep(&self, path: &str) -> Result<(), String>;
+    /// Move `path` into the `_Trash` folder beside it (or delete it if it is already there).
+    fn trash(&self, path: &str) -> Result<(), String>;
+    /// Move a kept/trashed file at `current` back to `original`.
+    fn undo(&self, original: &str, current: &str) -> Result<(), String>;
+}
 
 /// Query flags arrive as strings; treat the usual truthy spellings as set.
 fn truthy(v: &Option<String>) -> bool {
@@ -754,7 +769,7 @@ fn is_path_authorized(path: &Path, gs: &GlobalMobileState) -> bool {
     is_under_roots(path, gs.settings.authorized_folders.iter().chain(gs.state.recent_folders.iter()))
 }
 
-fn is_under_roots<'a>(path: &Path, roots: impl Iterator<Item = &'a String>) -> bool {
+pub fn is_under_roots<'a>(path: &Path, roots: impl Iterator<Item = &'a String>) -> bool {
     let roots: Vec<PathBuf> = roots.map(PathBuf::from).collect();
 
     // Normalize target path: handle Windows prefix and case
@@ -795,17 +810,7 @@ pub async fn start_server(shared_state: SharedState) {
         SocketAddr::from(([0, 0, 0, 0], settings.port))
     };
 
-    let app = Router::new()
-        .route("/", get(root_handler))
-        .route("/api/state", get(get_state_handler))
-        .route("/api/subfolders", get(get_subfolders_handler))
-        .route("/api/images", get(get_images_handler))
-        .route("/api/image", get(get_image_handler))
-        .route("/api/thumb", get(get_thumb_handler))
-        .route("/api/feed", get(get_feed_handler))
-        .route("/api/action", post(post_action_handler))
-        .layer(CorsLayer::permissive())
-        .with_state(shared_state.clone());
+    let app = router(shared_state.clone()).layer(CorsLayer::permissive());
 
     log::info!("Mobile server starting on {}", addr);
 
@@ -828,9 +833,23 @@ pub async fn start_server(shared_state: SharedState) {
     }
 }
 
+/// The page and its API. The NAS server adds its own routes and a login layer around this.
+pub fn router(shared_state: SharedState) -> Router {
+    Router::new()
+        .route("/", get(root_handler))
+        .route("/api/state", get(get_state_handler))
+        .route("/api/subfolders", get(get_subfolders_handler))
+        .route("/api/images", get(get_images_handler))
+        .route("/api/image", get(get_image_handler))
+        .route("/api/thumb", get(get_thumb_handler))
+        .route("/api/feed", get(get_feed_handler))
+        .route("/api/action", post(post_action_handler))
+        .with_state(shared_state)
+}
+
 /// Dev harness (`--bin mobile-bench`): the real mobile server over one folder, without the Tauri
 /// app around it — so the page, listing and thumbnails can be measured against real files.
-/// Keep/Trash need the app's database and answer "App handle not available" here.
+/// Keep/Trash need a host and answer "Server host not available" here.
 pub fn run_bench(folder: String, port: u16, html: Option<PathBuf>) {
     if let Some(h) = html {
         let _ = BENCH_HTML.set(h);
@@ -845,7 +864,7 @@ pub fn run_bench(folder: String, port: u16, html: Option<PathBuf>) {
         },
         state: MobileState { recent_folders: Vec::new(), authorized_folders: vec![folder] },
         handle: None,
-        app_handle: None,
+        host: None,
         feed_tx: broadcast::channel(256).0,
         feed_watchers: std::collections::HashMap::new(),
     }));
@@ -907,14 +926,14 @@ async fn get_images_handler(
 ) -> impl IntoResponse {
     let folder = query.folder.clone();
 
-    // Pull what we need from shared state (auth, NSFW keywords, app handle) under one lock.
-    let (nsfw_tags, app_handle) = {
+    // Pull what we need from shared state (auth, NSFW keywords, host) under one lock.
+    let (nsfw_tags, host) = {
         let gs = state.lock().unwrap();
         if !is_path_authorized(Path::new(&folder), &gs) {
             log::warn!("Access denied for images: {:?}", folder);
             return (StatusCode::FORBIDDEN, "Access denied").into_response();
         }
-        (gs.settings.nsfw_tags.clone(), gs.app_handle.clone())
+        (gs.settings.nsfw_tags.clone(), gs.host.clone())
     };
 
     let sfw_mode = truthy(&query.sfw);
@@ -950,18 +969,14 @@ async fn get_images_handler(
                 return None; // no keywords configured: nothing is NSFW, so nothing to filter
             }
             let mut indexed = std::collections::HashMap::new();
-            if let Some(app) = &app_handle {
-                let db_state = app.state::<DbState>();
-                let guard = db_state.0.lock().unwrap();
-                if let Some(Ok(prompts)) = guard.as_ref().map(|db| db.get_folder_prompts(&folder)) {
-                    for (p, prompt) in prompts {
-                        let base = Path::new(&p)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_lowercase())
-                            .unwrap_or_default();
-                        if !base.is_empty() {
-                            indexed.insert(base, prompt);
-                        }
+            if let Some(host) = &host {
+                for (p, prompt) in host.folder_prompts(&folder) {
+                    let base = Path::new(&p)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    if !base.is_empty() {
+                        indexed.insert(base, prompt);
                     }
                 }
             }
@@ -1200,12 +1215,11 @@ pub struct BatchFailure {
 /// Apply one action to one image. Errors carry the status the single-path API answers with.
 fn apply_action(
     authorized: &dyn Fn(&Path) -> bool,
-    db_state: &DbState,
+    host: &dyn FeedHost,
     path_str: &str,
     action: &str,
     prev_action: Option<&str>,
 ) -> Result<(), (StatusCode, String)> {
-    use crate::file_ops;
     let original = PathBuf::from(path_str);
 
     // For `undo`, the file currently lives in the _Keep/_Trash bucket, so that is the
@@ -1223,12 +1237,12 @@ fn apply_action(
 
     log::info!("Executing mobile action: {} on {:?}", action, original);
     let result = match action {
-        "keep" => file_ops::move_to_keep_impl(db_state, vec![path_str.to_string()]),
-        "trash" => file_ops::delete_to_trash_impl(db_state, vec![path_str.to_string()]),
+        "keep" => host.keep(path_str),
+        "trash" => host.trash(path_str),
         "skip" => Ok(()),
         "undo" => {
             let current = undo_current.expect("undo_current set for undo action");
-            file_ops::undo_move_impl(db_state, path_str, &current.to_string_lossy())
+            host.undo(path_str, &current.to_string_lossy())
         }
         _ => return Err((StatusCode::BAD_REQUEST, "Invalid action".to_string())),
     };
@@ -1242,14 +1256,14 @@ fn apply_action(
 /// rest, and the answer says which did.
 fn apply_batch(
     authorized: &dyn Fn(&Path) -> bool,
-    db_state: &DbState,
+    host: &dyn FeedHost,
     paths: Vec<String>,
     action: &str,
     prev_action: Option<&str>,
 ) -> BatchResult {
     let mut out = BatchResult::default();
     for p in paths {
-        match apply_action(authorized, db_state, &p, action, prev_action) {
+        match apply_action(authorized, host, &p, action, prev_action) {
             Ok(()) => out.done.push(p),
             Err((_, error)) => out.failed.push(BatchFailure { path: p, error }),
         }
@@ -1261,27 +1275,77 @@ async fn post_action_handler(
     State(state): State<SharedState>,
     Json(payload): Json<ActionRequest>,
 ) -> impl IntoResponse {
-    let app_handle = { state.lock().unwrap().app_handle.clone() };
-    let Some(app) = app_handle else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "App handle not available").into_response();
+    let host = { state.lock().unwrap().host.clone() };
+    let Some(host) = host else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Server host not available").into_response();
     };
-    let db_state = app.state::<DbState>();
     let prev = payload.prev_action.as_deref();
     let authorized = |p: &Path| is_path_authorized(p, &state.lock().unwrap());
 
     if let Some(paths) = payload.paths {
-        return Json(apply_batch(&authorized, db_state.inner(), paths, &payload.action, prev)).into_response();
+        return Json(apply_batch(&authorized, host.as_ref(), paths, &payload.action, prev)).into_response();
     }
 
     let Some(path) = payload.path else {
         return (StatusCode::BAD_REQUEST, "Missing path").into_response();
     };
-    match apply_action(&authorized, db_state.inner(), &path, &payload.action, prev) {
+    match apply_action(&authorized, host.as_ref(), &path, &payload.action, prev) {
         Ok(()) => (StatusCode::OK, "Action processed").into_response(),
         Err((code, e)) => (code, e).into_response(),
     }
 }
 
+/// The desktop app's index as a host. Implemented on `DbState` itself so tests can use one
+/// without a running app (constructing an `AppHandle` links the Tauri runtime into the test exe).
+#[cfg(not(feed_standalone))]
+impl FeedHost for crate::db::DbState {
+    fn folder_prompts(&self, folder: &str) -> std::collections::HashMap<String, Option<String>> {
+        let guard = self.0.lock().unwrap();
+        match guard.as_ref().map(|db| db.get_folder_prompts(folder)) {
+            Some(Ok(prompts)) => prompts,
+            _ => Default::default(),
+        }
+    }
+    fn keep(&self, path: &str) -> Result<(), String> {
+        crate::file_ops::move_to_keep_impl(self, vec![path.to_string()])
+    }
+    fn trash(&self, path: &str) -> Result<(), String> {
+        crate::file_ops::delete_to_trash_impl(self, vec![path.to_string()])
+    }
+    fn undo(&self, original: &str, current: &str) -> Result<(), String> {
+        crate::file_ops::undo_move_impl(self, original, current)
+    }
+}
+
+/// The running app as a host: its managed `DbState`, looked up per call.
+#[cfg(not(feed_standalone))]
+struct AppHost(tauri::AppHandle);
+
+#[cfg(not(feed_standalone))]
+impl AppHost {
+    fn db(&self) -> tauri::State<'_, crate::db::DbState> {
+        use tauri::Manager;
+        self.0.state::<crate::db::DbState>()
+    }
+}
+
+#[cfg(not(feed_standalone))]
+impl FeedHost for AppHost {
+    fn folder_prompts(&self, folder: &str) -> std::collections::HashMap<String, Option<String>> {
+        self.db().folder_prompts(folder)
+    }
+    fn keep(&self, path: &str) -> Result<(), String> {
+        self.db().keep(path)
+    }
+    fn trash(&self, path: &str) -> Result<(), String> {
+        self.db().trash(path)
+    }
+    fn undo(&self, original: &str, current: &str) -> Result<(), String> {
+        self.db().undo(original, current)
+    }
+}
+
+#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub async fn update_mobile_server(
     settings: MobileServerSettings,
@@ -1292,8 +1356,8 @@ pub async fn update_mobile_server(
     log::info!("update_mobile_server called: enabled={}, port={}, localOnly={}, authorized_folders={:?}", settings.enabled, settings.port, settings.local_only, settings.authorized_folders);
     let mut gs = state.lock().unwrap();
     
-    if gs.app_handle.is_none() {
-        gs.app_handle = Some(app);
+    if gs.host.is_none() {
+        gs.host = Some(Arc::new(AppHost(app)));
     }
 
     let restart_needed = gs.settings.port != settings.port || 
@@ -1398,6 +1462,7 @@ mod tests {
 
     /// The batch path end to end on real files: keep and trash move what they can and report
     /// what they couldn't, and undo brings the moved files back.
+    #[cfg(not(feed_standalone))]
     #[test]
     fn batch_actions_move_files_and_undo_restores_them() {
         let root = std::env::temp_dir().join(format!("cv_batch_{}", std::process::id()));
@@ -1415,7 +1480,7 @@ mod tests {
         // The server's own root check, over just this folder.
         let roots = vec![dir.to_string_lossy().to_string()];
         let authorized = |p: &Path| is_under_roots(p, roots.iter());
-        let db = DbState(Mutex::new(Some(crate::db::DB::open(&root.join("t.db")).unwrap())));
+        let db = crate::db::DbState(Mutex::new(Some(crate::db::DB::open(&root.join("t.db")).unwrap())));
 
         // Trash two, one of which is outside the authorized folder.
         let r = apply_batch(&authorized, &db, vec![a.clone(), outside.to_string_lossy().to_string()], "trash", None);
@@ -1534,6 +1599,7 @@ mod tests {
     }
 }
 
+#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub fn get_local_ip() -> Option<String> {
     use std::net::UdpSocket;
