@@ -1,0 +1,139 @@
+
+======================================================================
+A  E:/250216ComfyUI_windows_portable_nvidia/ComfyUI/output/work/896x1152/nsfw/2026-04-26_172506_00000.png
+======================================================================
+[    6] Text Prompt (JPS)/Global prompt                    text= 'simple background'
+[    8] Text Prompt (JPS)/Negative Prompt                  text= 'lowres, (worst quality,bad quality,low quality:1.2), bad anatomy, bad quality, jpeg artifacts, bad hands, multiple views, signature, watermark, (halo:'
+[    9] Text Prompt (JPS)/background features              text= 'narrow waist, wide hips, toned female'
+[   11] ImpactWildcardProcessor/Wildcard Global            mode= 'reproduce'
+[   11] ImpactWildcardProcessor/Wildcard Global            Select to add Wildcard= 'Select the Wildcard to add to the text'
+[   14] Text Prompt (JPS)/Base / Artist Prompt             text= 'shiwudesu, chappii \\(paon gunsou\\), (quasarcake), Ambient Occlusion'
+[   38] CheckpointLoader|pysssss/Checkpoint Loader 🐍       example= '[none]'
+[   42] SDXL Empty Latent Image (rgthree)/SDXL Empty Laten dimensions= ' 896 x 1152  (portrait)'
+[   87] UpscaleModelLoader/업스케일 모델 로드                      model_name= '4x-AnimeSharp.pth'
+[  109] DF_Text/Folder                                     Text= '/tag screening'
+[  112] SaveImageWithMetaData/Save Image With Meta         output_format= 'png'
+[  112] SaveImageWithMetaData/Save Image With Meta         quality= 'max'
+[  112] SaveImageWithMetaData/Save Image With Meta         metadata_scope= 'full'
+[  113] Get Date Time String (JPS)/Date Time               style= '%Y-%m-%d'
+[  114] Text Concatenate (JPS)/Save Path                   delimiter= 'none'
+[  123] JWDatetimeString/Datetime String                   format= '%Y-%m-%d_%H%M%S'
+[  135] Text Concatenate (JPS)/TIPO Input Text             delimiter= 'comma'
+[  136] Text Concatenate (JPS)/Final Prompt Text           delimiter= 'comma'
+[  137] Text Prompt (JPS)/Quality prompt                   text= 'masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest'
+[  161] SAMLoader/SAMLoader (Impact)                       model_name= 'sam_vit_b_01ec64.pth'
+[  161] SAMLoader/SAMLoader (Impact)                       device_mode= 'AUTO'
+[  227] Text Load Line From File/Text Load Line From File  dictionary_name= '[filename]'
+[  227] Text Load Line From File/Text Load Line From File  label= 'TextBatch'
+[  227] Text Load Line From File/Text Load Line From File  mode= 'automatic'
+[ 43:0] Checkpoint Selector/Checkpoint Selector            ckpt_name= 'waiIllustriousSDXL_v160.safetensors'
+[ 43:1] Sampler Selector/Sampler Selector                  sampler_name= 'dpmpp_2m'
+[ 43:2] Scheduler Selector/Scheduler Selector              scheduler= 'sgm_uniform'
+
+-- wiring --
+[11] ImpactWildcardProcessor/Wildcard Global
+[16] ShowText|pysssss/Show Positive Prompt
+      text <- [136] Text Concatenate (JPS)/Final Prompt Text
+[114] Text Concatenate (JPS)/Save Path
+      text1 <- [113] Get Date Time String (JPS)/Date Time
+      text2 <- [109] DF_Text/Folder
+[135] Text Concatenate (JPS)/TIPO Input Text
+      text1 <- [6] Text Prompt (JPS)/Global prompt
+      text2 <- [9] Text Prompt (JPS)/background features
+      text3 <- [15] Text Prompt (JPS)/Character features
+      text4 <- [11] ImpactWildcardProcessor/Wildcard Global
+[136] Text Concatenate (JPS)/Final Prompt Text
+      text1 <- [137] Text Prompt (JPS)/Quality prompt
+      text2 <- [14] Text Prompt (JPS)/Base / Artist Prompt
+      text3 <- [135] Text Concatenate (JPS)/TIPO Input Text
+      text4 <- [227] Text Load Line From File/Text Load Line From File
+      text5 <- [137] Text Prompt (JPS)/Quality prompt
+[138] CLIPTextEncode/CLIP 텍스트 인코딩 (Negative Prompt)
+      text <- [8] Text Prompt (JPS)/Negative Prompt
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
+[140] CLIPTextEncode/CLIP 텍스트 인코딩 (프롬프트)
+      text <- [136] Text Concatenate (JPS)/Final Prompt Text
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
+
+======================================================================
+B  E:/250216ComfyUI_windows_portable_nvidia/ComfyUI/output/work/1608x1248/_Keep/2026-02-17_201018_00000.png
+======================================================================
+[    6] Text Prompt (JPS)/Global prompt                    text= 'simple background'
+[    8] Text Prompt (JPS)/Negative Prompt                  text= 'lowres, (worst quality,bad quality,low quality:1.2), bad anatomy, bad quality, jpeg artifacts, bad hands, multiple views, signature, watermark, wrinkl'
+[    9] Text Prompt (JPS)/background features              text= 'narrow waist, wide hips, toned female'
+[   11] ImpactWildcardProcessor/Wildcard Global            wildcard_text= '__premadecharicter__, __260215-all-prompt-pool__'
+[   11] ImpactWildcardProcessor/Wildcard Global            populated_text= '1girl, mari \\(blue archive\\), blue archive, orange hair, animal ear fluff, animal ears, fox ears, eyebrows visible through hair, :p, glasses, signatur'
+[   11] ImpactWildcardProcessor/Wildcard Global            mode= 'reproduce'
+[   11] ImpactWildcardProcessor/Wildcard Global            Select to add Wildcard= 'Select the Wildcard to add to the text'
+[   14] Text Prompt (JPS)/Base / Artist Prompt             text= 'shiwudesu, chappii \\(paon gunsou\\), (quasarcake), Ambient Occlusion'
+[   38] CheckpointLoader|pysssss/Checkpoint Loader 🐍       example= '[none]'
+[   42] SDXL Empty Latent Image (rgthree)/SDXL Empty Laten dimensions= '1152 x 896   (landscape)'
+[   87] UpscaleModelLoader/업스케일 모델 로드                      model_name= '4x-AnimeSharp.pth'
+[  112] SaveImageWithMetaData/Save Image With Meta         output_format= 'png'
+[  112] SaveImageWithMetaData/Save Image With Meta         quality= 'max'
+[  112] SaveImageWithMetaData/Save Image With Meta         metadata_scope= 'full'
+[  113] Get Date Time String (JPS)/Date Time               style= '%Y-%m-%d'
+[  114] Text Concatenate (JPS)/Save Path                   delimiter= 'none'
+[  123] JWDatetimeString/Datetime String                   format= '%Y-%m-%d_%H%M%S'
+[  129] ImageScaleBy/이미지 확대 비율                             upscale_method= 'lanczos'
+[  135] Text Concatenate (JPS)/TIPO Input Text             delimiter= 'comma'
+[  136] Text Concatenate (JPS)/Final Prompt Text           delimiter= 'comma'
+[  137] Text Prompt (JPS)/Quality prompt                   text= 'masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest'
+[  161] SAMLoader/SAMLoader (Impact)                       model_name= 'sam_vit_b_01ec64.pth'
+[  161] SAMLoader/SAMLoader (Impact)                       device_mode= 'AUTO'
+[ 43:0] Checkpoint Selector/Checkpoint Selector            ckpt_name= 'waiIllustriousSDXL_v160.safetensors'
+[ 43:1] Sampler Selector/Sampler Selector                  sampler_name= 'dpmpp_2m'
+[ 43:2] Scheduler Selector/Scheduler Selector              scheduler= 'sgm_uniform'
+[181:142] UltralyticsDetectorProvider/UltralyticsDetectorPro model_name= 'bbox/face_yolov8m.pt'
+[181:143] FaceDetailer/얼굴 디테일러                               sam_detection_hint= 'center-1'
+[181:143] FaceDetailer/얼굴 디테일러                               sam_mask_hint_use_negative= 'False'
+[193:142] UltralyticsDetectorProvider/UltralyticsDetectorPro model_name= 'segm/PitEyeDetailer-v2-seg.pt'
+[193:143] FaceDetailer/얼굴 디테일러                               sam_detection_hint= 'center-1'
+[193:143] FaceDetailer/얼굴 디테일러                               sam_mask_hint_use_negative= 'False'
+[203:142] UltralyticsDetectorProvider/UltralyticsDetectorPro model_name= 'bbox/hand_yolov8s.pt'
+[203:143] FaceDetailer/얼굴 디테일러                               sam_detection_hint= 'center-1'
+[203:143] FaceDetailer/얼굴 디테일러                               sam_mask_hint_use_negative= 'False'
+[213:142] UltralyticsDetectorProvider/UltralyticsDetectorPro model_name= 'segm/PitGlassesDetailer-v1-seg.pt'
+[213:143] FaceDetailer/얼굴 디테일러                               sam_detection_hint= 'center-1'
+[213:143] FaceDetailer/얼굴 디테일러                               sam_mask_hint_use_negative= 'False'
+[223:142] UltralyticsDetectorProvider/UltralyticsDetectorPro model_name= 'segm/belly_seg_v2.42_less_groin.pt'
+[223:143] FaceDetailer/얼굴 디테일러                               sam_detection_hint= 'center-1'
+[223:143] FaceDetailer/얼굴 디테일러                               sam_mask_hint_use_negative= 'False'
+
+-- wiring --
+[11] ImpactWildcardProcessor/Wildcard Global
+[16] ShowText|pysssss/Show Positive Prompt
+      text <- [136] Text Concatenate (JPS)/Final Prompt Text
+[114] Text Concatenate (JPS)/Save Path
+      text1 <- [113] Get Date Time String (JPS)/Date Time
+[135] Text Concatenate (JPS)/TIPO Input Text
+      text1 <- [6] Text Prompt (JPS)/Global prompt
+      text2 <- [9] Text Prompt (JPS)/background features
+      text3 <- [15] Text Prompt (JPS)/Character features
+      text4 <- [11] ImpactWildcardProcessor/Wildcard Global
+[136] Text Concatenate (JPS)/Final Prompt Text
+      text1 <- [137] Text Prompt (JPS)/Quality prompt
+      text2 <- [14] Text Prompt (JPS)/Base / Artist Prompt
+      text3 <- [135] Text Concatenate (JPS)/TIPO Input Text
+      text5 <- [137] Text Prompt (JPS)/Quality prompt
+[138] CLIPTextEncode/CLIP 텍스트 인코딩 (Negative Prompt)
+      text <- [8] Text Prompt (JPS)/Negative Prompt
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
+[140] CLIPTextEncode/CLIP 텍스트 인코딩 (프롬프트)
+      text <- [136] Text Concatenate (JPS)/Final Prompt Text
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
+[181:147] CLIPTextEncode/CLIP 텍스트 인코딩 (프롬프트)
+      text <- [182] easy positive/Spare Prompt
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
+[193:147] CLIPTextEncode/CLIP 텍스트 인코딩 (프롬프트)
+      text <- [192] easy positive/Spare Prompt
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
+[203:147] CLIPTextEncode/CLIP 텍스트 인코딩 (프롬프트)
+      text <- [202] easy positive/Spare Prompt
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
+[213:147] CLIPTextEncode/CLIP 텍스트 인코딩 (프롬프트)
+      text <- [212] easy positive/Spare Prompt
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
+[223:147] CLIPTextEncode/CLIP 텍스트 인코딩 (프롬프트)
+      text <- [222] easy positive/Spare Prompt
+      clip <- [47] Power Lora Loader (rgthree)/Power Lora Loader (rgthree)
