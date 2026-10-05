@@ -1,13 +1,12 @@
 import { api } from ".";
-import type { FilterState, GeneratorSettings } from "../store/types";
+import type { BundleStats, FilterState, GeneratorSettings } from "../store/types";
+import { DEFAULT_REGISTER_WEIGHT } from "../store/types";
 import { loadClassifierPreset } from "../components/tagclassifier/presets";
 import { splitCommaOrNewline } from "../components/wildcardtools/utils";
 
 export interface GeneratorConfig extends GeneratorSettings {
   /** Workshop filter used to clean raw prompts before classifying. */
   workshopFilter: FilterState;
-  /** Sampling seed (pass Date.now() for a fresh batch). */
-  seed: number;
 }
 
 export interface GeneratedPrompt {
@@ -19,6 +18,8 @@ export interface GeneratorRunResult {
   prompts: GeneratedPrompt[];
   /** Number of source prompts used as the co-occurrence corpus. */
   corpusSize: number;
+  /** Present for `mode: 'bundle'` — what the batch actually is. */
+  stats?: BundleStats;
 }
 
 /**
@@ -73,13 +74,41 @@ export async function runPromptGenerator(
   const subsetOrder = [...subsets.map(s => s.id), 0];
 
   onProgress(`Generating ${cfg.count} prompts...`);
+  const mustInclude = splitCommaOrNewline(cfg.mustInclude);
+
+  if (cfg.mode === 'bundle') {
+    // All or nothing: the backend treats a supplied weight list as the whole mix, so
+    // touching one slider has to send every register. Sending only the touched ones would
+    // silently drop the rest — and before that, weighing them against a corpus-sized
+    // fallback made a slider at maximum read as "almost never".
+    const names = registers.map(r => r.name);
+    const steering = names.some(n => cfg.registerWeights[n] != null);
+    const registerWeights = steering
+      ? names.map(n => ({ name: n, weight: cfg.registerWeights[n] ?? DEFAULT_REGISTER_WEIGHT }))
+      : [];
+    const result = await api.generateBundlePrompts({
+      corpusLines: corpus,
+      fragmentSets,
+      subsetOrder,
+      options: {
+        count: cfg.count,
+        k: cfg.k,
+        seed: cfg.seed,
+        dedupeCorpus: cfg.dedupeCorpus,
+        registerWeights,
+        mustInclude,
+      },
+    });
+    return { prompts: result.prompts, corpusSize: corpus.length, stats: result.stats };
+  }
+
   const prompts = await api.generatePrompts({
     corpusLines: corpus,
     fragmentSets,
     subsetOrder,
     options: {
       count: cfg.count,
-      mustInclude: splitCommaOrNewline(cfg.mustInclude),
+      mustInclude,
       minScore: cfg.minScore,
       register: cfg.register,
       seed: cfg.seed,

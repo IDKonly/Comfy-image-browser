@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
+use super::utils::Rng;
+
 /// One subset's matched tags for a single source line.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -43,23 +45,6 @@ pub struct GeneratedPrompt {
 /// signal (their PMI is treated as 0), to suppress noise from rare tags.
 const MIN_COOC: u32 = 3;
 
-/// Deterministic SplitMix64 PRNG — avoids a production `rand` dependency and
-/// keeps sampling reproducible for a given seed.
-struct Rng(u64);
-impl Rng {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    /// Uniform in [0, 1).
-    fn next_f64(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
 fn norm_tag(t: &str) -> String {
     t.trim().to_lowercase()
 }
@@ -73,7 +58,7 @@ fn split_norm(line: &str) -> Vec<String> {
 
 /// Global tag co-occurrence index over the whole corpus, used to score how well
 /// a candidate fragment fits the prompt's accumulated context.
-struct CoocIndex {
+pub(super) struct CoocIndex {
     ids: HashMap<String, u32>,
     df: Vec<u32>,
     pair: HashMap<(u32, u32), u32>,
@@ -81,7 +66,7 @@ struct CoocIndex {
 }
 
 impl CoocIndex {
-    fn build(corpus_lines: &[String]) -> Self {
+    pub(super) fn build(corpus_lines: &[String]) -> Self {
         let mut ids: HashMap<String, u32> = HashMap::new();
         let mut df: Vec<u32> = Vec::new();
         let mut pair: HashMap<(u32, u32), u32> = HashMap::new();
@@ -112,7 +97,7 @@ impl CoocIndex {
         CoocIndex { ids, df, pair, n: corpus_lines.len().max(1) as f64 }
     }
 
-    fn pmi(&self, a: u32, b: u32) -> f64 {
+    pub(super) fn pmi(&self, a: u32, b: u32) -> f64 {
         let key = if a < b { (a, b) } else { (b, a) };
         let count = *self.pair.get(&key).unwrap_or(&0);
         if count < MIN_COOC {
@@ -123,8 +108,48 @@ impl CoocIndex {
         (count as f64 * self.n / (df_a * df_b)).ln()
     }
 
-    fn ids_of(&self, tags: &[String]) -> Vec<u32> {
+    pub(super) fn ids_of(&self, tags: &[String]) -> Vec<u32> {
         tags.iter().filter_map(|t| self.ids.get(&norm_tag(t)).copied()).collect()
+    }
+
+    /// Mean PMI over every pair *within* one tag list — how much the finished prompt
+    /// looks like something this corpus would actually contain.
+    pub(super) fn coherence(&self, ids: &[u32]) -> f64 {
+        if ids.len() < 2 {
+            return 0.0;
+        }
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for i in 0..ids.len() {
+            for j in (i + 1)..ids.len() {
+                sum += self.pmi(ids[i], ids[j]);
+                n += 1.0;
+            }
+        }
+        sum / n
+    }
+
+    /// Pairs of individually-common tags the corpus has NEVER put together. A prompt
+    /// containing one is asking for something the user has never actually generated, so
+    /// this counts the concrete cost of assembling fragments that never met.
+    pub(super) fn never_together(&self, ids: &[u32], min_df: u32) -> u32 {
+        let mut hits = 0;
+        for i in 0..ids.len() {
+            for j in (i + 1)..ids.len() {
+                let (a, b) = (ids[i], ids[j]);
+                if a == b {
+                    continue;
+                }
+                let key = if a < b { (a, b) } else { (b, a) };
+                if self.df[a as usize] >= min_df
+                    && self.df[b as usize] >= min_df
+                    && !self.pair.contains_key(&key)
+                {
+                    hits += 1;
+                }
+            }
+        }
+        hits
     }
 
     /// Mean PMI over all cross pairs between a context and a candidate fragment.

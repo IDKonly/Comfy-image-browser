@@ -178,6 +178,7 @@ pub fn run() {
             wildcard::classify_nsfw_lines,
             wildcard::classify_registers_command,
             wildcard::generate_prompts,
+            wildcard::bundles::generate_bundle_prompts,
             twitter::twitter_upload,
             secrets::save_twitter_secrets,
             secrets::load_twitter_secrets,

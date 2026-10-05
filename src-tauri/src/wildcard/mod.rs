@@ -6,6 +6,7 @@ pub mod commands;
 pub mod expansion;
 pub mod mix;
 pub mod classifier;
+pub mod bundles;
 pub mod facets;
 pub mod identity;
 pub mod tagdict;
