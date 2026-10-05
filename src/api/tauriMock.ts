@@ -119,6 +119,34 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
       return out;
     }
     if (cmd === "get_all_prompts") return [];
+
+    // Toolkit → Shrink. Enough shape for the panel to render a realistic report in a browser:
+    // some files shrink, some have no recorded prompt, one is already damaged.
+    if (cmd === "scan_paths") {
+      return Array.from({ length: 6 }, (_, i) => ({
+        path: `E:/output/2026-09-20/2026-09-20_14${20 + i}36.png`,
+        name: `2026-09-20_14${20 + i}36.png`,
+        mtime: 1789881837 + i,
+        size: 3_900_000 + i * 1000,
+      }));
+    }
+    if (cmd === "shrink_metadata") {
+      const paths: string[] = args?.paths ?? [];
+      const shrunk = Math.max(0, paths.length - 2);
+      return {
+        scanned: paths.length,
+        shrunk,
+        origBytes: shrunk * 3_900_000,
+        newBytes: shrunk * 1_000_000,
+        skipped: { noParameters: Math.min(1, paths.length), noQueueNode: Math.min(1, paths.length) },
+        errorCount: 0,
+        errors: [],
+        warnings: [],
+        samples: paths.slice(0, shrunk).map(path => ({
+          path, origSize: 3_900_000, newSize: 1_000_000,
+        })),
+      };
+    }
     if (cmd === "generate_wildcards") return [];
     if (cmd === "classify_prompts_command") return [];
     if (cmd === "get_tag_suggestions") return [];

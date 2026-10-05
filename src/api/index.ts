@@ -46,6 +46,33 @@ export const assetSrc = (path: string, reloadTimestamp?: number): string => {
 
 // --- result types not declared in the store -------------------------------
 
+/** One file `shrink_metadata` rewrote, biggest saving first. */
+export interface ShrinkSample {
+  path: string;
+  origSize: number;
+  newSize: number;
+}
+
+/** What one `shrink_metadata` run did. Sizes are bytes, and cover the rewritten files only. */
+export interface ShrinkReport {
+  scanned: number;
+  shrunk: number;
+  origBytes: number;
+  newBytes: number;
+  /**
+   * Skip reason id → count. `noQueueNode` means there was no duplicated queue to remove;
+   * `noParameters` means the prompt this image used could not be read, and the file was left
+   * alone rather than filled in with a guess.
+   */
+  skipped: Record<string, number>;
+  errorCount: number;
+  /** Capped server-side; `errorCount` carries the real total. */
+  errors: string[];
+  warnings: string[];
+  /** Capped server-side at 200 rows. */
+  samples: ShrinkSample[];
+}
+
 export interface ScanResult {
   images: ImageInfo[];
   initial_index: number;
@@ -313,6 +340,14 @@ export const api = {
 
   scanPaths: (paths: string[], recursive: boolean) =>
     invoke<ImageInfo[]>("scan_paths", { paths: toBackendPaths(paths), recursive }),
+
+  /**
+   * Replace a batch node's whole text queue in each PNG's metadata with the single prompt
+   * that image used. Pixels are copied byte for byte and timestamps are preserved; a file
+   * whose `parameters` chunk cannot be read is skipped rather than guessed at.
+   */
+  shrinkMetadata: (paths: string[], dryRun: boolean) =>
+    invoke<ShrinkReport>("shrink_metadata", { paths: toBackendPaths(paths), dryRun }),
 
   getTagCounts: (paths: string[]) =>
     invoke<Record<string, number>>("get_tag_counts", { paths: toBackendPaths(paths) }),

@@ -12,6 +12,7 @@ mod secrets;
 mod nsfw;
 mod clipboard;
 mod convert;
+mod shrink;
 mod compare;
 #[cfg(test)]
 mod benchmarks;
@@ -188,7 +189,8 @@ pub fn run() {
             mobile_server::update_mobile_server,
             mobile_server::get_local_ip,
             convert::convert_to_webp,
-            convert::convert_to_png
+            convert::convert_to_png,
+            shrink::shrink_metadata
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
