@@ -1,12 +1,12 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { api, assetSrc, listingChecksum } from "./api";
+import { api, assetSrc, listingChecksum, refreshNasMapping } from "./api";
 import type { FolderDelta } from "./api";
 import type { ImageInfo } from "./store/types";
 import { runWildcardPipeline } from "./api/wildcardPipeline";
 import { settingsStore } from "./api/settings";
 import type { WildcardPipelineSettings } from "./store/types";
 import { DEFAULT_PIPELINE_SETTINGS, DEFAULT_SIDEBAR_WIDTH } from "./store/types";
-import { open, confirm, message } from "@tauri-apps/plugin-dialog";
+import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { Image as ImageIcon, ChevronLeft, ChevronRight, Filter } from "lucide-react";
 
@@ -32,6 +32,7 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { Inspector } from "./components/layout/Inspector";
 import { ImageContextMenu, ImageMenuState } from "./components/ImageContextMenu";
 import { NasMoveDialog } from "./components/NasMoveDialog";
+import { OpenFolderDialog, openFolderDialog } from "./components/OpenFolderDialog";
 import { AppFooter } from "./components/layout/AppFooter";
 import { isTypingTarget, ErrorBoundary } from "./components/ui";
 
@@ -383,12 +384,9 @@ function App() {
     }
   }, [sortMethod, recursive, setFolderPath, setImages, setCurrentIndex, showToast]);
 
-  const handleOpenFolder = useCallback(async () => {
-    const selected = await open({ directory: true, multiple: false });
-    if (selected && typeof selected === 'string') {
-      await loadFolder(selected);
-    }
-  }, [loadFolder]);
+  // A tree of the NAS folder, drives and recent folders; the system picker is one button away in it.
+  const handleOpenFolder = useCallback(() => openFolderDialog(), []);
+  useEffect(() => { refreshNasMapping(); }, []);
 
   const handleReload = useCallback(async () => {
     if (!folderPath) return;
@@ -1179,6 +1177,7 @@ function App() {
 
       <ImageContextMenu menu={imageMenu} onClose={() => setImageMenu(null)} showToast={showToast} />
       <NasMoveDialog showToast={showToast} />
+      <OpenFolderDialog onOpen={loadFolder} />
 
       <AppFooter folderPath={folderPath} indexProgress={indexProgress} images={images} currentIndex={currentIndex} />
 

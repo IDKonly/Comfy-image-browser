@@ -218,6 +218,93 @@ pub async fn thumbnail(local: &str, size: u32) -> Option<Result<std::path::PathB
     Some(result)
 }
 
+/// One subfolder for the folder picker, in local spelling.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderNode {
+    pub path: String,
+    pub name: String,
+    /// Images directly inside.
+    pub images: usize,
+    pub has_children: bool,
+}
+
+/// The subfolders of `local` with their image counts, read on the server.
+pub async fn tree(local: &str) -> Option<Result<Vec<FolderNode>, String>> {
+    let (m, remote) = mapped(local)?;
+    let result = async {
+        let req = m
+            .server
+            .request(reqwest::Method::GET, "/api/tree")
+            .query(&[("path", remote.as_str())])
+            .timeout(std::time::Duration::from_secs(30));
+        let nodes: Vec<FolderNode> = m.server.send(req).await?.json().await.map_err(|e| e.to_string())?;
+        Ok(nodes
+            .into_iter()
+            .filter_map(|n| Some(FolderNode { path: m.local_of(&n.path)?, ..n }))
+            .collect())
+    }
+    .await;
+    Some(result)
+}
+
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The original of `local` from the server — what the viewer shows instead of reading the file
+/// through the drive.
+pub async fn original(local: &str) -> Option<Result<Vec<u8>, String>> {
+    let (m, remote) = mapped(local)?;
+    let result = async {
+        let req = m
+            .server
+            .request(reqwest::Method::GET, "/api/image")
+            .query(&[("path", remote.as_str())])
+            .timeout(std::time::Duration::from_secs(120));
+        Ok(m.server.send(req).await?.bytes().await.map_err(|e| e.to_string())?.to_vec())
+    }
+    .await;
+    Some(result)
+}
+
+/// The `nasimg:` protocol the page loads originals of NAS folders from: `uri_path` is the
+/// percent-encoded local path (`convertFileSrc(path, "nasimg")`). Served from the server, and
+/// from the drive when the server fails. Paths outside the mapping are not served here; the page
+/// uses the asset protocol for those.
+pub async fn serve_original(uri_path: &str) -> tauri::http::Response<Vec<u8>> {
+    let local = percent_encoding::percent_decode_str(uri_path.trim_start_matches('/'))
+        .decode_utf8_lossy()
+        .replace('\\', "/");
+    let respond = |status: u16, ctype: &str, body: Vec<u8>| {
+        tauri::http::Response::builder()
+            .status(status)
+            .header("Content-Type", ctype)
+            // The crop tool draws originals onto a canvas.
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Cache-Control", "private, max-age=300")
+            .body(body)
+            .unwrap()
+    };
+    let bytes = match original(&local).await {
+        None => return respond(404, "text/plain", b"Not a NAS folder".to_vec()),
+        Some(Ok(b)) => b,
+        Some(Err(e)) => {
+            log::warn!("[nas] original of {} from the server failed ({}); reading the drive", local, e);
+            match tokio::fs::read(&local).await {
+                Ok(b) => b,
+                Err(e) => return respond(404, "text/plain", e.to_string().into_bytes()),
+            }
+        }
+    };
+    respond(200, content_type(&local), bytes)
+}
+
 /// While `running()` holds, follow the server's change stream for `local_root` and call
 /// `on_change` for each change — the scanner's own rescan, which lists through the server.
 /// Reconnects after a dropped connection. Returns at once when the folder isn't the server's.

@@ -11,6 +11,7 @@ mod mobile_server;
 mod preference_lab;
 mod nas_client;
 mod nas_assist;
+mod folder_browser;
 mod secrets;
 mod nsfw;
 mod clipboard;
@@ -307,6 +308,13 @@ pub fn run() {
             
             Ok(())
         })
+        // Originals of NAS folders, fetched from the server rather than through the network drive.
+        .register_asynchronous_uri_scheme_protocol("nasimg", |_ctx, request, responder| {
+            let path = request.uri().path().to_string();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(nas_assist::serve_original(&path).await);
+            });
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -382,6 +390,7 @@ pub fn run() {
             nas_client::nas_roots,
             nas_client::nas_subfolders,
             nas_client::nas_move,
+            folder_browser::folder_tree,
             convert::convert_to_webp,
             convert::convert_to_png,
             shrink::shrink_metadata

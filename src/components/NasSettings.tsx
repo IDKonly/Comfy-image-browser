@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { FolderOpen, HardDrive, Loader2 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, NasConfig } from "../api";
+import { api, NasConfig, refreshNasMapping } from "../api";
 
 interface NasSettingsProps {
   showToast: (msg: string, type: "success" | "error" | "info") => void;
@@ -51,6 +51,7 @@ export const NasSettings = ({ showToast }: NasSettingsProps) => {
     }
     try {
       await api.nasSaveConfig(config);
+      await refreshNasMapping();
       setSaved(config);
       setForm(config);
       return true;

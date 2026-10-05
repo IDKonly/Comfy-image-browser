@@ -141,6 +141,7 @@ fn main() {
         .route("/api/meta", post(assist::meta_handler))
         .route("/api/dims", post(assist::dims_handler))
         .route("/api/changes", get(assist::changes_handler))
+        .route("/api/tree", get(assist::tree_handler))
         .with_state(Arc::new(assist::AssistCtx { roots: cfg.roots.clone() }));
     let app = mobile_server::router(state)
         .merge(uploads)

@@ -43,11 +43,27 @@ export const toBackendPath = (p: string): string => p.replace(/\\/g, "/");
 const toBackendPaths = (paths: string[]): string[] => paths.map(toBackendPath);
 
 /**
- * Build a webview-loadable asset URL for a local image path. On Windows the asset
+ * The folder of this PC that is the NAS feed server's folder through a network drive (lowercase,
+ * forward slashes), or null. Originals below it are loaded from the server (`nasimg:`) instead of
+ * being read through the drive. Set from the saved NAS settings by `refreshNasMapping`.
+ */
+let nasLocalKey: string | null = null;
+
+const underNas = (path: string): boolean => {
+  if (!nasLocalKey) return false;
+  const key = toBackendPath(path).toLowerCase();
+  return key === nasLocalKey || key.startsWith(nasLocalKey + "/");
+};
+
+/**
+ * Build a webview-loadable URL for a local image path. On Windows the asset
  * protocol expects backslashes; an optional cache-busting timestamp can be appended.
+ * Images of a NAS folder come through the `nasimg` protocol, which fetches them from the server.
  */
 export const assetSrc = (path: string, reloadTimestamp?: number): string => {
-  const url = convertFileSrc(path.replace(/\//g, "\\"));
+  const url = underNas(path)
+    ? convertFileSrc(toBackendPath(path), "nasimg")
+    : convertFileSrc(path.replace(/\//g, "\\"));
   return reloadTimestamp ? `${url}?t=${reloadTimestamp}` : url;
 };
 
@@ -497,9 +513,42 @@ export const api = {
   nasSubfolders: (path: string) =>
     invoke<{ path: string; name: string }[]>("nas_subfolders", { path }),
 
+  /** Subfolders of `path` with their image counts; the drives when `path` is omitted. */
+  folderTree: (path?: string) =>
+    invoke<FolderNode[]>("folder_tree", { path: path ? toBackendPath(path) : null }),
+
   /** `folder` is a folder on the server (its own path spelling, created if missing). */
   nasMove: (paths: string[], folder: string, deleteLocal: boolean) =>
     invoke<NasMoveResult>("nas_move", { paths: toBackendPaths(paths), folder, deleteLocal }),
+};
+
+/** One subfolder in the Open Folder tree. */
+export interface FolderNode {
+  path: string;
+  name: string;
+  /** Images directly inside. */
+  images: number;
+  hasChildren: boolean;
+}
+
+/** Re-read the NAS mapping (after the settings change, and at start). */
+export const refreshNasMapping = async (): Promise<void> => {
+  try {
+    const c = await api.nasLoadConfig();
+    nasLocalKey = c?.localRoot && c?.remoteRoot ? toBackendPath(c.localRoot).replace(/\/+$/, "").toLowerCase() : null;
+  } catch {
+    nasLocalKey = null;
+  }
+};
+
+/** The NAS mapping's folder on this PC, or null. */
+export const nasLocalRoot = async (): Promise<string | null> => {
+  try {
+    const c = await api.nasLoadConfig();
+    return c?.localRoot && c?.remoteRoot ? toBackendPath(c.localRoot).replace(/\/+$/, "") : null;
+  } catch {
+    return null;
+  }
 };
 
 export interface NasConfig {

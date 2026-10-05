@@ -158,6 +158,59 @@ pub async fn dims_handler(State(ctx): State<Arc<AssistCtx>>, Json(body): Json<Pa
     }
 }
 
+#[derive(Deserialize)]
+pub struct TreeQuery {
+    pub path: String,
+}
+
+/// One subfolder, for the desktop's folder picker.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderNode {
+    pub path: String,
+    pub name: String,
+    /// Images directly inside (what opening it without subfolders shows).
+    pub images: usize,
+    pub has_children: bool,
+}
+
+/// The subfolders of `dir` (dot folders left out), each with its image count — one directory
+/// read per subfolder, on the server's own disk.
+pub fn subfolders(dir: &Path) -> Vec<FolderNode> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<FolderNode> = entries
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| {
+            let (mut images, mut has_children) = (0, false);
+            if let Ok(inner) = std::fs::read_dir(e.path()) {
+                for f in inner.flatten() {
+                    match f.file_type() {
+                        Ok(t) if t.is_dir() => has_children |= !f.file_name().to_string_lossy().starts_with('.'),
+                        Ok(t) if t.is_file() && is_image(&f.path()) => images += 1,
+                        _ => {}
+                    }
+                }
+            }
+            FolderNode { path: e.path().to_string_lossy().to_string(), name: e.file_name().to_string_lossy().to_string(), images, has_children }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+pub async fn tree_handler(State(ctx): State<Arc<AssistCtx>>, Query(q): Query<TreeQuery>) -> Response {
+    let dir = PathBuf::from(&q.path);
+    if !authorized(&ctx, &dir) {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
+    match tokio::task::spawn_blocking(move || subfolders(&dir)).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// Coalescing window for change events: writing one file raises several.
 const CHANGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -230,6 +283,22 @@ mod tests {
         let a = &flat[0];
         assert_eq!(a.size, std::fs::metadata(root.join("a.png")).unwrap().len());
         assert!(a.mtime > 0);
+    }
+
+    #[test]
+    fn subfolders_carry_their_image_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("b/deeper")).unwrap();
+        std::fs::create_dir_all(root.join("A")).unwrap();
+        std::fs::create_dir_all(root.join(".cache")).unwrap();
+        png(&root.join("b/1.png"));
+        png(&root.join("b/2.png"));
+        png(&root.join("b/deeper/3.png"));
+        std::fs::write(root.join("b/notes.txt"), b"x").unwrap();
+        let nodes = subfolders(root);
+        let summary: Vec<_> = nodes.iter().map(|n| (n.name.as_str(), n.images, n.has_children)).collect();
+        assert_eq!(summary, [("A", 0, false), ("b", 2, true)], "sorted by name, dot folders left out");
     }
 
     #[tokio::test]
