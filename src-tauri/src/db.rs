@@ -89,6 +89,37 @@ pub fn get_prompts_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<Stri
     Ok(results)
 }
 
+/// Which batch each path belongs to, in the order given: a number per distinct prompt (a hash of
+/// the trimmed text), 0 where there is no prompt or no index row yet.
+///
+/// Batch mode groups neighbouring images that share a prompt, and only needs to know which are
+/// equal — yet it used to fetch every prompt in full, for the whole folder, on every change to the
+/// listing: about 18MB for 30k images, each time a new one arrived. Numbers are a few bytes each,
+/// and the page asks only for paths it has no number for.
+#[tauri::command]
+pub fn get_batch_keys(db_state: tauri::State<'_, DbState>, paths: Vec<String>) -> Result<Vec<u32>, String> {
+    if paths.is_empty() { return Ok(Vec::new()); }
+    let state = db_state.0.lock().unwrap();
+    let db = state.as_ref().ok_or("Database not initialized")?;
+    let prompts = db.get_prompts_map(&paths).map_err(|e| e.to_string())?;
+    Ok(paths.iter().map(|p| {
+        let key = p.replace('\\', "/").to_lowercase();
+        prompts.get(&key).and_then(|v| v.as_deref()).map_or(0, prompt_key)
+    }).collect())
+}
+
+/// Batch key of one prompt: FNV-1a of the trimmed text, never 0 (0 means "no prompt").
+pub fn prompt_key(prompt: &str) -> u32 {
+    let t = prompt.trim();
+    if t.is_empty() { return 0; }
+    let mut h: u32 = 0x811c9dc5;
+    for b in t.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    h.max(1)
+}
+
 #[tauri::command]
 pub fn get_prompts_map_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<String>) -> Result<std::collections::HashMap<String, Option<String>>, String> {
     if paths.is_empty() { return Ok(std::collections::HashMap::new()); }

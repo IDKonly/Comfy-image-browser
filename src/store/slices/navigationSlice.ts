@@ -23,9 +23,12 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   batchMap: {},
   checkedIndices: [],
 
+  // Checks follow their images by path through any new listing (a watcher update, a re-sort),
+  // in every view: they are shown and acted on in every view, so dropping them outside Peaking
+  // made a selection vanish whenever a new render landed in the folder.
   setImages: (images) => {
-    const { viewMode, checkedIndices, images: prevImages } = get();
-    if (viewMode === 'Peaking' && checkedIndices.length > 0) {
+    const { checkedIndices, images: prevImages } = get();
+    if (checkedIndices.length > 0) {
       const checkedPaths = new Set(checkedIndices.map(i => prevImages[i]?.path).filter(Boolean));
       const newChecked = images.map((img, i) => checkedPaths.has(img.path) ? i : -1).filter(i => i >= 0);
       set({ images, checkedIndices: newChecked });
@@ -184,27 +187,38 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   },
 
   insertImage: (info, index) => set((state) => {
+    // Undo moves the file back before re-inserting it, and the folder watcher can list it again
+    // first (or a reload already did): inserting again would show the image twice.
+    if (state.images.some(img => img.path === info.path)) return {};
     const newImages = [...state.images];
     newImages.splice(index, 0, info);
     return { images: newImages };
   }),
 
   removeImages: (indices, undoType) => set((state) => {
-    const sortedIndices = [...indices].sort((a, b) => b - a);
-    const removedImages: { info: ImageInfo, index: number }[] = [];
+    // One pass over the list, whatever the number removed: splicing each index out and asking
+    // `indices.includes` per image was O(removed × images) — seconds for a few thousand
+    // classified out of a folder of tens of thousands.
+    const gone = new Set(indices);
+    const ascending = [...gone].sort((a, b) => a - b);
+    /** How many removed indices lie below `i`. */
+    const removedBelow = (i: number) => {
+      let lo = 0, hi = ascending.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (ascending[mid] < i) lo = mid + 1; else hi = mid; }
+      return lo;
+    };
 
-    let newImages = [...state.images];
-    for (const index of sortedIndices) {
-      removedImages.push({ info: newImages[index], index });
-      newImages.splice(index, 1);
-    }
+    // In original order, which is the order Undo restores them in.
+    const removedImages: { info: ImageInfo, index: number }[] =
+      ascending.map(index => ({ info: state.images[index], index }));
+    const newImages = state.images.filter((_, i) => !gone.has(i));
 
     let newUndoStack = state.undoStack;
     if (undoType) {
         const targetFolder = undoType === 'keep' ? '_Keep' : undoType === 'trash' ? '_Trash' : '';
         const undoAction: UndoAction = {
             type: undoType,
-            originalImages: removedImages.reverse(), // Restore in original order
+            originalImages: removedImages, // Restore in original order
             targetFolder
         };
         // Push synchronously within the same state update to avoid the prior
@@ -213,20 +227,15 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
     }
 
     let nextIndex = state.currentIndex;
-    if (indices.includes(state.currentIndex)) {
-        const firstDeletedIndex = Math.min(...indices);
-        nextIndex = Math.min(firstDeletedIndex, newImages.length - 1);
+    if (gone.has(state.currentIndex)) {
+        nextIndex = Math.min(ascending[0], newImages.length - 1);
     } else {
-        const itemsBefore = indices.filter(i => i < state.currentIndex).length;
-        nextIndex = Math.max(0, state.currentIndex - itemsBefore);
+        nextIndex = Math.max(0, state.currentIndex - removedBelow(state.currentIndex));
     }
 
     const newCheckedIndices = state.checkedIndices
-        .filter(i => !indices.includes(i))
-        .map(i => {
-            const itemsBefore = indices.filter(idx => idx < i).length;
-            return i - itemsBefore;
-        });
+        .filter(i => !gone.has(i))
+        .map(i => i - removedBelow(i));
 
     // A trashed/kept image no longer lives at the pinned path, so drop it from compare
     // rather than leaving a pane pointing at a file that is gone.

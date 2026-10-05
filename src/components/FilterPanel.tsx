@@ -4,25 +4,30 @@ import { X, Filter, ChevronDown } from "lucide-react";
 
 interface FilterPanelProps {
   folderPath: string | null;
+  /** The filters currently applied, so a reopened panel shows them instead of "All". */
+  active: { model: string, sampler: string };
   onFilterChange: (filters: { model: string, sampler: string }) => void;
   onClose: () => void;
 }
 
-export const FilterPanel = ({ folderPath, onFilterChange, onClose }: FilterPanelProps) => {
+export const FilterPanel = ({ folderPath, active, onFilterChange, onClose }: FilterPanelProps) => {
   const [options, setOptions] = useState<FilterOptions>({ models: [], samplers: [] });
-  const [selectedModel, setSelectedModel] = useState("");
-  const [selectedSampler, setSelectedSampler] = useState("");
+  const [selectedModel, setSelectedModel] = useState(active.model);
+  const [selectedSampler, setSelectedSampler] = useState(active.sampler);
 
   useEffect(() => {
     if (folderPath) {
       api.getFilterOptions(folderPath)
-        .then((res) => setOptions(res))
+        .then((res) => setOptions(res ?? { models: [], samplers: [] }))
         .catch(console.error);
     }
   }, [folderPath]);
 
-  const handleApply = () => {
-    onFilterChange({ model: selectedModel, sampler: selectedSampler });
+  // Applies the values it is given. Reading the selection state here applied the choice
+  // *before* the one just made (the state update had not landed), so the list was always
+  // one pick behind the dropdowns.
+  const apply = (model: string, sampler: string) => {
+    onFilterChange({ model, sampler });
   };
 
   const handleReset = () => {
@@ -37,7 +42,7 @@ export const FilterPanel = ({ folderPath, onFilterChange, onClose }: FilterPanel
         <div className="flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-neutral-400">
           <Filter className="w-3.5 h-3.5" /> Filters
         </div>
-        <button onClick={onClose} className="p-1.5 hover:bg-white/5 rounded-lg text-neutral-500 hover:text-white transition-colors">
+        <button onClick={onClose} title="Close filters" aria-label="Close filters" className="p-1.5 hover:bg-white/5 rounded-lg text-neutral-500 hover:text-white transition-colors">
           <X className="w-4 h-4" />
         </button>
       </div>
@@ -49,7 +54,7 @@ export const FilterPanel = ({ folderPath, onFilterChange, onClose }: FilterPanel
           <div className="relative">
             <select 
               value={selectedModel} 
-              onChange={(e) => { setSelectedModel(e.target.value); handleApply(); }}
+              onChange={(e) => { setSelectedModel(e.target.value); apply(e.target.value, selectedSampler); }}
               className="w-full bg-neutral-950 border border-white/10 rounded-xl px-3 py-2 text-[11px] appearance-none focus:border-blue-500 focus:outline-none transition-colors text-neutral-300"
             >
               <option value="">All Models</option>
@@ -65,7 +70,7 @@ export const FilterPanel = ({ folderPath, onFilterChange, onClose }: FilterPanel
           <div className="relative">
             <select 
               value={selectedSampler} 
-              onChange={(e) => { setSelectedSampler(e.target.value); handleApply(); }}
+              onChange={(e) => { setSelectedSampler(e.target.value); apply(selectedModel, e.target.value); }}
               className="w-full bg-neutral-950 border border-white/10 rounded-xl px-3 py-2 text-[11px] appearance-none focus:border-blue-500 focus:outline-none transition-colors text-neutral-300"
             >
               <option value="">All Samplers</option>
@@ -86,9 +91,6 @@ export const FilterPanel = ({ folderPath, onFilterChange, onClose }: FilterPanel
       </div>
 
       <div className="p-4 border-t border-white/5 space-y-2">
-         <button onClick={() => { handleApply(); }} className="w-full py-2 bg-blue-600 hover:bg-blue-500 rounded-xl text-[10px] font-black uppercase text-white shadow-lg shadow-blue-900/20 transition-all active:scale-95 hidden">
-            Apply Filters
-        </button> 
         <button onClick={handleReset} className="w-full py-2 bg-white/5 hover:bg-white/10 rounded-xl text-[10px] font-black uppercase text-neutral-400 hover:text-white transition-colors">
             Reset
         </button>

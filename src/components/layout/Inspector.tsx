@@ -130,10 +130,12 @@ export const Inspector = React.memo(({
           )}
           {currentMetadata && (
             <button 
-              onClick={() => { 
-                navigator.clipboard.writeText(currentMetadata.raw); 
-                showToast('Raw Copied', 'success'); 
-              }} 
+              onClick={() => {
+                navigator.clipboard.writeText(currentMetadata.raw)
+                  .then(() => showToast('Raw Copied', 'success'))
+                  .catch(e => showToast(`Copy failed: ${e}`, 'error'));
+              }}
+              title="Copy the raw embedded metadata"
               className="text-[9px] text-neutral-500 hover:text-white uppercase transition-colors"
             >
               Raw
@@ -199,8 +201,9 @@ export const Inspector = React.memo(({
 
                   <button
                     onClick={() => {
-                      navigator.clipboard.writeText(currentMetadata.enhanced_prompt || "");
-                      showToast("Enhanced prompt copied", "success");
+                      navigator.clipboard.writeText(currentMetadata.enhanced_prompt || "")
+                        .then(() => showToast("Enhanced prompt copied", "success"))
+                        .catch(e => showToast(`Copy failed: ${e}`, "error"));
                     }}
                     className="w-full py-2 bg-neutral-900 hover:bg-neutral-800 border border-white/5 hover:border-white/10 rounded-xl text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-all"
                   >
@@ -218,15 +221,19 @@ export const Inspector = React.memo(({
               </div>
             )}
             <div className="grid grid-cols-2 gap-3 text-left">
+              {/* `!= null` rather than truthiness: a 0 rendered a stray "0" in the grid. The seed
+                  was parsed for every image but never shown; long model names were cut off with
+                  no way to read the rest. */}
               {[
                 { label: 'Steps', value: currentMetadata.steps },
                 { label: 'CFG', value: currentMetadata.cfg },
+                { label: 'Seed', value: currentMetadata.seed, full: true },
                 { label: 'Sampler', value: currentMetadata.sampler, full: true },
                 { label: 'Model', value: currentMetadata.model, full: true }
-              ].map((item, i) => item.value && (
+              ].map((item, i) => item.value != null && item.value !== '' && (
                 <div key={i} className={`bg-neutral-950 p-4 rounded-2xl border border-white/5 ${item.full ? 'col-span-2' : ''}`}>
                   <div className="text-neutral-600 text-[9px] font-black uppercase mb-1 text-left">{item.label}</div>
-                  <div className="font-bold text-[11px] truncate select-text text-neutral-200 text-left">{item.value}</div>
+                  <div className="font-bold text-[11px] truncate select-text text-neutral-200 text-left" title={String(item.value)}>{item.value}</div>
                 </div>
               ))}
             </div>

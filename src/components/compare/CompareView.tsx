@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FolderSearch, Link2, Link2Off,
   Maximize, Radar, RefreshCw, Shuffle, Trash2, ArrowLeftRight, X,
@@ -28,6 +28,8 @@ interface CompareEntry {
 }
 
 const PENDING: CompareEntry = { loading: true, meta: null, workflow: null };
+/** Metadata entries kept besides the pinned ones' (see the fetch effect). */
+const COMPARE_ENTRY_CACHE = 64;
 
 /** Grid template for the pane row: two abreast, four as a 2×2. */
 const gridCols = (count: number) => (count >= 4 ? 2 : count);
@@ -102,7 +104,12 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
   }, [compareSlots.length]);
 
   // Metadata and graph for every pinned path, fetched once and cached by path so swapping
-  // slots (or re-pinning an image) is instant.
+  // slots (or re-pinning an image) is instant. The cache keeps the pinned paths and the most
+  // recent others: each entry holds the image's whole embedded graph, and stepping through a
+  // pairing (or following the cursor) pins a new pair per step, so it used to grow for as long
+  // as the view stayed open.
+  const pinnedRef = useRef(compareSlots);
+  pinnedRef.current = compareSlots;
   useEffect(() => {
     const paths = Array.from(new Set(compareSlots.filter(Boolean) as string[]));
     const missing = paths.filter(p => !entries[p]);
@@ -119,7 +126,19 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
         api.getMetadata(path).catch(() => null),
         api.getWorkflowSummary(path).catch(() => null),
       ]).then(([meta, workflow]) => {
-        setEntries(prev => ({ ...prev, [path]: { loading: false, meta, workflow } }));
+        setEntries(prev => {
+          const next = { ...prev, [path]: { loading: false, meta, workflow } };
+          const keys = Object.keys(next);   // insertion order: oldest first
+          let excess = keys.length - COMPARE_ENTRY_CACHE;
+          if (excess > 0) {
+            const pinned = new Set(pinnedRef.current);
+            for (const k of keys) {
+              if (excess <= 0) break;
+              if (!pinned.has(k)) { delete next[k]; excess--; }
+            }
+          }
+          return next;
+        });
       });
     }
   }, [compareSlots, entries]);

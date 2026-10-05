@@ -5,14 +5,17 @@ import { CropBox } from "./batchcrop/CropBox";
 import { CropToolbar } from "./batchcrop/CropToolbar";
 import { SelectionActionBar } from "./batchcrop/SelectionActionBar";
 import { CropHints } from "./batchcrop/CropHints";
+import { useEscapeLayer, isTypingTarget } from "./ui";
 
 interface BatchCropModuleProps {
   src: string;
+  /** Shown in the footer. `src` is an asset URL, whose last segment is the whole encoded path. */
+  fileName: string;
   onClose: () => void;
   onSave: (rects: Rect[], fillColor: [number, number, number]) => void;
 }
 
-export const BatchCropModule = ({ src, onClose, onSave }: BatchCropModuleProps) => {
+export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropModuleProps) => {
   const [rects, setRects] = useState<Rect[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -60,6 +63,9 @@ export const BatchCropModule = ({ src, onClose, onSave }: BatchCropModuleProps) 
   };
 
   const applyRatio = (w: number, h: number) => {
+    // A 0 (or an emptied box) locked the ratio to 0 or Infinity, after which no box could be
+    // drawn at all — every drag came out zero-sized and was silently discarded.
+    if (!(w > 0 && h > 0)) return;
     setLockedRatio(w / h);
     setCustomRatioW(w); setCustomRatioH(h);
     const next = prependRecentPair(recentRatios, w, h);
@@ -191,9 +197,17 @@ export const BatchCropModule = ({ src, onClose, onSave }: BatchCropModuleProps) 
     return () => { window.removeEventListener('mousemove', handleMouseMove); window.removeEventListener('mouseup', handleMouseUp); };
   }, [handleMouseMove, handleMouseUp]);
 
+  // Esc first lets go of the selected boxes, as in any editor; only with nothing selected does
+  // it leave — one stray press used to throw away every box drawn so far.
+  useEscapeLayer(() => {
+    if (selectedIds.length > 0) setSelectedIds([]);
+    else onClose();
+  });
+
   useEffect(() => {
     const hk = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // Backspace in the grid/ratio number fields edits the number, not the selected boxes.
+      if (isTypingTarget(document.activeElement)) return;
       if (e.ctrlKey && e.key === 'c' && selectedIds.length > 0) {
         const s = rects.find(r => r.id === selectedIds[0]);
         if (s) setClipboard({ width: s.width, height: s.height });
@@ -207,14 +221,14 @@ export const BatchCropModule = ({ src, onClose, onSave }: BatchCropModuleProps) 
       }
     };
     window.addEventListener('keydown', hk); return () => window.removeEventListener('keydown', hk);
-  }, [selectedIds, rects, clipboard, getScale, onClose]);
+  }, [selectedIds, rects, clipboard, getScale]);
 
   const handleFinalSave = () => {
     onSave(rects.map(roundRect), hexToRgb(fillColor));
   };
 
   const addGrid = (r: number, c: number) => {
-    if (!imgRef.current) return;
+    if (!imgRef.current || !(r >= 1 && c >= 1)) return;
     const w = imgRef.current.naturalWidth / c; const h = imgRef.current.naturalHeight / r;
     const news: Rect[] = [];
     for(let i=0; i<r; i++) for(let j=0; j<c; j++) news.push({ id: crypto.randomUUID(), x: j*w, y: i*h, width: w, height: h });
@@ -240,7 +254,10 @@ export const BatchCropModule = ({ src, onClose, onSave }: BatchCropModuleProps) 
 
       <main className="flex-1 relative overflow-hidden flex items-center justify-center p-12 bg-[radial-gradient(#111_1px,transparent_1px)] [background-size:20px_20px]">
         <div ref={containerRef} className="relative max-w-full max-h-full shadow-[0_0_100px_rgba(0,0,0,0.8)] border border-white/5 cursor-crosshair" onMouseDown={(e) => handleMouseDown(e)}>
-          <img ref={imgRef} src={src} alt="Crop" draggable={false} className="max-w-full max-h-[calc(100vh-12rem)] object-contain select-none pointer-events-none" onMouseDown={e => e.preventDefault()} />
+          {/* Height budget: toolbar 4rem + hints 2.5rem + stage padding 6rem + this frame's 2px border.
+              At 12rem the image stood 9px taller than its frame, which clipped the bottom row of
+              boxes — and their bottom handles — out of reach. */}
+          <img ref={imgRef} src={src} alt="Crop" draggable={false} className="max-w-full max-h-[calc(100vh-12.5rem-2px)] object-contain select-none pointer-events-none" onMouseDown={e => e.preventDefault()} />
           <div className="absolute inset-0 pointer-events-none overflow-hidden">
              {rects.map((rect) => (
                 <CropBox key={rect.id} rect={rect} isSelected={selectedIds.includes(rect.id)} scale={getScale()} onMouseDown={handleMouseDown} />
@@ -256,7 +273,7 @@ export const BatchCropModule = ({ src, onClose, onSave }: BatchCropModuleProps) 
         )}
       </main>
 
-      <CropHints fileName={src.split(/[\\/]/).pop() || ''} />
+      <CropHints fileName={fileName} />
     </div>
   );
 };

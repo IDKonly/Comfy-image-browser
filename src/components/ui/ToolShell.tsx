@@ -1,6 +1,7 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { X } from "lucide-react";
 import { ICON_BTN } from "./tokens";
+import { useEscapeLayer, isTextEntry } from "./escapeLayer";
 
 interface ToolShellProps {
   onClose: () => void;
@@ -38,18 +39,12 @@ const SIZE = {
 export const ToolShell = ({
   onClose, title, icon, headerContent, headerActions, status, panelProps, size = "wide", children,
 }: ToolShellProps) => {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // These panels host long-lived text editing. Esc while a field has focus should
-      // belong to the field (deselect, dismiss autocomplete), not discard unsaved input.
-      const el = document.activeElement as HTMLElement | null;
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
-      onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscapeLayer(() => {
+    // These panels host long-lived text editing. Esc while a field has focus should
+    // belong to the field (deselect, dismiss autocomplete), not discard unsaved input.
+    if (isTextEntry(document.activeElement)) return;
+    onClose();
+  });
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200 font-sans text-neutral-100 overflow-hidden">

@@ -7,6 +7,7 @@ mod wildcard;
 mod twitter;
 mod crop;
 mod mobile_server;
+mod nas_client;
 mod secrets;
 mod nsfw;
 mod clipboard;
@@ -18,7 +19,15 @@ mod benchmarks;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
+/// Past this size the log is set aside (as `app.log.1`) when the app starts, rather than growing
+/// for good — it was never trimmed, and at debug level it reached tens of MB.
+const LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+
 fn setup_logging() -> Result<(), fern::InitError> {
+    let log = std::path::Path::new("app.log");
+    if std::fs::metadata(log).map(|m| m.len() > LOG_ROTATE_BYTES).unwrap_or(false) {
+        let _ = std::fs::rename(log, "app.log.1");
+    }
     fern::Dispatch::new()
         .format(|out, message, record| {
             out.finish(format_args!(
@@ -47,10 +56,27 @@ fn get_logs() -> Result<String, String> {
     if !path.exists() {
         return Ok("No log file found.".to_string());
     }
-    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let lines: Vec<&str> = content.lines().collect();
-    let start = if lines.len() > 100 { lines.len() - 100 } else { 0 };
+    // Only the end of the file: the debug panel asks every 2s, and reading the whole log each
+    // time allocated its full size (tens of MB) just to keep the last 100 lines.
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL_BYTES: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES))).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::with_capacity(TAIL_BYTES.min(len) as usize);
+    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let content = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = content.lines().collect();
+    if len > TAIL_BYTES && !lines.is_empty() {
+        lines.remove(0); // the read began mid-line
+    }
+    let start = lines.len().saturating_sub(100);
     Ok(lines[start..].join("\n"))
+}
+
+/// The mobile server alone, over one folder — see `src/bin/mobile-bench.rs`.
+pub fn run_mobile_bench(folder: String, port: u16, html: Option<std::path::PathBuf>) {
+    mobile_server::run_bench(folder, port, html)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -71,10 +97,9 @@ pub fn run() {
             authorized_folders: Vec::new(),
         },
         handle: None,
-        app_handle: None,
+        host: None,
         feed_tx: tokio::sync::broadcast::channel(256).0,
-        feed_watcher: None,
-        feed_folder: None,
+        feed_watchers: std::collections::HashMap::new(),
     }));
 
     tauri::Builder::default()
@@ -122,6 +147,7 @@ pub fn run() {
             db::get_prompts_by_paths,
             db::get_folder_prompts_map,
             db::get_prompts_map_by_paths,
+            db::get_batch_keys,
             metadata::get_metadata,
             metadata::set_graph_metadata_fallback,
             compare::get_workflow_summary,
@@ -134,6 +160,7 @@ pub fn run() {
             file_ops::classify_nsfw,
             clipboard::copy_image_to_clipboard,
             thumbnails::get_thumbnail,
+            thumbnails::get_image_dimensions,
             wildcard::generate_wildcards,
             wildcard::expand_wildcards,
             wildcard::compare_tags,
@@ -154,6 +181,11 @@ pub fn run() {
             crop::process_batch_crop,
             mobile_server::update_mobile_server,
             mobile_server::get_local_ip,
+            nas_client::nas_load_config,
+            nas_client::nas_save_config,
+            nas_client::nas_roots,
+            nas_client::nas_subfolders,
+            nas_client::nas_move,
             convert::convert_to_webp,
             convert::convert_to_png
         ])

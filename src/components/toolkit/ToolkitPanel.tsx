@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
 import { Wrench, GitMerge, Sparkles, ArrowLeftRight } from 'lucide-react';
 import { ToolShell } from '../ui';
 import { PipelinePanel } from './PipelinePanel';
@@ -31,6 +31,16 @@ export const ToolkitPanel = ({ onClose, initialTab = 'pipeline' }: ToolkitPanelP
   const [tab, setTab] = useState(initialTab as ToolkitTab);
   const active = TABS.find(t => t.key === tab)!;
 
+  // A tool stays mounted once opened and is only hidden while another tab is showing. Switching
+  // tabs used to unmount it, throwing away generated prompts, a run report or picked files.
+  const [visited, setVisited] = useState(() => new Set<ToolkitTab>([initialTab]));
+  const openTab = (key: ToolkitTab) => {
+    setTab(key);
+    setVisited(prev => (prev.has(key) ? prev : new Set(prev).add(key)));
+  };
+  const panel = (key: ToolkitTab, node: React.ReactNode) =>
+    visited.has(key) && <div key={key} className={tab === key ? 'contents' : 'hidden'}>{node}</div>;
+
   return (
     <ToolShell
       onClose={onClose}
@@ -47,7 +57,7 @@ export const ToolkitPanel = ({ onClose, initialTab = 'pipeline' }: ToolkitPanelP
                 role="tab"
                 aria-selected={tab === t.key}
                 title={t.blurb}
-                onClick={() => setTab(t.key)}
+                onClick={() => openTab(t.key)}
                 className={`h-6 max-lg:h-11 px-2 rounded-md flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wide transition-colors ${
                   tab === t.key ? 'bg-solid-element text-white' : 'text-neutral-500 hover:text-neutral-200'
                 }`}
@@ -60,9 +70,9 @@ export const ToolkitPanel = ({ onClose, initialTab = 'pipeline' }: ToolkitPanelP
       }
       status={<span className="truncate">{active.blurb}</span>}
     >
-      {tab === 'pipeline' && <PipelinePanel />}
-      {tab === 'generator' && <GeneratorPanel />}
-      {tab === 'converter' && <ConverterPanel />}
+      {panel('pipeline', <PipelinePanel />)}
+      {panel('generator', <GeneratorPanel />)}
+      {panel('converter', <ConverterPanel />)}
     </ToolShell>
   );
 };

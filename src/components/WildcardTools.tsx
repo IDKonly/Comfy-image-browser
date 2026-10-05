@@ -151,6 +151,24 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
 
       const payload = event.payload as any;
       const paths = payload.paths as string[];
+      // A drop onto the Cleaning base card sets the base image; anywhere else it adds targets.
+      // `position` is in physical pixels relative to the webview.
+      const zone = document.querySelector('[data-base-drop]');
+      const pos = payload.position as { x: number; y: number } | undefined;
+      if (zone && pos && paths && paths.length > 0) {
+        const r = zone.getBoundingClientRect();
+        const x = pos.x / window.devicePixelRatio, y = pos.y / window.devicePixelRatio;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+          const image = paths.find(p => /\.(png|jpe?g|webp)$/i.test(p));
+          if (image) {
+            setComparisonPath(image);
+            showToast(`Base image: ${image.split(/[\\/]/).pop()}`, 'success');
+          } else {
+            showToast('Drop an image file (png, jpg, webp) to use as the base', 'info');
+          }
+          return;
+        }
+      }
       if (paths && paths.length > 0) {
         const addedCount = await addPathsRecursive(paths);
         if (addedCount > 0) {
@@ -226,6 +244,14 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
       const addedCount = await addPathsRecursive(selected);
       if (addedCount > 0) showToast(`Added ${addedCount} files`, 'success');
     }
+  };
+
+  const pickComparisonPath = async () => {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+    });
+    if (selected && typeof selected === 'string') setComparisonPath(selected);
   };
 
   const handleAddFolder = async () => {
@@ -356,8 +382,9 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   };
 
   const copyToClipboard = () => {
-    navigator.clipboard.writeText(results.join('\n'));
-    showToast("Copied to clipboard", "success");
+    navigator.clipboard.writeText(results.join('\n'))
+      .then(() => showToast(`Copied ${results.length} line(s) to clipboard`, "success"))
+      .catch(e => showToast(`Copy failed: ${e}`, "error"));
   };
 
   const handleExport = async () => {
@@ -464,6 +491,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
             <CleaningBaseCard
               comparisonPath={comparisonPath}
               onClearComparisonPath={() => setComparisonPath(null)}
+              onPickComparisonPath={pickComparisonPath}
               comparisonText={comparisonText}
               onComparisonTextChange={setComparisonText}
             />

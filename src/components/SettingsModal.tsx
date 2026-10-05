@@ -3,6 +3,16 @@ import { Shortcuts, DEFAULT_SHORTCUTS, DEFAULT_NSFW_TAGS, SortMethod, useAppStor
 import { api } from "../api";
 import { open, confirm } from "@tauri-apps/plugin-dialog";
 import { useState, useEffect } from "react";
+import { useEscapeLayer, isTextEntry } from "./ui";
+import { NasSettings } from "./NasSettings";
+
+/** How a stored shortcut key reads in the editor: the space bar is otherwise a blank box. */
+const keyLabel = (key: string) => (key === ' ' ? 'Space' : key);
+
+/** Keys that never make sense as a bare shortcut: they navigate focus or are only modifiers. */
+const UNASSIGNABLE = new Set(['Tab', 'Escape', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'ContextMenu', 'Unidentified']);
+
+const sameTags = (a: string[], b: string[]) => a.length === b.length && a.every((t, i) => t === b[i]);
 
 interface SettingsModalProps {
   show: boolean;
@@ -45,18 +55,74 @@ export const SettingsModal = ({
   // character; instead we edit raw text and commit (parse + store) only on blur.
   const [nsfwText, setNsfwText] = useState('');
 
-  // Seed the buffer from the store each time the modal opens (and on external resets).
+  // The same raw-text treatment for the other free-text fields. "Phrases to Pick" re-joined its
+  // parsed list on every keystroke, so a typed comma (and the space after it) vanished and the
+  // next phrase was glued onto the previous one. The port was committed per keystroke: typing
+  // 5000 restarted the mobile server on 5, 50 and 500 first, and clearing the box snapped it
+  // back to 4882 mid-edit.
+  const [phrasesText, setPhrasesText] = useState('');
+  const [portText, setPortText] = useState('');
+
+  // Seed the buffers from the store each time the modal opens (and on external resets).
   useEffect(() => {
-    if (show) setNsfwText((mobileServerSettings.nsfwTags || []).join(', '));
+    if (show) {
+      setNsfwText((mobileServerSettings.nsfwTags || []).join(', '));
+      setPhrasesText(twitterSettings.phrasesToPick.join(', '));
+      setPortText(String(mobileServerSettings.port));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [show]);
 
+  // Each commit reads the store fresh (closing commits all three in one go, and each must build
+  // on the one before) and is a no-op when nothing changed: every settings write re-syncs the
+  // mobile server, and the close button commits again right after the field's own blur did.
   const commitNsfwTags = () => {
+    const current = useAppStore.getState().mobileServerSettings;
     const tags = nsfwText.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
     const unique = Array.from(new Set(tags));
-    setMobileServerSettings({ ...mobileServerSettings, nsfwTags: unique });
+    if (!sameTags(unique, current.nsfwTags || [])) {
+      setMobileServerSettings({ ...current, nsfwTags: unique });
+    }
     setNsfwText(unique.join(', '));
   };
+
+  const commitPhrases = () => {
+    const current = useAppStore.getState().twitterSettings;
+    const phrases = phrasesText.split(',').map(s => s.trim()).filter(Boolean);
+    if (!sameTags(phrases, current.phrasesToPick)) {
+      setTwitterSettings({ ...current, phrasesToPick: phrases });
+    }
+    setPhrasesText(phrases.join(', '));
+  };
+
+  const commitPort = () => {
+    const current = useAppStore.getState().mobileServerSettings;
+    const port = Number(portText.trim());
+    if (!portText.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
+      if (portText.trim() !== String(current.port)) {
+        showToast(`"${portText}" is not a port number (1–65535); keeping ${current.port}`, "error");
+      }
+      setPortText(String(current.port));
+      return;
+    }
+    if (port !== current.port) setMobileServerSettings({ ...current, port });
+    setPortText(String(port));
+  };
+
+  /** Close, keeping whatever is still being typed: a field's blur cannot be relied on once it unmounts. */
+  const handleClose = () => {
+    commitNsfwTags();
+    commitPhrases();
+    commitPort();
+    onClose();
+  };
+
+  // Esc in a field ends the edit (blur commits it); Esc anywhere else closes the dialog.
+  useEscapeLayer(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (isTextEntry(el)) el?.blur();
+    else handleClose();
+  }, show);
 
   useEffect(() => {
     if (show && mobileServerSettings.enabled) {
@@ -66,8 +132,10 @@ export const SettingsModal = ({
 
   useEffect(() => {
     if (show) {
+      // Merged over blanks: a missing entry (or no keychain answer at all) left a null here,
+      // and the inputs below then threw on render and blanked the whole window.
       api.loadTwitterSecrets()
-        .then(s => setTwitterSecrets(s))
+        .then(s => setTwitterSecrets(prev => ({ ...prev, ...(s ?? {}) })))
         .catch(() => {});
     }
   }, [show]);
@@ -75,6 +143,21 @@ export const SettingsModal = ({
   if (!show) return null;
 
   const mobileUrl = `http://${localIp || 'loading...'}:${mobileServerSettings.port}`;
+
+  // Bindings the viewer cannot honour as shown. A key bound twice only runs the action the
+  // viewer checks first (this order mirrors the shortcut handler in App.tsx); a bare R used to
+  // reload instead, and now replaces reload for whatever it is assigned to.
+  const SHORTCUT_PRIORITY: (keyof Shortcuts)[] = ['next', 'prev', 'delete', 'keep', 'batch', 'peaking', 'compare', 'check', 'twitter', 'random', 'search'];
+  const shortcutNotes: Partial<Record<keyof Shortcuts, string>> = {};
+  const boundTo = new Map<string, keyof Shortcuts>();
+  for (const action of SHORTCUT_PRIORITY) {
+    const k = (shortcuts[action] || '').toLowerCase();
+    if (!k) continue;
+    const first = boundTo.get(k);
+    if (first) shortcutNotes[action] = `Same key as "${first}", which takes it`;
+    else boundTo.set(k, action);
+    if (k === 'r' && !shortcutNotes[action]) shortcutNotes[action] = 'R no longer reloads while this is set';
+  }
 
   const handleAddAuthorizedFolder = async () => {
     const selected = await open({ directory: true, multiple: false });
@@ -102,13 +185,16 @@ export const SettingsModal = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-10 animate-in fade-in duration-300">
+    <div
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-10 animate-in fade-in duration-300"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) handleClose(); }}
+    >
       <div className="bg-neutral-900 border border-white/10 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
         <div className="p-6 border-b border-white/5 flex items-center justify-between">
           <div className="flex items-center gap-3 font-black uppercase tracking-widest text-sm text-white text-left">
             <Keyboard className="w-5 h-5 text-blue-500" /> Settings
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-white/5 rounded-full transition-colors">
+          <button onClick={handleClose} title="Close (Esc)" aria-label="Close settings" className="p-2 hover:bg-white/5 rounded-full transition-colors">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -197,11 +283,14 @@ export const SettingsModal = ({
             </div>
             <div className="flex items-center justify-between group">
               <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500">Server Port</span>
-              <input 
-                type="number" 
-                value={mobileServerSettings.port} 
-                onChange={e => setMobileServerSettings({...mobileServerSettings, port: parseInt(e.target.value) || 4882})}
-                className="bg-neutral-950 border border-white/5 rounded-xl px-4 py-2 text-center text-[11px] font-mono text-blue-400 w-24 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all" 
+              <input
+                type="number" min={1} max={65535}
+                value={portText}
+                onChange={e => setPortText(e.target.value)}
+                onBlur={commitPort}
+                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                title="Applied when you leave the box or press Enter"
+                className="bg-neutral-950 border border-white/5 rounded-xl px-4 py-2 text-center text-[11px] font-mono text-blue-400 w-24 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all"
               />
             </div>
             <label className="flex items-center justify-between group cursor-pointer">
@@ -220,8 +309,10 @@ export const SettingsModal = ({
             <div className="space-y-3 pt-2">
                 <div className="flex items-center justify-between">
                     <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500">Authorized Folders</span>
-                    <button 
+                    <button
                         onClick={handleAddAuthorizedFolder}
+                        title="Add a folder"
+                        aria-label="Add authorized folder"
                         className="p-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-500 rounded-lg transition-all"
                     >
                         <Plus className="w-3 h-3" />
@@ -230,10 +321,12 @@ export const SettingsModal = ({
                 <div className="space-y-1.5">
                     {(mobileServerSettings.authorizedFolders || []).map(folder => (
                         <div key={folder} className="flex items-center justify-between gap-2 p-2 bg-black/20 border border-white/5 rounded-xl group">
-                            <span className="text-[9px] text-neutral-400 truncate flex-1">{folder}</span>
-                            <button 
+                            <span className="text-[9px] text-neutral-400 truncate flex-1" title={folder}>{folder}</span>
+                            <button
                                 onClick={() => handleRemoveAuthorizedFolder(folder)}
-                                className="p-1 text-neutral-600 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all"
+                                title="Remove this folder"
+                                aria-label={`Remove ${folder}`}
+                                className="p-1 text-neutral-600 hover:text-red-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
                             >
                                 <Trash2 className="w-3 h-3" />
                             </button>
@@ -278,21 +371,34 @@ export const SettingsModal = ({
             )}
           </div>
 
+          <NasSettings showToast={showToast} />
+
           <div className="space-y-4 pt-6 border-t border-white/5">
             <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-500">Keyboard Shortcuts</h4>
+            <p className="text-[8px] text-neutral-500 italic leading-relaxed uppercase">Click a box, then press the key. Tab moves on, Esc stops editing.</p>
             {(Object.keys(shortcuts) as (keyof Shortcuts)[]).map(key => (
-              <div key={key} className="flex items-center justify-between group">
-                <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500 group-hover:text-neutral-300">{key}</span>
-                <input 
-                  value={shortcuts[key]} 
-                  onKeyDown={e => { 
-                    e.preventDefault(); 
-                    const newShortcuts = {...shortcuts, [key]: e.key}; 
-                    setShortcuts(newShortcuts); 
-                  }} 
-                  readOnly 
-                  className="bg-neutral-950 border border-white/5 rounded-xl px-4 py-2 text-center text-[11px] font-mono text-blue-400 w-32 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all cursor-default" 
-                />
+              <div key={key} className="space-y-1">
+                <div className="flex items-center justify-between group">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500 group-hover:text-neutral-300">{key}</span>
+                  <input
+                    value={keyLabel(shortcuts[key])}
+                    onKeyDown={e => {
+                      // Tab and Esc keep their jobs (move on / stop editing) instead of being
+                      // recorded as the shortcut, and a key held with Ctrl/Alt/Meta would never
+                      // fire: the viewer leaves modified keys to the system.
+                      if (UNASSIGNABLE.has(e.key) || e.ctrlKey || e.altKey || e.metaKey) return;
+                      e.preventDefault();
+                      const newShortcuts = {...shortcuts, [key]: e.key};
+                      setShortcuts(newShortcuts);
+                    }}
+                    readOnly
+                    aria-label={`Shortcut for ${key}`}
+                    className={`bg-neutral-950 border rounded-xl px-4 py-2 text-center text-[11px] font-mono text-blue-400 w-32 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all cursor-default ${shortcutNotes[key] ? 'border-amber-500/40' : 'border-white/5'}`}
+                  />
+                </div>
+                {shortcutNotes[key] && (
+                  <p className="text-[8px] text-amber-500/80 italic uppercase text-right">{shortcutNotes[key]}</p>
+                )}
               </div>
             ))}
           </div>
@@ -348,10 +454,11 @@ export const SettingsModal = ({
             </div>
             <div className="space-y-3">
               <label className="text-[9px] font-bold uppercase text-neutral-500">Phrases to Pick (Comma separated)</label>
-              <input 
+              <input
                 type="text"
-                value={twitterSettings.phrasesToPick.join(', ')} 
-                onChange={e => setTwitterSettings({...twitterSettings, phrasesToPick: e.target.value.split(',').map(s => s.trim()).filter(Boolean)})}
+                value={phrasesText}
+                onChange={e => setPhrasesText(e.target.value)}
+                onBlur={commitPhrases}
                 className="w-full bg-neutral-950 border border-white/5 rounded-xl px-4 py-2 text-[11px] focus:outline-none focus:border-blue-500/50"
               />
             </div>

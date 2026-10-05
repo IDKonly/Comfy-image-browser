@@ -48,6 +48,35 @@ export interface ScanResult {
   folder: string;
 }
 
+/**
+ * What changed in the open folder since the listing the page was last sent (`folder-delta`).
+ * Drop `removed`, then insert each of `added` at its index, in order; `total` and `checksum`
+ * (see `listingChecksum`) describe the whole resulting list, so a page whose list had drifted
+ * can tell and rescan instead.
+ */
+export interface FolderDelta {
+  folder: string;
+  removed: string[];
+  added: [number, ImageInfo][];
+  total: number;
+  checksum: number;
+}
+
+/** Order-independent digest of a listing's paths — the same as `listing_checksum` in scanner.rs. */
+export const listingChecksum = (images: { path: string }[]): number => {
+  let acc = 0;
+  for (const img of images) {
+    const p = img.path;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < p.length; i++) {
+      h ^= p.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    acc ^= h;
+  }
+  return acc >>> 0;
+};
+
 export interface SimilarityResult {
   images: ImageInfo[];
   matched_tags: string[];
@@ -193,6 +222,14 @@ export const api = {
   getPromptsMapByPaths: (paths: string[]) =>
     invoke<Record<string, string | null>>("get_prompts_map_by_paths", { paths: toBackendPaths(paths) }),
 
+  /** One number per path, in order: equal numbers share a prompt, 0 = no prompt known yet. */
+  getBatchKeys: (paths: string[]) =>
+    invoke<number[]>("get_batch_keys", { paths: toBackendPaths(paths) }),
+
+  /** Pixel [width, height] per path, in order; [0, 0] where the header can't be read. */
+  getImageDimensions: (paths: string[]) =>
+    invoke<[number, number][]>("get_image_dimensions", { paths: toBackendPaths(paths) }),
+
   // File operations
   deleteToTrash: (paths: string[]) =>
     invoke<void>("delete_to_trash", { paths: toBackendPaths(paths) }),
@@ -203,8 +240,10 @@ export const api = {
   moveFilesToFolder: (paths: string[], folderName: string) =>
     invoke<void>("move_files_to_folder", { paths: toBackendPaths(paths), folderName }),
 
+  /** Resolves to where the file was restored: `originalPath`, or a free name beside it when
+   *  another file has taken that name since (the backend never restores over a file). */
   undoMove: (originalPath: string, currentPath: string) =>
-    invoke<void>("undo_move", { originalPath: toBackendPath(originalPath), currentPath: toBackendPath(currentPath) }),
+    invoke<string | null>("undo_move", { originalPath: toBackendPath(originalPath), currentPath: toBackendPath(currentPath) }),
 
   autoClassify: (root: string, recursive: boolean) =>
     invoke<AutoClassifyResult>("auto_classify", { root: toBackendPath(root), recursive }),
@@ -316,6 +355,34 @@ export const api = {
 
   getLocalIp: () =>
     invoke<string>("get_local_ip"),
+
+  // NAS feed server (nas-feed/): address + token in the OS keychain, "Move to NAS" uploads
+  nasLoadConfig: () =>
+    invoke<NasConfig>("nas_load_config"),
+
+  nasSaveConfig: (config: NasConfig) =>
+    invoke<void>("nas_save_config", { config }),
+
+  /** The server's top folders; also the connection test. */
+  nasRoots: () =>
+    invoke<string[]>("nas_roots"),
+
+  nasSubfolders: (path: string) =>
+    invoke<{ path: string; name: string }[]>("nas_subfolders", { path }),
+
+  /** `folder` is a folder on the server (its own path spelling, created if missing). */
+  nasMove: (paths: string[], folder: string, deleteLocal: boolean) =>
+    invoke<NasMoveResult>("nas_move", { paths: toBackendPaths(paths), folder, deleteLocal }),
 };
+
+export interface NasConfig {
+  url: string;
+  token: string;
+}
+
+export interface NasMoveResult {
+  moved: { from: string; to: string }[];
+  failed: { path: string; error: string }[];
+}
 
 export type Api = typeof api;

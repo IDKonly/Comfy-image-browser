@@ -1,6 +1,33 @@
+import { useEffect, useState } from "react";
 import { FilterState } from "../../store/useAppStore";
 import { splitCommaTrimNonEmpty } from "./utils";
 import { LABEL, FIELD } from "../ui/tokens";
+
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((t, i) => t === b[i]);
+
+/**
+ * A comma-separated list edited as text. The parsed list updates as you type, but the box keeps
+ * exactly what was typed: re-joining the parsed list on every keystroke deleted each comma the
+ * moment it was typed, so a second entry could only be pasted in.
+ */
+const ListTextarea = ({ value, onChange, ...rest }: {
+  value: string[];
+  onChange: (list: string[]) => void;
+} & Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'>) => {
+  const [text, setText] = useState(() => value.join(', '));
+  // Follow changes made elsewhere (saved settings arriving), never the echo of our own typing.
+  useEffect(() => {
+    if (!sameList(splitCommaTrimNonEmpty(text), value)) setText(value.join(', '));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  return (
+    <textarea
+      {...rest}
+      value={text}
+      onChange={e => { setText(e.target.value); onChange(splitCommaTrimNonEmpty(e.target.value)); }}
+    />
+  );
+};
 
 interface WorkshopSettingsProps {
   threshold: number;
@@ -115,9 +142,9 @@ export const WorkshopSettings = ({ threshold, onThresholdChange, filter, onFilte
     {filter.simple_mode && (
       <div className="flex items-start gap-2">
         <span className={`${LABEL} w-[5rem] shrink-0 text-right leading-6 text-amber-400`}>Simple excl.</span>
-        <textarea
-          value={filter.simple_exclusions.join(', ')}
-          onChange={e => onFilterChange({ ...filter, simple_exclusions: splitCommaTrimNonEmpty(e.target.value) })}
+        <ListTextarea
+          value={filter.simple_exclusions}
+          onChange={simple_exclusions => onFilterChange({ ...filter, simple_exclusions })}
           aria-label="Simple mode exclusions"
           className="flex-1 min-w-0 h-10 bg-neutral-950 border border-amber-900/50 focus:border-amber-500/40 rounded-md px-1.5 py-1 text-[10px] font-mono text-neutral-200 placeholder-neutral-600 outline-none resize-none scrollbar-thin transition-colors"
           placeholder="masterpiece, best quality, solo, rating:safe…"

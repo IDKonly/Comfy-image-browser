@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { FolderOpen, CheckCircle, AlertCircle, Loader2 } from "lucide-react";
 import { LABEL, FIELD, ICON_BTN, SEGMENT, SEGMENT_BTN } from "../ui/tokens";
 
@@ -38,24 +38,62 @@ export const FolderField = ({ label, value, onPick, hint }: {
   </Row>
 );
 
+/**
+ * The value box of a slider whose range is too long to drag to an exact number (Count runs
+ * 1–2000 over about 250px, eight values per pixel). Typed, then applied on Enter or blur and
+ * clamped to the slider's range.
+ */
+const NumberBox = ({ value, min, max, step, onChange, disabled, label }: {
+  value: number; min: number; max: number; step: number; onChange: (n: number) => void; disabled?: boolean; label: string;
+}) => {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  const commit = () => {
+    const n = Number(text);
+    if (text.trim() === '' || !Number.isFinite(n)) { setText(String(value)); return; }
+    const snapped = Math.round((Math.min(max, Math.max(min, n)) - min) / step) * step + min;
+    setText(String(snapped));
+    if (snapped !== value) onChange(snapped);
+  };
+  return (
+    <input
+      type="number" min={min} max={max} step={step} value={text} disabled={disabled}
+      onChange={e => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+      aria-label={`${label} value`}
+      title={`${min}–${max}`}
+      className="w-14 shrink-0 h-6 bg-neutral-950 border border-white/10 focus:border-blue-500/50 rounded-md px-1 text-right text-[10px] font-mono font-black text-blue-400 tabular-nums outline-none disabled:opacity-40"
+    />
+  );
+};
+
 /** Range slider with its live value pinned to the right of the label. */
 export const SliderField = ({ label, value, min, max, step, onChange, format, hint, disabled }: {
   label: string; value: number; min: number; max: number; step: number;
   onChange: (n: number) => void; format?: (n: number) => string;
   hint?: React.ReactNode; disabled?: boolean;
-}) => (
-  <Row label={label} hint={hint}>
-    <input
-      type="range" min={min} max={max} step={step} value={value} disabled={disabled}
-      onChange={e => onChange(parseFloat(e.target.value))}
-      aria-label={label}
-      className="flex-1 min-w-0 accent-blue-600 h-1 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-    />
-    <span className="w-9 shrink-0 text-right text-[10px] font-mono font-black text-blue-400 tabular-nums">
-      {format ? format(value) : value}
-    </span>
-  </Row>
-);
+}) => {
+  // Past a few hundred steps a drag can no longer land on the value you want.
+  const typeable = !format && (max - min) / step > 300;
+  return (
+    <Row label={label} hint={hint}>
+      <input
+        type="range" min={min} max={max} step={step} value={value} disabled={disabled}
+        onChange={e => onChange(parseFloat(e.target.value))}
+        aria-label={label}
+        className="flex-1 min-w-0 accent-blue-600 h-1 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+      />
+      {typeable ? (
+        <NumberBox value={value} min={min} max={max} step={step} onChange={onChange} disabled={disabled} label={label} />
+      ) : (
+        <span className="w-9 shrink-0 text-right text-[10px] font-mono font-black text-blue-400 tabular-nums">
+          {format ? format(value) : value}
+        </span>
+      )}
+    </Row>
+  );
+};
 
 export const SelectField = ({ label, value, options, onChange, hint }: {
   label: string; value: string; onChange: (v: string) => void;

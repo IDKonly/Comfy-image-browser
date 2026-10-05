@@ -1,14 +1,48 @@
 import { useState, useEffect } from "react";
 import { api } from "../../api";
 import { Search, Zap, Filter, FolderPlus, X, Minus, Plus } from "lucide-react";
-import { ImageInfo, useAppStore } from "../../store/useAppStore";
+import { ImageInfo, SortMethod, useAppStore } from "../../store/useAppStore";
 import { ImageGrid } from "../ImageGrid";
 import { FilterPanel } from "../FilterPanel";
+
+const SORT_LABELS: Record<SortMethod, string> = {
+  Newest: 'Newest first',
+  Oldest: 'Oldest first',
+  NameAsc: 'Name A→Z',
+  NameDesc: 'Name Z→A',
+};
+
+const MAX_COLUMNS = 12;
+
+/** − n + for how many columns the library grid shows (each view keeps its own). */
+const ColumnStepper = ({ value, onChange }: { value: number; onChange: (columns: number) => void }) => (
+  <div role="group" aria-label="Columns" className="flex items-center gap-1 bg-white/5 rounded px-1.5 py-1 shrink-0">
+    <button
+      onClick={() => onChange(Math.max(1, value - 1))}
+      disabled={value <= 1}
+      className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white transition-colors disabled:opacity-30 disabled:hover:text-neutral-400"
+      title="Fewer columns"
+    >
+      <Minus className="w-3 h-3" />
+    </button>
+    <span className="text-[9px] font-black text-neutral-300 w-4 text-center" title={`${value} column${value === 1 ? '' : 's'}`}>{value}</span>
+    <button
+      onClick={() => onChange(Math.min(MAX_COLUMNS, value + 1))}
+      disabled={value >= MAX_COLUMNS}
+      className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white transition-colors disabled:opacity-30 disabled:hover:text-neutral-400"
+      title="More columns"
+    >
+      <Plus className="w-3 h-3" />
+    </button>
+  </div>
+);
 
 interface SidebarProps {
   searchQuery: string;
   setSearchQuery: (v: string) => void;
   handleSearch: (overrideFilters?: { model: string, sampler: string }, overrideSort?: any) => Promise<void>;
+  /** Empty the search box and show the folder again. */
+  onClearSearch: () => void;
   handleAutoClassify: () => void;
   showFilters: boolean;
   setShowFilters: (v: boolean) => void;
@@ -31,6 +65,7 @@ export const Sidebar = ({
   searchQuery,
   setSearchQuery,
   handleSearch,
+  onClearSearch,
   handleAutoClassify,
   showFilters,
   setShowFilters,
@@ -51,7 +86,7 @@ export const Sidebar = ({
   const {
     sortMethod, setSortMethod, recursive, checkedIndices, clearChecks, setCheckedIndices, viewMode,
     searchAuthFolders, setSearchAuthFolders, similaritySearchActive, setSimilaritySearchActive,
-    peakingColumns, setPeakingColumns,
+    peakingColumns, setPeakingColumns, singleColumns, setSingleColumns, batchColumns, setBatchColumns,
   } = useAppStore();
   const [suggestions, setSuggestions] = useState<[string, number][]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -83,6 +118,11 @@ export const Sidebar = ({
     if (e.key === 'Enter') {
       setShowSuggestions(false);
       handleSearch();
+    } else if (e.key === 'Escape') {
+      // Close the suggestions first, then clear, then hand the keyboard back to the viewer.
+      if (showSuggestions && suggestions.length > 0) setShowSuggestions(false);
+      else if (searchQuery || isSearching) onClearSearch();
+      else e.currentTarget.blur();
     } else if (e.key === 'Tab' && suggestions.length > 0 && showSuggestions) {
       e.preventDefault();
       const words = searchQuery.split(',');
@@ -100,7 +140,7 @@ export const Sidebar = ({
       <div className="p-4 border-b border-white/5 flex flex-col gap-4">
         <div className="flex items-center justify-between">
             <span className="text-[10px] font-black uppercase text-neutral-400 tracking-widest hidden md:block">Search & Discovery</span>
-            {viewMode === 'Peaking' && checkedIndices.length > 0 && (
+            {checkedIndices.length > 0 && (
                 <div className="flex items-center gap-2 animate-in fade-in slide-in-from-right-2 duration-300">
                     <span className="text-[9px] font-black text-blue-500 bg-blue-500/10 px-2 py-0.5 rounded-full">{checkedIndices.length} Selected</span>
                     <button onClick={clearChecks} className="w-11 h-11 flex items-center justify-center hover:bg-white/5 rounded-md text-neutral-500 hover:text-white transition-colors" title="Clear Selection"><X className="w-4 h-4" /></button>
@@ -110,14 +150,17 @@ export const Sidebar = ({
         
         <div className="relative group">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-600 group-focus-within:text-blue-500 transition-colors" />
-          <input 
+          <input
             id="search-input"
-            className="w-full bg-black/40 border border-white/5 rounded-xl pl-10 pr-4 py-2.5 min-h-[44px] text-xs text-white placeholder:text-neutral-600 outline-none focus:border-blue-500/50 transition-all shadow-inner"
+            className="w-full bg-black/40 border border-white/5 rounded-xl pl-10 pr-10 py-2.5 min-h-[44px] text-xs text-white placeholder:text-neutral-600 outline-none focus:border-blue-500/50 transition-all shadow-inner"
             placeholder="Filter prompt..."
             value={searchQuery}
-            onChange={(e) => { 
-              setSearchQuery(e.target.value); 
-              setShowSuggestions(true); 
+            onChange={(e) => {
+              // An emptied box means "no search": the results used to stay filtered until
+              // Enter was pressed on the empty field.
+              if (e.target.value === '' && isSearching) onClearSearch();
+              else setSearchQuery(e.target.value);
+              setShowSuggestions(true);
               if (similaritySearchActive) setSimilaritySearchActive(false);
             }}
             onKeyDown={handleKeyDown}
@@ -125,6 +168,16 @@ export const Sidebar = ({
             onFocus={() => { if (suggestions.length > 0) setShowSuggestions(true); }}
             autoComplete="off"
           />
+          {(searchQuery || isSearching) && (
+            <button
+              onClick={onClearSearch}
+              title="Clear search (Esc)"
+              aria-label="Clear search"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-lg text-neutral-500 hover:text-white hover:bg-white/5 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
           {showSuggestions && suggestions.length > 0 && (
             <div className="absolute top-full left-0 right-0 mt-1 bg-neutral-800 border border-white/10 rounded-xl overflow-hidden z-50 shadow-2xl">
               {suggestions.map(([sug, count], idx) => (
@@ -181,9 +234,10 @@ export const Sidebar = ({
       </div>
 
       <div className="flex-1 overflow-hidden flex flex-col">
-        <div className="p-4 flex items-center justify-between border-b border-white/5 bg-solid-panel h-14 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-black uppercase text-neutral-200 tracking-tighter">Library View</span>
+        {/* A size container: in a narrow sidebar the label gives way to the controls. */}
+        <div className="p-4 flex items-center justify-between gap-2 border-b border-white/5 bg-solid-panel h-14 shrink-0 [container-type:inline-size]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`text-[10px] font-black uppercase text-neutral-200 tracking-tighter truncate ${viewMode === 'Peaking' ? '[@container(max-width:325px)]:hidden' : '[@container(max-width:250px)]:hidden'}`}>Library View</span>
             {viewMode === 'Peaking' && images.length > 0 && (
                 <div className="flex items-center gap-1.5">
                     <button
@@ -195,37 +249,28 @@ export const Sidebar = ({
                     >
                         {checkedIndices.length === images.length ? 'Unselect All' : 'Select All'}
                     </button>
-                    <div className="flex items-center gap-1 bg-white/5 rounded px-1.5 py-1">
-                        <button
-                            onClick={() => setPeakingColumns(Math.max(1, peakingColumns - 1))}
-                            className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white transition-colors"
-                            title="Fewer columns"
-                        >
-                            <Minus className="w-3 h-3" />
-                        </button>
-                        <span className="text-[9px] font-black text-neutral-300 w-4 text-center">{peakingColumns}</span>
-                        <button
-                            onClick={() => setPeakingColumns(Math.min(12, peakingColumns + 1))}
-                            className="w-5 h-5 flex items-center justify-center text-neutral-400 hover:text-white transition-colors"
-                            title="More columns"
-                        >
-                            <Plus className="w-3 h-3" />
-                        </button>
-                    </div>
+                    <ColumnStepper value={peakingColumns} onChange={setPeakingColumns} />
                 </div>
             )}
+            {viewMode === 'Single' && images.length > 0 && (
+                <ColumnStepper value={singleColumns} onChange={setSingleColumns} />
+            )}
+            {viewMode === 'Batch' && images.length > 0 && (
+                <ColumnStepper value={batchColumns} onChange={setBatchColumns} />
+            )}
           </div>
-          <button 
+          <button
             onClick={() => setSortMethod(sortMethod === 'Newest' ? 'Oldest' : sortMethod === 'Oldest' ? 'NameAsc' : sortMethod === 'NameAsc' ? 'NameDesc' : 'Newest')}
-            className="text-[9px] font-black uppercase text-blue-400 hover:text-blue-300 min-h-[44px] h-11 px-2 flex items-center"
+            title="Sort order — click to cycle: newest, oldest, name A→Z, name Z→A"
+            className="text-[9px] font-black uppercase text-blue-400 hover:text-blue-300 min-h-[44px] h-11 px-2 flex items-center shrink-0 whitespace-nowrap"
           >
-            {sortMethod}
+            {SORT_LABELS[sortMethod] ?? sortMethod}
           </button>
         </div>
         <div className="flex-1 min-h-0 relative">
           {showFilters && (
             <div className="absolute inset-0 z-20 bg-neutral-900/95 backdrop-blur-sm animate-in fade-in duration-200">
-              <FilterPanel folderPath={folderPath} onFilterChange={handleFilterChange} onClose={() => setShowFilters(false)} />
+              <FilterPanel folderPath={folderPath} active={activeFilters} onFilterChange={handleFilterChange} onClose={() => setShowFilters(false)} />
             </div>
           )}
           <ImageGrid

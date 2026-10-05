@@ -1,0 +1,240 @@
+//! "Move to NAS": send images to a standalone feed server (`nas-feed/`, e.g. on a Synology) and
+//! remove them here once the server has confirmed every byte.
+//!
+//! The server's address and access token live together in the OS keychain, like the Twitter keys.
+
+use crate::db::DbState;
+use crate::scanner::WatcherState;
+use serde::{Deserialize, Serialize};
+use tauri::Emitter;
+
+const KEYRING_SERVICE: &str = "com.comfyview.app";
+const NAS_ENTRY: &str = "nas_feed";
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NasConfig {
+    /// e.g. `http://192.168.50.48:4882`
+    pub url: String,
+    pub token: String,
+}
+
+fn entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, NAS_ENTRY).map_err(|e| e.to_string())
+}
+
+fn load_config() -> NasConfig {
+    match entry().and_then(|e| e.get_password().map_err(|e| e.to_string())) {
+        Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
+        Err(_) => NasConfig::default(),
+    }
+}
+
+#[tauri::command]
+pub fn nas_load_config() -> NasConfig {
+    load_config()
+}
+
+/// Blank address and token clear the stored entry.
+#[tauri::command]
+pub fn nas_save_config(config: NasConfig) -> Result<(), String> {
+    let entry = entry()?;
+    let config = NasConfig { url: config.url.trim().trim_end_matches('/').to_string(), token: config.token.trim().to_string() };
+    if config.url.is_empty() && config.token.is_empty() {
+        return match entry.delete_password() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+    }
+    let json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+    entry.set_password(&json).map_err(|e| e.to_string())
+}
+
+/// The configured server, ready to send requests to.
+struct Server {
+    base: String,
+    token: String,
+    client: reqwest::Client,
+}
+
+impl Server {
+    fn configured() -> Result<Server, String> {
+        let cfg = load_config();
+        let base = cfg.url.trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return Err("No NAS server set (Settings → NAS server)".into());
+        }
+        if !base.starts_with("http://") && !base.starts_with("https://") {
+            return Err(format!("NAS address must start with http:// or https:// ({})", base));
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Server { base, token: cfg.token, client })
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let r = self.client.request(method, format!("{}{}", self.base, path));
+        if self.token.is_empty() { r } else { r.bearer_auth(&self.token) }
+    }
+
+    /// The response if it succeeded, else its status and text as an error.
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+        let res = req.send().await.map_err(|e| {
+            if e.is_connect() || e.is_timeout() {
+                format!("Can't reach the NAS server at {}", self.base)
+            } else {
+                e.to_string()
+            }
+        })?;
+        match res.status() {
+            s if s.is_success() => Ok(res),
+            reqwest::StatusCode::UNAUTHORIZED => Err("The NAS server refused the access token".into()),
+            s => Err(format!("{}: {}", s, res.text().await.unwrap_or_default())),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerState {
+    authorized_folders: Vec<String>,
+}
+
+/// The server's top folders. Doubles as the connection test.
+#[tauri::command]
+pub async fn nas_roots() -> Result<Vec<String>, String> {
+    let s = Server::configured()?;
+    let req = s.request(reqwest::Method::GET, "/api/state").timeout(std::time::Duration::from_secs(10));
+    let state: ServerState = s.send(req).await?.json().await.map_err(|e| format!("Not a ComfyView feed server? {}", e))?;
+    Ok(state.authorized_folders)
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct NasFolder {
+    pub path: String,
+    pub name: String,
+}
+
+#[tauri::command]
+pub async fn nas_subfolders(path: String) -> Result<Vec<NasFolder>, String> {
+    let s = Server::configured()?;
+    let req = s
+        .request(reqwest::Method::GET, "/api/subfolders")
+        .query(&[("path", path.as_str())])
+        .timeout(std::time::Duration::from_secs(10));
+    s.send(req).await?.json().await.map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+    done: usize,
+    total: usize,
+    path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NasMoved {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Serialize)]
+pub struct NasFailed {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NasMoveResult {
+    pub moved: Vec<NasMoved>,
+    pub failed: Vec<NasFailed>,
+}
+
+#[derive(Deserialize)]
+struct Uploaded {
+    path: String,
+    size: u64,
+}
+
+/// Upload one file into `folder` on the server, keeping its name (or the next free one) and mtime.
+async fn upload(s: &Server, path: &str, folder: &str) -> Result<String, String> {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().ok_or("Invalid filename")?.to_string_lossy().to_string();
+    let meta = tokio::fs::metadata(p).await.map_err(|e| e.to_string())?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+    let bytes = tokio::fs::read(p).await.map_err(|e| e.to_string())?;
+    let len = bytes.len() as u64;
+
+    let mut query = vec![("folder", folder.to_string()), ("name", name)];
+    if let Some(m) = mtime {
+        query.push(("mtime", m.to_string()));
+    }
+    let req = s
+        .request(reqwest::Method::POST, "/api/upload")
+        .query(&query)
+        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .body(bytes);
+    let up: Uploaded = s.send(req).await?.json().await.map_err(|e| e.to_string())?;
+    if up.size != len {
+        return Err(format!("The server stored {} of {} bytes", up.size, len));
+    }
+    Ok(up.path)
+}
+
+/// Upload each of `paths` into `folder` (an absolute folder on the server, created if missing),
+/// one at a time, and — when `delete_local` — remove each local file as soon as its upload is
+/// confirmed. One failure doesn't stop the rest; the answer says which went where.
+#[tauri::command]
+pub async fn nas_move(
+    app: tauri::AppHandle,
+    db_state: tauri::State<'_, DbState>,
+    watcher_state: tauri::State<'_, WatcherState>,
+    paths: Vec<String>,
+    folder: String,
+    delete_local: bool,
+) -> Result<NasMoveResult, String> {
+    crate::file_ops::validate_paths(&paths, &watcher_state)?;
+    let s = Server::configured()?;
+    let total = paths.len();
+    let mut out = NasMoveResult::default();
+    for (i, path) in paths.into_iter().enumerate() {
+        let _ = app.emit("nas-move-progress", Progress { done: i, total, path: path.clone() });
+        match upload(&s, &path, &folder).await {
+            Ok(to) => {
+                if delete_local {
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        // Safe on the NAS, but still here too: report it, and keep it listed.
+                        log::warn!("[nas] uploaded {} as {} but couldn't remove it: {}", path, to, e);
+                        out.failed.push(NasFailed { path, error: format!("Copied to the NAS, but the local file stayed: {}", e) });
+                        continue;
+                    }
+                    if let Some(db) = db_state.0.lock().unwrap().as_ref() {
+                        let _ = db.delete_image(&path);
+                    }
+                }
+                log::info!("[nas] {} -> {}", path, to);
+                out.moved.push(NasMoved { from: path, to });
+            }
+            Err(error) => {
+                log::warn!("[nas] {} failed: {}", path, error);
+                // Unreachable or refused: every other file would fail the same way.
+                let fatal = error.starts_with("Can't reach") || error.contains("access token");
+                out.failed.push(NasFailed { path, error: error.clone() });
+                if fatal {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = app.emit("nas-move-progress", Progress { done: total, total, path: String::new() });
+    Ok(out)
+}

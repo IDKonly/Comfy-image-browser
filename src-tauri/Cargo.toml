@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "A fast and comfy image browser"
 authors = ["you"]
 edition = "2021"
+default-run = "comfy-view"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -54,3 +55,8 @@ tower-http = { version = "0.5", features = ["cors", "fs"] }
 tempfile = "3.25.0"
 rand = "0.8.5"
 
+
+# `feed_standalone` is set by the NAS server (nas-feed/), which compiles the mobile server and
+# its helper modules without Tauri.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feed_standalone)'] }

@@ -15,6 +15,76 @@ use notify::{Watcher, RecursiveMode, Config};
 lazy_static! {
     static ref CURRENT_SCAN_ID: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
     static ref CURRENT_FOCUS_INDEX: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+    /// The folder listing the front-end was last given (by a scan or a watcher event), keyed by
+    /// folder, depth and order, so a watcher event can send what changed instead of all of it.
+    static ref LAST_LISTING: Mutex<Option<(String, Vec<ImageInfo>)>> = Mutex::new(None);
+}
+
+/// A change to the open folder, relative to the listing last sent.
+///
+/// The watcher used to resend the whole folder on every change. A Tauri event reaches the page as
+/// a script with the payload inlined, so in a folder of 30k images each generated image cost the
+/// UI thread ~170ms just to receive a 3.6MB listing (~0.5s at 100k), before comparing any of it.
+/// `removed` are paths to drop, `added` the entries to insert at their index in the new listing
+/// (a changed file is removed and re-added, since under a date sort it can also move). `total` and
+/// `checksum` describe the whole new listing, so the page can tell it applied the change to the
+/// same list and fall back to a full scan when it didn't.
+#[derive(Serialize, Clone, Debug)]
+pub struct FolderDelta {
+    pub folder: String,
+    pub removed: Vec<String>,
+    pub added: Vec<(usize, ImageInfo)>,
+    pub total: usize,
+    pub checksum: u32,
+}
+
+/// Above this many changed entries the full listing is sent instead: it is no bigger by then, and
+/// the page's apply step is linear per entry.
+const MAX_DELTA: usize = 2000;
+
+fn listing_key(folder: &str, recursive: bool, sort: SortMethod) -> String {
+    format!("{}|{}|{:?}", folder, recursive, sort)
+}
+
+/// Order-independent digest of a listing's paths (FNV-1a over UTF-16 code units, XOR-combined) —
+/// the page computes the same over its own list after applying a delta.
+pub fn listing_checksum(images: &[ImageInfo]) -> u32 {
+    images.iter().fold(0u32, |acc, img| {
+        let mut h: u32 = 0x811c9dc5;
+        for u in img.path.encode_utf16() {
+            h ^= u as u32;
+            h = h.wrapping_mul(0x01000193);
+        }
+        acc ^ h
+    })
+}
+
+/// What changed from `prev` to `next` (both in listing order), or None when nothing did.
+fn listing_delta(folder: &str, prev: &[ImageInfo], next: &[ImageInfo]) -> Option<FolderDelta> {
+    let before: HashMap<&str, (u64, u64)> = prev.iter().map(|i| (i.path.as_str(), (i.mtime, i.size))).collect();
+    let now: std::collections::HashSet<&str> = next.iter().map(|i| i.path.as_str()).collect();
+    let mut removed: Vec<String> = prev.iter().filter(|i| !now.contains(i.path.as_str())).map(|i| i.path.clone()).collect();
+    let mut added = Vec::new();
+    for (idx, img) in next.iter().enumerate() {
+        match before.get(img.path.as_str()) {
+            Some(&(m, s)) if m == img.mtime && s == img.size => {}
+            Some(_) => { removed.push(img.path.clone()); added.push((idx, img.clone())); }
+            None => added.push((idx, img.clone())),
+        }
+    }
+    if removed.is_empty() && added.is_empty() {
+        if prev.iter().zip(next).all(|(a, b)| a.path == b.path) {
+            return None;
+        }
+        // Same entries in a different order: say so the long way.
+        removed = prev.iter().map(|i| i.path.clone()).collect();
+        added = next.iter().cloned().enumerate().collect();
+    }
+    Some(FolderDelta { folder: folder.to_string(), removed, added, total: next.len(), checksum: listing_checksum(next) })
+}
+
+fn remember_listing(key: String, images: &[ImageInfo]) {
+    *LAST_LISTING.lock().unwrap() = Some((key, images.to_vec()));
 }
 
 #[tauri::command]
@@ -103,96 +173,86 @@ fn sort_images(images: &mut Vec<ImageInfo>, method: SortMethod) {
     }
 }
 
-fn setup_watcher(app_handle: tauri::AppHandle, path: &Path, is_recursive: bool) -> notify::Result<notify::RecommendedWatcher> {
-    let app_handle_clone = app_handle.clone();
-    let path_buf = path.to_path_buf();
-    let last_event = Arc::new(Mutex::new(std::time::Instant::now()));
+/// Rescans of one watched folder, run one at a time on a thread of the watcher's own.
+///
+/// Every file-system event used to start a thread, rate-limited to one per 500ms and never
+/// merged. Each held the whole listing several times over and queued on the database lock the
+/// others held, so while a generator kept writing into a big folder rescans could start faster
+/// than they finished and pile up. Now an event only marks the folder dirty: the worker rescans,
+/// and if more events arrived meanwhile it rescans once more — which also means the last event
+/// of a burst (the one saying a file is finished) is never the one dropped.
+struct RescanQueue {
+    dirty: Mutex<bool>,
+    wake: std::sync::Condvar,
+    stopped: std::sync::atomic::AtomicBool,
+}
 
+impl RescanQueue {
+    fn new() -> Arc<RescanQueue> {
+        Arc::new(RescanQueue {
+            dirty: Mutex::new(false),
+            wake: std::sync::Condvar::new(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn mark_dirty(&self) {
+        *self.dirty.lock().unwrap() = true;
+        self.wake.notify_one();
+    }
+}
+
+/// The worker: wait until marked dirty, let the burst settle, run `rescan`, repeat — until stopped.
+fn spawn_rescan_worker(queue: Arc<RescanQueue>, settle: std::time::Duration, rescan: impl Fn() + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || loop {
+        {
+            let mut dirty = queue.dirty.lock().unwrap();
+            while !*dirty && !queue.stopped.load(Ordering::SeqCst) {
+                dirty = queue.wake.wait(dirty).unwrap();
+            }
+        }
+        if queue.stopped.load(Ordering::SeqCst) { return; }
+        std::thread::sleep(settle);
+        *queue.dirty.lock().unwrap() = false;
+        if queue.stopped.load(Ordering::SeqCst) { return; }
+        rescan();
+    })
+}
+
+/// Held by the watcher's event handler: when the watcher is dropped (folder closed or replaced),
+/// the worker is told to stop.
+struct StopOnDrop(Arc<RescanQueue>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.stopped.store(true, Ordering::SeqCst);
+        self.0.wake.notify_all();
+    }
+}
+
+/// Events inside this window are one rescan: a file being written raises several.
+const RESCAN_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Metadata is read this many files at a time, outside the database lock.
+const RESCAN_INDEX_CHUNK: usize = 64;
+
+fn setup_watcher(app_handle: tauri::AppHandle, path: &Path, is_recursive: bool) -> notify::Result<notify::RecommendedWatcher> {
+    let queue = RescanQueue::new();
+    let p = path.to_string_lossy().to_string();
+    let folder_str = p.replace("\\", "/");
+
+    {
+        let app = app_handle.clone();
+        spawn_rescan_worker(queue.clone(), RESCAN_SETTLE, move || rescan_watched_folder(&app, &p, &folder_str));
+    }
+
+    let stop = StopOnDrop(queue.clone());
     let mut watcher = notify::RecommendedWatcher::new(move |res: notify::Result<notify::Event>| {
+        let _stop = &stop;
         match res {
             Ok(event) => {
                 if event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove() {
-                    let mut last = last_event.lock().unwrap();
-                    if last.elapsed() > std::time::Duration::from_millis(500) {
-                        *last = std::time::Instant::now();
-                        let app = app_handle_clone.clone();
-                        let p = path_buf.to_string_lossy().to_string();
-                        let folder_str = p.replace("\\", "/");
-
-                        let _ = std::thread::spawn(move || {
-                             // Use the CURRENT recursive/sort (not the values captured when this watcher was
-                             // created). An event still in flight after the user toggled recursive / changed
-                             // sort then re-scans with the right depth+order, and an event from a watcher that
-                             // has since been replaced (path changed) is dropped. This prevents subfolder files
-                             // reappearing after recursive is turned off, and the resulting list oscillation
-                             // that makes the whole thumbnail grid appear to refresh.
-                             let (is_recursive, sort_method) = {
-                                 let ws_state = app.state::<WatcherState>();
-                                 let ws = match ws_state.0.lock() { Ok(g) => g, Err(_) => return };
-                                 if ws.current_path.as_deref() != Some(folder_str.as_str()) { return; }
-                                 (ws.current_recursive.unwrap_or(false), ws.current_sort.unwrap_or(SortMethod::NameAsc))
-                             };
-
-                             let extensions = ["png", "jpg", "jpeg", "webp"];
-                             let depth = if is_recursive { 99 } else { 1 };
-                             let disk_entries: Vec<ImageInfo> = WalkDir::new(&p)
-                                .max_depth(depth)
-                                .into_iter()
-                                .filter_map(|e| e.ok())
-                                .filter(|e| e.file_type().is_file())
-                                .filter_map(|entry| {
-                                    if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                                        if extensions.contains(&ext.to_lowercase().as_str()) {
-                                            let metadata = entry.metadata().ok()?;
-                                            let mtime = metadata.modified().ok()?
-                                                .duration_since(UNIX_EPOCH).ok()?
-                                                .as_secs();
-                                            return Some(ImageInfo {
-                                                path: entry.path().to_string_lossy().to_string().replace("\\", "/"),
-                                                name: entry.file_name().to_string_lossy().to_string(),
-                                                mtime,
-                                                size: metadata.len(),
-                                            });
-                                        }
-                                    }
-                                    None
-                                })
-                                .collect();
-
-                            let mut images = disk_entries.clone();
-                            sort_images(&mut images, sort_method);
-
-                            let _ = app.emit("folder-updated", ScanResult {
-                                images: images.clone(),
-                                initial_index: 0,
-                                folder: folder_str.clone(),
-                            });
-
-                            let db_state = app.state::<DbState>();
-                            let mut state = db_state.0.lock().unwrap();
-                            if let Some(db) = state.as_mut() {
-                                let indexed_stats = db.get_folder_stats(&folder_str, is_recursive).unwrap_or_default();
-                                let disk_paths: std::collections::HashSet<_> = disk_entries.iter().map(|img| img.path.clone()).collect();
-                                let stale_paths: Vec<_> = indexed_stats.keys().filter(|path| !disk_paths.contains(*path)).cloned().collect();
-                                if !stale_paths.is_empty() { let _ = db.delete_images(&stale_paths); }
-
-                                let needs_indexing: Vec<_> = disk_entries.into_iter().filter(|img| {
-                                    match indexed_stats.get(&img.path) {
-                                        Some(&(m, s)) => m != img.mtime || s != img.size,
-                                        None => true,
-                                    }
-                                }).collect();
-
-                                if !needs_indexing.is_empty() {
-                                    let results: Vec<_> = needs_indexing.par_iter().map(|img| {
-                                        (img, read_metadata(&img.path).unwrap_or_default())
-                                    }).collect();
-                                    let _ = db.insert_images_batch(results);
-                                    let _ = app.emit("metadata-chunk-updated", ());
-                                }
-                            }
-                        });
-                    }
+                    queue.mark_dirty();
                 }
             },
             Err(e) => log::error!("Watcher error: {:?}", e),
@@ -202,6 +262,119 @@ fn setup_watcher(app_handle: tauri::AppHandle, path: &Path, is_recursive: bool) 
     let mode = if is_recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
     watcher.watch(path, mode)?;
     Ok(watcher)
+}
+
+/// One rescan of the watched folder `p`: tell the page what changed, then index what is new.
+fn rescan_watched_folder(app: &tauri::AppHandle, p: &str, folder_str: &str) {
+    // Use the CURRENT recursive/sort (not the values captured when this watcher was
+    // created). An event still in flight after the user toggled recursive / changed
+    // sort then re-scans with the right depth+order, and an event from a watcher that
+    // has since been replaced (path changed) is dropped. This prevents subfolder files
+    // reappearing after recursive is turned off, and the resulting list oscillation
+    // that makes the whole thumbnail grid appear to refresh.
+    let (is_recursive, sort_method) = {
+        let ws_state = app.state::<WatcherState>();
+        let ws = match ws_state.0.lock() { Ok(g) => g, Err(_) => return };
+        if ws.current_path.as_deref() != Some(folder_str) { return; }
+        (ws.current_recursive.unwrap_or(false), ws.current_sort.unwrap_or(SortMethod::NameAsc))
+    };
+
+    let extensions = ["png", "jpg", "jpeg", "webp"];
+    let depth = if is_recursive { 99 } else { 1 };
+    let disk_entries: Vec<ImageInfo> = WalkDir::new(p)
+        .max_depth(depth)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|entry| {
+            if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
+                if extensions.contains(&ext.to_lowercase().as_str()) {
+                    let metadata = entry.metadata().ok()?;
+                    let mtime = metadata.modified().ok()?
+                        .duration_since(UNIX_EPOCH).ok()?
+                        .as_secs();
+                    return Some(ImageInfo {
+                        path: entry.path().to_string_lossy().to_string().replace("\\", "/"),
+                        name: entry.file_name().to_string_lossy().to_string(),
+                        mtime,
+                        size: metadata.len(),
+                    });
+                }
+            }
+            None
+        })
+        .collect();
+
+    let mut images = disk_entries.clone();
+    sort_images(&mut images, sort_method);
+
+    // Send only what changed since the listing the page already has; the
+    // whole folder only when there is no such listing or most of it changed.
+    let key = listing_key(folder_str, is_recursive, sort_method);
+    let delta = {
+        let last = LAST_LISTING.lock().unwrap();
+        match last.as_ref() {
+            Some((k, prev)) if *k == key => Some(listing_delta(folder_str, prev, &images)),
+            _ => None,
+        }
+    };
+    // What this rescan found new or rewritten: the files for it to index. Anything older that
+    // isn't indexed yet is the background indexer's, which walks the whole folder per scan.
+    let changed: Option<std::collections::HashSet<String>> = match &delta {
+        Some(Some(d)) => Some(d.added.iter().map(|(_, i)| i.path.clone()).collect()),
+        Some(None) => Some(std::collections::HashSet::new()),
+        None => None,
+    };
+    match delta {
+        Some(None) => {}   // nothing the page shows has changed
+        Some(Some(d)) if d.added.len() + d.removed.len() <= MAX_DELTA => {
+            let _ = app.emit("folder-delta", d);
+        }
+        _ => {
+            let _ = app.emit("folder-updated", ScanResult {
+                images: images.clone(),
+                initial_index: 0,
+                folder: folder_str.to_string(),
+            });
+        }
+    }
+    remember_listing(key, &images);
+    drop(images);
+
+    let db_state = app.state::<DbState>();
+    let needs_indexing: Vec<ImageInfo> = {
+        let mut state = db_state.0.lock().unwrap();
+        let Some(db) = state.as_mut() else { return };
+        let indexed_stats = db.get_folder_stats(folder_str, is_recursive).unwrap_or_default();
+        let disk_paths: std::collections::HashSet<_> = disk_entries.iter().map(|img| img.path.clone()).collect();
+        let stale_paths: Vec<_> = indexed_stats.keys().filter(|path| !disk_paths.contains(*path)).cloned().collect();
+        if !stale_paths.is_empty() { let _ = db.delete_images(&stale_paths); }
+
+        disk_entries.into_iter().filter(|img| {
+            if let Some(changed) = &changed {
+                if !changed.contains(&img.path) { return false; }
+            }
+            match indexed_stats.get(&img.path) {
+                Some(&(m, s)) => m != img.mtime || s != img.size,
+                None => true,
+            }
+        }).collect()
+    };
+
+    // Read outside the lock and written a chunk at a time. Collecting everything before writing
+    // any of it held every file's metadata at once (a few KB each, so ~100MB for a big unindexed
+    // folder) and kept the database locked for the whole read, stalling every other query.
+    for chunk in needs_indexing.chunks(RESCAN_INDEX_CHUNK) {
+        let results: Vec<_> = chunk.par_iter().map(|img| {
+            (img, read_metadata(&img.path).unwrap_or_default())
+        }).collect();
+        {
+            let mut state = db_state.0.lock().unwrap();
+            let Some(db) = state.as_mut() else { return };
+            let _ = db.insert_images_batch(results);
+        }
+        let _ = app.emit("metadata-chunk-updated", ());
+    }
 }
 
 #[tauri::command]
@@ -276,6 +449,7 @@ pub async fn scan_directory(
 
     let mut images = disk_entries.clone();
     sort_images(&mut images, method);
+    remember_listing(listing_key(&root_str, is_recursive, method), &images);
 
     let target_str = target_file.map(|t| t.to_string_lossy().to_string().replace("\\", "/"));
     let mut initial_index = 0;
@@ -437,19 +611,25 @@ pub async fn scan_paths(_app_handle: tauri::AppHandle, db_state: tauri::State<'_
         all_images.extend(new_images);
     }
 
-    {
+    let needs_parsing: Vec<ImageInfo> = {
+        let state = db_state.0.lock().unwrap();
+        match state.as_ref() {
+            Some(db) => {
+                let path_strings: Vec<String> = all_images.iter().map(|img| img.path.clone()).collect();
+                let indexed_stats = db.get_indexed_stats_batch(&path_strings).unwrap_or_default();
+                all_images.iter().filter(|img| {
+                    match indexed_stats.get(&img.path) { Some(&(m, s)) => m != img.mtime || s != img.size, None => true }
+                }).cloned().collect()
+            }
+            None => Vec::new(),
+        }
+    };
+    // A chunk at a time, read outside the lock: the same reason as in rescan_watched_folder.
+    for chunk in needs_parsing.chunks(RESCAN_INDEX_CHUNK) {
+        let results: Vec<_> = chunk.par_iter().map(|img| (img, read_metadata(&img.path).unwrap_or_default())).collect();
         let mut state = db_state.0.lock().unwrap();
         if let Some(db) = state.as_mut() {
-            let path_strings: Vec<String> = all_images.iter().map(|img| img.path.clone()).collect();
-            let indexed_stats = db.get_indexed_stats_batch(&path_strings).unwrap_or_default();
-            let needs_parsing: Vec<_> = all_images.iter().filter(|img| {
-                match indexed_stats.get(&img.path) { Some(&(m, s)) => m != img.mtime || s != img.size, None => true }
-            }).cloned().collect();
-
-            if !needs_parsing.is_empty() {
-                let results: Vec<_> = needs_parsing.par_iter().map(|img| (img, read_metadata(&img.path).unwrap_or_default())).collect();
-                let _ = db.insert_images_batch(results);
-            }
+            let _ = db.insert_images_batch(results);
         }
     }
     Ok(all_images)
@@ -706,4 +886,126 @@ pub fn get_batch_range(db_state: tauri::State<'_, DbState>, paths: Vec<String>, 
     while start > 0 { if let Some(p) = get_prompt(start - 1) { if p == target_prompt { start -= 1; continue; } } break; }
     while end < paths.len() - 1 { if let Some(p) = get_prompt(end + 1) { if p == target_prompt { end += 1; continue; } } break; }
     Ok((start, end))
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::*;
+
+    fn img(p: &str, m: u64) -> ImageInfo {
+        ImageInfo { path: p.to_string(), name: p.rsplit('/').next().unwrap().to_string(), mtime: m, size: 10 }
+    }
+
+    /// The page's side of a delta: drop `removed`, then insert `added` in index order (past the
+    /// end appends, as `splice` does).
+    fn apply(list: &[ImageInfo], d: &FolderDelta) -> Vec<ImageInfo> {
+        let gone: std::collections::HashSet<&str> = d.removed.iter().map(|s| s.as_str()).collect();
+        let mut out: Vec<ImageInfo> = list.iter().filter(|i| !gone.contains(i.path.as_str())).cloned().collect();
+        for (idx, i) in &d.added { let at = (*idx).min(out.len()); out.insert(at, i.clone()); }
+        out
+    }
+
+    fn paths(l: &[ImageInfo]) -> Vec<&str> { l.iter().map(|i| i.path.as_str()).collect() }
+
+    #[test]
+    fn a_new_image_is_sent_alone_and_lands_in_place() {
+        let prev = vec![img("F/a.png", 1), img("F/c.png", 3)];
+        let next = vec![img("F/a.png", 1), img("F/b.png", 2), img("F/c.png", 3)];
+        let d = listing_delta("F", &prev, &next).unwrap();
+        assert!(d.removed.is_empty());
+        assert_eq!(d.added.len(), 1);
+        let got = apply(&prev, &d);
+        assert_eq!(paths(&got), vec!["F/a.png", "F/b.png", "F/c.png"]);
+        assert_eq!((got.len(), listing_checksum(&got)), (d.total, d.checksum));
+    }
+
+    #[test]
+    fn removals_and_changed_files_apply_to_the_same_listing() {
+        // Newest first: b was rewritten (newer mtime) and moves to the front; c is gone; d is new.
+        let prev = vec![img("F/c.png", 3), img("F/b.png", 2), img("F/a.png", 1)];
+        let next = vec![img("F/b.png", 9), img("F/d.png", 4), img("F/a.png", 1)];
+        let d = listing_delta("F", &prev, &next).unwrap();
+        let got = apply(&prev, &d);
+        assert_eq!(got.iter().map(|i| (i.path.as_str(), i.mtime)).collect::<Vec<_>>(), vec![("F/b.png", 9), ("F/d.png", 4), ("F/a.png", 1)]);
+        assert_eq!(listing_checksum(&got), d.checksum);
+    }
+
+    #[test]
+    fn no_change_sends_nothing_and_a_stale_list_is_detectable() {
+        let prev = vec![img("F/a.png", 1), img("F/b.png", 2)];
+        assert!(listing_delta("F", &prev, &prev).is_none());
+        let reordered = vec![img("F/b.png", 2), img("F/a.png", 1)];
+        assert_eq!(paths(&apply(&prev, &listing_delta("F", &prev, &reordered).unwrap())), vec!["F/b.png", "F/a.png"]);
+        let next = vec![img("F/a.png", 1), img("F/b.png", 2), img("F/c.png", 3)];
+        let d = listing_delta("F", &prev, &next).unwrap();
+        // A page whose list had already lost b (say, trashed from the app) comes out short: the
+        // total and checksum no longer match, which is its cue to rescan.
+        let stale = apply(&[img("F/a.png", 1)], &d);
+        assert!(stale.len() != d.total || listing_checksum(&stale) != d.checksum);
+    }
+
+    /// The page's checksum (App.tsx) hashes UTF-16 code units; a non-ASCII path must agree.
+    #[test]
+    fn checksum_of_a_known_path() {
+        assert_eq!(listing_checksum(&[img("E:/출력/a.png", 1)]), 0xa7ea_5459);
+    }
+}
+
+#[cfg(test)]
+mod rescan_worker_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    /// A burst of events is a few rescans, not one each; an event during a rescan still gets one
+    /// after it; and dropping the watcher's handle ends the thread.
+    #[test]
+    fn events_coalesce_and_the_worker_stops_with_the_watcher() {
+        let queue = RescanQueue::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let r = runs.clone();
+        let worker = spawn_rescan_worker(queue.clone(), Duration::from_millis(30), move || {
+            r.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(60));
+        });
+        let stop = StopOnDrop(queue.clone());
+
+        // The burst is timed, not counted: a 1 ms sleep can take 15 ms on Windows, and under a
+        // loaded test run 200 of them stretched the burst long enough for 8 honest rescans.
+        let start = std::time::Instant::now();
+        let mut marks = 0usize;
+        while start.elapsed() < Duration::from_millis(200) {
+            queue.mark_dirty();
+            marks += 1;
+            std::thread::yield_now();
+        }
+        let burst = start.elapsed();
+        std::thread::sleep(Duration::from_millis(400));
+        let after_burst = runs.load(Ordering::SeqCst);
+        // A rescan starts at most once per settle + rescan (90 ms) while the burst lasts, and
+        // once more after it: never once per event.
+        let ceiling = burst.as_millis() as usize / 90 + 2;
+        assert!((1..=ceiling).contains(&after_burst), "{after_burst} rescans for a {burst:?} burst (ceiling {ceiling})");
+        assert!(after_burst * 10 < marks, "{after_burst} rescans for {marks} events");
+
+        // Marked while a rescan is running: one more follows it. Waited for, not slept on — a
+        // fixed sleep under load could land both marks before the worker cleared the flag, and it
+        // would rightly merge them into one rescan.
+        let wait_for = |n: usize| {
+            let start = std::time::Instant::now();
+            while runs.load(Ordering::SeqCst) < n && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            runs.load(Ordering::SeqCst)
+        };
+        queue.mark_dirty();
+        // The count goes up as a rescan starts, and the rescan then takes 60 ms.
+        assert!(wait_for(after_burst + 1) > after_burst, "no rescan after a mark");
+        queue.mark_dirty();
+        let total = wait_for(after_burst + 2);
+        assert!(total >= after_burst + 2, "a mark during a rescan was lost ({total} after {after_burst})");
+
+        drop(stop);
+        worker.join().unwrap();
+    }
 }
