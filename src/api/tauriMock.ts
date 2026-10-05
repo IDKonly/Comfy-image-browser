@@ -69,6 +69,15 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
     if (cmd === "plugin:store|save") return null;
     
     // Tauri File System Plugin Mocking
+    // A browser has no native file picker, so the Toolkit's Files/Folder buttons would be
+    // dead ends here. Hand back plausible paths instead, so those panels can be driven.
+    if (cmd === "plugin:dialog|open") {
+      const opts = args?.options ?? args ?? {};
+      if (opts.directory) return "E:/output/2026-09-20";
+      const picked = ["E:/output/2026-09-20/2026-09-20_142336.png"];
+      return opts.multiple ? picked : picked[0];
+    }
+
     if (cmd === "plugin:fs|exists") return false;
     if (cmd === "plugin:fs|mkdir") return null;
     if (cmd === "plugin:fs|read_dir") return [];

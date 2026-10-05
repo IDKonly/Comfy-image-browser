@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { open, confirm } from '@tauri-apps/plugin-dialog';
-import { ArrowLeftRight, FileImage, FolderOpen, X } from 'lucide-react';
+import { ArrowLeftRight, FileImage, FolderOpen, FolderTree, X } from 'lucide-react';
 import { useToast } from '../Toast';
 import { api } from '../../api';
-import { LABEL, BAR_BTN, BAR_BTN_GHOST, ICON_BTN_DANGER, HOVER_TOOLS, SEGMENT, SEGMENT_BTN } from '../ui/tokens';
+import { LABEL, BAR_BTN, BAR_BTN_GHOST, BAR_BTN_PRIMARY, ICON_BTN_DANGER, HOVER_TOOLS, SEGMENT, SEGMENT_BTN } from '../ui/tokens';
 import { SliderField, ToggleField, RunButton, StatusBox, GroupLabel } from './fields';
 
 interface ConvertResult {
@@ -15,6 +15,21 @@ interface ConvertResult {
 
 type Mode = 'to_webp' | 'to_png';
 
+/**
+ * One spelling per file.
+ *
+ * The two add routes disagree about separators on Windows: the file dialog hands back
+ * `E:\a\b.png`, while the folder route goes through `api.scanPaths`, which normalises the
+ * root to `/` and lets `WalkDir` join the rest with `\` — so the same file arrives as
+ * `E:/a\b.png`. Both reach the backend fine, but they are different strings, so the queue's
+ * `Set` never deduped across the two and the post-run cleanup only ever matched one of them.
+ */
+const normalize = (p: string) => p.replace(/\\/g, '/');
+
+/** Where the backend will write this file — mirrors Rust's `Path::with_extension`. */
+const destOf = (path: string, mode: Mode) =>
+  path.replace(/\.[^./]+$/, '') + (mode === 'to_webp' ? '.webp' : '.png');
+
 /** PNG ↔ WebP batch converter (ComfyUI metadata preserved). Config left, file queue right. */
 export const ConverterPanel = () => {
   const [mode, setMode] = useState('to_webp' as Mode);
@@ -22,6 +37,7 @@ export const ConverterPanel = () => {
   const [quality, setQuality] = useState(85);
   const [lossless, setLossless] = useState(false);
   const [deleteOriginal, setDeleteOriginal] = useState(false);
+  const [recursive, setRecursive] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null as ConvertResult | null);
   const { showToast } = useToast();
@@ -38,7 +54,7 @@ export const ConverterPanel = () => {
     const ext = mode === 'to_webp' ? ['png'] : ['webp'];
     const selected = await open({ multiple: true, filters: [{ name: 'Images', extensions: ext }] });
     if (!selected) return;
-    const arr = Array.isArray(selected) ? selected : [selected];
+    const arr = (Array.isArray(selected) ? selected : [selected]).map(normalize);
     setFiles(prev => Array.from(new Set([...prev, ...arr])));
   };
 
@@ -46,12 +62,19 @@ export const ConverterPanel = () => {
     const selected = await open({ directory: true, multiple: false });
     if (!selected || typeof selected !== 'string') return;
     try {
-      const imgs = await api.scanPaths([selected], false) as any[];
+      const imgs = await api.scanPaths([selected], recursive) as any[];
       const filtered = imgs
-        .filter(img => img.path.toLowerCase().endsWith(srcExt))
-        .map(img => img.path as string);
-      setFiles(prev => Array.from(new Set([...prev, ...filtered])));
-      showToast(`Added ${filtered.length} ${srcExt} file(s)`, 'success');
+        .map(img => normalize(img.path as string))
+        .filter(p => p.toLowerCase().endsWith(srcExt));
+      const next = Array.from(new Set([...files, ...filtered]));
+      const added = next.length - files.length;
+      setFiles(next);
+      showToast(
+        added === filtered.length
+          ? `Added ${added} ${srcExt} file(s)`
+          : `Added ${added} ${srcExt} file(s) — ${filtered.length - added} already queued`,
+        'success',
+      );
     } catch (e: any) {
       showToast(String(e), 'error');
     }
@@ -78,11 +101,12 @@ export const ConverterPanel = () => {
         res.errors.length > 0 ? 'error' : 'success'
       );
 
-      // Drop converted files from the queue.
+      // Drop converted files from the queue. `converted` holds the *destination* paths, so
+      // each queue entry is matched by the destination it would produce rather than by
+      // stripping extensions off both sides and hoping the spellings line up.
       if (res.converted.length > 0) {
-        setFiles(prev => prev.filter(p => !res.converted.some(c =>
-          c.replace(/\.\w+$/, '') === p.replace(/\.\w+$/, '')
-        )));
+        const done = new Set(res.converted.map(normalize));
+        setFiles(prev => prev.filter(p => !done.has(destOf(p, mode))));
       }
     } catch (e: any) {
       showToast(e?.message ?? String(e), 'error');
@@ -165,6 +189,14 @@ export const ConverterPanel = () => {
           <div className="flex-1" />
           <button onClick={addFiles} className={`${BAR_BTN} ${BAR_BTN_GHOST}`}><FileImage className="w-3 h-3" /> Files</button>
           <button onClick={addFolder} className={`${BAR_BTN} ${BAR_BTN_GHOST}`}><FolderOpen className="w-3 h-3" /> Folder</button>
+          <button
+            onClick={() => setRecursive(v => !v)}
+            aria-pressed={recursive}
+            title="Include subfolders when adding a folder"
+            className={`${BAR_BTN} ${recursive ? BAR_BTN_PRIMARY : BAR_BTN_GHOST}`}
+          >
+            <FolderTree className="w-3 h-3" /> Sub
+          </button>
           {files.length > 0 && (
             <button onClick={() => setFiles([])} className={`${BAR_BTN} ${BAR_BTN_GHOST}`}>Clear</button>
           )}
