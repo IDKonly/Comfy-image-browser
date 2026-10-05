@@ -4,6 +4,7 @@ import { api } from "../api";
 import { open, confirm } from "@tauri-apps/plugin-dialog";
 import { useState, useEffect } from "react";
 import { useEscapeLayer, isTextEntry } from "./ui";
+import { NasSettings } from "./NasSettings";
 
 /** How a stored shortcut key reads in the editor: the space bar is otherwise a blank box. */
 const keyLabel = (key: string) => (key === ' ' ? 'Space' : key);
@@ -369,6 +370,8 @@ export const SettingsModal = ({
               </div>
             )}
           </div>
+
+          <NasSettings showToast={showToast} />
 
           <div className="space-y-4 pt-6 border-t border-white/5">
             <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-500">Keyboard Shortcuts</h4>

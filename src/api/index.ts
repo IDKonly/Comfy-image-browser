@@ -355,6 +355,34 @@ export const api = {
 
   getLocalIp: () =>
     invoke<string>("get_local_ip"),
+
+  // NAS feed server (nas-feed/): address + token in the OS keychain, "Move to NAS" uploads
+  nasLoadConfig: () =>
+    invoke<NasConfig>("nas_load_config"),
+
+  nasSaveConfig: (config: NasConfig) =>
+    invoke<void>("nas_save_config", { config }),
+
+  /** The server's top folders; also the connection test. */
+  nasRoots: () =>
+    invoke<string[]>("nas_roots"),
+
+  nasSubfolders: (path: string) =>
+    invoke<{ path: string; name: string }[]>("nas_subfolders", { path }),
+
+  /** `folder` is a folder on the server (its own path spelling, created if missing). */
+  nasMove: (paths: string[], folder: string, deleteLocal: boolean) =>
+    invoke<NasMoveResult>("nas_move", { paths: toBackendPaths(paths), folder, deleteLocal }),
 };
+
+export interface NasConfig {
+  url: string;
+  token: string;
+}
+
+export interface NasMoveResult {
+  moved: { from: string; to: string }[];
+  failed: { path: string; error: string }[];
+}
 
 export type Api = typeof api;

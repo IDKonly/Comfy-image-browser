@@ -30,6 +30,7 @@ import { AppHeader } from "./components/layout/AppHeader";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Inspector } from "./components/layout/Inspector";
 import { ImageContextMenu, ImageMenuState } from "./components/ImageContextMenu";
+import { NasMoveDialog } from "./components/NasMoveDialog";
 import { AppFooter } from "./components/layout/AppFooter";
 import { isTypingTarget, ErrorBoundary } from "./components/ui";
 
@@ -1129,6 +1130,7 @@ function App() {
       </ErrorBoundary>
 
       <ImageContextMenu menu={imageMenu} onClose={() => setImageMenu(null)} showToast={showToast} />
+      <NasMoveDialog showToast={showToast} />
 
       <AppFooter folderPath={folderPath} indexProgress={indexProgress} images={images} currentIndex={currentIndex} />
 

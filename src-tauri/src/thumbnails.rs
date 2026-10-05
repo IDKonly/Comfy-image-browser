@@ -4,6 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::time::SystemTime;
 use image::ImageFormat;
 
+#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub async fn get_thumbnail(path: String, size: Option<u32>) -> Result<String, String> {
     let target_size = size.unwrap_or(512); // Default to 512 for batch mode
@@ -18,6 +19,7 @@ pub async fn get_thumbnail(path: String, size: Option<u32>) -> Result<String, St
 /// The library lays thumbnails out at their real proportions, which needs every image's size
 /// before its thumbnail exists. Only the header is read (a few dozen bytes), in parallel: about
 /// 0.3s for 30k images on an SSD.
+#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub async fn get_image_dimensions(paths: Vec<String>) -> Result<Vec<[u32; 2]>, String> {
     tauri::async_runtime::spawn_blocking(move || {
