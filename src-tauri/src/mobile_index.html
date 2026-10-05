@@ -168,10 +168,51 @@
         #gridScroll {
             flex: 1; min-height: 0; overflow-y: auto; position: relative;
             -webkit-overflow-scrolling: touch; overflow-anchor: none; overscroll-behavior-y: contain;
+            scrollbar-width: none;   /* it only measures the pages loaded so far; #gridScrub measures the folder */
         }
+        #gridScroll::-webkit-scrollbar { display: none; }
         .grid-top { display: flex; align-items: center; gap: 0.4rem; padding: 0.55rem 0.5rem 0.2rem; }
-        .grid-top .browse-note { flex: 1; min-width: 0; }
+        .grid-top-gap { flex: 1; }
+        .grid-note { padding: 0.15rem 0.6rem 0.2rem; }
         #gridTopSentinel { height: 1px; }
+
+        /* The order picker: a native <select>, so the phone shows its own option sheet. */
+        .sort-pick { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+        .sort-pick select {
+            -webkit-appearance: none; appearance: none; font-family: inherit;
+            font-size: 0.6rem; font-weight: 900; text-transform: uppercase; color: var(--blue);
+            background: rgba(59,130,246,0.12); border: 1px solid rgba(59,130,246,0.35);
+            padding: 0.5rem 1.45rem 0.5rem 0.7rem; border-radius: 999px; outline: none;
+        }
+        .sort-pick::after { content: "▾"; position: absolute; right: 0.6rem; font-size: 0.6rem; color: var(--blue); pointer-events: none; }
+
+        /* Position in the whole folder, not just in what is loaded: shown while scrolling, and
+           draggable to go anywhere in it. */
+        #gridScrub {
+            position: absolute; top: 0.4rem; bottom: calc(0.6rem + var(--safe-b)); right: 0; width: 2.6rem;
+            z-index: 28; pointer-events: none; opacity: 0; transition: opacity 0.3s ease;
+        }
+        #gridScrub.show { opacity: 1; }
+        #gridScrub.show #scrubThumb { pointer-events: auto; }
+        #scrubThumb {
+            position: absolute; top: 0; right: 0; width: 2.6rem; height: 3.2rem;
+            display: flex; align-items: center; justify-content: flex-end; padding-right: 3px;
+            touch-action: none; will-change: transform;
+        }
+        #scrubThumb::after {
+            content: ""; width: 5px; height: 2.6rem; border-radius: 999px;
+            background: rgba(255,255,255,0.6); box-shadow: 0 0 0 1px rgba(0,0,0,0.35);
+            transition: width 0.15s ease, background 0.15s ease;
+        }
+        #gridScrub.dragging #scrubThumb::after { width: 9px; background: var(--blue); }
+        #scrubBubble {
+            position: absolute; right: 2.5rem; top: 50%; transform: translateY(-50%);
+            white-space: nowrap; text-align: right; padding: 0.3rem 0.6rem; border-radius: 0.6rem;
+            background: rgba(28,28,28,0.95); border: 1px solid var(--border-strong); box-shadow: 0 6px 18px rgba(0,0,0,0.5);
+            font-size: 0.66rem; font-weight: 900; font-variant-numeric: tabular-nums; color: var(--fg); pointer-events: none;
+        }
+        #scrubBubble .sub { display: block; font-size: 0.56rem; font-weight: 700; color: var(--fg-faint); margin-top: 1px; }
+        #gridScrub.dragging #scrubBubble { font-size: 0.8rem; padding: 0.45rem 0.8rem; border-color: rgba(59,130,246,0.45); }
         /* Tiles are placed by script (left/top/width/height); only those near the viewport exist. */
         #grid { position: relative; }
         .tile {
@@ -187,6 +228,10 @@
             display: none; align-items: center; justify-content: center; color: #fff; font-size: 0.7rem; font-weight: 900;
         }
         #grid.selecting .tile-check { display: flex; }
+        /* Not yet seen on this phone: a faint ring, gone once the image has been looked at. An
+           outline, not a pseudo-element: it is paint only, where an ::after per tile added a layout
+           object to every tile made and dropped while scrolling. */
+        .tile.unseen { outline: 2px solid rgba(96,165,250,0.72); outline-offset: -2px; }
         .tile.selected { transform: scale(0.92); }
         .tile.selected .tile-check { background: var(--blue-600); border-color: var(--blue-600); }
         .tile.selected::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--blue); border-radius: 0.6rem; pointer-events: none; }
@@ -198,7 +243,6 @@
         /* Cull mode: unmarked tiles the user has scrolled past, i.e. what "keep the rest" would keep */
         .tile.reviewed::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--green); opacity: 0.85; z-index: 1; }
         .tile.leaving { opacity: 0; transform: scale(0.6); }
-        .tile.fresh { outline: 2px solid #f87171; outline-offset: -2px; }
         #gridEnd { text-align: center; color: var(--fg-ghost); font-size: 0.6rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.15em; padding: 1.2rem 0 calc(6rem + var(--safe-b)); }
 
         #gridBar {
@@ -218,7 +262,10 @@
             position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(4.6rem + var(--safe-b)); z-index: 31;
             padding: 0.45rem 0.9rem; border-radius: 999px; font-size: 0.65rem; font-weight: 900;
             color: #f87171; background: rgba(28,28,28,0.97); border: 1px solid rgba(248,113,113,0.4);
+            box-shadow: 0 6px 18px rgba(0,0,0,0.5);
         }
+        /* Newest-first orders: new images arrive at the top. */
+        #newPill.top { top: 0.6rem; bottom: auto; }
 
         /* ---------- Live slideshow ---------- */
         #liveView { flex: 1; min-height: 0; position: relative; background: #000; display: flex; flex-direction: column; }
@@ -246,13 +293,16 @@
         /* ---------- Viewer feed ---------- */
         #viewerView { flex: 1; min-height: 0; position: relative; background: #000; }
         #feedContainer {
+            position: relative; z-index: 1;   /* above #swipeUnder; posts are see-through around the image */
             scroll-snap-type: y mandatory;
             overflow-y: scroll;
             height: 100%;
             scroll-behavior: smooth;
             -webkit-overflow-scrolling: touch;
             overflow-anchor: none; /* we anchor scroll manually when prepending earlier posts */
+            scrollbar-width: none; /* measures only the posts loaded; the header counter has the folder */
         }
+        #feedContainer::-webkit-scrollbar { display: none; }
         #feedStartMarker { height: 1px; flex-shrink: 0; }
         #feedTrimSpacer { height: 0; flex-shrink: 0; }
         .feed-post {
@@ -260,8 +310,13 @@
             height: 100%; width: 100%;
             position: relative; flex-shrink: 0;
             display: flex; align-items: center; justify-content: center;
-            background: #000; overflow: hidden;
+            overflow: hidden;
             touch-action: pan-y;
+        }
+        /* What a swipe moves: the picture alone. The buttons and the name stay where they are. */
+        .post-media {
+            position: absolute; inset: 0;
+            display: flex; align-items: center; justify-content: center;
             transition: transform 0.28s ease, opacity 0.28s ease;
         }
         .post-image {
@@ -283,7 +338,8 @@
         }
         .post-info.info-left { left: 1rem; text-align: left; }
         .post-info.info-right { right: 1rem; text-align: right; }
-        .post-name { color: #fff; font-size: 0.7rem; font-weight: 700; opacity: 0.8; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .post-name { color: #fff; font-size: 0.7rem; font-weight: 700; opacity: 0.8; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
+        .post-meta { color: rgba(255,255,255,0.55); font-size: 0.6rem; font-weight: 700; margin: 0.15rem 0 0; font-variant-numeric: tabular-nums; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
 
         .action-sidebar {
             position: absolute; bottom: calc(4rem + var(--safe-b));
@@ -306,27 +362,32 @@
         .btn-label { font-size: 0.5rem; font-weight: 900; text-transform: uppercase; margin-top: 2px; }
         .action-btn.skip .btn-icon { font-size: 1rem; }
 
-        /* Swipe affordance + commit overlay */
-        .swipe-hint {
-            position: absolute; top: 50%; transform: translateY(-50%) scale(0.85);
-            display: flex; flex-direction: column; align-items: center; gap: 2px;
-            font-size: 2.25rem; font-weight: 900; opacity: 0.28; z-index: 15;
-            pointer-events: none; transition: opacity 0.12s ease, transform 0.12s ease;
-            text-shadow: 0 2px 10px rgba(0,0,0,0.7);
+        /* Swipe feedback lives BEHIND the picture: nothing is drawn over the image at rest, and as it
+           is dragged aside, the side it uncovers says what letting go will do — blue Keep on the
+           left for a swipe right, red Trash on the right for a swipe left. One layer per view
+           (#swipeUnder, #liveUnder), driven by dragSwipe(). */
+        .swipe-under {
+            position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden;
+            opacity: 0; transition: opacity 0.22s ease;
         }
-        .swipe-hint .hint-label { font-size: 0.6rem; letter-spacing: 0.14em; text-transform: uppercase; }
-        .swipe-hint.left { left: 1.25rem; color: var(--red); }
-        .swipe-hint.right { right: 1.25rem; color: var(--blue); }
-        .swipe-hint.active { opacity: 1; transform: translateY(-50%) scale(1.15); }
-
-        .status-overlay {
-            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-            font-size: 4rem; font-weight: 900; opacity: 0; pointer-events: none;
-            transition: opacity 0.2s ease, transform 0.2s ease; transform: scale(0.8); z-index: 20;
+        .swipe-under.keep { background: linear-gradient(90deg, rgba(37,99,235,0.72), rgba(30,58,138,0.35) 55%, rgba(0,0,0,0) 100%); }
+        .swipe-under.trash { background: linear-gradient(270deg, rgba(220,38,38,0.72), rgba(127,29,29,0.35) 55%, rgba(0,0,0,0) 100%); }
+        .under-badge {
+            position: absolute; top: 40%; left: 0;   /* above the action buttons, whichever side they are on */
+            display: flex; flex-direction: column; align-items: center; gap: 0.45rem;
+            transform: translate(-50%, -50%) scale(var(--s, 0.7));
+            transition: transform 0.14s ease;
         }
-        .status-overlay.show { opacity: 1; transform: scale(1); }
-        .status-overlay.keep { color: var(--blue); text-shadow: 0 0 20px rgba(59,130,246,0.5); }
-        .status-overlay.trash { color: var(--red); text-shadow: 0 0 20px rgba(239,68,68,0.5); }
+        .under-icon {
+            width: 4.2rem; height: 4.2rem; border-radius: 50%;
+            display: flex; align-items: center; justify-content: center; font-size: 1.9rem;
+            background: rgba(0,0,0,0.28); border: 2px solid rgba(255,255,255,0.45);
+            transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+        }
+        .under-label { color: #fff; font-size: 0.66rem; font-weight: 900; letter-spacing: 0.18em; text-transform: uppercase; text-shadow: 0 1px 6px rgba(0,0,0,0.6); }
+        /* Past the commit distance: letting go now acts. */
+        .swipe-under.keep.armed .under-icon { background: var(--blue-600); border-color: #93c5fd; box-shadow: 0 0 28px rgba(59,130,246,0.75); }
+        .swipe-under.trash.armed .under-icon { background: #dc2626; border-color: #fca5a5; box-shadow: 0 0 28px rgba(239,68,68,0.75); }
 
         /* End of the loaded feed: doubles as the refresh control, since the newest generations are
            exactly what the user came to the end of the feed looking for. Full height and a snap
@@ -482,8 +543,10 @@
             <div id="browseImageList">
                 <div class="sort-row">
                     <span class="sort-label">Order</span>
-                    <button class="sort-btn" data-sort="name">Name</button>
-                    <button class="sort-btn" data-sort="mtime">Created</button>
+                    <button class="sort-btn" data-sort="mtime">Oldest</button>
+                    <button class="sort-btn" data-sort="mtime_desc">Newest</button>
+                    <button class="sort-btn" data-sort="name">A–Z</button>
+                    <button class="sort-btn" data-sort="name_desc">Z–A</button>
                 </div>
                 <p id="browseNote" class="browse-note hidden"></p>
                 <button id="resumeBtn" class="cta cta-secondary hidden">Resume Session</button>
@@ -494,15 +557,27 @@
         <div id="gridView" class="hidden">
             <div id="gridScroll">
                 <div class="grid-top">
-                    <p id="gridNote" class="browse-note"></p>
+                    <label class="sort-pick">
+                        <select id="gridSort" aria-label="Order">
+                            <option value="mtime">Oldest first</option>
+                            <option value="mtime_desc">Newest first</option>
+                            <option value="name">Name A–Z</option>
+                            <option value="name_desc">Name Z–A</option>
+                        </select>
+                    </label>
+                    <span class="grid-top-gap"></span>
                     <span class="sort-label">Cols</span>
                     <button class="sort-btn" data-cols="2">2</button>
                     <button class="sort-btn" data-cols="3">3</button>
                     <button class="sort-btn" data-cols="4">4</button>
                 </div>
+                <p id="gridNote" class="browse-note grid-note hidden"></p>
                 <div id="gridTopSentinel"></div>
                 <div id="grid"></div>
                 <div id="gridEnd"></div>
+            </div>
+            <div id="gridScrub" aria-hidden="true">
+                <div id="scrubThumb"><span id="scrubBubble"><span id="scrubPos"> </span><span id="scrubWhen" class="sub"> </span></span></div>
             </div>
             <button id="newPill" class="hidden"></button>
             <div id="gridBar" class="hidden"></div>
@@ -511,12 +586,11 @@
         <div id="liveView" class="hidden">
             <div id="liveProg"></div>
             <div id="liveStage">
+                <div id="liveUnder" class="swipe-under"><div class="under-badge"><span class="under-icon"></span><span class="under-label"></span></div></div>
                 <img class="live-layer" id="liveA" alt="">
                 <img class="live-layer" id="liveB" alt="">
                 <div id="liveWait"></div>
                 <div id="livePaused" class="hidden">Paused — tap to resume</div>
-                <div class="swipe-hint left"><span>🗑️</span><span class="hint-label">Trash</span></div>
-                <div class="swipe-hint right"><span>⭐</span><span class="hint-label">Keep</span></div>
                 <div id="liveInfo" class="post-info"><p id="liveName" class="post-name"></p></div>
                 <div id="liveActions" class="action-sidebar"></div>
             </div>
@@ -524,6 +598,7 @@
         </div>
 
         <div id="viewerView" class="hidden">
+            <div id="swipeUnder" class="swipe-under"><div class="under-badge"><span class="under-icon"></span><span class="under-label"></span></div></div>
             <div id="feedContainer"></div>
             <div id="pullHint"><span id="pullIcon">↻</span><span id="pullText">Pull to refresh</span></div>
         </div>
@@ -535,6 +610,11 @@
     (function () {
         "use strict";
 
+        /* Folder orders, as the server's `sort` takes them. In the ascending ones a new image lands
+           at the end; in the descending ones at the start — see descending(). */
+        const SORTS = ['mtime', 'mtime_desc', 'name', 'name_desc'];
+        const SORT_LABELS = { mtime: 'Oldest first', mtime_desc: 'Newest first', name: 'Name A–Z', name_desc: 'Name Z–A' };
+
         /* `images` is addressed by SERVER index, not by arrival order: the folder listing is
            paged, so entries below `loadedStart` or at/above `loadedEnd` simply aren't in hand
            yet. Post ids, the counter, Resume and jump-to-number all speak that same index. */
@@ -542,7 +622,9 @@
             view: 'root',
             pathStack: [],
             currentFolderPath: null,
-            sort: localStorage.getItem('cv_sort') === 'mtime' ? 'mtime' : 'name',
+            // Oldest first unless another order was picked. A new key: `cv_sort` held the earlier
+            // two-way choice, whose default was by name.
+            sort: (s => SORTS.includes(s) ? s : 'mtime')(localStorage.getItem('cv_order')),
             images: [],
             total: 0,
             loadedStart: 0,
@@ -603,6 +685,104 @@
         function formatPath(p) {
             const parts = p.split(/[\\/]/).filter(Boolean);
             return parts.length > 2 ? '.../' + parts.slice(-2).join('/') : parts.join('/');
+        }
+
+        /** New images arrive at the start of the order, not the end. */
+        function descending() { return state.sort === 'mtime_desc' || state.sort === 'name_desc'; }
+
+        const NUM_FMT = new Intl.NumberFormat();
+        const TIME_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const DATE_FMT = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+        const THIS_YEAR = new Date().getFullYear();
+
+        function fmtNum(n) { return NUM_FMT.format(n); }
+
+        /** When an image was written, short: time of day this year, the date before that. */
+        function formatTime(ms) {
+            if (!ms) return '';
+            const d = new Date(ms);
+            return (d.getFullYear() === THIS_YEAR ? TIME_FMT : DATE_FMT).format(d);
+        }
+
+        /* ---------------- Seen / not yet seen ----------------
+           Which images this phone has already shown, so the grid can ring the ones it has not. An
+           image counts as seen once it has been on screen for a moment (a grid tile, a viewer post,
+           a slide); a fling past it does not. Keyed by path AND mtime: ComfyUI reuses a file name
+           once the files after it have gone to _Keep or _Trash, and that is another picture. Kept
+           per folder in localStorage (it is this device's own history), capped, and written when
+           the page is idle rather than on every mark. */
+        const SEEN_CAP = 100000;       // per folder; the oldest marks go first
+        const SEEN_FOLDERS = 30;       // folders remembered
+        const seen = { folder: null, set: new Set(), dirty: false, timer: null };
+
+        /** 40 bits of cyrb53 over the normalized path and mtime: short in storage, and collisions
+            stay negligible at the cap. Cached on the image object. */
+        function seenKey(img) {
+            if (img.seenKey != null) return img.seenKey;
+            const str = img.path.replace(/\\/g, '/').toLowerCase() + '|' + (img.mtime || 0);
+            let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+            for (let i = 0; i < str.length; i++) {
+                const ch = str.charCodeAt(i);
+                h1 = Math.imul(h1 ^ ch, 2654435761);
+                h2 = Math.imul(h2 ^ ch, 1597334677);
+            }
+            h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+            h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+            return (img.seenKey = (h2 & 0xff) * 4294967296 + (h1 >>> 0));
+        }
+
+        function loadSeen(folder) {
+            if (seen.folder === folder) return;
+            flushSeen();
+            seen.folder = folder;
+            seen.set = new Set();
+            seen.dirty = false;
+            try {
+                const raw = localStorage.getItem('cv_seen:' + folder);
+                if (raw) raw.split(',').forEach(x => { if (x) seen.set.add(parseInt(x, 36)); });
+                // Most recently opened last; folders past SEEN_FOLDERS are forgotten.
+                let list = JSON.parse(localStorage.getItem('cv_seen_folders') || '[]');
+                list = list.filter(f => f !== folder).concat([folder]);
+                while (list.length > SEEN_FOLDERS) localStorage.removeItem('cv_seen:' + list.shift());
+                localStorage.setItem('cv_seen_folders', JSON.stringify(list));
+            } catch (e) {}
+        }
+
+        function isSeen(img) { return seen.set.has(seenKey(img)); }
+
+        /** Record `img` as seen. True when it was not before. */
+        function markSeen(img) {
+            if (!seen.folder || !img) return false;
+            const k = seenKey(img);
+            if (seen.set.has(k)) return false;
+            seen.set.add(k);
+            if (seen.set.size > SEEN_CAP) {
+                let drop = seen.set.size - SEEN_CAP;
+                for (const v of seen.set) { if (drop-- <= 0) break; seen.set.delete(v); }
+            }
+            seen.dirty = true;
+            if (!seen.timer) {
+                seen.timer = setTimeout(() => {
+                    seen.timer = null;
+                    if (window.requestIdleCallback) requestIdleCallback(flushSeen, { timeout: 2000 });
+                    else flushSeen();
+                }, 3000);
+            }
+            return true;
+        }
+
+        function flushSeen() {
+            if (!seen.dirty || !seen.folder) return;
+            seen.dirty = false;
+            const key = 'cv_seen:' + seen.folder;
+            try {
+                localStorage.setItem(key, Array.from(seen.set, v => v.toString(36)).join(','));
+            } catch (e) {
+                // Out of room: keep the newer half.
+                const keep = Array.from(seen.set).slice(seen.set.size >> 1);
+                seen.set = new Set(keep);
+                try { localStorage.setItem(key, keep.map(v => v.toString(36)).join(',')); } catch (_) {}
+            }
         }
 
         /* ---------------- History ----------------
@@ -712,7 +892,8 @@
         }
 
         /* ---------------- Input modal ---------------- */
-        function promptNumber(title, def, min, max) {
+        /** `latest` is where the Latest button goes: the newest image's number in this order. */
+        function promptNumber(title, def, min, max, latest) {
             return new Promise(resolve => {
                 const overlay = el('div'); overlay.id = 'modalOverlay';
                 const card = el('div', 'modal-card');
@@ -724,9 +905,9 @@
                 const cancel = el('button', 'modal-btn cancel'); cancel.textContent = 'Cancel';
                 // In a folder of thousands, "the newest one" is the destination that actually
                 // gets asked for — typing the number is the long way round.
-                const latest = el('button', 'modal-btn cancel'); latest.textContent = 'Latest';
+                const latestBtn = el('button', 'modal-btn cancel'); latestBtn.textContent = 'Latest';
                 const confirm = el('button', 'modal-btn confirm'); confirm.textContent = 'Go';
-                actions.appendChild(cancel); actions.appendChild(latest); actions.appendChild(confirm);
+                actions.appendChild(cancel); actions.appendChild(latestBtn); actions.appendChild(confirm);
                 card.appendChild(h); card.appendChild(input); card.appendChild(actions);
                 overlay.appendChild(card);
                 document.body.appendChild(overlay);
@@ -739,7 +920,7 @@
                 function close(val) { pending = val; dismissOverlay(); }
                 cancel.addEventListener('click', () => close(null));
                 overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
-                latest.addEventListener('click', () => close(String(max)));
+                latestBtn.addEventListener('click', () => close(String(latest != null ? latest : max)));
                 confirm.addEventListener('click', () => close(input.value));
                 input.addEventListener('keydown', e => { if (e.key === 'Enter') close(input.value); });
             });
@@ -753,7 +934,7 @@
             params = params || {};
             const q = new URLSearchParams();
             q.set('folder', params.folder || state.currentFolderPath);
-            q.set('sort', state.sort);
+            q.set('sort', params.sort || state.sort);
             q.set('limit', String(params.limit != null ? params.limit : PAGE));
             if (state.sfw) q.set('sfw', '1');
             if (params.offset != null) q.set('offset', String(params.offset));
@@ -813,7 +994,7 @@
             $('cullBtn').classList.toggle('hidden', id !== 'gridView');
             $('selectBtn').classList.toggle('hidden', id !== 'gridView');
             $('swapBtn').classList.toggle('hidden', id !== 'viewerView');
-            $('progressBar').parentElement.classList.toggle('hidden', id !== 'viewerView');
+            $('progressBar').parentElement.classList.toggle('hidden', id !== 'viewerView' && id !== 'gridView');
         }
 
         /** Leaving the folder altogether: nothing of it stays alive in the background. */
@@ -823,6 +1004,7 @@
             teardownGrid();
             stopLive();
             live.arrivals = [];
+            flushSeen();
         }
 
         function showRoot() {
@@ -855,6 +1037,7 @@
         function showFeed(path) {
             teardownLive();
             if (grid.folder && grid.folder !== path) teardownGrid();
+            loadSeen(path);
             state.view = 'feed';
             state.currentFolderPath = path;
             showOnly('viewerView');
@@ -1006,8 +1189,9 @@
             byPath: new Map(),
             cols: clampCols(parseInt(localStorage.getItem('cv_cols'), 10)),
             // Layout (recomputed from `items`, never read back from the DOM)
-            boxes: new Map(),            // path -> {it, col, x, y, h}
+            boxes: new Map(),            // path -> {it, col, x, y, h, rank}
             colLists: [],                // per column: its boxes, top to bottom
+            ranked: [],                  // boxes in folder order: ranked[rank]
             colY: [], colW: 0,
             laidWidth: 0,                // container width the layout was computed for; 0 = stale
             tiles: new Map(),            // path -> element, only for boxes near the viewport
@@ -1024,6 +1208,13 @@
             pendingUndo: null,
             returnAnchor: null,          // where to put the user back after the viewer / slideshow
             unseen: 0,                   // live arrivals below the fold
+            // Descending orders: new images found for the top while the user is further down.
+            // Putting them in there would reshuffle the columns under the user's finger, so they
+            // wait (counted on the pill) until the top is reached or the pill is tapped.
+            pending: [],
+            checkedNewerAt: 0, checkingNewer: false,
+            scrubbing: false,            // dragging the position thumb: tiles skip their thumbnails
+            viewing: new Map(),          // unseen tiles on screen now -> since when (performance.now)
             bottomObserver: null, topObserver: null,
             savedAt: 0
         };
@@ -1047,6 +1238,7 @@
         function showGrid(path, opts) {
             teardownFeed();   // back from the viewer: saves its position, commits its undo
             teardownLive();
+            loadSeen(path);
             state.view = 'grid';
             state.currentFolderPath = path;
             if (!state.pathStack.length) state.pathStack = [path];
@@ -1078,12 +1270,14 @@
             }
             syncGridChrome();
             syncGridBar();
+            syncNewPill();
             startLiveViewer();
             syncLiveBtn();
         }
 
         function resetGrid() {
             commitGridUndo();
+            commitGridSeen();
             grid.token++;
             ['bottomObserver', 'topObserver'].forEach(k => {
                 if (grid[k]) { grid[k].disconnect(); grid[k] = null; }
@@ -1094,6 +1288,7 @@
             grid.selected = new Set(); grid.marked = new Set(); grid.reviewed = new Set();
             grid.mode = 'browse'; grid.built = false; grid.unseen = 0; grid.returnAnchor = null;
             grid.hasMore = false; grid.hasEarlier = false; grid.loading = false; grid.loadingEarlier = false;
+            grid.pending = []; grid.ranked = []; grid.checkedNewerAt = Date.now(); grid.checkingNewer = false;
             $('grid').replaceChildren();
             $('grid').style.height = '';
             $('grid').classList.remove('selecting');
@@ -1117,11 +1312,12 @@
             sc.scrollTop = 0;
             $('gridEnd').textContent = 'Loading…';
 
+            // `offset` is also the fallback when `locate` has left the folder: the page then opens
+            // where that image used to be, not at the top.
+            const index = Math.max(0, opts.index || 0);
             let page;
             try {
-                page = await fetchImages(opts.locate
-                    ? { folder: path, locate: opts.locate, limit: GRID_PAGE }
-                    : { folder: path, offset: Math.max(0, (opts.index || 0) - 6), limit: GRID_PAGE });
+                page = await fetchImages({ folder: path, locate: opts.locate || undefined, offset: Math.max(0, index - 6), limit: GRID_PAGE });
             } catch (e) {
                 console.error(e);
                 if (token === grid.token) $('gridEnd').textContent = 'Failed to load';
@@ -1145,11 +1341,19 @@
             gridLayout(false);
             syncGridChrome();
 
+            // Put the user on the image asked for: the one located, or the one at `index`.
+            let target = null;
             if (opts.locate) {
-                const box = grid.boxes.get(opts.locate);
-                if (box) { sc.scrollTop = boxTop(box) - TILE_GAP; renderWindow(); }
+                if (page.locateIndex != null) target = opts.locate;
                 else showToast('That image is gone — resuming nearby.');
             }
+            if (!target && index > page.offset) {
+                const img = page.images[Math.min(index, page.offset + page.images.length - 1) - page.offset];
+                target = img && img.path;
+            }
+            const box = target && grid.boxes.get(target);
+            if (box) { sc.scrollTop = boxTop(box) - TILE_GAP; renderWindow(); }
+            syncGridPosition();
 
             // Observed only once positioned (the scroll above is synchronous), so the first check
             // sees where the user actually is.
@@ -1170,14 +1374,16 @@
         function placeBox(it) {
             let k = 0;
             for (let c = 1; c < grid.colY.length; c++) if (grid.colY[c] < grid.colY[k] - 0.5) k = c;
-            const box = { it: it, col: k, x: TILE_GAP + k * (grid.colW + TILE_GAP), y: grid.colY[k], h: grid.colW * tileRatio(it) };
+            const box = { it: it, col: k, x: TILE_GAP + k * (grid.colW + TILE_GAP), y: grid.colY[k], h: grid.colW * tileRatio(it), rank: grid.ranked.length };
             grid.colY[k] += box.h + TILE_GAP;
             grid.colLists[k].push(box);
+            grid.ranked.push(box);
             grid.boxes.set(it.path, box);
         }
 
         function syncGridHeight() {
-            $('grid').style.height = Math.ceil(Math.max(TILE_GAP, ...grid.colY)) + 'px';
+            grid.height = Math.ceil(Math.max(TILE_GAP, ...grid.colY));
+            $('grid').style.height = grid.height + 'px';
         }
 
         /** Classified items are only kept while their undo can still bring them back. */
@@ -1197,7 +1403,7 @@
             if (!w) { grid.laidWidth = 0; return; }   // hidden: laid out when next shown
             pruneActed();
             grid.colW = (w - TILE_GAP * (grid.cols + 1)) / grid.cols;
-            grid.colY = []; grid.colLists = [];
+            grid.colY = []; grid.colLists = []; grid.ranked = [];
             for (let c = 0; c < grid.cols; c++) { grid.colY.push(TILE_GAP); grid.colLists.push([]); }
             grid.boxes = new Map();
             grid.items.forEach(it => { if (!it.acted) placeBox(it); });
@@ -1206,6 +1412,7 @@
             $('grid').classList.toggle('selecting', grid.mode === 'select');
             if (anchor) restoreAnchor(anchor);
             else renderWindow();
+            syncGridPosition();
         }
 
         /** Add items to the end of a current layout (paging, live arrivals). */
@@ -1214,6 +1421,7 @@
             items.forEach(placeBox);
             syncGridHeight();
             renderWindow();
+            syncGridPosition();
         }
 
         function boxTop(box) { return box.y + $('grid').offsetTop; }
@@ -1240,10 +1448,14 @@
                     scheduleRelayout();
                 }
             });
-            img.src = thumbUrl(it);
+            // Dragging the position thumb sweeps past thousands of tiles in a second: those wait
+            // for their thumbnail until the finger rests (loadDeferredThumbs).
+            if (grid.scrubbing) img.dataset.src = thumbUrl(it);
+            else img.src = thumbUrl(it);
             const check = el('span', 'tile-check'); check.textContent = '✓';
             const x = el('span', 'tile-x'); x.textContent = '✕';
             tile.appendChild(img); tile.appendChild(check); tile.appendChild(x);
+            if (!isSeen(it)) tile.classList.add('unseen');
             return tile;
         }
 
@@ -1260,6 +1472,7 @@
             const sc = $('gridScroll'), g = $('grid');
             const vh = sc.clientHeight || window.innerHeight;
             const top = sc.scrollTop - g.offsetTop;
+            grid.viewTop = top; grid.viewH = vh;   // read here, before the writes below, for gridScreenSpan
             const lo = top - vh * TILE_ABOVE, hi = top + vh * (1 + TILE_BELOW);
             const want = new Map();
             grid.colLists.forEach(list => {
@@ -1281,9 +1494,58 @@
                 tile.classList.toggle('selected', grid.selected.has(path));
                 tile.classList.toggle('marked', grid.marked.has(path));
                 tile.classList.toggle('reviewed', grid.mode === 'cull' && grid.reviewed.has(path));
-                tile.classList.toggle('fresh', !!box.it.fresh);
+                tile.classList.toggle('unseen', !isSeen(box.it));
+            });
+            trackSeen();
+        }
+
+        /* A tile is seen once it has stayed on screen (half of it at least) for SEEN_DWELL. It is
+           recorded when it LEAVES the screen, so a ring never disappears under the user's eyes;
+           scrolled back to, or on the next visit, it is gone. */
+        const SEEN_DWELL = 700;
+
+        function trackSeen() {
+            if (!grid.laidWidth || state.view !== 'grid' || grid.viewTop == null || seen.folder !== grid.folder) return;
+            const top = grid.viewTop, bottom = top + grid.viewH, now = performance.now();
+            const onScreen = new Set();
+            grid.colLists.forEach(list => {
+                for (let i = firstBelow(list, top); i < list.length && list[i].y < bottom; i++) {
+                    const b = list[i];
+                    const shown = Math.min(bottom, b.y + b.h) - Math.max(top, b.y);
+                    if (shown >= Math.min(b.h, grid.viewH) * 0.5) onScreen.add(b.it.path);
+                }
+            });
+            grid.viewing.forEach((since, path) => {
+                if (onScreen.has(path)) return;
+                grid.viewing.delete(path);
+                const it = grid.byPath.get(path);
+                if (it && now - since >= SEEN_DWELL && markSeen(it)) {
+                    const t = grid.tiles.get(path);
+                    if (t) t.classList.remove('unseen');
+                }
+            });
+            onScreen.forEach(path => {
+                if (grid.viewing.has(path)) return;
+                const it = grid.byPath.get(path);
+                if (it && !isSeen(it)) grid.viewing.set(path, now);
             });
         }
+
+        /** What has been on screen long enough counts as seen now: leaving the grid, hiding the page. */
+        function commitGridSeen() {
+            const now = performance.now();
+            if (seen.folder !== grid.folder) { grid.viewing = new Map(); return; }   // marks belong to their own folder
+            grid.viewing.forEach((since, path) => {
+                const it = grid.byPath.get(path);
+                if (it && now - since >= SEEN_DWELL) markSeen(it);
+            });
+            grid.viewing = new Map();
+        }
+
+        window.addEventListener('pagehide', () => { commitGridSeen(); flushSeen(); });
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') { commitGridSeen(); flushSeen(); }
+        });
 
         /** The box at the top of the viewport, and how far below the top it sits. */
         function gridAnchor() {
@@ -1330,17 +1592,20 @@
 
         // A rotated phone is a different width: every box changes.
         window.addEventListener('resize', () => {
+            scrub.h = 0;   // measured again when next shown
             if (state.view === 'grid' && grid.laidWidth && grid.laidWidth !== $('grid').clientWidth) scheduleRelayout();
         });
 
         function syncGridChrome() {
             document.querySelectorAll('[data-cols]').forEach(b =>
                 b.classList.toggle('on', parseInt(b.dataset.cols, 10) === grid.cols));
-            if (state.view === 'grid') $('counter').textContent = Math.max(0, grid.total) + ' left';
+            syncSortRow();
+            syncGridPosition();
             const notes = [];
             if (grid.hiddenNsfw) notes.push('SFW hides <b>' + grid.hiddenNsfw + '</b>');
             if (grid.hiddenUnknown) notes.push('<b>' + grid.hiddenUnknown + '</b> unjudged hidden');
             $('gridNote').innerHTML = notes.join(' · ');
+            $('gridNote').classList.toggle('hidden', !notes.length);
             $('gridEnd').textContent = !grid.built ? 'Loading…'
                 : grid.hasMore ? 'Loading more…'
                 : !grid.boxes.size ? 'No images here'
@@ -1363,10 +1628,12 @@
             return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 1200;
         }
 
-        /** Page in what follows the last image held. At the end of the folder the same request
-            is the check for newly generated images, so arriving at the bottom picks those up. */
+        /** Page in what follows the last image held. At the end of an ascending order the same
+            request is the check for newly generated images, so arriving at the bottom picks those
+            up. (A descending order ends at its oldest: its new images turn up at the top.) */
         async function gridLoadMore() {
-            if (grid.loading || !grid.built || state.view !== 'grid') return;
+            if (grid.loading || !grid.built || state.view !== 'grid' || scrub.active) return;
+            if (!grid.hasMore && descending()) return;
             grid.loading = true;
             const token = grid.token;
             let again = false;
@@ -1397,9 +1664,12 @@
             if (again) gridLoadMore();
         }
 
-        /** Resumed mid-folder: page in what comes before, keeping the view where it is. */
+        /** Resumed mid-folder: page in what comes before, keeping the view where it is. At the top
+            of a descending order, look for images newer than the first one held instead. */
         async function gridLoadEarlier() {
-            if (grid.loadingEarlier || !grid.hasEarlier || !grid.built) return;
+            if (scrub.active) return;
+            if (!grid.hasEarlier) { if (descending()) gridCheckNewer(); return; }
+            if (grid.loadingEarlier || !grid.built) return;
             grid.loadingEarlier = true;
             const token = grid.token;
             try {
@@ -1429,6 +1699,78 @@
             }
         }
 
+        /* ---- New images at the top (descending orders) ---- */
+        function pendingCount() { let n = 0; grid.pending.forEach(it => { if (!it.acted) n++; }); return n; }
+
+        /** The order the server lists in, for putting newly found images in their place. */
+        function compareItems(a, b) {
+            const cmp = (x, y) => x < y ? -1 : x > y ? 1 : 0;
+            switch (state.sort) {
+                case 'mtime': return (a.mtime - b.mtime) || cmp(a.name.toLowerCase(), b.name.toLowerCase());
+                case 'mtime_desc': return (b.mtime - a.mtime) || cmp(b.name.toLowerCase(), a.name.toLowerCase());
+                case 'name_desc': return cmp(b.name, a.name);
+                default: return cmp(a.name, b.name);
+            }
+        }
+
+        /** Add new images at the top: on the spot at the top of the grid, otherwise held (on the pill)
+            until the user gets there. */
+        function queueTop(items) {
+            items.forEach(it => { grid.byPath.set(it.path, it); grid.pending.push(it); });
+            if (state.view === 'grid' && $('gridScroll').scrollTop < 8) flushPending();
+            else syncNewPill();
+        }
+
+        function flushPending() {
+            const items = grid.pending.filter(it => !it.acted);
+            grid.pending.forEach(it => { if (it.acted) grid.byPath.delete(it.path); });
+            grid.pending = [];
+            syncNewPill();
+            if (!items.length) return;
+            items.sort(compareItems);
+            grid.items = items.concat(grid.items);
+            if (state.view !== 'grid') { grid.laidWidth = 0; return; }
+            const sc = $('gridScroll');
+            // At the very top they push the rest down, into view; anywhere else the view holds.
+            gridLayout(sc.scrollTop > 8);
+            if (grid.mode === 'cull') {
+                grid.cullTop = sc.scrollTop;
+                grid.reviewedY = reviewLine();
+                syncGridBar();
+            }
+            syncGridChrome();
+        }
+
+        /** Arriving at the top of a descending order: anything generated since it was loaded? */
+        async function gridCheckNewer() {
+            if (grid.checkingNewer || !grid.built || grid.hasEarlier || state.view !== 'grid') return;
+            if (Date.now() - grid.checkedNewerAt < 4000) return;
+            grid.checkingNewer = true;
+            grid.checkedNewerAt = Date.now();
+            const token = grid.token;
+            try {
+                const page = await fetchImages({ folder: grid.folder, before: gridHeadAnchor(), offset: 0, limit: GRID_PAGE });
+                if (token !== grid.token) return;
+                grid.total = page.total;
+                const found = page.images.filter(img => !grid.byPath.has(img.path)).map(makeItem);
+                if (found.length) queueTop(found);
+                syncGridChrome();
+            } catch (e) {
+                console.error('Checking for new images failed:', e);
+            } finally {
+                grid.checkingNewer = false;
+            }
+        }
+
+        function syncNewPill() {
+            const pill = $('newPill');
+            const up = descending();
+            const n = up ? pendingCount() : grid.unseen;
+            pill.classList.toggle('top', up);
+            pill.textContent = n + ' new ' + (up ? '↑' : '↓');
+            pill.classList.toggle('hidden', !n);
+        }
+
         /* ---- Scrolling: the tile window, position, the cull band, the new-arrivals pill ---- */
         (function setupGridScroll() {
             const sc = $('gridScroll');
@@ -1442,17 +1784,241 @@
                 }
                 if (grid.unseen && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) {
                     grid.unseen = 0;
-                    $('newPill').classList.add('hidden');
+                    syncNewPill();
                 }
+                if (grid.pending.length && sc.scrollTop < 8) flushPending();
+                followGridPosition();
+                flashScrub();
                 const now = Date.now();
                 if (now - grid.savedAt > 400) { grid.savedAt = now; saveGridPosition(); }
             }, { passive: true });
             $('newPill').addEventListener('click', () => {
+                if (descending()) { sc.scrollTop = 0; flushPending(); return; }
                 sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
                 grid.unseen = 0;
-                $('newPill').classList.add('hidden');
+                syncNewPill();
             });
         })();
+
+        /* ---- Where the user is in the whole folder ----
+           The grid holds a few pages of a folder that may run to tens of thousands, so neither its
+           height nor a scrollbar says anything about the folder. Each box knows its rank among the
+           images held, and the first one held sits at `startOffset` - so what is on screen has a
+           folder position, which the header counter, its progress bar and the scrubber all show. */
+
+        /** Folder positions (0-based) of the first and the last image on screen, or null. */
+        function gridScreenSpan() {
+            if (!grid.laidWidth || !grid.ranked.length || grid.viewTop == null) return null;
+            const top = grid.viewTop;
+            if (grid.mode !== 'browse' && !grid.barH) {
+                const h = $('gridBar').offsetHeight;   // one row, the same height whatever it says
+                if (h) grid.barH = h + 12;
+            }
+            const bottom = top + grid.viewH - (grid.mode === 'browse' ? 0 : grid.barH || 0);
+            let first = Infinity, last = -1;
+            grid.colLists.forEach(list => {
+                const i = firstBelow(list, top + 1);
+                if (i < list.length && list[i].y < bottom) first = Math.min(first, list[i].rank);
+                // The last box that starts (with a sliver showing) above the bottom edge.
+                let a = i, b = list.length;
+                while (a < b) { const m = (a + b) >> 1; if (list[m].y < bottom - 24) a = m + 1; else b = m; }
+                if (a > i) last = Math.max(last, list[a - 1].rank);
+            });
+            if (last < 0) return null;
+            const base = grid.startOffset + pendingCount();
+            return { first: base + Math.min(first, last), last: base + last, base: base };
+        }
+
+        /** "Seen so far / in the folder" in the header, and the scrubber, from the screen. */
+        function syncGridPosition() {
+            if (state.view !== 'grid') return;
+            const total = Math.max(0, grid.total);
+            const span = gridScreenSpan();
+            const seen = span ? Math.min(span.last + 1, total) : 0;
+            const text = !grid.built ? '…' : fmtNum(seen) + ' / ' + fmtNum(total);
+            const c = $('counter');
+            if (c.textContent !== text) c.textContent = text;
+            const width = (total ? Math.round(seen / total * 1000) / 10 : 0) + '%';
+            const bar = $('progressBar');
+            if (bar.style.width !== width) bar.style.width = width;
+            if (span && !scrub.active) {
+                const visible = span.last - span.first + 1;
+                placeThumb(total > visible ? span.first / (total - visible) : 0);
+                const box = grid.ranked[span.last - span.base];
+                setBubble(seen, total, box && box.it);
+            }
+        }
+
+        /** On scroll. The thumb follows every frame (a transform: no layout); the counter, the progress
+            bar and the bubble catch up ten times a second, since each change of their text costs a
+            layout, and a layout on every frame of a fling showed in its slowest frames. */
+        function followGridPosition() {
+            if (state.view !== 'grid') return;
+            if (!scrub.active) {
+                const span = gridScreenSpan(), total = Math.max(0, grid.total);
+                if (span) {
+                    const visible = span.last - span.first + 1;
+                    placeThumb(total > visible ? span.first / (total - visible) : 0);
+                }
+            }
+            if (!grid.posTimer) grid.posTimer = setTimeout(() => { grid.posTimer = null; syncGridPosition(); }, 100);
+        }
+
+        /* ---- The scrubber: the folder's own scrollbar ----
+           Shown while scrolling; dragging its thumb goes anywhere in the folder. Inside what is
+           loaded, the grid follows the finger; beyond it, letting go opens the grid there. */
+        const SCRUB_LINGER = 1400;    // ms the scrubber stays up after the last scroll
+        const scrub = { active: false, moved: false, id: null, y0: 0, grab: 0, target: null, h: 0, th: 0, hideTimer: null, restTimer: null, lastFlash: 0, bubbleKey: '' };
+
+        /* From what the layout already knows. Reading the scroller's size here, just after the tile
+           window has changed the DOM, forced a layout on every scroll event. */
+        function scrubWanted() {
+            return grid.built && grid.total > 1 && (grid.hasMore || grid.hasEarlier || (grid.height || 0) > (grid.viewH || 0) * 2);
+        }
+
+        function measureScrub() {
+            if (!scrub.h) { scrub.h = $('gridScrub').clientHeight; scrub.th = $('scrubThumb').offsetHeight; }
+        }
+
+        function placeThumb(frac) {
+            if (!$('gridScrub').classList.contains('show')) return;
+            measureScrub();
+            const y = Math.round(Math.max(0, Math.min(1, frac)) * Math.max(0, scrub.h - scrub.th));
+            $('scrubThumb').style.transform = 'translateY(' + y + 'px)';
+        }
+
+        function setBubble(pos, total, it) {
+            const ms = it && (state.sort === 'mtime' || state.sort === 'mtime_desc') ? it.mtime : 0;
+            const key = pos + '/' + total + '/' + ms;
+            if (key === scrub.bubbleKey) return;
+            scrub.bubbleKey = key;
+            $('scrubPos').firstChild.data = fmtNum(pos) + ' / ' + fmtNum(total);
+            const when = formatTime(ms), sub = $('scrubWhen');
+            sub.firstChild.data = when || ' ';
+            sub.classList.toggle('hidden', !when);
+        }
+
+        /** Show the scrubber for a moment (it fades once scrolling stops). Called on every scroll
+            event, so it only notes the time; one timer does the hiding. */
+        function flashScrub() {
+            if (!scrubWanted()) return;
+            scrub.lastFlash = performance.now();
+            const s = $('gridScrub');
+            if (!s.classList.contains('show')) {
+                s.classList.add('show');
+                syncGridPosition();   // place the thumb now that it is showing
+            }
+            if (!scrub.hideTimer) scrub.hideTimer = setTimeout(hideScrubLater, SCRUB_LINGER);
+        }
+
+        function hideScrubLater() {
+            const left = SCRUB_LINGER - (performance.now() - scrub.lastFlash);
+            if (left > 20 || scrub.active) { scrub.hideTimer = setTimeout(hideScrubLater, Math.max(left, 200)); return; }
+            scrub.hideTimer = null;
+            $('gridScrub').classList.remove('show');
+        }
+
+        function loadDeferredThumbs() {
+            grid.tiles.forEach(tile => {
+                const img = tile.firstChild;
+                if (img && img.dataset.src) { img.src = img.dataset.src; delete img.dataset.src; }
+            });
+        }
+
+        /** The loaded range, as folder positions. */
+        function heldSpan() {
+            const lo = grid.startOffset + pendingCount();
+            return { lo: lo, hi: lo + grid.ranked.length - 1 };
+        }
+
+        function scrubTo(y) {
+            measureScrub();
+            const r = $('gridScrub').getBoundingClientRect();
+            const frac = Math.max(0, Math.min(1, (y - scrub.grab - r.top) / Math.max(1, scrub.h - scrub.th)));
+            placeThumb(frac);
+            const total = grid.total;
+            let target = Math.round(frac * Math.max(0, total - 1));
+            const held = heldSpan();
+            // Selecting or culling: stay inside what is loaded - going further rebuilds the grid,
+            // and the selection or the marks with it.
+            if (grid.mode !== 'browse') target = Math.max(held.lo, Math.min(held.hi, target));
+            scrub.target = target;
+            const box = target >= held.lo && target <= held.hi ? grid.ranked[target - held.lo] : null;
+            setBubble(target + 1, total, box && box.it);
+            if (box) $('gridScroll').scrollTop = boxTop(box) - TILE_GAP;
+            // A resting finger gets to see where it is.
+            clearTimeout(scrub.restTimer);
+            scrub.restTimer = setTimeout(loadDeferredThumbs, 200);
+        }
+
+        function endScrub(cancelled) {
+            if (!scrub.active) return;
+            scrub.active = false;
+            grid.scrubbing = false;
+            clearTimeout(scrub.restTimer);
+            $('gridScrub').classList.remove('dragging');
+            const target = scrub.target;
+            scrub.target = null;
+            loadDeferredThumbs();
+            flashScrub();
+            const held = heldSpan();
+            if (!cancelled && target != null && (target < held.lo || target > held.hi) && grid.mode === 'browse') {
+                buildGrid(grid.folder, { index: target });
+                return;
+            }
+            syncGridPosition();
+            saveGridPosition();
+            // Paging sat out the drag; the observers only fire on a change, so ask now.
+            const sc = $('gridScroll');
+            if (grid.hasMore && endVisible()) gridLoadMore();
+            if (sc.scrollTop < 800) gridLoadEarlier();
+        }
+
+        (function setupScrub() {
+            const s = $('gridScrub'), thumb = $('scrubThumb');
+            thumb.addEventListener('pointerdown', e => {
+                if (!grid.built || grid.total < 2 || scrub.active) return;
+                e.preventDefault();
+                try { thumb.setPointerCapture(e.pointerId); } catch (_) {}
+                measureScrub();
+                const r = thumb.getBoundingClientRect();
+                scrub.active = true;
+                scrub.moved = false;
+                scrub.id = e.pointerId;
+                scrub.y0 = e.clientY;
+                scrub.grab = e.clientY - r.top;   // where on the thumb it was taken: no jump
+                s.classList.add('show', 'dragging');
+                vibrate(6);
+            });
+            thumb.addEventListener('pointermove', e => {
+                if (!scrub.active || e.pointerId !== scrub.id) return;
+                // A touch that stays put is not a drag: the grid does not move under a tap.
+                if (!scrub.moved) {
+                    if (Math.abs(e.clientY - scrub.y0) < 4) return;
+                    scrub.moved = true;
+                    grid.scrubbing = true;
+                }
+                scrubTo(e.clientY);
+            });
+            thumb.addEventListener('pointerup', e => { if (e.pointerId === scrub.id) endScrub(false); });
+            thumb.addEventListener('pointercancel', e => { if (e.pointerId === scrub.id) endScrub(true); });
+        })();
+
+        /** Tapping the counter: go to a number (or the newest image). */
+        async function gridJump() {
+            const total = grid.total;
+            if (!grid.built || !total) return;
+            const span = gridScreenSpan();
+            const val = await promptNumber('Jump to image (1 – ' + total + ')', span ? span.first + 1 : 1, 1, total, descending() ? 1 : total);
+            if (val == null || state.view !== 'grid') return;
+            const n = parseInt(val, 10) - 1;
+            if (isNaN(n) || n < 0 || n >= total) return;
+            const held = heldSpan();
+            const box = n >= held.lo && n <= held.hi ? grid.ranked[n - held.lo] : null;
+            if (box) { $('gridScroll').scrollTop = boxTop(box) - TILE_GAP; return; }
+            if (grid.marked.size) showToast('Discarded ' + grid.marked.size + ' cull mark' + (grid.marked.size > 1 ? 's' : '') + '.');
+            buildGrid(grid.folder, { index: n });
+        }
 
         /** The bottom of what the user can see, above the action bar. */
         function reviewLine() {
@@ -1466,11 +2032,11 @@
         function saveGridPosition() {
             const a = gridAnchor();
             if (!a || !grid.folder) return;
-            const i = grid.items.findIndex(it => it.path === a.path);
-            const it = grid.items[i];
+            const box = grid.boxes.get(a.path);
             try {
-                localStorage.setItem(positionKey(grid.folder),
-                    JSON.stringify({ path: a.path, index: grid.startOffset + Math.max(0, i), name: it && it.name }));
+                localStorage.setItem(positionKey(grid.folder), JSON.stringify({
+                    path: a.path, index: grid.startOffset + pendingCount() + (box ? box.rank : 0), name: box && box.it.name
+                }));
             } catch (e) {}
         }
 
@@ -1787,29 +2353,26 @@
             grid.returnAnchor = gridAnchor();
             saveGridPosition();
             commitGridUndo();
+            commitGridSeen();
             startFeed({ locate: path });
         }
 
-        /** A live arrival: goes at the end of the grid, which is where the folder grows. */
+        /** A live arrival: at the end of an ascending order (where the folder grows), at the top of
+            a descending one. */
         function gridAddLive(img) {
             if (!grid.built || grid.byPath.has(img.path)) return;
             grid.total += 1;
-            // Still paging through: it will come in with the page that reaches it.
-            if (grid.hasMore) { syncGridChrome(); return; }
+            // Not holding that end of the folder yet: it comes in with the page that reaches it.
+            if (descending() ? grid.hasEarlier : grid.hasMore) { syncGridChrome(); return; }
             const it = makeItem(img);
-            it.fresh = true;
+            if (descending()) { queueTop([it]); syncGridChrome(); return; }
             grid.items.push(it); grid.byPath.set(it.path, it);
             if (state.view === 'grid') appendBoxes([it]);
             else grid.laidWidth = 0;   // laid out when the grid is next shown
             syncGridChrome();
             if (state.view === 'grid') {
                 const sc = $('gridScroll');
-                if (sc.scrollHeight - sc.scrollTop - sc.clientHeight > 200) {
-                    grid.unseen++;
-                    const pill = $('newPill');
-                    pill.textContent = grid.unseen + ' new ↓';
-                    pill.classList.remove('hidden');
-                }
+                if (sc.scrollHeight - sc.scrollTop - sc.clientHeight > 200) { grid.unseen++; syncNewPill(); }
             }
         }
 
@@ -2010,6 +2573,7 @@
                             syncPixelWindow();
                             ensureRenderAhead();
                             trimFeed();
+                            noteFeedSeen(idx);
                         }
                     }
                 });
@@ -2026,6 +2590,14 @@
                 if (firstPost) firstPost.scrollIntoView({ behavior: 'instant', block: 'start' });
                 startLiveViewer();
             });
+        }
+
+        let feedSeenTimer = null;
+        function noteFeedSeen(idx) {
+            clearTimeout(feedSeenTimer);
+            feedSeenTimer = setTimeout(() => {
+                if (state.view === 'feed' && state.visibleIndex === idx) markSeen(state.images[idx]);
+            }, 500);
         }
 
         function buildEndMarker() {
@@ -2046,11 +2618,12 @@
         function syncEndHint() {
             const hint = $('endMarkerHint'), btn = $('endRefreshBtn');
             const more = state.hasMore || state.renderedCount < state.loadedEnd;
-            if (btn) btn.classList.toggle('hidden', more);
+            // A descending order ends at its oldest image; new ones turn up at the other end.
+            if (btn) btn.classList.toggle('hidden', more || descending());
             if (!hint) return;
             hint.textContent = more
                 ? 'Loading more…' + (state.total ? ' (' + state.total + ' in folder)' : '')
-                : 'End of folder — drag up to refresh';
+                : descending() ? 'End of folder' : 'End of folder — drag up to refresh';
         }
 
         function setRefreshBusy(busy) {
@@ -2067,6 +2640,7 @@
             post.id = 'post-' + index;
 
             // No src yet: syncPixelWindow decides which posts hold pixels (see below).
+            const media = el('div', 'post-media');
             const img = el('img', 'post-image');
             img.dataset.unloaded = '1';
             img.alt = imgData.name;
@@ -2081,20 +2655,14 @@
                 err.appendChild(ico); err.appendChild(txt);
                 post.appendChild(err);
             });
-            post.appendChild(img);
-
-            const status = el('div', 'status-overlay'); status.id = 'status-' + index;
-            const statusText = el('span'); statusText.id = 'statusText-' + index;
-            status.appendChild(statusText);
-            post.appendChild(status);
-
-            const hintL = el('div', 'swipe-hint left'); hintL.innerHTML = '<span>🗑️</span><span class="hint-label">Trash</span>';
-            const hintR = el('div', 'swipe-hint right'); hintR.innerHTML = '<span>⭐</span><span class="hint-label">Keep</span>';
-            post.appendChild(hintL); post.appendChild(hintR);
+            media.appendChild(img);
+            post.appendChild(media);
 
             const info = el('div', 'post-info ' + (state.btnSide === 'right' ? 'info-left' : 'info-right'));
             const name = el('p', 'post-name'); name.textContent = imgData.name;
             info.appendChild(name);
+            const when = formatTime(imgData.mtime);
+            if (when) { const meta = el('p', 'post-meta'); meta.textContent = when; info.appendChild(meta); }
             post.appendChild(info);
 
             const sidebar = el('div', 'action-sidebar ' + (state.btnSide === 'right' ? 'sidebar-right' : 'sidebar-left'));
@@ -2104,7 +2672,7 @@
             sidebar.appendChild(makeActionBtn('trash', '🗑️', 'Trash', () => handleFeedAction(index, 'trash')));
             post.appendChild(sidebar);
 
-            attachSwipe(post, img);
+            attachSwipe(post, media);
             return post;
         }
 
@@ -2233,7 +2801,7 @@
                 await ensureRenderAhead();
                 return;
             }
-            refreshFeed({ silent: true });
+            if (!descending()) refreshFeed({ silent: true });
         }
 
         // Prepend the previous chunk of images above the current first post, keeping the user's
@@ -2443,7 +3011,7 @@
 
             container.addEventListener('touchstart', e => {
                 if (e.touches.length !== 1) { reset(); return; }
-                tracking = atBottom();
+                tracking = atBottom() && !descending();
                 startY = e.touches[0].clientY;
                 dist = 0;
             }, { passive: true });
@@ -2454,7 +3022,7 @@
                 if (dy >= 0 || !atBottom()) {
                     // Scrolled back into the feed: re-arm from wherever the finger is now.
                     if (dist) reset();
-                    tracking = atBottom();
+                    tracking = atBottom() && !descending();
                     startY = e.touches[0].clientY;
                     return;
                 }
@@ -2503,13 +3071,20 @@
             commitPendingUndo();
 
             const path = post.dataset.path;
-            const status = $('status-' + index);
-            const statusText = $('statusText-' + index);
-            statusText.textContent = action === 'keep' ? 'KEEP' : 'TRASH';
-            status.className = 'status-overlay ' + action + ' show';
-            vibrate(action === 'keep' ? 12 : [10, 30, 10]);
-
+            const media = post.querySelector('.post-media');
+            const under = $('swipeUnder');
             post.dataset.acting = '1';
+            // At once rather than when the server answers: the picture leaves the way the action
+            // points (keep right, trash left) and the layer it uncovers says which it was. A
+            // failed request puts it back.
+            flingSwipe(media, under, action);
+            vibrate(action === 'keep' ? 12 : [10, 30, 10]);
+            const flungAt = Date.now();
+            const failed = msg => {
+                showToast(msg, { error: true });
+                settleSwipe(media, under);
+                post.dataset.acting = '';
+            };
             try {
                 const response = await fetch('/api/action', {
                     method: 'POST',
@@ -2519,26 +3094,21 @@
                 if (!response.ok) {
                     const errorText = await response.text();
                     console.error("Action failed:", errorText);
-                    showToast("Action failed: " + errorText, { error: true });
-                    status.classList.remove('show');
-                    post.dataset.acting = '';
+                    failed("Action failed: " + errorText);
                     return;
                 }
             } catch (e) {
                 console.error("Network error:", e);
-                showToast("Network error. Check connection.", { error: true });
-                status.classList.remove('show');
-                post.dataset.acting = '';
+                failed("Network error. Check connection.");
                 return;
             }
 
             // The file has left the folder, so it can no longer anchor a page request.
             state.actedPaths.add(path);
 
-            // Fly out, then hide (keep in DOM so it can be restored on undo).
-            post.style.transform = 'scale(0.9) translateY(-50px)';
-            post.style.opacity = '0';
+            // Once the fling has played, hide the post (kept in the DOM so Undo can restore it).
             setTimeout(() => {
+                clearUnder(under);
                 // Bail if it was already undone (or finalized) — doUndo re-observes the post.
                 if (!state.pendingUndo || state.pendingUndo.post !== post) return;
                 post.style.display = 'none';
@@ -2546,7 +3116,7 @@
                 unloadPostPixels(index);
                 recalcVisibleIndex();
                 ensureRenderAhead();
-            }, 280);
+            }, Math.max(0, 300 - (Date.now() - flungAt)));
 
             const seconds = Math.round(UNDO_MS / 1000);
             const toast = showToast(action === 'keep' ? 'Kept ⭐' : 'Trashed 🗑️', {
@@ -2577,11 +3147,10 @@
             state.pendingUndo = null;
             state.actedPaths.delete(path);   // back in the folder, usable as an anchor again
             const index = parseInt(post.dataset.index, 10);
-            const status = $('status-' + index);
-            if (status) status.classList.remove('show');
             post.style.display = '';
-            post.style.transform = '';
-            post.style.opacity = '';
+            // Shown first, then released: the picture slides back in from where it went.
+            const media = post.querySelector('.post-media');
+            if (media) { void media.offsetWidth; settleSwipe(media, $('swipeUnder')); }
             post.dataset.acting = '';
             if (state.visibilityObserver) state.visibilityObserver.observe(post);
             loadPostPixels(index);
@@ -2610,17 +3179,72 @@
             syncPixelWindow();
         }
 
+        /* ---------------- Swipe feedback (viewer and slideshow) ----------------
+           The picture follows the finger; what letting go would do shows through BEHIND it, on the
+           side it uncovers, growing with the distance and lighting up once far enough to act. */
+        function paintUnder(under, action, prog, armed) {
+            if (under.dataset.action !== action) {
+                under.dataset.action = action;
+                under.querySelector('.under-icon').textContent = action === 'keep' ? '⭐' : '🗑️';
+                under.querySelector('.under-label').textContent = action === 'keep' ? 'Keep' : 'Trash';
+                under.classList.toggle('keep', action === 'keep');
+                under.classList.toggle('trash', action === 'trash');
+            }
+            under.classList.toggle('armed', armed);
+            under.style.opacity = String(Math.min(1, 0.2 + prog * 0.8));
+            // Near the edge it is uncovering, so the picture sliding away is what reveals it.
+            const badge = under.firstElementChild;
+            const w = under.clientWidth || window.innerWidth;
+            badge.style.left = (action === 'keep' ? 76 : w - 76) + 'px';
+            badge.style.setProperty('--s', armed ? '1.12' : String(0.72 + 0.28 * prog));
+        }
+
+        /** Follow the finger with `layer`. Returns whether letting go now would act. */
+        function dragSwipe(layer, under, dx, wasArmed) {
+            const prog = Math.min(Math.abs(dx) / SWIPE_COMMIT, 1);
+            const armed = Math.abs(dx) >= SWIPE_COMMIT;
+            layer.style.transition = 'none';
+            layer.style.transform = 'translateX(' + dx + 'px) rotate(' + (dx / 28) + 'deg) scale(' + (1 - 0.05 * prog) + ')';
+            under.style.transition = 'none';
+            paintUnder(under, dx > 0 ? 'keep' : 'trash', prog, armed);
+            if (armed && !wasArmed) vibrate(8);   // the point of no return, felt
+            return armed;
+        }
+
+        /** Let go short of acting: back in place. */
+        function settleSwipe(layer, under) {
+            layer.style.transition = '';
+            layer.style.transform = '';
+            clearUnder(under);
+        }
+
+        /** Acting: the picture leaves the way the action points, and what it uncovers stays lit
+            until the next image takes its place. */
+        function flingSwipe(layer, under, action) {
+            const dir = action === 'keep' ? 1 : -1;
+            const w = under.clientWidth || window.innerWidth;
+            layer.style.transition = 'transform 0.3s cubic-bezier(0.4, 0, 1, 1)';
+            layer.style.transform = 'translateX(' + (dir * w * 1.25) + 'px) rotate(' + (dir * 16) + 'deg) scale(0.92)';
+            under.style.transition = '';
+            paintUnder(under, action, 1, true);
+        }
+
+        function clearUnder(under) {
+            under.style.transition = '';
+            under.style.opacity = '0';
+            under.classList.remove('armed');
+        }
+
         /* ---------------- Swipe + double-tap ---------------- */
-        function attachSwipe(post, img) {
-            let startX = 0, startY = 0, dx = 0, dy = 0, swiping = false, decided = false;
+        function attachSwipe(post, media) {
+            let startX = 0, startY = 0, dx = 0, dy = 0, swiping = false, decided = false, armed = false;
             let lastTap = 0;
-            const hintL = post.querySelector('.swipe-hint.left');
-            const hintR = post.querySelector('.swipe-hint.right');
+            const under = $('swipeUnder');
 
             post.addEventListener('touchstart', e => {
                 if (e.touches.length !== 1 || post.dataset.acting === '1') return;
                 startX = e.touches[0].clientX; startY = e.touches[0].clientY;
-                dx = 0; dy = 0; swiping = false; decided = false;
+                dx = 0; dy = 0; swiping = false; decided = false; armed = false;
             }, { passive: true });
 
             post.addEventListener('touchmove', e => {
@@ -2633,28 +3257,25 @@
                 }
                 if (swiping) {
                     e.preventDefault();
-                    const rot = dx / 25;
-                    post.style.transition = 'none';
-                    post.style.transform = 'translateX(' + dx + 'px) rotate(' + rot + 'deg)';
-                    const prog = Math.min(Math.abs(dx) / SWIPE_COMMIT, 1);
-                    hintR.style.opacity = dx > 0 ? (0.28 + prog * 0.72) : '';
-                    hintL.style.opacity = dx < 0 ? (0.28 + prog * 0.72) : '';
-                    hintR.classList.toggle('active', dx > 0 && prog >= 1);
-                    hintL.classList.toggle('active', dx < 0 && prog >= 1);
+                    armed = dragSwipe(media, under, dx, armed);
                 }
             }, { passive: false });
+
+            post.addEventListener('touchcancel', () => {
+                if (!swiping || post.dataset.acting === '1') return;
+                swiping = false;
+                settleSwipe(media, under);
+            });
 
             post.addEventListener('touchend', () => {
                 if (post.dataset.acting === '1') return;
                 if (swiping) {
-                    hintL.style.opacity = ''; hintR.style.opacity = '';
-                    hintL.classList.remove('active'); hintR.classList.remove('active');
-                    post.style.transition = '';
+                    swiping = false;
                     if (Math.abs(dx) >= SWIPE_COMMIT) {
                         const index = parseInt(post.dataset.index, 10);
                         handleFeedAction(index, dx > 0 ? 'keep' : 'trash');
                     } else {
-                        post.style.transform = '';
+                        settleSwipe(media, under);
                     }
                     return;
                 }
@@ -2687,30 +3308,43 @@
                 const current = state.images[state.visibleIndex];
                 startSession({ locate: current && current.path, index: state.visibleIndex });
             } else if (state.view === 'grid') {
-                const a = gridAnchor();
-                buildGrid(state.currentFolderPath, a ? { locate: a.path } : {});
+                const a = gridAnchor(), box = a && grid.boxes.get(a.path);
+                buildGrid(state.currentFolderPath, a
+                    ? { locate: a.path, index: grid.startOffset + pendingCount() + (box ? box.rank : 0) } : {});
             }
             // The stream is judged server-side per connection: reconnect with the new setting.
             if (state.liveSource) { stopLive(); startLiveViewer(); }
         });
         syncSfwBtn();
 
-        /* Feed order. Ascending either way, so a new generation always lands at the end — which
-           is where LIVE appends, where the auto-refresh looks, and where the pull gesture is. */
+        /* Folder order: chips on the folder screen, a picker on the grid. Oldest first by default.
+           In an ascending order a new image lands at the end (where LIVE appends, the end-of-grid
+           check looks, and the viewer's pull gesture is); in a descending one at the top, where the
+           grid collects them instead (queueTop). */
         function syncSortRow() {
             document.querySelectorAll('.sort-btn[data-sort]').forEach(b => {
                 b.classList.toggle('on', b.dataset.sort === state.sort);
             });
+            const pick = $('gridSort');
+            if (pick.value !== state.sort) pick.value = state.sort;
         }
-        document.querySelectorAll('.sort-btn[data-sort]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                if (state.sort === btn.dataset.sort) return;
-                state.sort = btn.dataset.sort;
-                localStorage.setItem('cv_sort', state.sort);
-                syncSortRow();
-                if (state.view === 'browse') refreshBrowse();
-            });
-        });
+
+        function setSort(sort) {
+            if (!SORTS.includes(sort) || sort === state.sort) { syncSortRow(); return; }
+            state.sort = sort;
+            try { localStorage.setItem('cv_order', sort); } catch (e) {}
+            syncSortRow();
+            if (state.view === 'browse') refreshBrowse();
+            else if (state.view === 'grid') {
+                // A new order starts from its top: that is where "newest first" puts what it is for.
+                if (grid.marked.size) showToast('Discarded ' + grid.marked.size + ' cull mark' + (grid.marked.size > 1 ? 's' : '') + '.');
+                buildGrid(state.currentFolderPath, { index: 0 });
+                showToast(SORT_LABELS[sort]);
+            }
+        }
+        document.querySelectorAll('.sort-btn[data-sort]').forEach(btn =>
+            btn.addEventListener('click', () => setSort(btn.dataset.sort)));
+        $('gridSort').addEventListener('change', e => setSort(e.target.value));
         syncSortRow();
 
         /* ---------------- Live: stream + slideshow ----------------
@@ -2733,6 +3367,7 @@
             paused: false,
             timer: null,
             wake: null,         // screen wake lock, where the browser grants one
+            acting: false,      // a keep/trash for the slide on screen is in flight
             swipeAt: 0
         };
 
@@ -2779,7 +3414,8 @@
             if (state.view === 'feed' && !state.knownPaths.has(img.path)) {
                 state.knownPaths.add(img.path);
                 state.total += 1;
-                if (!state.hasMore) {
+                // Only an ascending order has its new images at the end, where they can be added.
+                if (!state.hasMore && !descending()) {
                     state.images[state.loadedEnd] = img;
                     state.loadedEnd += 1;
                     ensureRenderAhead();
@@ -2811,7 +3447,7 @@
         }
 
         function openLive() {
-            if (state.view === 'grid') { grid.returnAnchor = gridAnchor(); saveGridPosition(); }
+            if (state.view === 'grid') { grid.returnAnchor = gridAnchor(); saveGridPosition(); commitGridSeen(); }
             pushView('live', state.currentFolderPath);
             showLive(state.currentFolderPath);
         }
@@ -2834,6 +3470,7 @@
         function showLive(path) {
             teardownFeed();
             if (grid.folder && grid.folder !== path) teardownGrid();
+            loadSeen(path);
             state.view = 'live';
             state.currentFolderPath = path;
             if (!state.pathStack.length) state.pathStack = [path];
@@ -2858,7 +3495,7 @@
             // waiting — the slideshow then carries on from it.
             if (!live.showing) {
                 $('liveWait').textContent = 'Waiting for new images…';
-                fetchImages({ folder: path, tail: true, limit: 1 }).then(page => {
+                fetchImages({ folder: path, tail: true, limit: 1, sort: 'mtime' }).then(page => {
                     const img = page.images[page.images.length - 1];
                     if (state.view !== 'live' || live.showing || live.queue.length || !img) return;
                     liveShow(img);
@@ -2874,9 +3511,12 @@
             ['liveA', 'liveB'].forEach(id => {
                 const img = $(id);
                 img.classList.remove('front');
+                img.style.transition = '';
                 img.style.transform = '';
                 img.removeAttribute('src');
             });
+            clearUnder($('liveUnder'));
+            live.acting = false;
             setProgress(false);
             releaseWakeLock();
         }
@@ -2902,9 +3542,14 @@
         /** Cross-fade `img` in over whatever is on screen. */
         function liveShow(img) {
             live.showing = img;
+            setTimeout(() => { if (live.showing === img && state.view === 'live') markSeen(img); }, 700);
             const backId = live.front === 'liveA' ? 'liveB' : 'liveA';
             const back = $(backId), front = $(live.front);
+            // It may still be where the last swipe threw it: back to the centre without a slide.
+            back.style.transition = 'none';
             back.style.transform = '';
+            void back.offsetWidth;
+            back.style.transition = '';
             const swap = () => {
                 if (live.showing !== img || state.view !== 'live') return;
                 back.classList.add('front');
@@ -2961,24 +3606,43 @@
             strip.scrollLeft = strip.scrollWidth;
         }
 
+        /** The slide on screen gets its own dwell again (after a swipe that was let go short). */
+        function restartDwell() {
+            if (live.timer || live.paused || !live.queue.length || state.view !== 'live') return;
+            setProgress(true);
+            live.timer = setTimeout(() => { live.timer = null; setProgress(false); livePump(); }, LIVE_DWELL);
+        }
+
         /** Keep or trash the slide on screen, then carry on with the queue. */
         async function liveAction(action) {
             const it = live.showing;
-            if (!it) return;
-            const layer = $(live.front);
-            layer.style.transform = 'translateX(' + (action === 'keep' ? 40 : -40) + '%) rotate(' + (action === 'keep' ? 6 : -6) + 'deg)';
+            if (!it || live.acting) return;
+            live.acting = true;
+            const layer = $(live.front), under = $('liveUnder');
+            if (live.timer) { clearTimeout(live.timer); live.timer = null; }
+            setProgress(false);
+            flingSwipe(layer, under, action);
             vibrate(action === 'keep' ? 12 : [10, 30, 10]);
+            const flungAt = Date.now();
             let res;
             try {
                 res = await postAction({ paths: [it.path], action: action });
                 if (!res.done || !res.done.length) throw new Error((res.failed && res.failed[0] && res.failed[0].error) || 'failed');
             } catch (e) {
+                live.acting = false;
                 showToast('Action failed: ' + e.message, { error: true });
-                layer.style.transform = '';
+                settleSwipe(layer, under);
+                restartDwell();
                 return;
             }
+            live.acting = false;
+            setTimeout(() => clearUnder(under), Math.max(0, 320 - (Date.now() - flungAt)));
             if (live.showing === it) {
                 live.showing = null;
+                // The fling's own transition covers only the movement: hand the fade back to the
+                // stylesheet, or the slide would vanish mid-flight instead of fading as it goes.
+                // (The movement already under way carries on as it was.)
+                layer.style.transition = '';
                 layer.classList.remove('front');
                 $('liveName').textContent = '';
             }
@@ -3016,49 +3680,46 @@
             actions.appendChild(makeActionBtn('keep', '⭐', 'Keep', () => liveAction('keep')));
             actions.appendChild(makeActionBtn('trash', '🗑️', 'Trash', () => liveAction('trash')));
 
-            const stage = $('liveStage');
+            const stage = $('liveStage'), under = $('liveUnder');
             // Tap anywhere else on the slide: pause / resume.
             stage.addEventListener('click', e => {
                 if (e.target.closest('button') || Date.now() - live.swipeAt < 400) return;
                 setPaused(!live.paused);
             });
 
-            // Swipe right keeps, left trashes — the same gesture as the viewer.
-            const hintL = stage.querySelector('.swipe-hint.left'), hintR = stage.querySelector('.swipe-hint.right');
-            let sx = 0, sy = 0, dx = 0, swiping = false, decided = false;
+            // Swipe right keeps, left trashes — the same gesture as the viewer. The slide being
+            // dragged holds the show: the next one must not take its place under the finger.
+            let sx = 0, sy = 0, dx = 0, swiping = false, decided = false, armed = false, layer = null;
             stage.addEventListener('touchstart', e => {
-                if (e.touches.length !== 1 || !live.showing) return;
-                sx = e.touches[0].clientX; sy = e.touches[0].clientY; dx = 0; swiping = false; decided = false;
+                if (e.touches.length !== 1 || !live.showing || live.acting) return;
+                sx = e.touches[0].clientX; sy = e.touches[0].clientY; dx = 0; swiping = false; decided = false; armed = false;
             }, { passive: true });
             stage.addEventListener('touchmove', e => {
-                if (e.touches.length !== 1 || !live.showing) return;
+                if (e.touches.length !== 1 || !live.showing || live.acting) return;
                 dx = e.touches[0].clientX - sx;
                 const dy = e.touches[0].clientY - sy;
                 if (!decided) {
-                    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.3) { swiping = true; decided = true; }
+                    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+                        swiping = true; decided = true;
+                        layer = $(live.front);
+                        if (live.timer) { clearTimeout(live.timer); live.timer = null; }
+                        setProgress(false);
+                    }
                     else if (Math.abs(dy) > 12) decided = true;
                 }
                 if (!swiping) return;
                 e.preventDefault();
-                $(live.front).style.transition = 'none';
-                $(live.front).style.transform = 'translateX(' + dx + 'px) rotate(' + (dx / 25) + 'deg)';
-                const prog = Math.min(Math.abs(dx) / SWIPE_COMMIT, 1);
-                hintR.style.opacity = dx > 0 ? (0.28 + prog * 0.72) : '';
-                hintL.style.opacity = dx < 0 ? (0.28 + prog * 0.72) : '';
-                hintR.classList.toggle('active', dx > 0 && prog >= 1);
-                hintL.classList.toggle('active', dx < 0 && prog >= 1);
+                armed = dragSwipe(layer, under, dx, armed);
             }, { passive: false });
-            stage.addEventListener('touchend', () => {
+            const release = commit => {
                 if (!swiping) return;
                 live.swipeAt = Date.now();
                 swiping = false;
-                hintL.style.opacity = ''; hintR.style.opacity = '';
-                hintL.classList.remove('active'); hintR.classList.remove('active');
-                const layer = $(live.front);
-                layer.style.transition = '';
-                if (Math.abs(dx) >= SWIPE_COMMIT) liveAction(dx > 0 ? 'keep' : 'trash');
-                else layer.style.transform = '';
-            });
+                if (commit && Math.abs(dx) >= SWIPE_COMMIT) liveAction(dx > 0 ? 'keep' : 'trash');
+                else { settleSwipe(layer, under); restartDwell(); }
+            };
+            stage.addEventListener('touchend', () => release(true));
+            stage.addEventListener('touchcancel', () => release(false));
         })();
 
         /* Keeping the screen on is what a slideshow is for; browsers only grant it on https (or
@@ -3092,9 +3753,10 @@
         });
 
         $('indexDisplay').addEventListener('click', async () => {
+            if (state.view === 'grid') { gridJump(); return; }
             const reach = Math.max(state.total, state.loadedEnd);
             if (state.view !== 'feed' || reach === 0) return;
-            const val = await promptNumber('Jump to image (1 – ' + reach + ')', state.visibleIndex + 1, 1, reach);
+            const val = await promptNumber('Jump to image (1 – ' + reach + ')', state.visibleIndex + 1, 1, reach, descending() ? 1 : reach);
             if (val == null) return;
             const newIdx = parseInt(val, 10) - 1;
             if (isNaN(newIdx) || newIdx < 0 || newIdx >= reach) return;
