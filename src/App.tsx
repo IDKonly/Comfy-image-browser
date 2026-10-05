@@ -735,8 +735,13 @@ function App() {
       if (payload.folder === state.folderPath || state.recursive) {
         // [Differential Update] 이미지 목록이 실제로 변경되었는지 확인
         const isSameCount = payload.images.length === state.images.length;
-        const isSameContent = isSameCount && payload.images.every((img: any, idx: number) => 
-            img.path === state.images[idx].path && img.mtime === state.images[idx].mtime
+        // Size matters as much as mtime here: mtime has second resolution, so a file the
+        // generator finishes writing within the same second it created looks unchanged, and
+        // dropping that update would leave the viewer on the half-written version.
+        const isSameContent = isSameCount && payload.images.every((img: any, idx: number) =>
+            img.path === state.images[idx].path
+            && img.mtime === state.images[idx].mtime
+            && img.size === state.images[idx].size
         );
         
         if (isSameContent) return;

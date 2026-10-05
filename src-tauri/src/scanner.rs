@@ -173,6 +173,37 @@ fn sort_images(images: &mut Vec<ImageInfo>, method: SortMethod) {
     }
 }
 
+/// Every image in `root` that is finished being written, plus how many were skipped because
+/// they were not. Callers use the count to decide whether to look again in a moment.
+fn walk_complete_images(root: &str, depth: usize) -> (Vec<ImageInfo>, usize) {
+    let extensions = ["png", "jpg", "jpeg", "webp"];
+    let mut skipped = 0usize;
+    let mut out = Vec::new();
+
+    for entry in WalkDir::new(root).max_depth(depth).into_iter().filter_map(|e| e.ok()) {
+        if !entry.file_type().is_file() { continue; }
+        let is_image = entry.path().extension().and_then(|s| s.to_str())
+            .map(|ext| extensions.contains(&ext.to_lowercase().as_str()))
+            .unwrap_or(false);
+        if !is_image { continue; }
+
+        let Ok(metadata) = entry.metadata() else { continue };
+        let Ok(modified) = metadata.modified() else { continue };
+        if !crate::metadata::is_complete_image(entry.path(), metadata.len(), Some(modified)) {
+            skipped += 1;
+            continue;
+        }
+        let Ok(age) = modified.duration_since(UNIX_EPOCH) else { continue };
+        out.push(ImageInfo {
+            path: entry.path().to_string_lossy().to_string().replace("\\", "/"),
+            name: entry.file_name().to_string_lossy().to_string(),
+            mtime: age.as_secs(),
+            size: metadata.len(),
+        });
+    }
+    (out, skipped)
+}
+
 /// Rescans of one watched folder, run one at a time on a thread of the watcher's own.
 ///
 /// Every file-system event used to start a thread, rate-limited to one per 500ms and never
@@ -279,31 +310,20 @@ fn rescan_watched_folder(app: &tauri::AppHandle, p: &str, folder_str: &str) {
         (ws.current_recursive.unwrap_or(false), ws.current_sort.unwrap_or(SortMethod::NameAsc))
     };
 
-    let extensions = ["png", "jpg", "jpeg", "webp"];
     let depth = if is_recursive { 99 } else { 1 };
-    let disk_entries: Vec<ImageInfo> = WalkDir::new(p)
-        .max_depth(depth)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|entry| {
-            if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                if extensions.contains(&ext.to_lowercase().as_str()) {
-                    let metadata = entry.metadata().ok()?;
-                    let mtime = metadata.modified().ok()?
-                        .duration_since(UNIX_EPOCH).ok()?
-                        .as_secs();
-                    return Some(ImageInfo {
-                        path: entry.path().to_string_lossy().to_string().replace("\\", "/"),
-                        name: entry.file_name().to_string_lossy().to_string(),
-                        mtime,
-                        size: metadata.len(),
-                    });
-                }
-            }
-            None
-        })
-        .collect();
+
+    // The event that woke us is usually the file being *created*, so the walk below
+    // skips it as half-written. Wait for anything skipped to settle rather than rely
+    // on the event announcing it finished.
+    let mut disk_entries;
+    let mut attempt = 0;
+    loop {
+        let (entries, skipped) = walk_complete_images(p, depth);
+        disk_entries = entries;
+        if skipped == 0 || attempt >= 4 { break; }
+        attempt += 1;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
 
     let mut images = disk_entries.clone();
     sort_images(&mut images, sort_method);
@@ -432,9 +452,13 @@ pub async fn scan_directory(
             if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
                 if extensions.contains(&ext.to_lowercase().as_str()) {
                     let metadata = entry.metadata().ok()?;
-                    let mtime = metadata.modified().ok()?
-                        .duration_since(UNIX_EPOCH).ok()?
-                        .as_secs();
+                    let modified = metadata.modified().ok()?;
+                    // A file the generator is still writing would be listed at its partial
+                    // length, and anything reading it gets a truncated image.
+                    if !crate::metadata::is_complete_image(entry.path(), metadata.len(), Some(modified)) {
+                        return None;
+                    }
+                    let mtime = modified.duration_since(UNIX_EPOCH).ok()?.as_secs();
                     return Some(ImageInfo {
                         path: entry.path().to_string_lossy().to_string().replace("\\", "/"),
                         name: entry.file_name().to_string_lossy().to_string(),

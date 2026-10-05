@@ -74,6 +74,62 @@ impl ImageMetadata {
     }
 }
 
+/// A file still being written should not be shown or indexed.
+///
+/// The generator creates the file and then streams it, so a directory walk that lands in that
+/// window records a zero or partial length — and whatever reads it gets a truncated image,
+/// which decodes to a stripe of the top of the picture. The stale length then sticks, because
+/// mtime has second resolution and a file written within one second looks unchanged.
+///
+/// Length zero is decided without touching the file. Otherwise, only files touched in the last
+/// few seconds are inspected — the rest are old enough that nothing can still be writing them,
+/// and checking every entry would mean a seek per file on every folder event.
+pub fn is_complete_image(path: &Path, size: u64, modified: Option<std::time::SystemTime>) -> bool {
+    if size == 0 { return false; }
+
+    const SETTLED_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+    let recent = modified
+        .and_then(|m| m.elapsed().ok())
+        .map(|age| age < SETTLED_AFTER)
+        .unwrap_or(false);
+    if !recent { return true; }
+
+    has_complete_trailer(path, size).unwrap_or(false)
+}
+
+/// Whether the file ends with its format's end-of-image marker.
+fn has_complete_trailer(path: &Path, size: u64) -> Option<bool> {
+    use std::io::{Seek, SeekFrom};
+
+    let ext = path.extension()?.to_str()?.to_lowercase();
+    let tail_len: u64 = match ext.as_str() {
+        "png" => 12,  // length + "IEND" + CRC
+        "jpg" | "jpeg" => 2,
+        "webp" => 0,  // size is recorded in the RIFF header instead
+        _ => return Some(true),
+    };
+
+    let mut file = File::open(path).ok()?;
+    if ext == "webp" {
+        // RIFF: "RIFF" + u32 payload length + "WEBP"; the file is complete at length + 8.
+        let mut header = [0u8; 12];
+        file.read_exact(&mut header).ok()?;
+        if &header[0..4] != b"RIFF" { return Some(true); }
+        let declared = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
+        return Some(size >= declared + 8);
+    }
+
+    if size < tail_len { return Some(false); }
+    file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
+    let mut tail = vec![0u8; tail_len as usize];
+    file.read_exact(&mut tail).ok()?;
+
+    Some(match ext.as_str() {
+        "png" => &tail[4..8] == b"IEND",
+        _ => tail == [0xff, 0xd9],
+    })
+}
+
 pub fn read_metadata<P: AsRef<Path>>(path: P) -> Result<ImageMetadata, String> {
     let path = path.as_ref();
 
@@ -966,6 +1022,44 @@ mod tests {
         std::fs::write(&path, b"\xff\xd8not a png at all").unwrap();
         assert!(stream_png_text_chunks(&path).is_none());
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_half_written_file_is_not_treated_as_an_image() {
+        let dir = std::env::temp_dir().join("comfyview_metadata_tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let full = png_with_text(&[("parameters", "1girl
+Steps: 30")]);
+
+        // Freshly created and still empty — the state a directory walk catches most often.
+        let empty = dir.join("empty.png");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!is_complete_image(&empty, 0, Some(std::time::SystemTime::now())));
+
+        // Written up to the middle of the pixel data: header present, no IEND yet.
+        let partial = dir.join("partial.png");
+        std::fs::write(&partial, &full[..full.len() / 2]).unwrap();
+        let len = std::fs::metadata(&partial).unwrap().len();
+        assert!(!is_complete_image(&partial, len, Some(std::time::SystemTime::now())));
+
+        // The same file once the writer finishes.
+        std::fs::write(&partial, &full).unwrap();
+        let len = std::fs::metadata(&partial).unwrap().len();
+        assert!(is_complete_image(&partial, len, Some(std::time::SystemTime::now())));
+
+        std::fs::remove_file(&empty).ok();
+        std::fs::remove_file(&partial).ok();
+    }
+
+    #[test]
+    fn an_older_file_is_taken_on_trust_without_a_read() {
+        // Anything past the settling window cannot still be being written, so the trailer is
+        // not inspected — this is what keeps a folder event from seeking once per file.
+        let missing = std::path::Path::new("C:/nonexistent/never-created.png");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        assert!(is_complete_image(missing, 1024, Some(long_ago)));
+        // …but a zero-length one is rejected on the length alone, whatever its age.
+        assert!(!is_complete_image(missing, 0, Some(long_ago)));
     }
 
     #[test]
