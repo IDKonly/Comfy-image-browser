@@ -171,7 +171,7 @@
             scrollbar-width: none;   /* it only measures the pages loaded so far; #gridScrub measures the folder */
         }
         #gridScroll::-webkit-scrollbar { display: none; }
-        .grid-top { display: flex; align-items: center; gap: 0.4rem; padding: 0.55rem 0.5rem 0.2rem; }
+        .grid-top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.55rem 0.5rem 0.2rem; }
         .grid-top-gap { flex: 1; }
         .grid-note { padding: 0.15rem 0.6rem 0.2rem; }
         #gridTopSentinel { height: 1px; }
@@ -570,6 +570,14 @@
                     <button class="sort-btn" data-cols="2">2</button>
                     <button class="sort-btn" data-cols="3">3</button>
                     <button class="sort-btn" data-cols="4">4</button>
+                    <label class="sort-pick">
+                        <select id="gridThumb" aria-label="Thumbnail resolution">
+                            <option value="auto">Thumbs · Auto</option>
+                            <option value="standard">Thumbs · Std</option>
+                            <option value="high">Thumbs · High</option>
+                            <option value="max">Thumbs · Max</option>
+                        </select>
+                    </label>
                 </div>
                 <p id="gridNote" class="browse-note grid-note hidden"></p>
                 <div id="gridTopSentinel"></div>
@@ -1221,8 +1229,43 @@
 
         function clampCols(n) { return n >= 2 && n <= 4 ? n : 3; }
 
+        /** Thumbnail edge per setting. "auto" picks from what a tile shows on this screen. */
+        const THUMB_FIXED = { standard: 384, high: 768, max: 1024 };
+        /** Auto's sizes: a few fixed ones, so the server's thumbnail cache holds few copies per image. */
+        const THUMB_STEPS = [384, 512, 768, 1024];
+        let thumbPref = (p => p === 'auto' || THUMB_FIXED[p] ? p : 'auto')(localStorage.getItem('cv_thumb'));
+
+        /** The thumbnail size to ask for: the server fits the image in a square of this edge, so a
+         *  portrait tile needs its height covered, in device pixels. */
+        function thumbSize(it) {
+            if (thumbPref !== 'auto') return THUMB_FIXED[thumbPref];
+            const ratio = it && it.w && it.h ? Math.max(1, it.h / it.w) : 1.5;
+            const need = (grid.colW || 130) * ratio * (window.devicePixelRatio || 1);
+            return THUMB_STEPS.find(s => s >= need) || THUMB_STEPS[THUMB_STEPS.length - 1];
+        }
+
         function thumbUrl(it) {
-            return '/api/thumb?path=' + encodeURIComponent(it.path) + '&v=' + (it.mtime || 0);
+            return '/api/thumb?path=' + encodeURIComponent(it.path) + '&v=' + (it.mtime || 0) + '&size=' + thumbSize(it);
+        }
+
+        function setThumbPref(p) {
+            thumbPref = p === 'auto' || THUMB_FIXED[p] ? p : 'auto';
+            try { localStorage.setItem('cv_thumb', thumbPref); } catch (e) {}
+            $('gridThumb').value = thumbPref;
+            refreshTileThumbs();
+        }
+
+        /** Tiles on screen whose thumbnail size changed (setting, or column width under Auto) fetch
+         *  the new one now; tiles made later get it anyway. */
+        function refreshTileThumbs() {
+            grid.tiles.forEach((tile, path) => {
+                const img = tile.querySelector('img');
+                const box = grid.boxes.get(path);
+                if (!img || !box) return;
+                const url = thumbUrl(box.it);
+                if (img.dataset.src) img.dataset.src = url;
+                else if (img.getAttribute('src') !== url) img.src = url;
+            });
         }
 
         function makeItem(img) {
@@ -1579,6 +1622,7 @@
             grid.cols = n;
             try { localStorage.setItem('cv_cols', String(n)); } catch (e) {}
             gridLayout(true);
+            if (thumbPref === 'auto') refreshTileThumbs();
             syncGridChrome();
             if (grid.mode === 'cull') {
                 // Tiles changed places: the band starts over from this screen (marks are kept).
@@ -3345,6 +3389,8 @@
         document.querySelectorAll('.sort-btn[data-sort]').forEach(btn =>
             btn.addEventListener('click', () => setSort(btn.dataset.sort)));
         $('gridSort').addEventListener('change', e => setSort(e.target.value));
+        $('gridThumb').value = thumbPref;
+        $('gridThumb').addEventListener('change', e => setThumbPref(e.target.value));
         syncSortRow();
 
         /* ---------------- Live: stream + slideshow ----------------
