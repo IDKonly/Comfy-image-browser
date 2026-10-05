@@ -168,7 +168,7 @@ export const SettingsModal = ({
                 authorizedFolders: [...currentFolders, selected]
             });
             showToast(`Indexing folder in background: ${selected}`, "info");
-            api.scanDirectory(selected, "NameAsc", true)
+            api.indexFolder(selected)
                 .then(() => showToast(`Successfully indexed authorized folder: ${selected}`, "success"))
                 .catch(e => showToast(`Failed to index folder: ${e}`, "error"));
         }
@@ -485,7 +485,7 @@ export const SettingsModal = ({
                     }
                     showToast("Indexing all authorized folders in background...", "info");
                     for (const folder of folders) {
-                        api.scanDirectory(folder, "NameAsc", true)
+                        api.indexFolder(folder)
                             .then(() => showToast(`Finished indexing: ${folder}`, "success"))
                             .catch(e => showToast(`Indexing failed for ${folder}: ${e}`, "error"));
                     }

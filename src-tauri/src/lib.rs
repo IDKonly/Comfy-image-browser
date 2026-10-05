@@ -1,6 +1,7 @@
 mod scanner;
 mod metadata;
 mod file_ops;
+mod folder_index;
 mod db;
 mod thumbnails;
 mod wildcard;
@@ -154,6 +155,7 @@ pub fn run() {
             file_ops::delete_to_trash,
             file_ops::move_to_keep,
             file_ops::move_files_to_folder,
+            folder_index::index_folder,
             file_ops::undo_move,
             file_ops::auto_classify,
             file_ops::classify_nsfw,

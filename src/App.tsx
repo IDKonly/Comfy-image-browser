@@ -11,6 +11,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Image as ImageIcon, ChevronLeft, ChevronRight, Filter } from "lucide-react";
 
 import { useAppStore, SortMethod } from "./store/useAppStore";
+import { positionIn, isInFolder, folderKey } from "./store/slices/sessionSlice";
 import { useToast } from "./components/Toast";
 import { ZoomPanViewer } from "./components/ZoomPanViewer";
 import { WildcardTools } from "./components/WildcardTools";
@@ -112,6 +113,12 @@ const SIDEBAR_MIN = 200;
 const VIEWER_RESERVED = 320 + 360;
 const clampSidebar = (x: number) =>
   Math.max(SIDEBAR_MIN, Math.min(x, window.innerWidth - VIEWER_RESERVED));
+
+/** Index to open a scanned folder at: the file that was opened, else where the folder was left. */
+const openingIndex = (opened: string, result: { folder: string; images: ImageInfo[]; initial_index: number }) =>
+  folderKey(opened) !== folderKey(result.folder)
+    ? result.initial_index
+    : positionIn(useAppStore.getState().folderPositions, result.folder, result.images);
 
 function App() {
   const {
@@ -368,7 +375,7 @@ function App() {
       const result = await api.scanDirectory(path, sortMethod, recursive);
       setFolderPath(result.folder);
       setImages(result.images);
-      setCurrentIndex(result.initial_index);
+      setCurrentIndex(openingIndex(path, result));
       showToast(`Loaded ${ result.images.length } images`, 'success');
     } catch (e) {
       showToast(`Failed to open folder: ${ e }`, 'error');
@@ -387,15 +394,17 @@ function App() {
     const ts = Date.now();
     setReloadTimestamp(ts);
     const result = await api.scanDirectory(folderPath, sortMethod, recursive, true);
+    const index = positionIn(useAppStore.getState().folderPositions, result.folder, result.images, images[currentIndex]?.path);
     setFolderPath(result.folder);
     setImages(result.images);
-    if (result.images[currentIndex]) {
-        const current = result.images[currentIndex];
+    setCurrentIndex(index);
+    if (result.images[index]) {
+        const current = result.images[index];
         api.getMetadata(current.path).then(m => setCurrentMetadata(m)).catch(() => {});
         setImageSrc(assetSrc(current.path, ts));
     }
     showToast("Reloaded and Re-indexed", 'info');
-  }, [folderPath, sortMethod, recursive, currentIndex, setFolderPath, setImages, setCurrentMetadata, showToast]);
+  }, [folderPath, sortMethod, recursive, images, currentIndex, setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, showToast]);
 
   const [cropTarget, setCropTarget] = useState<ImageInfo | null>(null);
   const handleOpenBatchCrop = useCallback(() => {
@@ -426,7 +435,10 @@ function App() {
     if (!query.trim() && !filters.model && !filters.sampler && !searchAuthFolders) {
       setIsSearching(false);
       const result = await api.scanDirectory(folderPath!, currentSort, recursive);
+      const state = useAppStore.getState();
+      const index = positionIn(state.folderPositions, folderPath!, result.images, state.images[state.currentIndex]?.path);
       setImages(result.images);
+      setCurrentIndex(index);
       return;
     }
     setIsSearching(true);
@@ -443,6 +455,30 @@ function App() {
   // Keep refs in sync so the folder-updated listener always sees the live search state.
   isSearchingRef.current = isSearching;
   handleSearchRef.current = handleSearch;
+
+  // Remember the image each folder is on, so opening it again comes back there. Settled moves
+  // only (400ms), so stepping through a folder doesn't rewrite the saved settings per image; a
+  // move still pending is written before another folder's takes its place. Search results and
+  // similarity matches aren't the folder's own listing, and for a moment after a folder change
+  // the old listing is still on screen, so only an image inside the folder counts.
+  const viewedPath = images[currentIndex]?.path;
+  const pendingPosition = useRef<{ folder: string; path: string; index: number } | null>(null);
+  const flushPosition = useCallback(() => {
+    const p = pendingPosition.current;
+    pendingPosition.current = null;
+    if (p) useAppStore.getState().rememberFolderPosition(p.folder, { path: p.path, index: p.index });
+  }, []);
+  useEffect(() => {
+    if (pendingPosition.current && pendingPosition.current.folder !== folderPath) flushPosition();
+    if (!folderPath || !viewedPath || isSearching || similaritySearchActive || !isInFolder(viewedPath, folderPath)) return;
+    pendingPosition.current = { folder: folderPath, path: viewedPath, index: currentIndex };
+    const t = setTimeout(flushPosition, 400);
+    return () => clearTimeout(t);
+  }, [folderPath, viewedPath, currentIndex, isSearching, similaritySearchActive, flushPosition]);
+  useEffect(() => {
+    window.addEventListener('pagehide', flushPosition);
+    return () => window.removeEventListener('pagehide', flushPosition);
+  }, [flushPosition]);
 
   /** Empty the search box and go back to the folder (or to whatever the filters still select). */
   const clearSearch = () => {
@@ -656,7 +692,7 @@ function App() {
       }
       try {
         const result = await api.scanDirectory(paths[0], sortMethod, recursive);
-        setFolderPath(result.folder); setImages(result.images); setCurrentIndex(result.initial_index);
+        setFolderPath(result.folder); setImages(result.images); setCurrentIndex(openingIndex(paths[0], result));
         showToast(`Loaded ${result.images.length} images`, 'success');
       } catch (e) {
         showToast(`Could not open ${paths[0]}: ${e}`, 'error');
@@ -816,7 +852,13 @@ function App() {
         .then((result) => {
           setImages(result.images);
           updateBatchMap(result.images); // 배치 지도 생성
-          if (currentIndex !== undefined && result.images.length > currentIndex) setCurrentIndex(currentIndex);
+          // Back on the image the app was closed on, by path: the saved index alone pointed at
+          // another image once files had arrived or gone while it was closed.
+          const { folderPositions } = useAppStore.getState();
+          const index = folderPositions[folderKey(folderPath)]
+            ? positionIn(folderPositions, folderPath, result.images)
+            : Math.min(currentIndex ?? 0, Math.max(0, result.images.length - 1));
+          setCurrentIndex(index);
           initialScanDone.current = true;
         }).catch(() => {});
     }
@@ -1034,6 +1076,7 @@ function App() {
                showToast(`Moved ${images.length} files`, 'success'); setSearchQuery(""); setIsSearching(false);
                const result = await api.scanDirectory(folderPath!, sortMethod, recursive);
                setImages(result.images);
+               setCurrentIndex(positionIn(useAppStore.getState().folderPositions, folderPath!, result.images));
              }
           }}
           images={images} currentIndex={currentIndex} batchRange={batchRange}

@@ -160,6 +160,10 @@ export const api = {
   scanDirectory: (path: string, sortMethod?: SortMethod, recursive?: boolean, forceReindex?: boolean) =>
     invoke<ScanResult>("scan_directory", { path: toBackendPath(path), sortMethod, recursive, forceReindex }),
 
+  /** Index a folder for search without opening it (scanDirectory would move the folder watcher). */
+  indexFolder: (path: string, recursive = true) =>
+    invoke<number>("index_folder", { path: toBackendPath(path), recursive }),
+
   updateScanFocus: (index: number) =>
     invoke<void>("update_scan_focus", { index }),
 

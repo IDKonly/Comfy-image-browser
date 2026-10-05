@@ -232,11 +232,17 @@ export const DEFAULT_GENERATOR_SETTINGS: GeneratorSettings = {
 // so a slice's actions may freely read/write fields owned by other slices
 // (set/get operate over the full AppState).
 
+/** Where a folder was left: the image's path, and its index in case that file has gone since. */
+export interface FolderPosition { path: string; index: number }
+
 export interface SessionSlice {
   folderPath: string | null;
   recentFolders: string[];
+  /** Last image viewed in each folder, keyed by `folderKey`, oldest first. */
+  folderPositions: Record<string, FolderPosition>;
   setFolderPath: (path: string | null) => void;
   setRecentFolders: (folders: string[]) => void;
+  rememberFolderPosition: (folder: string, position: FolderPosition) => void;
 }
 
 export interface NavigationSlice {

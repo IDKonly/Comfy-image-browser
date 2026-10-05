@@ -87,6 +87,7 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
       }
       return { folder: "", images: [], initial_index: 0 };
     }
+    if (cmd === "index_folder") return 0;
     if (MOCK_N && cmd === "get_thumbnail") {
       const p = String(args?.path || "").replace(/\\/g, "/");
       return p.replace(/\/(mock_\d+\.png)$/, "/.thumbs/$1");
