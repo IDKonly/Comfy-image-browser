@@ -43,7 +43,7 @@ export async function runPromptGenerator(
     paths: [],
     prompts: rawLines,
     threshold: 0.5,
-    filter: { ...cfg.workshopFilter, preserve_order: true },
+    filter: { ...cfg.workshopFilter, preserve_order: true, use_enhanced: false },
   });
   if (corpus.length === 0) {
     throw new Error('Cleaning removed all prompts. Adjust the Workshop filter.');

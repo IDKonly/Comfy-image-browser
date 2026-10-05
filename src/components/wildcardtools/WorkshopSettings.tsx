@@ -46,12 +46,13 @@ const Cell = ({ label, title, children }: { label: string; title?: string; child
 
 /** Small on/off pill used for the three mode switches. */
 const ModeToggle = ({ label, active, onToggle, color, title }: {
-  label: string; active: boolean; onToggle: () => void; color: 'amber' | 'indigo' | 'emerald'; title: string;
+  label: string; active: boolean; onToggle: () => void; color: 'amber' | 'indigo' | 'emerald' | 'sky'; title: string;
 }) => {
   const on = {
     amber: 'bg-amber-600/25 border-amber-500/50 text-amber-300',
     indigo: 'bg-indigo-600/25 border-indigo-500/50 text-indigo-300',
     emerald: 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300',
+    sky: 'bg-sky-600/25 border-sky-500/50 text-sky-300',
   }[color];
   return (
     <button
@@ -68,7 +69,7 @@ const ModeToggle = ({ label, active, onToggle, color, title }: {
 };
 
 /**
- * Similarity / word / tag / depth controls, the Simple·Mix·Order mode switches, and the
+ * Similarity / word / tag / depth controls, the mode switches, and the
  * advanced Mix sliders. Laid out as wrapping inline rows rather than a 5-column grid of
  * `p-3 rounded-2xl` cards, so the whole settings block costs two rows instead of five.
  */
@@ -132,9 +133,14 @@ export const WorkshopSettings = ({ threshold, onThresholdChange, filter, onFilte
           onToggle={() => onFilterChange({ ...filter, mix_mode: !filter.mix_mode })}
         />
         <ModeToggle
-          label="Order" color="emerald" active={filter.preserve_order}
-          title="Preserve order — keeps original tag order and locks similarity to 1.00"
+          label="Tag order" color="emerald" active={filter.preserve_order}
+          title="Preserve tag order — keeps each prompt's own tag order, skips merging, and locks similarity to 1.00. Independent of Sort, which orders the result list."
           onToggle={() => onFilterChange({ ...filter, preserve_order: !filter.preserve_order })}
+        />
+        <ModeToggle
+          label="Enhanced" color="sky" active={filter.use_enhanced}
+          title="Read each image's enhancer output instead of the prompt you typed. Images with no recorded enhancer output are skipped."
+          onToggle={() => onFilterChange({ ...filter, use_enhanced: !filter.use_enhanced })}
         />
       </div>
     </div>

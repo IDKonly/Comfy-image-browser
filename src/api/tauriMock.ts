@@ -122,6 +122,51 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
     if (cmd === "generate_wildcards") return [];
     if (cmd === "classify_prompts_command") return [];
     if (cmd === "get_tag_suggestions") return [];
+
+    // Tag dictionary. The browser context has no app data folder, so the mock reports the
+    // uninstalled state — which is also the state the rule UI must degrade to gracefully.
+    if (cmd === "tag_dict_status") {
+      return {
+        installed: false,
+        path: "(browser mock)",
+        tagCount: 0,
+        aliasCount: 0,
+        updatedAt: null,
+        sourceUrl: "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/danbooru.csv",
+      };
+    }
+    // Mirrors the backend's no-dictionary path: facts come back, but with no opinion on
+    // category or identity, so every rule count reads zero exactly as a run would.
+    if (cmd === "tag_dict_classify") {
+      return (args?.tags ?? []).map((tag: string) => ({
+        tag, category: "general", count: 0, identityGroup: null, facet: null,
+      }));
+    }
+    if (cmd === "tag_rule_catalog") {
+      return {
+        categories: [
+          { id: "character", label: "Character", hint: "Named characters" },
+          { id: "copyright", label: "Series", hint: "Franchise names" },
+          { id: "artist", label: "Artist", hint: "Artist and circle names" },
+          { id: "meta", label: "Meta", hint: "highres, absurdres" },
+          { id: "quality", label: "Quality", hint: "masterpiece, best quality" },
+          { id: "syntax", label: "Syntax", hint: "<lora:x:1>" },
+          { id: "unknown", label: "Unknown", hint: "Not in the dictionary" },
+        ],
+        identityGroups: [
+          { id: "hair", label: "Hair", hint: "blonde hair, twintails" },
+          { id: "eyes", label: "Eyes", hint: "blue eyes, heterochromia" },
+          { id: "kemonomimi", label: "Ears & tails", hint: "cat ears, fox tail" },
+          { id: "body", label: "Body", hint: "large breasts, petite" },
+          { id: "skin", label: "Skin", hint: "dark skin" },
+          { id: "count", label: "Cast size", hint: "1girl, 2girls" },
+        ],
+        facets: [
+          { id: "color:hair", label: "Hair colour", hint: "blonde hair, black hair" },
+          { id: "color:eyes", label: "Eye colour", hint: "blue eyes, red eyes" },
+        ],
+      };
+    }
     
     return null;
   }, { shouldMockEvents: true });

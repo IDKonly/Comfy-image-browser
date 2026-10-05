@@ -1,6 +1,7 @@
 import { useState, useMemo } from "react";
 import { ChevronDown, FileUp, Save, RefreshCw } from "lucide-react";
-import { FilterState } from "../../store/useAppStore";
+import { FilterState, TagFacts } from "../../store/useAppStore";
+import { tagExclusionReason } from "./filterState";
 import { LABEL, ICON_BTN } from "../ui/tokens";
 import { computeReach, TagSortMode } from "../ui/tagReach";
 import { TagPickerGrid, TagSortToggle, TagSearchField, TagVisual } from "../ui/TagPickerGrid";
@@ -17,6 +18,11 @@ interface ExclusionFiltersSectionProps {
   onSaveFilterList: (key: keyof FilterState, filename: string) => void;
   /** Tags present in the current Workshop input — the universe the grid picks from. */
   uniqueTags: string[];
+  /**
+   * `tag_dict_classify` output, keyed by tag. Lets the grid say when a by-kind rule
+   * already covers a tag, so nobody hand-lists what a rule handles.
+   */
+  facts?: Record<string, TagFacts>;
   /** Re-reads tags from the current images + text prompts. */
   onRescan: () => void;
   scanning: boolean;
@@ -42,7 +48,7 @@ const LISTS: { id: ListId; label: string; filename: string; hint: string }[] = [
  */
 export const ExclusionFiltersSection = ({
   open, onToggle, filter, onFilterChange, onMergeTarget, onSaveFilterList,
-  uniqueTags, onRescan, scanning,
+  uniqueTags, facts, onRescan, scanning,
 }: ExclusionFiltersSectionProps) => {
   const [target, setTarget] = useState('partial_match' as ListId);
   const [sortMode, setSortMode] = useState('reach' as TagSortMode);
@@ -61,13 +67,34 @@ export const ExclusionFiltersSection = ({
   const coveringPartial = (tag: string) =>
     filter.partial_match.find(p => p && p !== tag && tag.includes(p));
 
+  /**
+   * Which by-kind rule already drops this tag, judged with the hand lists taken out of
+   * the picture — otherwise every listed tag would report itself as covered.
+   *
+   * This is what stops the exact list re-growing: a character the Character rule already
+   * takes shows up dimmed here, and adding it changes nothing.
+   */
+  const RULE_NOTE: Record<string, string> = {
+    category: 'the category rules',
+    identity: 'an attribute rule',
+    rarity: 'the rarity floor',
+    facet: 'a facet — it is varied, not dropped',
+  };
+  const coveringRule = (tag: string) => {
+    const f = facts?.[tag];
+    if (!f) return undefined;
+    const reason = tagExclusionReason(tag, { ...filter, exact_match: [], partial_match: [] }, f);
+    return reason && RULE_NOTE[reason] ? RULE_NOTE[reason] : undefined;
+  };
+
   const resolve = (tag: string): TagVisual => {
     const isException = filter.exceptions.includes(tag);
 
     if (target === 'exceptions') {
       const droppedByExact = filter.exact_match.includes(tag);
       const droppedByPartial = filter.partial_match.find(p => p && tag.includes(p));
-      const inert = !droppedByExact && !droppedByPartial;
+      const droppedByRule = coveringRule(tag);
+      const inert = !droppedByExact && !droppedByPartial && !droppedByRule;
       return {
         tone: isException ? 'include' : 'none',
         hint: isException ? 'Kept — overrides the exclusion lists' : 'Add as an exception',
@@ -75,7 +102,9 @@ export const ExclusionFiltersSection = ({
           ? 'Nothing currently drops this tag — an exception would have no effect'
           : droppedByExact
             ? 'Dropped by Exact — an exception rescues it'
-            : `Dropped by Partial rule "${droppedByPartial}" — an exception rescues it`,
+            : droppedByPartial
+              ? `Dropped by Partial rule "${droppedByPartial}" — an exception rescues it`
+              : `Dropped by ${droppedByRule} — an exception rescues it`,
         dimmed: inert && !isException,
       };
     }
@@ -92,19 +121,30 @@ export const ExclusionFiltersSection = ({
 
     // Not listed here — say whether it is already handled somewhere else.
     const covering = coveringPartial(tag);
+    const byRule = coveringRule(tag);
     if (target === 'exact_match') {
       const alreadyGone = covering ?? (filter.partial_match.includes(tag) ? tag : undefined);
+      const note = alreadyGone
+        ? `Already dropped by Partial rule "${alreadyGone}" — an exact entry adds nothing`
+        : byRule
+          ? `Already handled by ${byRule} — an exact entry adds nothing`
+          : undefined;
       return {
-        tone: alreadyGone ? 'exclude-soft' : 'none',
-        note: alreadyGone ? `Already dropped by Partial rule "${alreadyGone}" — an exact entry adds nothing` : undefined,
-        dimmed: !!alreadyGone,
+        tone: note ? 'exclude-soft' : 'none',
+        note,
+        dimmed: !!note,
       };
     }
 
+    const note = covering
+      ? `Already covered by Partial rule "${covering}"`
+      : byRule
+        ? `Already handled by ${byRule}`
+        : undefined;
     return {
-      tone: covering ? 'exclude-soft' : 'none',
-      note: covering ? `Already covered by Partial rule "${covering}"` : undefined,
-      dimmed: !!covering,
+      tone: note ? 'exclude-soft' : 'none',
+      note,
+      dimmed: !!note,
     };
   };
 

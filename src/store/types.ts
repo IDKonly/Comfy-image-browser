@@ -128,6 +128,19 @@ export interface ComparePairing {
 /** Minimum tag overlap for two prompts to be treated as the same generation. */
 export const DEFAULT_PAIR_THRESHOLD = 0.6;
 
+/**
+ * Result-list ordering, applied in the UI over the finished list — the backend always
+ * returns source order, so switching modes reorders what is on screen instead of
+ * regenerating.
+ * - `source` keeps the input order — image order, i.e. chronological for a ComfyUI
+ *   output folder. A merged line sits where its earliest source image was.
+ * - `similarity` groups related lines together (widest line first, then greedy
+ *   nearest-neighbour). It cannot produce a step-by-step sequence: two lines only
+ *   stay separate because they were *below* the merge threshold.
+ * - `random` is a seeded shuffle.
+ */
+export type ResultOrder = 'similarity' | 'source' | 'random';
+
 export interface FilterState {
   partial_match: string[];
   exact_match: string[];
@@ -142,6 +155,98 @@ export interface FilterState {
   mix_tandem_min_branches: number;
   mix_tandem_ratio: number;
   preserve_order: boolean;
+  /**
+   * Read each image's enhancer output instead of the prompt the user typed. Images
+   * with no recorded enhancer output are skipped, so the run yields exactly the
+   * prompts that went through one.
+   */
+  use_enhanced: boolean;
+
+  /**
+   * Dictionary rules — see `src-tauri/src/wildcard/tagdict.rs`. They describe tags by
+   * kind rather than by spelling, so they keep working on characters and franchises no
+   * exclusion list has ever seen. All inert until a tag dictionary is installed.
+   */
+  /** Categories to drop: `character`, `copyright`, `artist`, `meta`, `quality`, `syntax`, `unknown`. */
+  drop_categories: string[];
+  /**
+   * Identity-attribute groups to drop (`hair`, `eyes`, `kemonomimi`, `body`, `skin`,
+   * `count`). Danbooru files these as ordinary general tags, but they pin a line to one
+   * character.
+   */
+  identity_groups: string[];
+  /**
+   * Facets to abstract instead of drop. Members of an enabled facet fold onto one slot,
+   * which lets otherwise-identical lines merge, and the slot expands back to the
+   * alternation of values the run saw: `{blonde hair|black hair}`. Abstraction wins over
+   * the drop rules.
+   */
+  abstract_facets: string[];
+  /** Drop dictionary tags with fewer danbooru posts than this. 0 disables the rule. */
+  min_post_count: number;
+
+  /** How the generated lines are ordered. Applied in the UI, not by the backend. */
+  result_order: ResultOrder;
+  /** Seed for `result_order: 'random'`; bump it to reroll the shuffle. */
+  order_seed: number;
+}
+
+/**
+ * Default state of the tag-dictionary rules.
+ *
+ * Lives here because two places need the same answer: the initial `workshopFilter` in
+ * `workshopSlice`, and the persist migration that backfills a `workshopFilter` stored
+ * before these fields existed. The persist middleware merges shallowly, so a stored
+ * filter replaces the slice default outright — without the migration the rule UI reads
+ * `undefined.includes` and the Workshop panel crashes.
+ *
+ * The five identity/junk rules are on because they are what a hand-built exclusion list
+ * is already trying to say. `unknown` and `min_post_count` are off: those two are the
+ * ones that can quietly take a tag you wanted — anything newer than the dictionary
+ * snapshot, or rare but real — and the picker shows a live count for both before you
+ * switch them on.
+ */
+export const DEFAULT_TAG_RULES = {
+  drop_categories: ['character', 'copyright', 'artist', 'meta', 'quality', 'syntax'],
+  identity_groups: ['hair', 'eyes', 'kemonomimi', 'body', 'skin', 'count'],
+  abstract_facets: [] as string[],
+  min_post_count: 0,
+};
+
+/** One switchable dictionary rule, as `tag_rule_catalog` describes it. */
+export interface RuleOption {
+  id: string;
+  label: string;
+  hint: string;
+}
+
+/** Everything the Workshop can switch on, named by the backend so ids never drift. */
+export interface RuleCatalog {
+  categories: RuleOption[];
+  identityGroups: RuleOption[];
+  facets: RuleOption[];
+}
+
+/** What the dictionary knows about one tag. */
+export interface TagFacts {
+  tag: string;
+  category: 'general' | 'artist' | 'copyright' | 'character' | 'meta' | 'quality' | 'syntax' | 'unknown';
+  /** Danbooru post count; 0 when the tag has no row. */
+  count: number;
+  /** Identity group claiming it with every group enabled, or null. */
+  identityGroup: string | null;
+  /** Facet family it belongs to, whether or not that facet is switched on. */
+  facet: string | null;
+}
+
+export interface TagDictStatus {
+  installed: boolean;
+  path: string;
+  tagCount: number;
+  aliasCount: number;
+  /** Unix seconds of the installed file's mtime. */
+  updatedAt: number | null;
+  sourceUrl: string;
 }
 
 export interface MobileServerSettings {

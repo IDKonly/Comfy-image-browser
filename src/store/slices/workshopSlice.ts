@@ -1,4 +1,4 @@
-import { AppSliceCreator, WorkshopSlice } from '../types';
+import { AppSliceCreator, DEFAULT_TAG_RULES, WorkshopSlice } from '../types';
 
 export const createWorkshopSlice: AppSliceCreator<WorkshopSlice> = (set) => ({
   workshopTargetPaths: [],
@@ -20,6 +20,10 @@ export const createWorkshopSlice: AppSliceCreator<WorkshopSlice> = (set) => ({
     mix_tandem_min_branches: 2,
     mix_tandem_ratio: 0.51,
     preserve_order: false,
+    use_enhanced: false,
+    ...DEFAULT_TAG_RULES,
+    result_order: 'source',
+    order_seed: 0,
   },
 
   setWorkshopFilter: (workshopFilter) => set({ workshopFilter }),

@@ -7,6 +7,9 @@ import type {
   FilterState,
   TwitterSettings,
   MobileServerSettings,
+  RuleCatalog,
+  TagDictStatus,
+  TagFacts,
 } from "../store/useAppStore";
 import type { Subset, WordGroup, Register, ClassificationResult } from "../components/tagclassifier/types";
 
@@ -285,6 +288,21 @@ export const api = {
 
   readFilterFile: (name: string) =>
     invoke<string>("read_filter_file", { name }),
+
+  // Tag dictionary — the booru snapshot behind the Workshop's by-kind filter rules.
+  tagDictStatus: () =>
+    invoke<TagDictStatus>("tag_dict_status"),
+
+  /** Fetches danbooru.csv (~3.5 MB) into the app data folder, replacing any existing copy. */
+  tagDictDownload: () =>
+    invoke<TagDictStatus>("tag_dict_download"),
+
+  /** Category, post count, identity group and facet per tag. Empty when nothing is installed. */
+  tagDictClassify: (tags: string[]) =>
+    invoke<TagFacts[]>("tag_dict_classify", { tags }),
+
+  tagRuleCatalog: () =>
+    invoke<RuleCatalog>("tag_rule_catalog"),
 
   saveToFile: (path: string, content: string) =>
     invoke<void>("save_to_file", { path: toBackendPath(path), content }),

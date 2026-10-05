@@ -8,7 +8,7 @@ use crate::db::DbState;
 use crate::metadata::read_metadata;
 use crate::scanner::{validate_path, WatcherState};
 use super::types::WildcardFilter;
-use super::filter::{apply_filters, apply_filters_ordered};
+use super::filter::{apply_filters, apply_filters_ordered, Abstractor, FilterContext};
 use super::merger::merge_tag_groups;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -147,6 +147,45 @@ pub fn get_tag_counts(
     Ok(counts)
 }
 
+/// Drop repeated lines, keeping the first occurrence so the list stays in source order;
+/// the Workshop applies the presentation order over the finished list.
+///
+/// Every way out of `generate_wildcards` collapses duplicates, because a wildcard file has
+/// no use for the same line twice: the similarity path gets it from `merge_tag_groups`,
+/// which folds identical tag sets before it merges anything, and the simple and
+/// preserve-order paths both come through here. Deduplication runs *before*
+/// `expand_facet_slots`, so two lines that differ only by an abstracted facet have already
+/// become the same slot line and collapse into one — which is the point of abstraction.
+fn dedup_lines(lines: Vec<String>) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    lines.into_iter().filter(|line| seen.insert(line.clone())).collect()
+}
+
+/// Simple mode emits one line per distinct tag set with no merging.
+fn dedup_simple_lines(tag_sets: Vec<HashSet<String>>) -> Vec<String> {
+    dedup_lines(
+        tag_sets
+            .into_iter()
+            .map(|s| {
+                let mut sorted: Vec<_> = s.into_iter().collect();
+                sorted.sort();
+                sorted.join(", ")
+            })
+            .collect(),
+    )
+}
+
+/// Put each abstracted facet's observed members back into the finished lines.
+///
+/// Runs last, after merging and Mix, so a slot that survived into several branches
+/// expands the same way in all of them.
+fn expand_facet_slots(lines: Vec<String>, abstractor: Option<&Abstractor>) -> Vec<String> {
+    match abstractor {
+        Some(a) => lines.into_iter().map(|line| a.expand_line(&line)).collect(),
+        None => lines,
+    }
+}
+
 #[tauri::command]
 pub fn generate_wildcards(
     db_state: tauri::State<'_, DbState>, 
@@ -158,17 +197,34 @@ pub fn generate_wildcards(
 ) -> Result<Vec<String>, String> {
     let total = paths.len() + prompts.len();
     if total == 0 { return Ok(Vec::new()); }
+
+    // Loaded once per run and shared read-only across the rayon workers. `None` when no
+    // dictionary is installed, which makes every dictionary rule a no-op.
+    let tag_dict = super::tagdict::load(window.app_handle());
+    // Collects each enabled facet's members while the tags stream past, so the slots can
+    // be expanded back into `{a|b|c}` once the lines are final.
+    let abstractor = Abstractor::prepare(&filter);
+    let ctx = FilterContext::new(tag_dict.as_deref(), abstractor.as_ref());
     
     let current = Arc::new(AtomicUsize::new(0));
     let last_emitted_percent = Arc::new(AtomicUsize::new(0));
     let max_depth = if filter.max_depth == 0 { 3 } else { filter.max_depth };
     
-    // 1. Fetch prompts from DB/Metadata
+    // 1. Fetch prompts from DB/Metadata.
+    //
+    // In enhanced mode the source is the enhancer's recorded output rather than the
+    // prompt the user typed, and an image with no recorded output is skipped outright:
+    // the mode exists to collect exactly the prompts that went through an enhancer, so
+    // silently substituting the plain prompt would defeat it.
     let mut db_prompts = HashMap::new();
     if !paths.is_empty() {
         let state = db_state.0.lock().unwrap();
         if let Some(db) = state.as_ref() {
-            if let Ok(images) = db.get_images_by_paths(&paths) {
+            if filter.use_enhanced {
+                if let Ok(map) = db.get_enhanced_prompts_by_paths(&paths) {
+                    db_prompts = map;
+                }
+            } else if let Ok(images) = db.get_images_by_paths(&paths) {
                 for img in images {
                     if let Some(p) = img.prompt {
                         db_prompts.insert(img.path, p);
@@ -178,21 +234,34 @@ pub fn generate_wildcards(
         }
     }
 
+    // Enhancer output is only ever read from the index; parsing it back out of every
+    // file would mean a full metadata read per image for a mode whose whole point is
+    // to select a subset. An unindexed image is simply not part of that subset.
+    let read_source = |path: &String| -> (Option<String>, Option<ImageMetadata>) {
+        if let Some(p) = db_prompts.get(path) {
+            return (Some(p.clone()), None);
+        }
+        if filter.use_enhanced {
+            return (None, None);
+        }
+        let meta = read_metadata(path).ok();
+        let p = meta.as_ref().and_then(|m| m.prompt.clone());
+        (p, meta)
+    };
+
     // PRESERVE ORDER PATH: maintain input order, skip HashSet/merging
     if filter.preserve_order {
         let mut ordered: Vec<String> = Vec::with_capacity(total);
 
         for path in &paths {
-            let prompt_opt = db_prompts.get(path).cloned().or_else(|| {
-                read_metadata(path).ok().and_then(|m| m.prompt)
-            });
+            let (prompt_opt, _) = read_source(path);
             if let Some(prompt) = prompt_opt {
                 let mut seen = HashSet::new();
                 let tags: Vec<String> = split_prompt_tags(&prompt)
                     .into_iter()
                     .filter(|s| seen.insert(s.clone()))
                     .collect();
-                let filtered = apply_filters_ordered(tags, &filter);
+                let filtered = apply_filters_ordered(tags, &filter, ctx);
                 if (filter.min_tags == 0 || filtered.len() >= filter.min_tags as usize) && !filtered.is_empty() {
                     ordered.push(filtered.join(", "));
                 }
@@ -205,32 +274,30 @@ pub fn generate_wildcards(
                 .into_iter()
                 .filter(|s| seen.insert(s.clone()))
                 .collect();
-            let filtered = apply_filters_ordered(tags, &filter);
+            let filtered = apply_filters_ordered(tags, &filter, ctx);
             if (filter.min_tags == 0 || filtered.len() >= filter.min_tags as usize) && !filtered.is_empty() {
                 ordered.push(filtered.join(", "));
             }
         }
 
         let _ = window.emit("workshop-progress", 100.0f32);
-        return Ok(ordered);
+        // This branch also serves Simple mode — `apply_filters_ordered` honours
+        // `simple_mode` itself — so without this it was the one way to ask the Workshop for
+        // a result list and get every repeated prompt back verbatim.
+        return Ok(expand_facet_slots(dedup_lines(ordered), abstractor.as_ref()));
     }
 
     // 2. Process Image Paths (with Sync logic)
     let results: Vec<(String, Option<String>, Option<ImageMetadata>)> = paths.par_iter()
         .map(|path| {
-            if let Some(p) = db_prompts.get(path) {
-                (path.clone(), Some(p.clone()), None)
-            } else {
-                let meta = read_metadata(path).ok();
-                let p = meta.as_ref().and_then(|m| m.prompt.clone());
-                (path.clone(), p, meta)
-            }
+            let (p, meta) = read_source(path);
+            (path.clone(), p, meta)
         })
         .collect();
 
     // Sync newly parsed ones to DB
     let newly_parsed: Vec<(String, Option<ImageMetadata>)> = results.iter()
-        .filter(|(path, _, _)| !db_prompts.contains_key(path))
+        .filter(|(path, _, meta)| meta.is_some() && !db_prompts.contains_key(path))
         .map(|(path, _, meta)| (path.clone(), meta.clone()))
         .collect();
     sync_newly_parsed_metadata(&db_state, &newly_parsed);
@@ -240,7 +307,7 @@ pub fn generate_wildcards(
             let res = if let Some(prompt) = prompt_opt {
                 let tags: HashSet<String> = split_prompt_tags(&prompt).into_iter().collect();
 
-                let filtered = apply_filters(tags, &filter);
+                let filtered = apply_filters(tags, &filter, ctx);
                 if filter.min_tags > 0 && filtered.len() < filter.min_tags as usize {
                     HashSet::new()
                 } else {
@@ -267,7 +334,7 @@ pub fn generate_wildcards(
         .map(|prompt| {
             let tags: HashSet<String> = split_prompt_tags(prompt).into_iter().collect();
 
-            let filtered = apply_filters(tags, &filter);
+            let filtered = apply_filters(tags, &filter, ctx);
             
             let c = current.fetch_add(1, Ordering::SeqCst) + 1;
             let percent = (c * 100 / total) as usize;
@@ -289,16 +356,7 @@ pub fn generate_wildcards(
     tag_sets.extend(text_tag_sets);
 
     if filter.simple_mode {
-        let mut unique_prompts: HashSet<String> = tag_sets.into_iter()
-            .map(|s| {
-                let mut sorted: Vec<_> = s.into_iter().collect();
-                sorted.sort();
-                sorted.join(", ")
-            })
-            .collect();
-        let mut results: Vec<_> = unique_prompts.drain().collect();
-        results.sort();
-        return Ok(results);
+        return Ok(expand_facet_slots(dedup_simple_lines(tag_sets), abstractor.as_ref()));
     }
 
     let mut results = merge_tag_groups(tag_sets, threshold, max_depth);
@@ -307,7 +365,7 @@ pub fn generate_wildcards(
         results = results.into_iter().map(|s| super::mix::mix_mode_transform(&s, filter.mix_depth, filter.mix_tandem_min_branches, filter.mix_tandem_ratio)).collect();
     }
     
-    Ok(results)
+    Ok(expand_facet_slots(results, abstractor.as_ref()))
 }
 
 #[tauri::command]
@@ -323,13 +381,22 @@ pub fn compare_tags(
 ) -> Result<Vec<String>, String> {
     let total = target_paths.len() + target_prompts.len() + comparison_paths.len() + comparison_prompts.len();
     if target_paths.is_empty() && target_prompts.is_empty() { return Ok(Vec::new()); }
+
+    let tag_dict = super::tagdict::load(window.app_handle());
+    let abstractor = Abstractor::prepare(&filter);
+    let ctx = FilterContext::new(tag_dict.as_deref(), abstractor.as_ref());
     
     let current = Arc::new(AtomicUsize::new(0));
     let last_emitted_percent = Arc::new(AtomicUsize::new(0));
     let max_depth = if filter.max_depth == 0 { 3 } else { filter.max_depth };
 
-    // 1. Fetch prompts for all paths
+    // 1. Fetch prompts for all paths.
+    //
+    // Enhanced mode swaps the source for the *target* side only. The comparison side is
+    // a subtractive tag pool — a blacklist — and narrowing it to enhanced-only images
+    // would quietly shrink what gets subtracted, which is not what the switch is for.
     let mut db_prompts = HashMap::new();
+    let mut enhanced_targets = HashMap::new();
     if !target_paths.is_empty() || !comparison_paths.is_empty() {
         let state = db_state.0.lock().unwrap();
         if let Some(db) = state.as_ref() {
@@ -341,12 +408,21 @@ pub fn compare_tags(
                     }
                 }
             }
+            if filter.use_enhanced {
+                if let Ok(map) = db.get_enhanced_prompts_by_paths(&target_paths) {
+                    enhanced_targets = map;
+                }
+            }
         }
     }
 
     // 2. Build Target Tag Sets (Images + Text)
     let target_results: Vec<(String, Option<String>, Option<ImageMetadata>)> = target_paths.par_iter()
         .map(|path| {
+            if filter.use_enhanced {
+                // No recorded enhancer output means this image is not part of the subset.
+                return (path.clone(), enhanced_targets.get(path).cloned(), None);
+            }
             if let Some(p) = db_prompts.get(path) {
                 (path.clone(), Some(p.clone()), None)
             } else {
@@ -455,22 +531,13 @@ pub fn compare_tags(
     let filtered_sets: Vec<HashSet<String>> = target_tags_sets.into_iter()
         .map(|s| {
             let diff: HashSet<_> = s.difference(&comparison_tags).cloned().collect();
-            apply_filters(diff, &filter)
+            apply_filters(diff, &filter, ctx)
         })
         .filter(|s| !s.is_empty())
         .collect();
     
     if filter.simple_mode {
-        let mut unique_prompts: HashSet<String> = filtered_sets.into_iter()
-            .map(|s| {
-                let mut sorted: Vec<_> = s.into_iter().collect();
-                sorted.sort();
-                sorted.join(", ")
-            })
-            .collect();
-        let mut results: Vec<_> = unique_prompts.drain().collect();
-        results.sort();
-        return Ok(results);
+        return Ok(expand_facet_slots(dedup_simple_lines(filtered_sets), abstractor.as_ref()));
     }
     
     let mut results = merge_tag_groups(filtered_sets, threshold, max_depth);
@@ -479,7 +546,7 @@ pub fn compare_tags(
         results = results.into_iter().map(|s| super::mix::mix_mode_transform(&s, filter.mix_depth, filter.mix_tandem_min_branches, filter.mix_tandem_ratio)).collect();
     }
     
-    Ok(results)
+    Ok(expand_facet_slots(results, abstractor.as_ref()))
 }
 
 #[tauri::command]
@@ -553,6 +620,45 @@ pub fn write_filter_file(app_handle: tauri::AppHandle, name: String, content: St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tag order is the one mode that keeps each prompt's own tag order, which is exactly
+    /// why it cannot lean on the set-based collapsing the other two paths get for free.
+    #[test]
+    fn dedup_lines_keeps_the_first_of_each_repeat() {
+        let lines = vec![
+            "1girl, solo, outdoors".to_string(),
+            "1girl, smile".to_string(),
+            "1girl, solo, outdoors".to_string(),
+            "1girl, smile".to_string(),
+        ];
+        assert_eq!(
+            dedup_lines(lines),
+            vec!["1girl, solo, outdoors".to_string(), "1girl, smile".to_string()],
+        );
+    }
+
+    /// Order is part of the line here: two prompts with the same tags in a different order
+    /// are two different wildcard lines, and Tag order exists to keep them apart.
+    #[test]
+    fn dedup_lines_does_not_reorder_to_find_duplicates() {
+        let lines = vec!["1girl, solo".to_string(), "solo, 1girl".to_string()];
+        assert_eq!(dedup_lines(lines.clone()), lines);
+    }
+
+    /// Simple mode goes the other way: the tag set is the identity, so the same tags in any
+    /// order are one line.
+    #[test]
+    fn dedup_simple_lines_folds_sets_that_differ_only_in_order() {
+        let sets = vec![
+            HashSet::from(["1girl".to_string(), "solo".to_string()]),
+            HashSet::from(["solo".to_string(), "1girl".to_string()]),
+            HashSet::from(["1girl".to_string(), "smile".to_string()]),
+        ];
+        assert_eq!(
+            dedup_simple_lines(sets),
+            vec!["1girl, solo".to_string(), "1girl, smile".to_string()],
+        );
+    }
 
     #[test]
     fn classify_nsfw_lines_flags_per_line() {

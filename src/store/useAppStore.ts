@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { AppState, DEFAULT_SHORTCUTS, DEFAULT_NSFW_TAGS } from './types';
+import { AppState, DEFAULT_SHORTCUTS, DEFAULT_NSFW_TAGS, DEFAULT_TAG_RULES } from './types';
 import { createSessionSlice } from './slices/sessionSlice';
 import { createNavigationSlice } from './slices/navigationSlice';
 import { createSettingsSlice } from './slices/settingsSlice';
@@ -20,7 +20,7 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'comfy-image-browser-storage',
-      version: 7,
+      version: 8,
       storage: createJSONStorage(() => localStorage),
       migrate: (persistedState: any, version: number) => {
         if (version < 1) {
@@ -79,6 +79,22 @@ export const useAppStore = create<AppState>()(
           if (persistedState) {
             persistedState.shortcuts = { ...DEFAULT_SHORTCUTS, ...persistedState.shortcuts };
             persistedState.batchSubMode = 'grid';
+          }
+        }
+
+        // v8: the tag-dictionary rules. `workshopFilter` is persisted whole and merged
+        // shallowly, so a filter stored before these fields existed arrives without them
+        // and every `filter.drop_categories.includes(...)` in the rule UI throws.
+        if (version < 8) {
+          if (persistedState) {
+            const stored = persistedState.workshopFilter ?? {};
+            persistedState.workshopFilter = {
+              ...stored,
+              drop_categories: stored.drop_categories ?? DEFAULT_TAG_RULES.drop_categories,
+              identity_groups: stored.identity_groups ?? DEFAULT_TAG_RULES.identity_groups,
+              abstract_facets: stored.abstract_facets ?? DEFAULT_TAG_RULES.abstract_facets,
+              min_post_count: stored.min_post_count ?? DEFAULT_TAG_RULES.min_post_count,
+            };
           }
         }
 

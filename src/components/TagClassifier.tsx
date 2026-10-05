@@ -301,9 +301,12 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
         const targetPaths = rawImages.map(img => img.path);
         showToast(`Processing images through workshop engine...`, "info");
         
+        // The Workshop's Enhanced switch is its own extraction mode; inheriting it here
+        // would silently drop every image with no recorded enhancer output.
+        const cleaningFilter = { ...workshopFilter, use_enhanced: false };
         const raw: string[] = isTauri
-          ? await api.generateWildcards({ paths: targetPaths, prompts: [], threshold: 0.95, filter: workshopFilter })
-          : await tauriInvokeMock("generate_wildcards", { paths: targetPaths, prompts: [], threshold: 0.95, filter: workshopFilter });
+          ? await api.generateWildcards({ paths: targetPaths, prompts: [], threshold: 0.95, filter: cleaningFilter })
+          : await tauriInvokeMock("generate_wildcards", { paths: targetPaths, prompts: [], threshold: 0.95, filter: cleaningFilter });
 
         const results = (raw ?? []).filter(l => l.trim());
         if (results.length === 0) {

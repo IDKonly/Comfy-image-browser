@@ -6,7 +6,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { Wand2, ListFilter, LayoutGrid, FilePlus, FolderPlus, Play, RefreshCw, PanelRight, Trash2, FileUp } from "lucide-react";
 import { useToast } from "./Toast";
 import { TagRefiner } from "./TagRefiner";
-import { useAppStore, FilterState } from "../store/useAppStore";
+import { useAppStore, DEFAULT_TAG_RULES, FilterState, RuleCatalog, TagDictStatus, TagFacts } from "../store/useAppStore";
 import { splitLines, splitCommaOrNewline, splitPromptTags, uniqueMerge } from "./wildcardtools/utils";
 import { MergeFilterModal } from "./wildcardtools/MergeFilterModal";
 import { InputRail, InputTab } from "./wildcardtools/InputRail";
@@ -15,8 +15,20 @@ import { TextPromptsPanel } from "./wildcardtools/TextPromptsPanel";
 import { CleaningBaseCard } from "./wildcardtools/CleaningBaseCard";
 import { WorkshopSettings } from "./wildcardtools/WorkshopSettings";
 import { ExclusionFiltersSection } from "./wildcardtools/ExclusionFiltersSection";
+import { TagRulesSection } from "./wildcardtools/TagRulesSection";
 import { WorkshopResults } from "./wildcardtools/WorkshopResults";
+import { orderResults } from "./wildcardtools/resultOrder";
+import { tagExclusionReason } from "./wildcardtools/filterState";
 import { ToolShell, ICON_BTN, BAR_BTN, BAR_BTN_GHOST } from "./ui";
+
+/**
+ * Whether this session has already tried to fetch the tag dictionary on its own.
+ *
+ * Module scope rather than a ref, so closing and reopening the Workshop on a machine with
+ * no network does not re-attempt the ~3.5 MB download every time. The Install button in
+ * the Tag rules section is always there for a manual retry.
+ */
+let dictAutoInstallTried = false;
 
 interface WildcardToolsProps {
   onClose: () => void;
@@ -29,6 +41,8 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   const [inputTab, setInputTab] = useState<InputTab>('images');
   const [isResultsOpen, setIsResultsOpen] = useState(true);
   const [threshold, setThreshold] = useState(0.5);
+  // The backend always returns source order; `orderedResults` is the presentation
+  // permutation, so changing the sort reorders on the spot instead of regenerating.
   const [results, setResults] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -49,6 +63,28 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   const [scanningTags, setScanningTags] = useState(false);
   const [mergeTarget, setMergeTarget] = useState<keyof FilterState | null>(null);
   const isLoaded = useRef(false);
+
+  // Tag dictionary: the by-kind rules and everything they need to explain themselves.
+  const [showTagRules, setShowTagRules] = useState(false);
+  const [dictStatus, setDictStatus] = useState<TagDictStatus | null>(null);
+  const [ruleCatalog, setRuleCatalog] = useState<RuleCatalog | null>(null);
+  const [tagFacts, setTagFacts] = useState<Record<string, TagFacts>>({});
+  const [downloadingDict, setDownloadingDict] = useState(false);
+  const [pruningLists, setPruningLists] = useState(false);
+
+  const orderedResults = useMemo(
+    () => orderResults(results, filter.result_order, filter.order_seed),
+    [results, filter.result_order, filter.order_seed],
+  );
+
+  // Sorted, lowercased tag universe for the exclusion picker. The filter lists are matched
+  // case-sensitively by the backend against tags that arrive lowercased, so folding here
+  // keeps the grid's membership checks aligned with what the run will actually do.
+  const inputTags = useMemo(
+    () => Array.from(new Set(Object.keys(tagCounts).map(t => t.toLowerCase()))).sort(),
+    [tagCounts]
+  );
+
 
   const { showToast } = useToast();
   const targetPathsRef = useRef(targetPaths);
@@ -89,6 +125,15 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
         mix_tandem_ratio: currentFilter.mix_tandem_ratio ?? 0.51,
         simple_exclusions: currentFilter.simple_exclusions || [],
         preserve_order: currentFilter.preserve_order ?? false,
+        use_enhanced: currentFilter.use_enhanced ?? false,
+        result_order: currentFilter.result_order ?? 'source',
+        order_seed: currentFilter.order_seed ?? 0,
+        // A `workshop_filter` written before the tag-dictionary rules existed has none of
+        // these keys, and the rule UI reads them as arrays.
+        drop_categories: currentFilter.drop_categories ?? DEFAULT_TAG_RULES.drop_categories,
+        identity_groups: currentFilter.identity_groups ?? DEFAULT_TAG_RULES.identity_groups,
+        abstract_facets: currentFilter.abstract_facets ?? DEFAULT_TAG_RULES.abstract_facets,
+        min_post_count: currentFilter.min_post_count ?? DEFAULT_TAG_RULES.min_post_count,
       });
 
       // Load filter text lists ONLY if we don't have a saved filter state in settingsStore
@@ -136,6 +181,21 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
 
   useEffect(() => {
     loadSettings();
+    // Status and catalog are cheap and rule ids come from Rust, so the UI never
+    // hard-codes one the backend might rename.
+    //
+    // The by-kind rules are on out of the box — `DEFAULT_TAG_RULES` switches six categories
+    // and six identity groups on — but every one of them is inert without the dictionary
+    // they read, so on a machine that has never installed it the whole section reads as off
+    // and a run applies none of them. Fetch it once in the background when it is missing,
+    // which is what makes the defaults mean anything on a fresh install.
+    api.tagDictStatus()
+      .then(status => {
+        setDictStatus(status);
+        if (!status.installed) autoInstallDictionary();
+      })
+      .catch(() => {});
+    api.tagRuleCatalog().then(setRuleCatalog).catch(() => {});
 
     const unlistenProgress = listen('workshop-progress', (event: any) => {
         const val = event.payload;
@@ -187,6 +247,13 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   useEffect(() => {
     saveSettings();
   }, [threshold, filter, recursive]);
+
+  // Re-read the dictionary's verdict whenever the input tag universe changes, so every
+  // rule count on screen is about the tags this run would actually see.
+  useEffect(() => {
+    if (!dictStatus?.installed) return;
+    refreshTagFacts(inputTags);
+  }, [inputTags, dictStatus?.installed, dictStatus?.updatedAt]);
 
   const handleMerge = (newTags: string[]) => {
     if (!mergeTarget) return;
@@ -371,6 +438,104 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
     if (next && Object.keys(tagCounts).length === 0 && !scanningTags) rescanInputTags();
   };
 
+  /**
+   * Ask the backend what it makes of a set of tags. Returns an empty map when no
+   * dictionary is installed, which is exactly what the rule UI wants: every count reads
+   * zero and every toggle is inert, matching what a run would actually do.
+   */
+  const classifyTags = async (tags: string[]): Promise<Record<string, TagFacts>> => {
+    if (tags.length === 0) return {};
+    const facts = await api.tagDictClassify(tags);
+    return Object.fromEntries(facts.map(f => [f.tag, f]));
+  };
+
+  const refreshTagFacts = async (tags: string[]) => {
+    try {
+      setTagFacts(await classifyTags(tags));
+    } catch (e: any) {
+      showToast(e.toString(), "error");
+    }
+  };
+
+  /**
+   * Install the dictionary without being asked, the first time the Workshop opens without
+   * one. Silent on failure: offline is not an error the user asked to hear about, and the
+   * section already says "not installed" and offers the button.
+   */
+  const autoInstallDictionary = async () => {
+    if (dictAutoInstallTried) return;
+    dictAutoInstallTried = true;
+    setDownloadingDict(true);
+    try {
+      const status = await api.tagDictDownload();
+      setDictStatus(status);
+      showToast(`Tag dictionary installed — ${status.tagCount.toLocaleString()} tags`, "success");
+    } catch {
+      // Left to the manual Install button.
+    } finally {
+      setDownloadingDict(false);
+    }
+  };
+
+  const downloadDictionary = async () => {
+    setDownloadingDict(true);
+    try {
+      const status = await api.tagDictDownload();
+      setDictStatus(status);
+      await refreshTagFacts(inputTags);
+      showToast(`Tag dictionary installed — ${status.tagCount.toLocaleString()} tags`, "success");
+    } catch (e: any) {
+      showToast(e.toString(), "error");
+    } finally {
+      setDownloadingDict(false);
+    }
+  };
+
+  /**
+   * Drop the exclusion-list entries the by-kind rules now cover.
+   *
+   * The hand-built lists grew mostly out of naming characters one at a time; once
+   * "Character" is a rule, those lines are dead weight that only make the list harder to
+   * read. An entry is pruned only when a currently-enabled rule would drop it anyway —
+   * turning a rule back off therefore cannot resurrect a tag the pruned entry was the
+   * only guard for, because the rule and the entry agreed on it.
+   */
+  const pruneCoveredEntries = async () => {
+    setPruningLists(true);
+    try {
+      const entries = Array.from(new Set([...filter.exact_match, ...filter.partial_match]));
+      const facts = await classifyTags(entries);
+      if (Object.keys(facts).length === 0) {
+        showToast("Install the tag dictionary first", "info");
+        return;
+      }
+      const covered = (entry: string) => {
+        const reason = tagExclusionReason(entry, { ...filter, exact_match: [], partial_match: [] }, facts[entry]);
+        return reason === 'category' || reason === 'identity' || reason === 'rarity';
+      };
+      const exact = filter.exact_match.filter(e => !covered(e));
+      const partial = filter.partial_match.filter(e => !covered(e));
+      const removed = (filter.exact_match.length - exact.length) + (filter.partial_match.length - partial.length);
+      if (removed === 0) {
+        showToast("Nothing to prune — no list entry is covered by an active rule", "info");
+        return;
+      }
+      setFilter({ ...filter, exact_match: exact, partial_match: partial });
+      showToast(`Pruned ${removed} entr${removed === 1 ? 'y' : 'ies'} the rules already cover`, "success");
+    } catch (e: any) {
+      showToast(e.toString(), "error");
+    } finally {
+      setPruningLists(false);
+    }
+  };
+
+  /** Pull the tag universe and its dictionary facts the first time the rules are revealed. */
+  const toggleTagRules = () => {
+    const next = !showTagRules;
+    setShowTagRules(next);
+    if (next && Object.keys(tagCounts).length === 0 && !scanningTags) rescanInputTags();
+  };
+
   const saveFilterList = async (key: keyof FilterState, filename: string) => {
     try {
         const content = (filter[key] as string[]).join(', ');
@@ -382,20 +547,20 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   };
 
   const copyToClipboard = () => {
-    navigator.clipboard.writeText(results.join('\n'))
-      .then(() => showToast(`Copied ${results.length} line(s) to clipboard`, "success"))
+    navigator.clipboard.writeText(orderedResults.join('\n'))
+      .then(() => showToast(`Copied ${orderedResults.length} line(s) to clipboard`, "success"))
       .catch(e => showToast(`Copy failed: ${e}`, "error"));
   };
 
   const handleExport = async () => {
-    if (results.length === 0) return;
+    if (orderedResults.length === 0) return;
     try {
       const path = await save({
         filters: [{ name: 'Text', extensions: ['txt'] }],
         defaultPath: 'wildcards.txt'
       });
       if (path) {
-        await api.saveToFile(path, results.join('\n'));
+        await api.saveToFile(path, orderedResults.join('\n'));
         showToast("Exported successfully", "success");
       }
     } catch (e: any) {
@@ -411,14 +576,6 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
 
   const textLineCount = splitLines(textInput).length;
   const hasInput = targetPaths.length > 0 || textInput.trim() !== "";
-
-  // Sorted, lowercased tag universe for the exclusion picker. The filter lists are matched
-  // case-sensitively by the backend against tags that arrive lowercased, so folding here
-  // keeps the grid's membership checks aligned with what the run will actually do.
-  const inputTags = useMemo(
-    () => Array.from(new Set(Object.keys(tagCounts).map(t => t.toLowerCase()))).sort(),
-    [tagCounts]
-  );
 
   return (
     <>
@@ -503,6 +660,21 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
               onFilterChange={setFilter}
             />
 
+            <TagRulesSection
+              open={showTagRules}
+              onToggle={toggleTagRules}
+              filter={filter}
+              onFilterChange={setFilter}
+              uniqueTags={inputTags}
+              facts={tagFacts}
+              catalog={ruleCatalog}
+              status={dictStatus}
+              onDownload={downloadDictionary}
+              downloading={downloadingDict}
+              onPruneLists={pruneCoveredEntries}
+              pruning={pruningLists}
+            />
+
             <ExclusionFiltersSection
               open={showFilters}
               onToggle={toggleFilters}
@@ -511,6 +683,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
               onMergeTarget={setMergeTarget}
               onSaveFilterList={saveFilterList}
               uniqueTags={inputTags}
+              facts={tagFacts}
               onRescan={rescanInputTags}
               scanning={scanningTags}
             />
@@ -547,7 +720,15 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
 
         {/* Right Rail: results */}
         <aside className={`shrink-0 min-h-0 flex-col bg-solid-nested overflow-hidden flex w-full max-lg:h-96 max-lg:border-t border-white/5 ${isResultsOpen ? 'lg:flex lg:w-[320px] lg:border-l' : 'lg:hidden'}`}>
-          <WorkshopResults results={results} onCopy={copyToClipboard} onExport={handleExport} />
+          <WorkshopResults
+            results={orderedResults}
+            order={filter.result_order}
+            orderSeed={filter.order_seed}
+            onOrderChange={result_order => setFilter({ ...filter, result_order })}
+            onReroll={() => setFilter({ ...filter, order_seed: (filter.order_seed + 1) >>> 0 })}
+            onCopy={copyToClipboard}
+            onExport={handleExport}
+          />
         </aside>
       </div>
     </ToolShell>

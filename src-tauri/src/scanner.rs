@@ -737,8 +737,17 @@ pub fn search_similar_images(
         crate::wildcard::utils::split_prompt_tags(&prompt).into_iter().collect();
     log::info!("[Similarity Search] Parsed tags ({} total): {:?}", current_tags.len(), current_tags);
 
-    // 3. Filter current tags using WildcardFilter
-    let mut filtered_tags = crate::wildcard::filter::apply_filters(current_tags, &filter);
+    // 3. Filter current tags using WildcardFilter.
+    //
+    // Deliberately without the tag dictionary: those rules exist to keep identity out of
+    // *wildcard output*, but this search ranks by rarest shared tag, and a character or
+    // copyright name is the strongest similarity signal there is. Dropping them would
+    // make "find more of this character" stop finding the character.
+    let mut filtered_tags = crate::wildcard::filter::apply_filters(
+        current_tags,
+        &filter,
+        crate::wildcard::filter::FilterContext::default(),
+    );
     if exclude_syntax_tokens.unwrap_or(false) {
         let before = filtered_tags.len();
         filtered_tags.retain(|t| !crate::wildcard::utils::is_prompt_syntax_token(t));

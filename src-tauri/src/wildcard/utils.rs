@@ -125,9 +125,14 @@ fn isolate_angle_tokens(s: &str) -> String {
 /// a `contains`-based exclusion filter matching "lora" would drop the real tag along with it.
 /// Each resulting tag is brace-balanced via [`remove_unbalanced_braces`], trimmed, and empty
 /// tags are dropped.
+///
+/// Newlines separate tags exactly like commas do. A wildcard file is line-addressed — one
+/// prompt per line — so a tag may never carry a line break out of here, and multi-line sources
+/// are real: a `CLIPTextEncode` box wraps its text, and an enhancer's recorded output
+/// arrives as newline-separated sections.
 pub fn split_prompt_tags<S: AsRef<str>>(prompt: S) -> Vec<String> {
     isolate_angle_tokens(prompt.as_ref())
-        .split(',')
+        .split(|c: char| c == ',' || c.is_control())
         .map(remove_unbalanced_braces)
         .filter(|s| !s.trim().is_empty())
         .collect()
@@ -155,6 +160,24 @@ mod split_tests {
         assert_eq!(tags[1], "white sports bra");
         assert_eq!(tags[2], "<lora:cutesexy(taken2212)-@yjcg:1.0>");
         assert_eq!(tags[3], "<lora:kisaki_(swimsuit)-@a6uj:1.0>");
+    }
+
+    /// A wildcard line must never contain a line break, so newlines separate tags.
+    #[test]
+    fn newlines_separate_tags_like_commas() {
+        // The exact shape an enhancer's recorded output takes.
+        let enhanced = "1girl, \nyuuka \\(blue archive\\), \n\nalternate costume, arm rest, ass";
+        let tags = split_prompt_tags(enhanced);
+        assert_eq!(tags, vec![
+            "1girl",
+            "yuuka \\(blue archive\\)",
+            "alternate costume",
+            "arm rest",
+            "ass",
+        ]);
+        assert!(tags.iter().all(|t| !t.chars().any(char::is_control)));
+        // Windows line endings too.
+        assert_eq!(split_prompt_tags("a\r\nb"), vec!["a", "b"]);
     }
 
     #[test]

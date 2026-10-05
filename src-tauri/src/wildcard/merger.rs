@@ -117,7 +117,10 @@ fn recursive_merge_id(tag_sets: &[HashSet<u32>], threshold: f32, current_depth: 
             (id, val)
         })
         .collect();
-    candidates.sort_by_key(|&(_, val)| std::cmp::Reverse(val));
+    // Tie-break on the tag id: `tag_freqs` is a HashMap, so equal-gain candidates
+    // would otherwise be ordered differently on every run and the merged string
+    // itself would change between two identical inputs.
+    candidates.sort_by_key(|&(id, val)| (std::cmp::Reverse(val), id));
 
     let mut used_in_pool = vec![false; pool.len()];
     let mut processed_sets_count = 0;
@@ -206,44 +209,55 @@ fn recursive_merge_id(tag_sets: &[HashSet<u32>], threshold: f32, current_depth: 
     }
 }
 
-/// Main entry point for merging large numbers of tag groups. 
+/// Main entry point for merging large numbers of tag groups.
 /// Partitions data into frequent and rare sets to balance compression and diversity.
+///
+/// `tag_groups` is in source order (image order, then text-prompt order) and the result
+/// comes back in that same order: each merged line sits where its earliest source prompt
+/// sat. Presentation order is the caller's business — the Workshop reorders the finished
+/// list in the UI so changing the setting does not mean regenerating.
 pub fn merge_tag_groups(tag_groups: Vec<HashSet<String>>, threshold: f32, max_depth: u32) -> Vec<String> {
     if tag_groups.is_empty() { return Vec::new(); }
-    
-    let mut set_counts: HashMap<Vec<String>, u32> = HashMap::new();
-    for s in tag_groups {
+
+    // (count, first source index) per distinct tag set.
+    let mut set_counts: HashMap<Vec<String>, (u32, usize)> = HashMap::new();
+    for (idx, s) in tag_groups.into_iter().enumerate() {
         let mut v: Vec<_> = s.into_iter().collect();
         v.sort();
-        *set_counts.entry(v).or_insert(0) += 1;
+        let e = set_counts.entry(v).or_insert((0, idx));
+        e.0 += 1;
+        if idx < e.1 { e.1 = idx; }
     }
 
-    let total_instances: u32 = set_counts.values().sum();
+    let total_instances: u32 = set_counts.values().map(|(c, _)| *c).sum();
     let avg_freq = total_instances as f32 / set_counts.len() as f32;
 
     let mut major_sets = Vec::new();
     let mut minor_sets = Vec::new();
 
-    for (tags, count) in set_counts {
+    for (tags, (count, first_idx)) in set_counts {
         let set: HashSet<String> = tags.into_iter().collect();
-        if count as f32 > avg_freq * 1.5 || count > 5 {
-            for _ in 0..count { major_sets.push(set.clone()); }
-        } else {
-            for _ in 0..count { minor_sets.push(set.clone()); }
-        }
+        let bucket = if count as f32 > avg_freq * 1.5 || count > 5 { &mut major_sets } else { &mut minor_sets };
+        for _ in 0..count { bucket.push((first_idx, set.clone())); }
     }
 
+    // `set_counts` is a HashMap, so its iteration order changes between runs. Sorting
+    // both buckets by source index makes component labelling — and therefore the merged
+    // strings themselves — reproducible for a given input.
+    major_sets.sort_by_key(|(idx, _)| *idx);
+    minor_sets.sort_by_key(|(idx, _)| *idx);
+
     let mut all_unique_tags = HashSet::new();
-    for s in major_sets.iter().chain(minor_sets.iter()) {
+    for (_, s) in major_sets.iter().chain(minor_sets.iter()) {
         for t in s { all_unique_tags.insert(t.clone()); }
     }
     let mut tag_vec: Vec<_> = all_unique_tags.into_iter().collect();
     tag_vec.sort();
-    
+
     let tag_to_id: HashMap<String, u32> = tag_vec.iter().cloned().enumerate().map(|(i, t)| (t, i as u32)).collect();
     let id_to_tag: HashMap<u32, String> = tag_vec.into_iter().enumerate().map(|(i, t)| (i as u32, t)).collect();
 
-    let mut final_results = Vec::new();
+    let mut final_results: Vec<(usize, String)> = Vec::new();
     if !major_sets.is_empty() {
         final_results.extend(process_merge_logic_id(major_sets, threshold, max_depth, &tag_to_id, &id_to_tag));
     }
@@ -251,21 +265,25 @@ pub fn merge_tag_groups(tag_groups: Vec<HashSet<String>>, threshold: f32, max_de
         final_results.extend(process_merge_logic_id(minor_sets, threshold, max_depth, &tag_to_id, &id_to_tag));
     }
 
-    final_results
+    // One order across both partitions, so the major/minor split stops being visible.
+    final_results.sort_by_key(|(idx, _)| *idx);
+    final_results.into_iter().map(|(_, line)| line).collect()
 }
 
 /// Internal logic for merging partitioned ID-based tag sets using connected components and greedy similarity search.
 fn process_merge_logic_id(
-    tag_groups: Vec<HashSet<String>>, 
-    threshold: f32, 
+    tag_groups: Vec<(usize, HashSet<String>)>,
+    threshold: f32,
     max_depth: u32,
     tag_to_id: &HashMap<String, u32>,
     id_to_tag: &HashMap<u32, String>
-) -> Vec<String> {
+) -> Vec<(usize, String)> {
     let num_sets = tag_groups.len();
     if num_sets == 0 { return Vec::new(); }
-    
-    let id_sets: Vec<Vec<u32>> = tag_groups.par_iter().map(|s| {
+
+    let source_idx: Vec<usize> = tag_groups.iter().map(|(i, _)| *i).collect();
+
+    let id_sets: Vec<Vec<u32>> = tag_groups.par_iter().map(|(_, s)| {
         let mut ids: Vec<_> = s.iter().map(|t| *tag_to_id.get(t).unwrap()).collect();
         ids.sort();
         ids
@@ -303,50 +321,77 @@ fn process_merge_logic_id(
         .collect();
 
     let components = find_connected_components(num_sets, &edges);
-    
-    let mut component_results: Vec<(HashSet<u32>, String)> = components.into_par_iter().map(|component| {
+
+    components.into_par_iter().map(|component| {
         let component_sets: Vec<_> = component.iter().map(|&i| id_sets_hash[i].clone()).collect();
-        let mut all_component_tags = HashSet::new();
-        for s in &component_sets {
-            for &tag in s { all_component_tags.insert(tag); }
-        }
-        (all_component_tags, recursive_merge_id(&component_sets, threshold, 0, max_depth, id_to_tag))
-    }).collect();
+        let first = component.iter().map(|&i| source_idx[i]).min().unwrap_or(0);
+        (first, recursive_merge_id(&component_sets, threshold, 0, max_depth, id_to_tag))
+    }).collect()
+}
 
-    if component_results.is_empty() { return Vec::new(); }
+#[cfg(test)]
+mod order_tests {
+    use super::*;
 
-    // Greedy ordering with look-ahead window to balance quality and speed
-    component_results.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    
-    let mut final_results = Vec::new();
-    let mut current = component_results.remove(0);
-    final_results.push(current.1);
-
-    while !component_results.is_empty() {
-        let mut best_idx = 0;
-        let mut best_sim = -1.0;
-        let window_size = 100.min(component_results.len());
-        
-        for i in 0..window_size {
-            let tags = &component_results[i].0;
-            let intersect = current.0.iter().filter(|t| tags.contains(t)).count();
-            if intersect == 0 {
-                if best_sim < 0.0 { best_sim = 0.0; best_idx = i; }
-                continue;
-            }
-            let union = current.0.len() + tags.len() - intersect;
-            let sim = intersect as f32 / union as f32;
-            
-            if sim > best_sim {
-                best_sim = sim;
-                best_idx = i;
-            }
-            if sim > 0.95 { break; }
-        }
-        
-        current = component_results.remove(best_idx);
-        final_results.push(current.1);
+    fn set(tags: &[&str]) -> HashSet<String> {
+        tags.iter().map(|s| s.to_string()).collect()
     }
-    
-    final_results
+
+    fn corpus() -> Vec<HashSet<String>> {
+        vec![
+            set(&["alpha", "beta"]),
+            set(&["gamma", "delta", "epsilon", "zeta"]),
+            set(&["eta", "theta"]),
+            set(&["iota", "kappa", "lambda"]),
+        ]
+    }
+
+    /// The list comes back in input order, not largest-group-first: presentation
+    /// order is applied in the UI, over the finished list.
+    #[test]
+    fn output_follows_input_order() {
+        let out = merge_tag_groups(corpus(), 0.9, 3);
+        assert_eq!(out.len(), 4);
+        assert!(out[0].contains("alpha"), "got {:?}", out);
+        assert!(out[1].contains("gamma"), "got {:?}", out);
+        assert!(out[2].contains("eta"), "got {:?}", out);
+        assert!(out[3].contains("iota"), "got {:?}", out);
+    }
+
+    /// A merged line inherits the position of its *earliest* source prompt.
+    #[test]
+    fn merged_line_takes_its_earliest_source_position() {
+        let groups = vec![
+            set(&["shared", "one", "two", "three"]),
+            set(&["solo"]),
+            set(&["shared", "one", "two", "four"]),
+        ];
+        let out = merge_tag_groups(groups, 0.5, 3);
+        assert_eq!(out.len(), 2);
+        assert!(out[0].contains("shared"), "got {:?}", out);
+        assert!(out[1].contains("solo"), "got {:?}", out);
+    }
+
+    /// Two runs over the same input must produce byte-identical lines — the UI's
+    /// seeded shuffle is only reproducible if what it shuffles is.
+    #[test]
+    fn merging_is_reproducible() {
+        let a = merge_tag_groups(corpus(), 0.5, 3);
+        let b = merge_tag_groups(corpus(), 0.5, 3);
+        assert_eq!(a, b);
+    }
+
+    /// No emitted line may carry a line break: a wildcard file is one prompt per line.
+    #[test]
+    fn merged_lines_never_contain_a_line_break() {
+        let groups = vec![
+            super::super::utils::split_prompt_tags("1girl, \nyuuka, \n\nsmile, blue eyes")
+                .into_iter().collect::<HashSet<String>>(),
+            super::super::utils::split_prompt_tags("1girl, \nyuuka, \n\ngrin, blue eyes")
+                .into_iter().collect::<HashSet<String>>(),
+        ];
+        let out = merge_tag_groups(groups, 0.5, 3);
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|l| !l.chars().any(char::is_control)), "got {:?}", out);
+    }
 }

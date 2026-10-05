@@ -1,29 +1,48 @@
-import { FilterState } from "../../store/types";
+import { FilterState, TagFacts } from "../../store/types";
 
 /**
- * Why a tag is (or is not) dropped by the Workshop filter.
+ * What the Workshop filter does with a tag, and why.
  *
- * - `exact`      — listed verbatim in `exact_match`
- * - `partial`    — contains one of the `partial_match` substrings
- * - `max-words`  — more whitespace-separated words than `max_words` allows
- * - `simple`     — simple mode: equals or contains one of `simple_exclusions`
- * - `exception`  — matched a rule above but `exceptions` rescues it, so it is KEPT
- * - `null`       — no rule touched it
+ * Two outcomes keep the tag: `exception` (listed verbatim, untouched) and `facet`
+ * (abstracted onto a slot, so it comes back as one option in `{a|b|c}`). Everything
+ * else drops it.
+ *
+ * - `exception` — listed in `exceptions`, so no rule may touch it. KEPT
+ * - `exact`     — listed verbatim in `exact_match`
+ * - `partial`   — contains one of the `partial_match` substrings
+ * - `max-words` — more whitespace-separated words than `max_words` allows
+ * - `facet`     — belongs to an enabled facet; folded onto a slot. KEPT
+ * - `category`  — the dictionary calls it a character/series/artist/meta/quality/…
+ * - `identity`  — claimed by an enabled identity-attribute group
+ * - `rarity`    — has fewer danbooru posts than `min_post_count`
+ * - `simple`    — simple mode: equals or contains one of `simple_exclusions`
+ * - `null`      — no rule touched it
  */
-export type TagExclusionReason = 'exact' | 'partial' | 'max-words' | 'simple' | 'exception' | null;
+export type TagExclusionReason =
+  | 'exact' | 'partial' | 'max-words' | 'simple'
+  | 'category' | 'identity' | 'rarity'
+  | 'facet' | 'exception' | null;
+
+/** Reasons that leave the tag in the output. */
+const KEEPS: TagExclusionReason[] = ['exception', 'facet', null];
 
 /**
- * Mirrors `apply_filters` / `apply_simple_filter` in `src-tauri/src/wildcard/filter.rs`.
+ * Mirrors `TagRules::judge` in `src-tauri/src/wildcard/filter.rs`.
  *
- * The Refine-Tags dialog used to model only `exact_match` and `partial_match`, so its
- * checkboxes disagreed with the backend on the other rules: a tag rescued by `exceptions`
- * still rendered as excluded, and one dropped for exceeding `max_words` rendered as kept.
- * Both surfaces now answer the question the same way.
+ * The order is the contract, and it is the same on both sides: the hand-maintained
+ * lists, then facet abstraction, then the dictionary rules, with `exceptions` applied
+ * last and overriding whatever matched. Abstraction deliberately outranks the drop
+ * rules — switching on "Hair colour" means you want the hair varied, not deleted.
  *
- * Order matters and follows the Rust: exact, then partial, then max_words — first hit wins —
- * and `exceptions` is applied last, overriding whatever matched.
+ * `facts` is what `tag_dict_classify` returned for this tag. Without it (no dictionary
+ * installed, or the tag not yet classified) the dictionary rules are skipped here
+ * exactly as the backend skips them.
  */
-export const tagExclusionReason = (tag: string, filter: FilterState): TagExclusionReason => {
+export const tagExclusionReason = (
+  tag: string,
+  filter: FilterState,
+  facts?: TagFacts,
+): TagExclusionReason => {
   if (filter.simple_mode) {
     const low = tag.toLowerCase();
     const hit = (filter.simple_exclusions ?? []).some(ex => ex && low.includes(ex.toLowerCase()));
@@ -40,26 +59,46 @@ export const tagExclusionReason = (tag: string, filter: FilterState): TagExclusi
     }
   }
 
-  if (reason === null && filter.max_words > 0 && tag.split(/\s+/).filter(Boolean).length > filter.max_words) {
+  if (reason === null && filter.max_words > 0
+      && tag.split(/\s+/).filter(Boolean).length > filter.max_words) {
     reason = 'max-words';
   }
 
-  // Rescue is last and unconditional, exactly as the backend applies it.
+  if (reason === null && facts?.facet && (filter.abstract_facets ?? []).includes(facts.facet)) {
+    reason = 'facet';
+  }
+
+  if (reason === null && facts) {
+    if ((filter.drop_categories ?? []).includes(facts.category)) {
+      reason = 'category';
+    } else if (facts.identityGroup && (filter.identity_groups ?? []).includes(facts.identityGroup)) {
+      reason = 'identity';
+    } else if (filter.min_post_count > 0 && facts.count > 0 && facts.count < filter.min_post_count) {
+      // Rarity only judges tags that actually have a post count — a tag with no
+      // dictionary row has no count to be rare by, and is the `unknown` rule's business.
+      reason = 'rarity';
+    }
+  }
+
+  // Rescue is last and unconditional, exactly as the backend applies it — including over
+  // abstraction, so an exception keeps the tag verbatim rather than folding it into a slot.
   if (reason !== null && (filter.exceptions ?? []).includes(tag)) return 'exception';
 
   return reason;
 };
 
 /** True when the filter actually removes this tag from Workshop output. */
-export const isTagExcluded = (tag: string, filter: FilterState): boolean => {
-  const reason = tagExclusionReason(tag, filter);
-  return reason !== null && reason !== 'exception';
-};
+export const isTagExcluded = (tag: string, filter: FilterState, facts?: TagFacts): boolean =>
+  !KEEPS.includes(tagExclusionReason(tag, filter, facts));
 
 /** Short badge label for a reason the user did not set by hand on this tag. */
 export const REASON_LABEL: Record<Exclude<TagExclusionReason, null | 'exact'>, string> = {
   partial: 'partial',
   'max-words': 'length',
   simple: 'simple',
+  category: 'category',
+  identity: 'attribute',
+  rarity: 'rare',
+  facet: 'varied',
   exception: 'kept',
 };

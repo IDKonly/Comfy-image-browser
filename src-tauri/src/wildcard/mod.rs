@@ -6,6 +6,9 @@ pub mod commands;
 pub mod expansion;
 pub mod mix;
 pub mod classifier;
+pub mod facets;
+pub mod identity;
+pub mod tagdict;
 pub mod generator;
 #[cfg(test)]
 pub mod tests;

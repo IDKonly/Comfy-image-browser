@@ -182,6 +182,48 @@ fn path_scope(idx: usize) -> String {
 }
 
 #[cfg(test)]
+mod enhanced_prompt_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn db_with(rows: &[(&str, Option<&str>)]) -> DB {
+        let dir = tempdir().unwrap();
+        let db = DB::open(&dir.path().join("t.db")).unwrap();
+        for (path, enhanced) in rows {
+            db.conn.execute(
+                "INSERT INTO images (path, prompt, enhanced_prompt) VALUES (?1, 'plain', ?2)",
+                params![path, enhanced],
+            ).unwrap();
+        }
+        // The tempdir must outlive the connection, so leak it for the test's lifetime.
+        std::mem::forget(dir);
+        db
+    }
+
+    /// Only paths that actually carry enhancer output come back — that absence is what
+    /// lets the Workshop's enhanced mode select a subset instead of falling back.
+    #[test]
+    fn returns_only_paths_with_enhancer_output() {
+        let db = db_with(&[
+            ("C:/a.png", Some("1girl, \nsmile")),
+            ("C:/b.png", None),
+            ("C:/c.png", Some("")),
+        ]);
+        let got = db.get_enhanced_prompts_by_paths(&[
+            "C:/a.png".to_string(), "C:/b.png".to_string(), "C:/c.png".to_string(),
+        ]).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got.get("C:/a.png").map(String::as_str), Some("1girl, \nsmile"));
+    }
+
+    #[test]
+    fn empty_input_is_not_a_query() {
+        let db = db_with(&[]);
+        assert!(db.get_enhanced_prompts_by_paths(&[]).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
 mod scope_tests {
     use super::*;
 
@@ -558,6 +600,35 @@ impl DB {
         let mut results = Vec::new();
         for r in rows { results.push(r?); }
         Ok(results)
+    }
+
+    /// Enhancer output per path, for the paths that have any.
+    ///
+    /// Deliberately narrower than `get_images_by_paths`, which does not select the
+    /// column at all: the Workshop's enhanced mode needs this one field for a few
+    /// thousand paths and nothing else. Paths with no recorded enhancer output are
+    /// simply absent from the map, which is what lets the caller skip them.
+    pub fn get_enhanced_prompts_by_paths(&self, paths: &[String]) -> Result<HashMap<String, String>> {
+        let mut out = HashMap::new();
+        if paths.is_empty() { return Ok(out); }
+
+        for chunk in paths.chunks(500) {
+            let placeholders: String = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT path, enhanced_prompt FROM images WHERE path IN ({}) COLLATE NOCASE \
+                 AND enhanced_prompt IS NOT NULL AND enhanced_prompt <> ''",
+                placeholders
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (path, enhanced) = r?;
+                out.insert(path, enhanced);
+            }
+        }
+        Ok(out)
     }
 
     pub fn get_images_by_paths(&self, paths: &[String]) -> Result<Vec<ImageInfoWithTags>> {
