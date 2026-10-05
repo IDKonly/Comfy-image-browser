@@ -204,6 +204,18 @@ fn walk_complete_images(root: &str, depth: usize) -> (Vec<ImageInfo>, usize) {
     (out, skipped)
 }
 
+/// The metadata of each image in `batch`: from the NAS server when the folder is one of its,
+/// else read here, in parallel. Blocking.
+fn read_metadata_chunk<'a>(batch: &'a [ImageInfo]) -> Vec<(&'a ImageInfo, crate::metadata::ImageMetadata)> {
+    let paths: Vec<String> = batch.iter().map(|i| i.path.clone()).collect();
+    match crate::nas_assist::metadata_blocking(&paths) {
+        Some(Ok(metas)) => return batch.iter().zip(metas).map(|(i, m)| (i, m.unwrap_or_default())).collect(),
+        Some(Err(e)) => log::warn!("[nas] metadata from the server failed ({}); reading the files here", e),
+        None => {}
+    }
+    batch.par_iter().map(|img| (img, read_metadata(&img.path).unwrap_or_default())).collect()
+}
+
 /// Rescans of one watched folder, run one at a time on a thread of the watcher's own.
 ///
 /// Every file-system event used to start a thread, rate-limited to one per 500ms and never
@@ -272,6 +284,17 @@ fn setup_watcher(app_handle: tauri::AppHandle, path: &Path, is_recursive: bool) 
     let p = path.to_string_lossy().to_string();
     let folder_str = p.replace("\\", "/");
 
+    // A NAS folder through a network drive: the drive raises no change events, the server does.
+    {
+        let (dirty, alive) = (queue.clone(), queue.clone());
+        crate::nas_assist::follow_changes(
+            &p,
+            is_recursive,
+            move || dirty.mark_dirty(),
+            move || !alive.stopped.load(Ordering::SeqCst),
+        );
+    }
+
     {
         let app = app_handle.clone();
         spawn_rescan_worker(queue.clone(), RESCAN_SETTLE, move || rescan_watched_folder(&app, &p, &folder_str));
@@ -318,7 +341,15 @@ fn rescan_watched_folder(app: &tauri::AppHandle, p: &str, folder_str: &str) {
     let mut disk_entries;
     let mut attempt = 0;
     loop {
-        let (entries, skipped) = walk_complete_images(p, depth);
+        // The server leaves out half-written files itself, and sees new ones the drive doesn't yet.
+        let (entries, skipped) = match crate::nas_assist::list_blocking(p, is_recursive) {
+            Some(Ok(listed)) => (listed, 0),
+            Some(Err(e)) => {
+                log::warn!("[nas] listing {} from the server failed ({}); walking the drive", p, e);
+                walk_complete_images(p, depth)
+            }
+            None => walk_complete_images(p, depth),
+        };
         disk_entries = entries;
         if skipped == 0 || attempt >= 4 { break; }
         attempt += 1;
@@ -385,9 +416,7 @@ fn rescan_watched_folder(app: &tauri::AppHandle, p: &str, folder_str: &str) {
     // any of it held every file's metadata at once (a few KB each, so ~100MB for a big unindexed
     // folder) and kept the database locked for the whole read, stalling every other query.
     for chunk in needs_indexing.chunks(RESCAN_INDEX_CHUNK) {
-        let results: Vec<_> = chunk.par_iter().map(|img| {
-            (img, read_metadata(&img.path).unwrap_or_default())
-        }).collect();
+        let results = read_metadata_chunk(chunk);
         {
             let mut state = db_state.0.lock().unwrap();
             let Some(db) = state.as_mut() else { return };
@@ -443,7 +472,15 @@ pub async fn scan_directory(
     let depth = if is_recursive { 99 } else { 1 };
     let extensions = ["png", "jpg", "jpeg", "webp"];
     
-    let disk_entries: Vec<ImageInfo> = WalkDir::new(&root)
+    let from_nas = match crate::nas_assist::list(&root_str, is_recursive).await {
+        Some(Ok(listed)) => Some(listed),
+        Some(Err(e)) => {
+            log::warn!("[nas] listing {} from the server failed ({}); walking the drive", root_str, e);
+            None
+        }
+        None => None,
+    };
+    let disk_entries: Vec<ImageInfo> = if let Some(listed) = from_nas { listed } else { WalkDir::new(&root)
         .max_depth(depth)
         .into_iter()
         .filter_map(|e| e.ok())
@@ -469,7 +506,7 @@ pub async fn scan_directory(
             }
             None
         })
-        .collect();
+        .collect() };
 
     let mut images = disk_entries.clone();
     sort_images(&mut images, method);
@@ -559,9 +596,7 @@ pub async fn scan_directory(
 
             // Reading is independent per file and the files are big; the DB lock is taken
             // once for the whole chunk afterwards.
-            let results: Vec<_> = batch.par_iter()
-                .map(|img| (img, read_metadata(&img.path).unwrap_or_default()))
-                .collect();
+            let results = read_metadata_chunk(&batch);
 
             {
                 let mut state = db_state.0.lock().unwrap();

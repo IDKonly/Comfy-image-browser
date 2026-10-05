@@ -17,13 +17,21 @@ pub struct NasConfig {
     /// e.g. `http://192.168.50.48:4882`
     pub url: String,
     pub token: String,
+    /// A folder of the server's as this PC sees it through a network drive
+    /// (e.g. `Z:/home/02_Media_Vault/Photos/comfy`), and the same folder on the server
+    /// (`/images`). Folders opened below `local_root` are read through the server; see
+    /// `nas_assist`. Both empty: no mapping.
+    #[serde(default)]
+    pub local_root: String,
+    #[serde(default)]
+    pub remote_root: String,
 }
 
 fn entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, NAS_ENTRY).map_err(|e| e.to_string())
 }
 
-fn load_config() -> NasConfig {
+pub(crate) fn load_config() -> NasConfig {
     match entry().and_then(|e| e.get_password().map_err(|e| e.to_string())) {
         Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
         Err(_) => NasConfig::default(),
@@ -39,7 +47,13 @@ pub fn nas_load_config() -> NasConfig {
 #[tauri::command]
 pub fn nas_save_config(config: NasConfig) -> Result<(), String> {
     let entry = entry()?;
-    let config = NasConfig { url: config.url.trim().trim_end_matches('/').to_string(), token: config.token.trim().to_string() };
+    let config = NasConfig {
+        url: config.url.trim().trim_end_matches('/').to_string(),
+        token: config.token.trim().to_string(),
+        local_root: config.local_root.trim().replace('\\', "/").trim_end_matches('/').to_string(),
+        remote_root: config.remote_root.trim().trim_end_matches('/').to_string(),
+    };
+    crate::nas_assist::forget_mapping();
     if config.url.is_empty() && config.token.is_empty() {
         return match entry.delete_password() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -51,14 +65,15 @@ pub fn nas_save_config(config: NasConfig) -> Result<(), String> {
 }
 
 /// The configured server, ready to send requests to.
-struct Server {
-    base: String,
+#[derive(Clone)]
+pub(crate) struct Server {
+    pub(crate) base: String,
     token: String,
     client: reqwest::Client,
 }
 
 impl Server {
-    fn configured() -> Result<Server, String> {
+    pub(crate) fn configured() -> Result<Server, String> {
         let cfg = load_config();
         let base = cfg.url.trim_end_matches('/').to_string();
         if base.is_empty() {
@@ -74,13 +89,18 @@ impl Server {
         Ok(Server { base, token: cfg.token, client })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Server {
+        Server { base: "http://127.0.0.1:9".into(), token: String::new(), client: reqwest::Client::new() }
+    }
+
+    pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let r = self.client.request(method, format!("{}{}", self.base, path));
         if self.token.is_empty() { r } else { r.bearer_auth(&self.token) }
     }
 
     /// The response if it succeeded, else its status and text as an error.
-    async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+    pub(crate) async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
         let res = req.send().await.map_err(|e| {
             if e.is_connect() || e.is_timeout() {
                 format!("Can't reach the NAS server at {}", self.base)

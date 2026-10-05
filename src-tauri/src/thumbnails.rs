@@ -8,6 +8,13 @@ use image::ImageFormat;
 #[tauri::command]
 pub async fn get_thumbnail(path: String, size: Option<u32>) -> Result<String, String> {
     let target_size = size.unwrap_or(512); // Default to 512 for batch mode
+    // A folder of the NAS's, opened through its network drive: the server makes it, and only the
+    // thumbnail crosses the network instead of the whole original.
+    match crate::nas_assist::thumbnail(&path, target_size).await {
+        Some(Ok(cached)) => return Ok(cached.to_string_lossy().to_string()),
+        Some(Err(e)) => log::warn!("[nas] thumbnail of {} from the server failed ({}); making it here", path, e),
+        None => {}
+    }
     let cache_path = tauri::async_runtime::spawn_blocking(move || thumbnail_file(&path, target_size))
         .await
         .map_err(|e| e.to_string())??;
@@ -22,6 +29,11 @@ pub async fn get_thumbnail(path: String, size: Option<u32>) -> Result<String, St
 #[cfg(not(feed_standalone))]
 #[tauri::command]
 pub async fn get_image_dimensions(paths: Vec<String>) -> Result<Vec<[u32; 2]>, String> {
+    match crate::nas_assist::dimensions(&paths).await {
+        Some(Ok(dims)) => return Ok(dims),
+        Some(Err(e)) => log::warn!("[nas] image sizes from the server failed ({}); reading them here", e),
+        None => {}
+    }
     tauri::async_runtime::spawn_blocking(move || {
         use rayon::prelude::*;
         paths
@@ -51,8 +63,7 @@ pub fn thumbnail_file(path: &str, target_size: u32) -> Result<PathBuf, String> {
     target_size.hash(&mut hasher);
     let hash = hasher.finish();
 
-    let cache_dir = std::env::temp_dir().join("comfyview_v4_cache");
-    if !cache_dir.exists() { fs::create_dir_all(&cache_dir).ok(); }
+    let cache_dir = cache_dir();
 
     let cache_path = cache_dir.join(format!("{}.jpg", hash));
     if cache_path.exists() { return Ok(cache_path); }
@@ -78,6 +89,37 @@ pub fn thumbnail_file(path: &str, target_size: u32) -> Result<PathBuf, String> {
         let _ = fs::remove_file(&partial);
     }
     written.map(|_| cache_path)
+}
+
+fn cache_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join("comfyview_v4_cache");
+    if !dir.exists() { fs::create_dir_all(&dir).ok(); }
+    dir
+}
+
+/// Where the thumbnail of `path` made elsewhere (by the NAS server) is cached here: keyed by the
+/// size and mtime the server listed, since a network drive can't be asked about a file it hasn't
+/// caught up with yet.
+#[cfg(not(feed_standalone))]
+pub fn remote_cache_path(path: &str, target_size: u32, file_size: u64, mtime_secs: u64) -> PathBuf {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    "nas".hash(&mut hasher);
+    path.hash(&mut hasher);
+    file_size.hash(&mut hasher);
+    mtime_secs.hash(&mut hasher);
+    target_size.hash(&mut hasher);
+    cache_dir().join(format!("{}.jpg", hasher.finish()))
+}
+
+/// Put `bytes` at `cache_path`, written aside and renamed into place like a local thumbnail.
+#[cfg(not(feed_standalone))]
+pub fn store(cache_path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let partial = cache_path.with_extension(format!("{}.part", std::process::id()));
+    let written = fs::write(&partial, bytes).and_then(|_| fs::rename(&partial, cache_path)).map_err(|e| e.to_string());
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    written
 }
 
 /// Full decodes allowed at once, shared by the app's thumbnails and the mobile server's.

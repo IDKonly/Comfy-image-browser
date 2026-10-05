@@ -10,6 +10,7 @@ mod crop;
 mod mobile_server;
 mod preference_lab;
 mod nas_client;
+mod nas_assist;
 mod secrets;
 mod nsfw;
 mod clipboard;

@@ -24,11 +24,12 @@ mod nsfw;
 #[path = "../../src-tauri/src/thumbnails.rs"]
 mod thumbnails;
 
+mod assist;
 mod auth;
 mod host;
 mod upload;
 
-use axum::{extract::DefaultBodyLimit, middleware, routing::post, Router};
+use axum::{extract::DefaultBodyLimit, middleware, routing::{get, post}, Router};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -134,8 +135,16 @@ fn main() {
         .route("/api/upload", post(upload::upload_handler))
         .layer(DefaultBodyLimit::disable())
         .with_state(Arc::new(upload::UploadCtx { roots: cfg.roots.clone() }));
+    // For the desktop app opening these folders through a network drive.
+    let assist = Router::new()
+        .route("/api/list", get(assist::list_handler))
+        .route("/api/meta", post(assist::meta_handler))
+        .route("/api/dims", post(assist::dims_handler))
+        .route("/api/changes", get(assist::changes_handler))
+        .with_state(Arc::new(assist::AssistCtx { roots: cfg.roots.clone() }));
     let app = mobile_server::router(state)
         .merge(uploads)
+        .merge(assist)
         .layer(middleware::from_fn_with_state(Arc::new(cfg.token.clone()), auth::require_token));
 
     let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));

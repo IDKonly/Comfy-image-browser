@@ -505,6 +505,10 @@ export const api = {
 export interface NasConfig {
   url: string;
   token: string;
+  /** A server folder as this PC sees it through a network drive, e.g. `Z:/home/Photos/comfy`. */
+  localRoot: string;
+  /** The same folder on the server, e.g. `/images`. Folders opened below `localRoot` are read through the server. */
+  remoteRoot: string;
 }
 
 export interface NasMoveResult {

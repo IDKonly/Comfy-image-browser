@@ -161,6 +161,10 @@ pub struct ImageQuery {
 #[derive(Deserialize)]
 pub struct ThumbQuery {
     pub path: String,
+    /// Edge in pixels; the phone grid's size when absent. The desktop app asks for its own sizes
+    /// (512 for the grid, more for previews) when it reads NAS folders through the server.
+    #[serde(default)]
+    pub size: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -1088,8 +1092,9 @@ async fn get_thumb_handler(State(state): State<SharedState>, Query(query): Query
         return (StatusCode::SERVICE_UNAVAILABLE, "Shutting down").into_response();
     };
     let path = query.path.clone();
+    let size = query.size.unwrap_or(THUMB_SIZE).clamp(64, 2048);
     let data = tokio::task::spawn_blocking(move || {
-        crate::thumbnails::thumbnail_file(&path, THUMB_SIZE).and_then(|p| std::fs::read(p).map_err(|e| e.to_string()))
+        crate::thumbnails::thumbnail_file(&path, size).and_then(|p| std::fs::read(p).map_err(|e| e.to_string()))
     })
     .await;
 

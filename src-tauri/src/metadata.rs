@@ -709,8 +709,11 @@ pub fn get_metadata(db_state: tauri::State<'_, DbState>, path: String) -> Result
         }
     }
     
-    // 2. 캐시 없으면 디스크에서 직접 읽기
-    let meta = read_metadata(&path)?;
+    // 2. 캐시 없으면 디스크에서 직접 읽기 (NAS 폴더면 서버가 읽어 줌)
+    let meta = match crate::nas_assist::metadata_blocking(std::slice::from_ref(&path)) {
+        Some(Ok(mut metas)) => metas.pop().flatten().unwrap_or_default(),
+        _ => read_metadata(&path)?,
+    };
     
     // 3. 읽은 데이터를 DB에 즉시 캐싱
     let path_buf = std::path::PathBuf::from(&path);
