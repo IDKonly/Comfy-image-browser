@@ -400,6 +400,305 @@ export const DEFAULT_GENERATOR_SETTINGS: GeneratorSettings = {
   seed: 0,
 };
 
+// --- Recombiner -----------------------------------------------------------
+// The mechanical counterpart to the Generator: decompose a prompt into components, then
+// change them one at a time. Mirrors src-tauri/src/wildcard/recombine/.
+
+/** One component the lexicon can assign, as the backend describes it. */
+export interface ComponentInfo {
+  id: string;
+  label: string;
+  hint: string;
+  /** False for `quality` and `unclassified`, which are carried through untouched. */
+  varies: boolean;
+}
+
+export interface LexiconCatalog {
+  components: ComponentInfo[];
+  /** Without a dictionary the lexicon still runs; character names fall to `unclassified`. */
+  dictInstalled: boolean;
+}
+
+/** A tag plus what the lexicon made of it. Flattened from the Rust `Assignment`. */
+export interface PlacedTag {
+  tag: string;
+  normalized: string;
+  component: string;
+  secondary: string | null;
+  region: string;
+  role: string;
+  /** Which stage claimed it — `exact`, `prefix`, `head`, `morphology`, `facet`, … */
+  source: string;
+}
+
+export interface DecomposeBlock {
+  component: string;
+  label: string;
+  tags: PlacedTag[];
+}
+
+/** How many tags each stage of the lexicon claimed. */
+export interface SourceCounts {
+  quality: number;
+  exact: number;
+  prefix: number;
+  head: number;
+  morphology: number;
+  facet: number;
+  identity: number;
+  dict: number;
+  none: number;
+}
+
+export interface DecomposeResult {
+  line: string;
+  blocks: DecomposeBlock[];
+  coverage: number;
+  totalTags: number;
+  unclassified: number;
+  sources: SourceCounts;
+}
+
+/** What a conflict rule rests on — measurement, or judgement. */
+export type Evidence =
+  | { kind: 'curated' }
+  | { kind: 'measured'; raw: number; keep: number }
+  /** Share of renders that failed with both tags, and with the rule applied. */
+  | { kind: 'rendered'; conflict: number; resolved: number; pairs: number }
+  | { kind: 'contradicted'; raw: number; keep: number };
+
+export interface ConflictRuleInfo {
+  id: string;
+  kind: 'occlusion' | 'state' | 'exclusivity' | 'cast' | 'framing';
+  evidence: Evidence;
+  note: string;
+  action: string;
+  /** Contradicted by the corpus. Listed so the finding is not lost, but shipped off. */
+  offByDefault: boolean;
+}
+
+/** One change a stage made, for the per-prompt trace. */
+export interface RecombineEdit {
+  /** `keep` records a decision worth showing even though nothing changed. */
+  op: 'add' | 'drop' | 'replace' | 'keep';
+  /** What the tag became, for `replace`. */
+  to?: string | null;
+  tag: string;
+  ruleId: string;
+  reason: string;
+}
+
+export interface StageTrace {
+  stage: string;
+  edits: RecombineEdit[];
+}
+
+export interface RecombinedPrompt {
+  text: string;
+  score: number;
+  contradictions: number;
+  stages: StageTrace[];
+}
+
+export interface RecombineStats {
+  corpusLines: number;
+  distinctLines: number;
+  duplicateRate: number;
+  coverage: number;
+  coherence: number;
+  contradictions: number;
+  novelty: number;
+  avgTags: number;
+  conflictsResolved: number;
+  /** Garments stripped back to a bare noun, per prompt. */
+  decoloured: number;
+  /** Garments given a new colour, per prompt. */
+  recoloured: number;
+  /** Garments the dictionary had no valid colour for. Not a failure — a bare garment
+   * renders fine — but a high number means the post-count floor is too strict. */
+  leftBare: number;
+  /** Unseen pin-to-scene pairs per prompt. How new the pinned character is here. */
+  pinUnseen: number;
+  dictInstalled: boolean;
+}
+
+export interface RecombineRunResult {
+  prompts: RecombinedPrompt[];
+  stats: RecombineStats;
+}
+
+/** A tag on nearly every prompt — probably injected by the workflow, but only you can say. */
+export interface InjectionCandidate {
+  tag: string;
+  count: number;
+  /** Share of prompts carrying it, 0..1. */
+  share: number;
+  component: string;
+  /** Danbooru post count, 0 when the dictionary has no row for it. */
+  posts: number;
+}
+
+/** A fixed text block a ComfyUI workflow injects into every prompt. */
+export interface InjectionNode {
+  id: string;
+  /** The node's title in the graph — whoever built the workflow wrote it, so it states intent. */
+  title: string;
+  classType: string;
+  text: string;
+  tags: string[];
+  images: number;
+  /** True when the text was identical across every sampled image. */
+  constant: boolean;
+  /** A negative-prompt node: fixed, but never part of the positive prompt. */
+  negative: boolean;
+}
+
+export interface ExportSkipped {
+  id: string;
+  reason: string;
+}
+
+export interface RuleExportResult {
+  /** The file to paste into the node's `rules` box. */
+  text: string;
+  rulesWritten: number;
+  lines: number;
+  /** Rules the DSL cannot express, each with why. Never silently dropped. */
+  skipped: ExportSkipped[];
+  /** Compact mode only: the Python line that extends the node's 17-colour list. */
+  coloursPatch: string | null;
+}
+
+export interface RecombinerSettings {
+  sourceFolder: string;
+  recursive: boolean;
+  /** Cap on prompts read per run — decomposition is cheap, rendering thousands is not. */
+  sampleSize: number;
+  /** Prompts typed in directly, used instead of the folder when non-empty. */
+  pastedPrompts: string;
+  /** Component ids to replace. Everything else is kept from the base line. */
+  vary: string[];
+  /** A character block forced into every prompt. Empty means "use the base line's". */
+  pinnedCharacter: string;
+  /** Whether a pinned tag may be removed by an occluder that arrived from elsewhere. */
+  pinPolicy: 'occluderWins' | 'pinWins';
+  /** Draw each varying component from a different line. More variety, less coherence. */
+  independentDonors: boolean;
+  conflictsEnabled: boolean;
+  /** With a character pinned, also drop the source line's unclassified tags. */
+  replaceUnclassified: boolean;
+  /** Rule ids the user turned off, and rules that ship off but were turned on. */
+  disabledRules: string[];
+  enabledExtraRules: string[];
+  /** Keep boosters, artists, LoRA syntax and style triggers. Off: the workflow injects
+   * its own, and they say nothing about what is in the picture. */
+  keepQuality: boolean;
+  /** Tags to strip on the way in, whatever the lexicon makes of them — the workflow
+   * injections no dictionary can recognise as such. */
+  excludeTags: string;
+  /** Words and phrases never wanted in a picture, matched as whole words: `inset` takes
+   * `request inset`, `text` takes `english text` but not `textured blazer`. A pinned
+   * character's own tags are never touched. */
+  dislikeWords: string;
+  /** Whole tags never wanted in a picture. */
+  dislikeTags: string;
+  /** Kept whatever the two dislike lists say. */
+  dislikeExceptions: string;
+  /** At most this many accessory, exposure and expression tags per prompt; 0 is off. */
+  minorTagCap: number;
+  /** Strip hardcoded colours and patterns off the outfit. */
+  decolourEnabled: boolean;
+  /** Patterns pin a design down as hard as colour does, so they go by default. */
+  stripPatterns: boolean;
+  /** Off: a leather jacket is a different garment, not a jacket in leather colour. */
+  stripMaterials: boolean;
+  /** Put colour back. Needs decolour, since it only fills bare garments. */
+  recolourEnabled: boolean;
+  /** 1 = always copy a real outfit's palette, 0 = always build one on the colour wheel. */
+  donorRatio: number;
+  /** Danbooru posts a `<colour> <garment>` tag needs before it may be emitted. */
+  minTagCount: number;
+  count: number;
+  seed: number;
+  /** Which node version to write for. Extended needs the updated node installed. */
+  exportDialect: 'extended' | 'legacy';
+  /** Export: one line per colour vs `{color}` (needs the node's colour list extended). */
+  exportMode: 'explicit' | 'compact';
+  /** Every colour facets knows, or only those the dictionary vouches for on that garment. */
+  exportColours: 'all' | 'dictValidated';
+  /** What to do with a rule whose exception the DSL cannot express. */
+  exportOnUnexportable: 'degrade' | 'skip';
+}
+
+export const DEFAULT_RECOMBINER_SETTINGS: RecombinerSettings = {
+  sourceFolder: '',
+  recursive: true,
+  // Enough for the coverage number to settle without making the result list unscrollable.
+  sampleSize: 200,
+  pastedPrompts: '',
+  // Character only, because that is the change this tool exists for and the one whose
+  // conflicts the rules were written against. Everything else stays as the base line had it.
+  vary: ['character'],
+  pinnedCharacter: '',
+  pinPolicy: 'occluderWins',
+  independentDonors: false,
+  conflictsEnabled: true,
+  // Off: unclassified holds good scene tags as well as the character names too new for the
+  // dictionary, so clearing it is a choice the user makes when a stray name shows up.
+  replaceUnclassified: false,
+  disabledRules: [],
+  enabledExtraRules: [],
+  keepQuality: false,
+  // Empty on purpose. Two folders from the same machine can have entirely different
+  // injection sets, so there is no useful default — the Detect button finds this folder's.
+  excludeTags: '',
+  // The Workshop's exclusion lists hold two different things: what keeps a character out of a
+  // shared wildcard (hair, eyes, names, `breast`, `tail`, `halo`…) and what the user does not
+  // want to see at all. Recombination needs only the second — the first would strip the very
+  // character a prompt is for — so these start from the Workshop's dislikes, made whole-word
+  // (its substring `fat` also hit `(fate)`, `text` hit `textured blazer`), plus makeup (user,
+  // 2026-10-04) and the sheet-making tags the solo screens convicted.
+  dislikeWords: [
+    'inset', 'program', 'software', 'text', 'censor', 'censored', 'watermark', 'speech bubble', 'logo',
+    'web address', 'username', 'signature', 'artist name', 'character name', 'copyright name', 'happy birthday',
+    'greyscale', 'multiple views', 'reference sheet', 'character sheet', 'color guide', 'zoom layer', 'pubic hair',
+    'condom', 'futa', 'futanari', 'fat', 'makeup', 'lipstick', 'eyeshadow', 'eyeliner', 'mascara', 'lip gloss',
+    'mandarin', '|', '<lora:',
+  ].join(', '),
+  dislikeTags: [
+    'furry', 'furry female', 'furry male', 'furry with furry', 'furry with non-furry', 'body fur', 'yaoi',
+    'alien', 'creature', 'mutation', 'tentacles', 'tentacle girl', 'arthropod girl', 'amputee', 'quadruple amputee',
+    'hole in chest', 'hole on body', 'horse penis', 'dark anus', 'dark labia', 'long labia', 'pee', 'peeing',
+    'peeing self', 'meme', 'qr code', 'pixelated', 'cover', 'cover page', 'doujin cover', 'copyright notice',
+    'gameplay mechanics', 'twitter strip game', 'milestone celebration', 'thank you', 'one-hour drawing challenge',
+    'dated', 'chibi', 'chibi only', 'alternate art style', 'anime coloring', 'artist self-insert',
+    'red lips', 'pink lips', 'black lips', 'aqua lips', 'blue lips', 'purple lips',
+  ].join(', '),
+  // `:|` is a face, not wildcard syntax.
+  dislikeExceptions: ':|',
+  // Off until the user picks a number: a cap drops detail the scene came with. Two rounds measured
+  // the gain (failure odds x0.67 and x0.57 with 40% of these tags taken out).
+  minorTagCap: 0,
+  decolourEnabled: false,
+  stripPatterns: true,
+  stripMaterials: false,
+  recolourEnabled: false,
+  // Half and half: the donor is safe and inherits your taste, the wheel is where the
+  // surprise comes from.
+  donorRatio: 0.5,
+  minTagCount: 500,
+  count: 40,
+  // 0 = a fresh batch every run; any other value reproduces one.
+  seed: 0,
+  exportDialect: 'extended',
+  // Compact is safe on the extended node, which knows all 52 colours.
+  exportMode: 'compact',
+  exportColours: 'dictValidated',
+  // Degrade rather than skip: the one rule with an exception is the rule the hand-written
+  // file existed to express, and its condition already excludes the excepted cases.
+  exportOnUnexportable: 'degrade',
+};
+
 // --- Store slices ---------------------------------------------------------
 // The store is composed from these slices via a single create()/persist call,
 // so a slice's actions may freely read/write fields owned by other slices

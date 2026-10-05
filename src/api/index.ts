@@ -11,6 +11,13 @@ import type {
   RuleCatalog,
   TagDictStatus,
   TagFacts,
+  LexiconCatalog,
+  DecomposeResult,
+  ConflictRuleInfo,
+  RecombineRunResult,
+  InjectionCandidate,
+  InjectionNode,
+  RuleExportResult,
 } from "../store/useAppStore";
 import type { Subset, WordGroup, Register, ClassificationResult } from "../components/tagclassifier/types";
 
@@ -399,6 +406,51 @@ export const api = {
 
   classifyRegistersCommand: (lines: string[], registers: Register[]) =>
     invoke<number[]>("classify_registers_command", { lines, registers }),
+
+  /** What the component lexicon can classify, plus whether a dictionary is installed. */
+  recombineLexiconCatalog: () => invoke<LexiconCatalog>("recombine_lexicon_catalog"),
+
+  /** Split prompts into their components — the Recombiner's inspector. */
+  recombineDecompose: (prompts: string[]) =>
+    invoke<DecomposeResult[]>("recombine_decompose", { prompts }),
+
+  /**
+   * The fixed text blocks a folder's ComfyUI workflow injects, read from the images' own
+   * embedded graph. Authoritative where frequency can only infer.
+   */
+  recombineWorkflowInjections: (folder: string, recursive: boolean, sample: number) =>
+    invoke<InjectionNode[]>("recombine_workflow_injections", {
+      folder: toBackendPath(folder), recursive, sample,
+    }),
+
+  /** Tags on nearly every prompt — the shape a workflow's fixed injection block takes. */
+  recombineDetectInjections: (corpusLines: string[], minShare: number) =>
+    invoke<InjectionCandidate[]>("recombine_detect_injections", { corpusLines, minShare }),
+
+  /** Render the conflict rules as a rules file for the ComfyUI conditional-prompt node. */
+  recombineExportRules: (options: {
+    dialect: string; mode: string; colours: string; onUnexportable: string;
+    minTagCount: number; includeDisabled: boolean; includeComments: boolean;
+    disabledRules: string[];
+  }) => invoke<RuleExportResult>("recombine_export_rules", { options }),
+
+  /** The conflict rules, each with what it rests on. */
+  recombineConflictRules: () => invoke<ConflictRuleInfo[]>("recombine_conflict_rules"),
+
+  /** Swap the named components across a corpus, then resolve what no longer fits. */
+  recombineRun: (args: {
+    corpusLines: string[];
+    options: {
+      count: number; seed: number; vary: string[]; pinnedCharacter: string[];
+      pinPolicy: string; independentDonors: boolean; conflictsEnabled: boolean;
+      disabledRules: string[]; enabledExtraRules: string[]; dedupeCorpus: boolean;
+      replaceUnclassified: boolean;
+      keepQuality: boolean; excludeTags: string[];
+      excludeContains: string[]; excludeExceptions: string[]; minorTagCap: number;
+      decolour: { enabled: boolean; stripPatterns: boolean; stripMaterials: boolean };
+      recolour: { enabled: boolean; donorRatio: number; minTagCount: number };
+    };
+  }) => invoke<RecombineRunResult>("recombine_run", args),
 
   generatePrompts: (args: {
     corpusLines: string[];

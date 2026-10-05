@@ -132,6 +132,44 @@ impl CoocIndex {
     /// Pairs of individually-common tags the corpus has NEVER put together. A prompt
     /// containing one is asking for something the user has never actually generated, so
     /// this counts the concrete cost of assembling fragments that never met.
+    /// Never-co-occurring pairs, split by whether an exempt tag is involved.
+    ///
+    /// Returns `(among_the_rest, involving_exempt)`. The recombiner needs both separately for
+    /// its pinned character block, because they mean opposite things. A pin the corpus has
+    /// never seen makes *every* pairing of it with a scene unseen — which is the novelty the
+    /// user asked for, not a fault — while unseen pairs among the remaining tags are the
+    /// mixing going wrong. Adding them together produces a number that condemns the tool for
+    /// doing exactly what it was told.
+    pub(super) fn never_together_split(
+        &self,
+        ids: &[u32],
+        min_df: u32,
+        exempt: &std::collections::HashSet<u32>,
+    ) -> (u32, u32) {
+        let mut count = 0;
+        let mut with_exempt = 0;
+        for i in 0..ids.len() {
+            for j in (i + 1)..ids.len() {
+                let (a, b) = (ids[i], ids[j]);
+                if a == b {
+                    continue;
+                }
+                let touches_exempt = exempt.contains(&a) || exempt.contains(&b);
+                if self.df[a as usize] >= min_df
+                    && self.df[b as usize] >= min_df
+                    && self.pair.get(&if a < b { (a, b) } else { (b, a) }).is_none()
+                {
+                    if touches_exempt {
+                        with_exempt += 1;
+                    } else {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        (count, with_exempt)
+    }
+
     pub(super) fn never_together(&self, ids: &[u32], min_df: u32) -> u32 {
         let mut hits = 0;
         for i in 0..ids.len() {

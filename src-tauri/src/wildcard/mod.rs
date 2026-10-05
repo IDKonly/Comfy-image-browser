@@ -11,6 +11,7 @@ pub mod facets;
 pub mod identity;
 pub mod tagdict;
 pub mod generator;
+pub mod recombine;
 #[cfg(test)]
 pub mod tests;
 

@@ -151,6 +151,30 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
     if (cmd === "classify_prompts_command") return [];
     if (cmd === "get_tag_suggestions") return [];
 
+    // Recombiner. The lexicon is pure Rust string work, so the browser can only report the
+    // degraded shape — an empty catalog and no decompositions — which is the state the panel
+    // must render without crashing.
+    if (cmd === "recombine_lexicon_catalog") {
+      return { components: [], dictInstalled: false };
+    }
+    if (cmd === "recombine_decompose") return [];
+    if (cmd === "recombine_conflict_rules") return [];
+    if (cmd === "recombine_detect_injections") return [];
+    if (cmd === "recombine_workflow_injections") return [];
+    if (cmd === "recombine_export_rules") {
+      return { text: "", rulesWritten: 0, lines: 0, skipped: [], coloursPatch: null };
+    }
+    if (cmd === "recombine_run") {
+      return {
+        prompts: [],
+        stats: {
+          corpusLines: 0, distinctLines: 0, duplicateRate: 0, coverage: 0, coherence: 0,
+          contradictions: 0, novelty: 0, avgTags: 0, conflictsResolved: 0, decoloured: 0, recoloured: 0, leftBare: 0, pinUnseen: 0,
+          dictInstalled: false,
+        },
+      };
+    }
+
     // Tag dictionary. The browser context has no app data folder, so the mock reports the
     // uninstalled state — which is also the state the rule UI must degrade to gracefully.
     if (cmd === "tag_dict_status") {

@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
-import { Wrench, GitMerge, Sparkles, ArrowLeftRight, Minimize2 } from 'lucide-react';
+import { Wrench, GitMerge, Sparkles, ArrowLeftRight, Shuffle, Minimize2 } from 'lucide-react';
 import { ToolShell } from '../ui';
 import { PipelinePanel } from './PipelinePanel';
 import { GeneratorPanel } from './GeneratorPanel';
 import { ConverterPanel } from './ConverterPanel';
+import { RecombinerPanel } from './RecombinerPanel';
 import { ShrinkPanel } from './ShrinkPanel';
 
-export type ToolkitTab = 'pipeline' | 'generator' | 'converter' | 'shrink';
+export type ToolkitTab = 'pipeline' | 'generator' | 'recombiner' | 'converter' | 'shrink';
 
 interface ToolkitPanelProps {
   onClose: () => void;
@@ -17,6 +18,7 @@ interface ToolkitPanelProps {
 const TABS = [
   { key: 'pipeline' as const, label: 'Pipeline', icon: GitMerge, blurb: 'Extract → clean → classify → save' },
   { key: 'generator' as const, label: 'Generator', icon: Sparkles, blurb: 'Sample coherent prompts from your library' },
+  { key: 'recombiner' as const, label: 'Recombiner', icon: Shuffle, blurb: 'Split a prompt into its parts, then change one at a time' },
   { key: 'converter' as const, label: 'Converter', icon: ArrowLeftRight, blurb: 'PNG ↔ WebP, ComfyUI metadata preserved' },
   { key: 'shrink' as const, label: 'Shrink', icon: Minimize2, blurb: 'Drop the duplicated batch queue from PNG metadata' },
 ];
@@ -74,6 +76,7 @@ export const ToolkitPanel = ({ onClose, initialTab = 'pipeline' }: ToolkitPanelP
     >
       {panel('pipeline', <PipelinePanel />)}
       {panel('generator', <GeneratorPanel />)}
+      {panel('recombiner', <RecombinerPanel />)}
       {panel('converter', <ConverterPanel />)}
       {panel('shrink', <ShrinkPanel />)}
     </ToolShell>

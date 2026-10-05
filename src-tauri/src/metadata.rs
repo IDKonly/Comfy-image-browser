@@ -465,7 +465,7 @@ fn link_target(v: &serde_json::Value) -> Option<&str> {
 
 /// Inputs whose value is prose the user wrote, as opposed to a filename, an enum or a number.
 /// `text*` covers `text`, `text_g`/`text_l` (SDXL) and the `text1..text5` of concat nodes.
-fn is_text_input(key: &str) -> bool {
+pub fn is_text_input(key: &str) -> bool {
     key.starts_with("text")
         || matches!(
             key,
