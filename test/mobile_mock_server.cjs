@@ -1,16 +1,18 @@
 // Throwaway mock of the Rust mobile server, to debug mobile_index.html in a desktop browser.
 //
-// It fakes a folder big enough to page through (MOCK_TOTAL entries backed by whatever real images
-// are in screenshots/), and can grow on demand so the live feed and pull-to-refresh have something
-// to find: GET /mock/add?n=3 appends 3 images and pushes them to every SSE subscriber.
+// It fakes a folder big enough to page through (MOCK_TOTAL entries, 140 by default, backed by
+// whatever real images are in screenshots/ or MOCK_IMG_DIR), and can grow on demand so the live
+// feed and pull-to-refresh have something to find: GET /mock/add?n=3 appends 3 images and pushes
+// them to every SSE subscriber. PORT (4399) and MOCK_HTML (another copy of the page, e.g. the
+// committed one, to compare against) come from the environment too.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const HTML = path.join(ROOT, 'src-tauri', 'src', 'mobile_index.html');
-const IMG_DIR = path.join(ROOT, 'screenshots');
-const MOCK_TOTAL = 140;          // enough to need several pages
+const HTML = process.env.MOCK_HTML || path.join(ROOT, 'src-tauri', 'src', 'mobile_index.html');
+const IMG_DIR = process.env.MOCK_IMG_DIR ? path.resolve(process.env.MOCK_IMG_DIR) : path.join(ROOT, 'screenshots');
+const MOCK_TOTAL = parseInt(process.env.MOCK_TOTAL || '140', 10);   // enough to need several pages
 const NSFW_EVERY = 7;            // every Nth entry is "NSFW", to exercise SFW mode
 const BASE_MTIME = Date.parse('2026-08-01T00:00:00Z');
 
@@ -43,8 +45,10 @@ function listing(sort, sfw) {
     if (sfw && isNsfw(i)) { hiddenNsfw++; continue; }
     all.push(entry(i));
   }
-  if (sort === 'mtime') all.sort((a, b) => a.mtime - b.mtime);
-  else all.sort((a, b) => a.name.localeCompare(b.name));
+  // Descending is ascending read backwards, as in list_folder_images.
+  if (sort === 'mtime' || sort === 'mtime_desc') all.sort((a, b) => a.mtime - b.mtime);
+  else all.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  if (sort === 'mtime_desc' || sort === 'name_desc') all.reverse();
   return { all: all, hiddenNsfw: hiddenNsfw };
 }
 
@@ -172,4 +176,5 @@ const server = http.createServer((req, res) => {
   }
   send(res, 404, 'text/plain', 'nope');
 });
-server.listen(4399, () => console.log('mock mobile server on http://localhost:4399 (grow: /mock/add?n=3)'));
+const PORT = parseInt(process.env.PORT || '4399', 10);
+server.listen(PORT, () => console.log('mock mobile server on http://localhost:' + PORT + ' (grow: /mock/add?n=3)'));

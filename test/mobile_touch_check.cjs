@@ -6,6 +6,7 @@
 //   node test/mobile_touch_check.cjs --base http://127.0.0.1:4883 --suite gestures
 //   node test/mobile_touch_check.cjs --base http://127.0.0.1:4883 --suite memory
 //   node test/mobile_touch_check.cjs --base http://localhost:4399 --suite live
+//   node test/mobile_touch_check.cjs --base http://localhost:4399 --suite features
 //
 // Node 22+ (global WebSocket). Chrome or Edge at the usual install path, or CHROME=<exe>.
 const { spawn, execFileSync } = require('child_process');
@@ -206,6 +207,70 @@ async function main() {
     g.pinch.afterSqueeze = await cols();
     g.pinch.pageZoom = await evaluate("return visualViewport.scale");
     results.gestures = g;
+  }
+
+  if (SUITE === 'features') {
+    // Order, position, scrubber, seen rings and the swipe layer, by touch.
+    const f = {};
+    const counter = () => evaluate("return document.getElementById('counter').textContent");
+    const firstPath = () => evaluate(`const t = [...document.querySelectorAll('.tile')].map(t => [t, t.getBoundingClientRect()])
+      .sort((a, b) => a[1].top - b[1].top || a[1].left - b[1].left)[0]; return t && t[0].dataset.path`);
+    const listed = async sort => (await (await fetch(BASE + '/api/images?folder=' + encodeURIComponent(folder) + '&limit=1&sort=' + sort)).json()).images[0].path;
+    const ringed = () => evaluate(`const v = [...document.querySelectorAll('.tile')].filter(t => { const r = t.getBoundingClientRect(); return r.bottom > 80 && r.top < ${H}; });
+      return v.filter(t => t.classList.contains('unseen')).length + '/' + v.length`);
+    const setOrder = async s => { await evaluate(`const p = document.getElementById('gridSort'); p.value = '${s}'; p.dispatchEvent(new Event('change')); return 1`); await sleep(1500); };
+
+    // Seen: a fresh phone rings everything; the first screen, looked at and scrolled away from, is not.
+    f.seen = { fresh: await ringed() };
+    await sleep(1000);
+    for (let i = 0; i < 2; i++) { await drag([200, 780], [200, 250], 700); await sleep(300); }
+    for (let i = 0; i < 4; i++) { await drag([200, 200], [200, 800], 500); await sleep(200); }
+    await sleep(500);
+    f.seen.backAtTop = await ringed();
+
+    // Order: oldest first by default; newest first puts the newest at the top.
+    f.order = { picker: await evaluate("return document.getElementById('gridSort').value"), firstIsOldest: (await firstPath()) === await listed('mtime') };
+    await setOrder('mtime_desc');
+    f.order.newestAtTop = (await firstPath()) === await listed('mtime_desc');
+    f.order.remembered = await evaluate("return localStorage.getItem('cv_order')");
+    await setOrder('mtime');
+
+    // Position in the whole folder while scrolling; the scrubber shows, then fades.
+    await drag([200, 700], [200, 400], 150);
+    await sleep(200);
+    f.position = { counter: await counter(), scrubber: await evaluate("return document.getElementById('gridScrub').classList.contains('show')") };
+    await sleep(1900);
+    f.position.fadedAfterIdle = await evaluate("return !document.getElementById('gridScrub').classList.contains('show')");
+
+    // Scrubber: the thumb dragged to the middle opens the grid there.
+    await drag([200, 700], [200, 620], 100);
+    await sleep(200);
+    const thumb = await evaluate("const r = document.getElementById('scrubThumb').getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]");
+    const mid = await evaluate("const r = document.getElementById('gridScrub').getBoundingClientRect(); return Math.round(r.top + r.height / 2)");
+    await drag(thumb, [thumb[0], mid], 400);
+    await sleep(1800);
+    f.scrub = { counter: await counter() };
+
+    // Viewer: nothing over the picture at rest; a drag uncovers Keep behind it, arming past the line.
+    const t = await tileAt(0);
+    await tap([t.x, t.y]);
+    await sleep(1200);
+    f.swipe = { overlaysAtRest: await evaluate("return document.querySelectorAll('.swipe-hint, .status-overlay').length"),
+      layerAtRest: await evaluate("return getComputedStyle(document.getElementById('swipeUnder')).opacity") };
+    const total0 = (await (await fetch(BASE + '/api/images?folder=' + encodeURIComponent(folder) + '&limit=1')).json()).total;
+    await touch('touchStart', [[150, 450]]);
+    for (let i = 1; i <= 8; i++) { await touch('touchMove', [[150 + i * 7, 452]]); await sleep(16); }
+    f.swipe.partway = await evaluate("const u = document.getElementById('swipeUnder'); return u.className + ' @' + (+u.style.opacity).toFixed(2)");
+    for (let i = 1; i <= 8; i++) { await touch('touchMove', [[206 + i * 10, 454]]); await sleep(16); }
+    f.swipe.pastTheLine = await evaluate("return document.getElementById('swipeUnder').className");
+    await touch('touchEnd', []);
+    await sleep(900);
+    f.swipe.kept = { toast: await evaluate("return [...document.querySelectorAll('.toast-msg')].map(t => t.textContent).pop()"),
+      folderShrankBy: total0 - (await (await fetch(BASE + '/api/images?folder=' + encodeURIComponent(folder) + '&limit=1')).json()).total };
+    await evaluate("document.querySelector('.toast .toast-action').click(); return 1");
+    await sleep(900);
+    f.swipe.undone = (await (await fetch(BASE + '/api/images?folder=' + encodeURIComponent(folder) + '&limit=1')).json()).total === total0;
+    results.features = f;
   }
 
   if (SUITE === 'live') {

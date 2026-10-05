@@ -105,8 +105,9 @@ pub struct ImagesQuery {
     /// are excluded from the feed.
     #[serde(default)]
     pub sfw: Option<String>,
-    /// "name" (default) or "mtime". Both ascending, so a freshly generated image always lands at
-    /// the end of the feed — the direction the viewer scrolls toward and refreshes at.
+    /// "mtime" (oldest first), "mtime_desc" (newest first), "name" (the default) or "name_desc".
+    /// A freshly generated image lands at the end of an ascending order and at the start of a
+    /// descending one; the page watches for new images at whichever end that is.
     #[serde(default)]
     pub sort: Option<String>,
     #[serde(default)]
@@ -300,6 +301,27 @@ impl SfwCtx {
     }
 }
 
+/// The order a folder is served in, from the `sort` query value. Anything unrecognised is by name,
+/// which is what `sort` meant before it had a direction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Order {
+    NameAsc,
+    NameDesc,
+    MtimeAsc,
+    MtimeDesc,
+}
+
+impl Order {
+    fn parse(sort: Option<&str>) -> Order {
+        match sort {
+            Some("mtime") => Order::MtimeAsc,
+            Some("mtime_desc") => Order::MtimeDesc,
+            Some("name_desc") => Order::NameDesc,
+            _ => Order::NameAsc,
+        }
+    }
+}
+
 struct Listing {
     entries: Vec<ImageEntry>,
     hidden_nsfw: usize,
@@ -316,7 +338,7 @@ struct Listing {
 /// modification time, which is what the cache is checked against.
 struct CachedListing {
     folder: String,
-    sort_mtime: bool,
+    order: Order,
     sfw_key: Option<u64>,
     dir_mtime: Option<std::time::SystemTime>,
     /// When it was listed. Trusted only if that was well after the directory's last change — a
@@ -352,7 +374,7 @@ fn path_key(p: &str) -> String {
 /// `sfw` is only called on a miss: building it reads every prompt the index has for the folder.
 fn cached_listing(
     folder: &str,
-    sort_mtime: bool,
+    order: Order,
     sfw_key: Option<u64>,
     sfw: impl FnOnce() -> Option<SfwCtx>,
 ) -> (Arc<Listing>, Arc<std::collections::HashMap<String, usize>>) {
@@ -362,7 +384,7 @@ fn cached_listing(
         .is_some_and(|age| age >= LISTING_SETTLE);
     if settled {
         let cache = listing_cache().lock().unwrap();
-        if let Some(c) = cache.iter().find(|c| c.folder == folder && c.sort_mtime == sort_mtime && c.sfw_key == sfw_key) {
+        if let Some(c) = cache.iter().find(|c| c.folder == folder && c.order == order && c.sfw_key == sfw_key) {
             let ttl = if c.listing.hidden_unknown > 0 { LISTING_TTL_UNJUDGED } else { LISTING_TTL };
             let listed_after_change = dir_mtime
                 .and_then(|t| c.listed_at.duration_since(t).ok())
@@ -374,14 +396,14 @@ fn cached_listing(
     }
     let ctx = sfw();
     let listed_at = std::time::SystemTime::now();
-    let listing = Arc::new(list_folder_images(folder, sort_mtime, ctx.as_ref()));
+    let listing = Arc::new(list_folder_images(folder, order, ctx.as_ref()));
     let index: Arc<std::collections::HashMap<String, usize>> =
         Arc::new(listing.entries.iter().enumerate().map(|(i, e)| (path_key(&e.path), i)).collect());
     let mut cache = listing_cache().lock().unwrap();
-    cache.retain(|c| !(c.folder == folder && c.sort_mtime == sort_mtime && c.sfw_key == sfw_key));
+    cache.retain(|c| !(c.folder == folder && c.order == order && c.sfw_key == sfw_key));
     cache.push(CachedListing {
         folder: folder.to_string(),
-        sort_mtime,
+        order,
         sfw_key,
         dir_mtime,
         listed_at,
@@ -399,7 +421,7 @@ fn cached_listing(
 ///
 /// Filtering happens over the whole ordering rather than per page: a hidden image shifts every
 /// index behind it, and the client addresses images by index (`offset`, Resume, jump-to-number).
-fn list_folder_images(folder: &str, sort_mtime: bool, sfw: Option<&SfwCtx>) -> Listing {
+fn list_folder_images(folder: &str, order: Order, sfw: Option<&SfwCtx>) -> Listing {
     let mut candidates: Vec<(ImageEntry, String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(folder) {
         for entry in entries.flatten() {
@@ -420,10 +442,12 @@ fn list_folder_images(folder: &str, sort_mtime: bool, sfw: Option<&SfwCtx>) -> L
         }
     }
 
-    if sort_mtime {
-        candidates.sort_by(|a, b| a.0.mtime.cmp(&b.0.mtime).then_with(|| a.1.cmp(&b.1)));
-    } else {
-        candidates.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    // A descending order is exactly the ascending one read backwards, ties included.
+    match order {
+        Order::MtimeAsc => candidates.sort_by(|a, b| a.0.mtime.cmp(&b.0.mtime).then_with(|| a.1.cmp(&b.1))),
+        Order::MtimeDesc => candidates.sort_by(|a, b| b.0.mtime.cmp(&a.0.mtime).then_with(|| b.1.cmp(&a.1))),
+        Order::NameAsc => candidates.sort_by(|a, b| a.0.name.cmp(&b.0.name)),
+        Order::NameDesc => candidates.sort_by(|a, b| b.0.name.cmp(&a.0.name)),
     }
 
     let Some(ctx) = sfw else {
@@ -894,7 +918,7 @@ async fn get_images_handler(
     };
 
     let sfw_mode = truthy(&query.sfw);
-    let sort_mtime = query.sort.as_deref() == Some("mtime");
+    let order = Order::parse(query.sort.as_deref());
     let tail = truthy(&query.tail);
     let limit = query.limit.unwrap_or(DEFAULT_PAGE).min(MAX_PAGE);
     let offset_req = query.offset.unwrap_or(0);
@@ -917,7 +941,7 @@ async fn get_images_handler(
     // Left on the async worker, one big folder listing stalled every other request behind it —
     // including the SSE live feed.
     let page = tokio::task::spawn_blocking(move || {
-        let (listing, index) = cached_listing(&folder, sort_mtime, sfw_key, || {
+        let (listing, index) = cached_listing(&folder, order, sfw_key, || {
             if !sfw_mode {
                 return None;
             }
@@ -1083,6 +1107,18 @@ fn with_dimensions(entries: &[ImageEntry]) -> Vec<ImageEntry> {
         .collect()
 }
 
+/// `path_norm` (forward slashes, under `root_norm`) as a listing of `folder` spells it: `folder` as
+/// the client sent it, joined with the native separator, which is what `read_dir` returns. Live
+/// events carry normalized paths, and the page keys images by path.
+fn as_listed(folder: &str, path_norm: &str, root_norm: &str) -> String {
+    let rel = strip_root(path_norm, root_norm);
+    if rel.len() == path_norm.len() {
+        return path_norm.to_string(); // not under the root: nothing to respell
+    }
+    let rel = if std::path::MAIN_SEPARATOR == '\\' { rel.replace('/', "\\") } else { rel.to_string() };
+    Path::new(folder).join(rel).to_string_lossy().to_string()
+}
+
 /// Server-Sent Events stream of new images appearing in `folder` (recursive). The phone opens
 /// this for whatever folder it is currently browsing, and each folder gets its own watcher for as
 /// long as someone is streaming it — so two phones on two folders both keep their live feed.
@@ -1112,6 +1148,10 @@ async fn get_feed_handler(
             if sfw_mode && ev.nsfw {
                 return None;
             }
+            // Spelled the way this client's own listing spells it, so the page sees one file, not
+            // a live arrival plus a listed image that happen to be the same picture.
+            let path = as_listed(&folder, &ev.path, &ev.folder);
+            let ev = FeedEvent { path, ..ev };
             match Event::default().event("new-image").json_data(&ev) {
                 Ok(e) => Some(Ok::<Event, Infallible>(e)),
                 Err(_) => None,
@@ -1413,7 +1453,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let folder = dir.to_string_lossy().to_string();
         let names = || {
-            let (l, index) = cached_listing(&folder, false, None, || None);
+            let (l, index) = cached_listing(&folder, Order::NameAsc, None, || None);
             assert_eq!(index.len(), l.entries.len());
             l.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
         };
@@ -1426,8 +1466,61 @@ mod tests {
         assert_eq!(names(), vec!["a.png", "c.png"]);
         std::fs::remove_file(dir.join("a.png")).unwrap();
         assert_eq!(names(), vec!["c.png"]);
-        let (_, index) = cached_listing(&folder, false, None, || None);
+        let (_, index) = cached_listing(&folder, Order::NameAsc, None, || None);
         assert_eq!(index.get(&path_key(&dir.join("C.PNG").to_string_lossy())), Some(&0), "anchors ignore case and separators");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Every order the page offers, ties included: a descending order is the ascending one read
+    /// backwards, so the two directions never disagree about where an image sits.
+    #[test]
+    fn listings_come_in_the_order_asked_for() {
+        let dir = std::env::temp_dir().join(format!("cv_order_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        // b is the oldest; a and c were written in the same second, so the name breaks the tie.
+        for (name, secs) in [("a.png", 10), ("b.png", 0), ("c.png", 10)] {
+            let p = dir.join(name);
+            image::RgbImage::new(2, 2).save(&p).unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(base + std::time::Duration::from_secs(secs)).unwrap();
+        }
+        let folder = dir.to_string_lossy().to_string();
+        let names = |sort: &str| {
+            list_folder_images(&folder, Order::parse(Some(sort)), None)
+                .entries
+                .into_iter()
+                .map(|e| e.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("mtime"), ["b.png", "a.png", "c.png"]);
+        assert_eq!(names("mtime_desc"), ["c.png", "a.png", "b.png"]);
+        assert_eq!(names("name"), ["a.png", "b.png", "c.png"]);
+        assert_eq!(names("name_desc"), ["c.png", "b.png", "a.png"]);
+        assert_eq!(Order::parse(None), Order::NameAsc);
+        assert_eq!(Order::parse(Some("size")), Order::NameAsc);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A live arrival's path, respelled for a client, is character for character what that client's
+    /// listing holds for the same file — whichever separators the client used for the folder.
+    #[test]
+    fn live_paths_are_spelled_like_the_listing() {
+        let dir = std::env::temp_dir().join(format!("cv_listed_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        image::RgbImage::new(2, 2).save(dir.join("a.png")).unwrap();
+        let native = dir.to_string_lossy().to_string();
+        let root_norm = native.replace('\\', "/");
+        for folder in [native.clone(), root_norm.clone()] {
+            let listed = list_folder_images(&folder, Order::NameAsc, None).entries[0].path.clone();
+            let live = format!("{}/a.png", root_norm);
+            assert_eq!(as_listed(&folder, &live, &root_norm), listed, "folder sent as {}", folder);
+        }
+        // Below the folder (the watcher is recursive): still under the folder as sent.
+        let sub = as_listed(&native, &format!("{}/sub/b.png", root_norm), &root_norm);
+        assert_eq!(Path::new(&sub), dir.join("sub").join("b.png"));
+        // Not under the root at all: left alone.
+        assert_eq!(as_listed(&native, "Z:/elsewhere/c.png", &root_norm), "Z:/elsewhere/c.png");
         std::fs::remove_dir_all(&dir).ok();
     }
 
