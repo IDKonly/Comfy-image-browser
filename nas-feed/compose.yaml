@@ -12,9 +12,9 @@ services:
       - TZ=Asia/Seoul
       # The folders the phone may browse; uploads from the desktop app go below them.
       - FEED_ROOTS=/images
-      # Required to open the page and to upload. Pick a long random string and enter the same
-      # one in the desktop app (Settings → NAS Server).
-      - FEED_TOKEN=change-me
+      # Password for the phone page and the desktop app (Settings → NAS Server). Wrong tries
+      # are slowed and capped at 10 a minute.
+      - FEED_PASSWORD=change-me
       # - FEED_NSFW_TAGS=nsfw,nude
     volumes:
       # Left side: the NAS folder with the images. Change it to yours.

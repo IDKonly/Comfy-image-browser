@@ -188,7 +188,7 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
         {error ? (
           <div className="text-[12px] text-red-400 leading-relaxed">
             {error}
-            <p className="text-neutral-500 mt-2">Set the server address and token in Settings → NAS Server.</p>
+            <p className="text-neutral-500 mt-2">Set the server address and password in Settings → NAS Server.</p>
           </div>
         ) : !roots || !folder ? (
           <div className="flex items-center gap-2 text-[12px] text-neutral-400">

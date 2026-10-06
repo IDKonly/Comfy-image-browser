@@ -22,7 +22,7 @@ const same = (a: NasConfig, b: NasConfig) =>
 
 /**
  * Settings section for the NAS feed server (`nas-feed/`), kept in the OS keychain: its address
- * and access token ("Move to NAS" in the image menu sends images there), and optionally which
+ * and password ("Move to NAS" in the image menu sends images there), and optionally which
  * folder of this PC is the server's folder through a network drive — folders opened below it
  * get their listing, prompts, sizes, thumbnails and change notices from the server instead of
  * pulling every original through the drive.
@@ -103,12 +103,12 @@ export const NasSettings = ({ showToast }: NasSettingsProps) => {
         />
       </div>
       <div className="flex items-center justify-between gap-3">
-        <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500">Access token</span>
+        <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500">Password</span>
         <input
           type="password"
           value={form.token}
           onChange={e => set("token")(e.target.value)}
-          placeholder="FEED_TOKEN on the server"
+          placeholder="FEED_PASSWORD on the server"
           autoComplete="off"
           className={input}
         />

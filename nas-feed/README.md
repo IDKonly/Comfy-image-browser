@@ -12,7 +12,7 @@ What differs from the desktop app's server:
 | Folders | the ones you authorize in Settings | `FEED_ROOTS` |
 | SFW prompts | the app's image index | its own cache (`/data/prompts.db`), filled in the background per folder |
 | Keep / Trash / Undo | through the app's file operations (index updated) | plain moves into `_Keep` / `_Trash`, same no-overwrite rule |
-| Access | LAN / localhost | optional token (`FEED_TOKEN`) |
+| Access | LAN / localhost | optional password (`FEED_PASSWORD`) |
 | Upload | — | `POST /api/upload` ("Move to NAS" in the desktop app) |
 
 ## Synology (DS224+, Container Manager)
@@ -27,13 +27,13 @@ What differs from the desktop app's server:
 2. **Folders**: create `docker/comfy-feed/{data,cache}` and decide where the images live.
 3. **Project**: Container Manager → Project → Create, path `/volume2/docker/comfy-feed`,
    using `compose.yaml`. Before starting it, edit:
-   - `FEED_TOKEN`: a long random string.
+   - `FEED_PASSWORD`: the password for the page and the desktop app.
    - the `/images` volume: the NAS folder with your images (one line per extra root, with
      `FEED_ROOTS=/images,/more`).
    - `user`: the NAS user that should own moved/uploaded files (`id <user>` over SSH;
      1026:100 is the usual first account).
-4. **Phone**: open `http://<nas>:4882`, enter the token once (it is kept as a cookie).
-5. **Desktop app**: Settings → NAS Server, address `http://<nas>:4882` and the same token,
+4. **Phone**: open `http://<nas>:4882`, enter the password once (a session cookie keeps you signed in; it holds a key derived from the password, not the password).
+5. **Desktop app**: Settings → NAS Server, address `http://<nas>:4882` and the same password,
    then **Test connection**. Right-click an image → **Move to NAS…** (acts on the checked
    images when the clicked one is among them).
 
@@ -43,7 +43,7 @@ What differs from the desktop app's server:
 |---|---|---|
 | `FEED_ROOTS` | `/images` (in the image) | folders to serve, comma-separated |
 | `FEED_PORT` | `4882` | |
-| `FEED_TOKEN` | unset | unset = anyone who can reach the port can browse, move and upload |
+| `FEED_PASSWORD` | unset | unset = anyone who can reach the port can browse, move and upload. Wrong tries wait 1 s each, 10 a minute at most. `FEED_TOKEN` is the older name, used when this is unset |
 | `FEED_DATA` | `/data` | prompt cache |
 | `FEED_NSFW_TAGS` | the app's built-in list | comma-separated SFW-mode keywords |
 | `TMPDIR` | `/cache` | thumbnail cache |

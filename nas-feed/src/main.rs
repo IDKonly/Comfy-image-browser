@@ -6,7 +6,8 @@
 //! Configuration (environment):
 //!   FEED_ROOTS      folders to serve, separated by `,` (required), e.g. `/photos`
 //!   FEED_PORT       port to listen on (default 4882)
-//!   FEED_TOKEN      access token; unset = open to anyone who can reach the port
+//!   FEED_PASSWORD   password for the page and the desktop app; unset = open to anyone who
+//!                   can reach the port (FEED_TOKEN is the older name, used when this is unset)
 //!   FEED_DATA       where the prompt cache lives (default `/data`)
 //!   FEED_NSFW_TAGS  comma-separated keywords for SFW mode (default: the app's built-in list)
 //!   TMPDIR          thumbnail cache location (`<TMPDIR>/comfyview_v4_cache`)
@@ -37,7 +38,7 @@ use std::sync::{Arc, Mutex};
 struct Config {
     roots: Vec<String>,
     port: u16,
-    token: Option<String>,
+    password: Option<String>,
     data: PathBuf,
     nsfw_tags: Vec<String>,
 }
@@ -73,7 +74,7 @@ fn config() -> Result<Config, String> {
     Ok(Config {
         roots,
         port,
-        token: env("FEED_TOKEN"),
+        password: env("FEED_PASSWORD").or_else(|| env("FEED_TOKEN")),
         data: env("FEED_DATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/data")),
         nsfw_tags,
     })
@@ -146,7 +147,7 @@ fn main() {
     let app = mobile_server::router(state)
         .merge(uploads)
         .merge(assist)
-        .layer(middleware::from_fn_with_state(Arc::new(cfg.token.clone()), auth::require_token));
+        .layer(middleware::from_fn_with_state(Arc::new(auth::Auth::new(cfg.password.clone())), auth::require_login));
 
     let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
     log::info!(
@@ -154,7 +155,7 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         cfg.roots,
         addr,
-        if cfg.token.is_some() { "token required" } else { "no token: open to the network" }
+        if cfg.password.is_some() { "password required" } else { "no password: open to the network" }
     );
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     rt.block_on(async move {

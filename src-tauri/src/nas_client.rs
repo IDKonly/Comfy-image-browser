@@ -1,7 +1,7 @@
 //! "Move to NAS": send images to a standalone feed server (`nas-feed/`, e.g. on a Synology) and
 //! remove them here once the server has confirmed every byte.
 //!
-//! The server's address and access token live together in the OS keychain, like the Twitter keys.
+//! The server's address and password (stored as `token`, its older name) live together in the OS keychain, like the Twitter keys.
 
 use crate::db::DbState;
 use crate::scanner::WatcherState;
@@ -110,7 +110,8 @@ impl Server {
         })?;
         match res.status() {
             s if s.is_success() => Ok(res),
-            reqwest::StatusCode::UNAUTHORIZED => Err("The NAS server refused the access token".into()),
+            reqwest::StatusCode::UNAUTHORIZED => Err("The NAS server rejected the password (Settings → NAS Server)".into()),
+            reqwest::StatusCode::TOO_MANY_REQUESTS => Err("The NAS server rejected the password: too many wrong tries, wait a minute".into()),
             s => Err(format!("{}: {}", s, res.text().await.unwrap_or_default())),
         }
     }
@@ -247,7 +248,7 @@ pub async fn nas_move(
             Err(error) => {
                 log::warn!("[nas] {} failed: {}", path, error);
                 // Unreachable or refused: every other file would fail the same way.
-                let fatal = error.starts_with("Can't reach") || error.contains("access token");
+                let fatal = error.starts_with("Can't reach") || error.contains("rejected the password");
                 out.failed.push(NasFailed { path, error: error.clone() });
                 if fatal {
                     break;
