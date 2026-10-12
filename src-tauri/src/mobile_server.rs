@@ -99,8 +99,9 @@ pub trait FeedHost: Send + Sync {
     fn keep(&self, path: &str) -> Result<(), String>;
     /// Move `path` into the `_Trash` folder beside it (or delete it if it is already there).
     fn trash(&self, path: &str) -> Result<(), String>;
-    /// Move a kept/trashed file at `current` back to `original`.
-    fn undo(&self, original: &str, current: &str) -> Result<(), String>;
+    /// Move a kept/trashed file at `current` back to `original`, answering where it landed
+    /// (beside `original` under a free name when another file has taken it since).
+    fn undo(&self, original: &str, current: &str) -> Result<String, String>;
 }
 
 /// Query flags arrive as strings; treat the usual truthy spellings as set.
@@ -911,7 +912,8 @@ async fn get_subfolders_handler(
             let p = entry.path();
             if p.is_dir() {
                 let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                if !name.starts_with('.') && name != "_Trash" && name != "_Keep" {
+                // The _Keep/_Trash buckets are listed too (after the rest), so they can be reviewed.
+                if !name.starts_with('.') {
                     folders.push(serde_json::json!({
                         "path": p.to_string_lossy(),
                         "name": name
@@ -920,7 +922,10 @@ async fn get_subfolders_handler(
             }
         }
     }
-    folders.sort_by(|a, b| a["name"].as_str().unwrap().cmp(b["name"].as_str().unwrap()));
+    let is_bucket = |v: &serde_json::Value| bucket_kind(v["name"].as_str().unwrap_or("")).is_some();
+    folders.sort_by(|a, b| {
+        is_bucket(a).cmp(&is_bucket(b)).then_with(|| a["name"].as_str().unwrap().cmp(b["name"].as_str().unwrap()))
+    });
     Json(folders).into_response()
 }
 
@@ -1189,16 +1194,40 @@ async fn get_feed_handler(
     Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }
 
-/// Where an image sits after `action`, if the action moves it: `_Keep` / `_Trash` beside it.
-fn bucket_path(original: &Path, prev_action: Option<&str>) -> Result<PathBuf, String> {
-    let subdir = match prev_action {
-        Some("keep") => "_Keep",
-        Some("trash") => "_Trash",
-        _ => return Err("Missing or invalid prevAction for undo".to_string()),
-    };
-    match (original.parent(), original.file_name()) {
-        (Some(parent), Some(name)) => Ok(parent.join(subdir).join(name)),
-        _ => Err("Invalid path for undo".to_string()),
+/// "keep" / "trash" when `folder_name` is a `_Keep` / `_Trash` bucket (in any case).
+fn bucket_kind(folder_name: &str) -> Option<&'static str> {
+    match folder_name.to_ascii_lowercase().as_str() {
+        "_keep" => Some("keep"),
+        "_trash" => Some("trash"),
+        _ => None,
+    }
+}
+
+/// The bucket `p` sits in, and the folder that bucket belongs to.
+fn in_bucket(p: &Path) -> Option<(&'static str, PathBuf)> {
+    let bucket = p.parent()?;
+    let kind = bucket_kind(&bucket.file_name()?.to_string_lossy())?;
+    Some((kind, bucket.parent()?.to_path_buf()))
+}
+
+/// Where an image is after `action` moved it, which is where Undo finds it.
+///
+/// Outside the buckets, Keep and Trash move it into `_Keep` / `_Trash` beside it. Reviewing a
+/// bucket, the same two gestures mean what they would there: in `_Trash`, Keep restores the image
+/// to the folder the bucket belongs to (and Trash deletes it for good, which nothing undoes); in
+/// `_Keep`, Trash sends it to that folder's `_Trash` rather than a `_Keep/_Trash` of its own (and
+/// Keep leaves it where it is).
+fn moved_to(original: &Path, action: Option<&str>) -> Result<PathBuf, String> {
+    let name = original.file_name().ok_or("Invalid path for undo")?;
+    let parent = original.parent().ok_or("Invalid path for undo")?;
+    match (in_bucket(original), action) {
+        (None, Some("keep")) => Ok(parent.join("_Keep").join(name)),
+        (None, Some("trash")) => Ok(parent.join("_Trash").join(name)),
+        (Some(("trash", home)), Some("keep")) => Ok(home.join(name)),
+        (Some(("keep", home)), Some("trash")) => Ok(home.join("_Trash").join(name)),
+        (Some(("trash", _)), Some("trash")) => Err("Deleted permanently; there is nothing to undo".to_string()),
+        (Some(_), Some("keep")) => Err("It was not moved; there is nothing to undo".to_string()),
+        _ => Err("Missing or invalid prevAction for undo".to_string()),
     }
 }
 
@@ -1230,7 +1259,7 @@ fn apply_action(
     // For `undo`, the file currently lives in the _Keep/_Trash bucket, so that is the
     // path that exists on disk and must be authorized (the original does not exist yet).
     let undo_current = if action == "undo" {
-        Some(bucket_path(&original, prev_action).map_err(|e| (StatusCode::BAD_REQUEST, e))?)
+        Some(moved_to(&original, prev_action).map_err(|e| (StatusCode::BAD_REQUEST, e))?)
     } else {
         None
     };
@@ -1241,13 +1270,29 @@ fn apply_action(
     }
 
     log::info!("Executing mobile action: {} on {:?}", action, original);
-    let result = match action {
-        "keep" => host.keep(path_str),
-        "trash" => host.trash(path_str),
-        "skip" => Ok(()),
-        "undo" => {
+    let home_of = |home: &Path| original.file_name().map(|n| home.join(n).to_string_lossy().to_string());
+    let result = match (action, in_bucket(&original)) {
+        // Reviewing _Trash: Keep restores (and Trash, below, deletes for good).
+        ("keep", Some(("trash", home))) => match home_of(&home) {
+            Some(back) => host.undo(&back, path_str).map(|_| ()),
+            None => Err("Invalid filename".to_string()),
+        },
+        ("keep", Some(_)) => Ok(()), // already in _Keep
+        // Reviewing _Keep: to the folder's own _Trash, by way of the folder.
+        ("trash", Some(("keep", home))) => match home_of(&home) {
+            Some(back) => host.undo(&back, path_str).and_then(|landed| host.trash(&landed)),
+            None => Err("Invalid filename".to_string()),
+        },
+        ("keep", None) => host.keep(path_str),
+        ("trash", _) => host.trash(path_str),
+        ("skip", _) => Ok(()),
+        ("undo", bucket) => {
             let current = undo_current.expect("undo_current set for undo action");
-            host.undo(path_str, &current.to_string_lossy())
+            match bucket {
+                // A restore from _Trash: back into the bucket it came from.
+                Some(("trash", _)) => host.trash(&current.to_string_lossy()),
+                _ => host.undo(path_str, &current.to_string_lossy()).map(|_| ()),
+            }
         }
         _ => return Err((StatusCode::BAD_REQUEST, "Invalid action".to_string())),
     };
@@ -1317,8 +1362,8 @@ impl FeedHost for crate::db::DbState {
     fn trash(&self, path: &str) -> Result<(), String> {
         crate::file_ops::delete_to_trash_impl(self, vec![path.to_string()])
     }
-    fn undo(&self, original: &str, current: &str) -> Result<(), String> {
-        crate::file_ops::undo_move_impl(self, original, current)
+    fn undo(&self, original: &str, current: &str) -> Result<String, String> {
+        crate::file_ops::restore_moved(self, original, current)
     }
 }
 
@@ -1345,7 +1390,7 @@ impl FeedHost for AppHost {
     fn trash(&self, path: &str) -> Result<(), String> {
         self.db().trash(path)
     }
-    fn undo(&self, original: &str, current: &str) -> Result<(), String> {
+    fn undo(&self, original: &str, current: &str) -> Result<String, String> {
         self.db().undo(original, current)
     }
 }
@@ -1438,10 +1483,14 @@ mod tests {
     #[test]
     fn undo_looks_in_the_bucket_the_action_used() {
         let o = Path::new("D:/o/a.png");
-        assert_eq!(bucket_path(o, Some("keep")).unwrap(), Path::new("D:/o/_Keep/a.png"));
-        assert_eq!(bucket_path(o, Some("trash")).unwrap(), Path::new("D:/o/_Trash/a.png"));
-        assert!(bucket_path(o, None).is_err());
-        assert!(bucket_path(o, Some("skip")).is_err());
+        assert_eq!(moved_to(o, Some("keep")).unwrap(), Path::new("D:/o/_Keep/a.png"));
+        assert_eq!(moved_to(o, Some("trash")).unwrap(), Path::new("D:/o/_Trash/a.png"));
+        assert!(moved_to(o, None).is_err());
+        assert!(moved_to(o, Some("skip")).is_err());
+        // Reviewing the buckets.
+        assert_eq!(moved_to(Path::new("D:/o/_Trash/a.png"), Some("keep")).unwrap(), Path::new("D:/o/a.png"), "restored");
+        assert_eq!(moved_to(Path::new("D:/o/_keep/a.png"), Some("trash")).unwrap(), Path::new("D:/o/_Trash/a.png"));
+        assert!(moved_to(Path::new("D:/o/_Trash/a.png"), Some("trash")).is_err(), "deleted for good");
     }
 
     #[test]
@@ -1470,6 +1519,57 @@ mod tests {
     #[cfg(not(feed_standalone))]
     #[test]
     fn batch_actions_move_files_and_undo_restores_them() {
+        batch_actions_body();
+    }
+
+    /// Reviewing the buckets on real files: in _Trash, Keep restores and Undo puts it back, Trash
+    /// deletes and can't be undone; in _Keep, Trash goes to the folder's own _Trash and back.
+    #[cfg(not(feed_standalone))]
+    #[test]
+    fn bucket_review_restores_deletes_and_undoes() {
+        let root = std::env::temp_dir().join(format!("cv_bucket_{}", std::process::id()));
+        let dir = root.join("out");
+        for b in ["_Trash", "_Keep"] {
+            std::fs::create_dir_all(dir.join(b)).unwrap();
+        }
+        let file = |rel: &str| {
+            let p = dir.join(rel);
+            image::RgbImage::new(4, 4).save(&p).unwrap();
+            p.to_string_lossy().to_string()
+        };
+        let (t1, t2, k1) = (file("_Trash/t1.png"), file("_Trash/t2.png"), file("_Keep/k1.png"));
+        let roots = vec![dir.to_string_lossy().to_string()];
+        let authorized = |p: &Path| is_under_roots(p, roots.iter());
+        let db = crate::db::DbState(Mutex::new(Some(crate::db::DB::open(&root.join("t.db")).unwrap())));
+
+        // _Trash, Keep: restored to the folder; Undo returns it to _Trash.
+        assert_eq!(apply_batch(&authorized, &db, vec![t1.clone()], "keep", None).done.len(), 1);
+        assert!(dir.join("t1.png").exists() && !dir.join("_Trash/t1.png").exists());
+        assert_eq!(apply_batch(&authorized, &db, vec![t1.clone()], "undo", Some("keep")).done.len(), 1);
+        assert!(dir.join("_Trash/t1.png").exists() && !dir.join("t1.png").exists());
+
+        // _Trash, Trash: gone for good, and Undo says so instead of pretending.
+        assert_eq!(apply_batch(&authorized, &db, vec![t2.clone()], "trash", None).done.len(), 1);
+        assert!(!dir.join("_Trash/t2.png").exists());
+        let r = apply_batch(&authorized, &db, vec![t2.clone()], "undo", Some("trash"));
+        assert!(r.done.is_empty() && r.failed[0].error.contains("permanently"));
+
+        // _Keep, Trash: into the folder's _Trash, not _Keep/_Trash; Undo brings it back to _Keep.
+        assert_eq!(apply_batch(&authorized, &db, vec![k1.clone()], "trash", None).done.len(), 1);
+        assert!(dir.join("_Trash/k1.png").exists() && !dir.join("_Keep/_Trash").exists() && !dir.join("k1.png").exists());
+        assert_eq!(apply_batch(&authorized, &db, vec![k1.clone()], "undo", Some("trash")).done.len(), 1);
+        assert!(dir.join("_Keep/k1.png").exists() && !dir.join("_Trash/k1.png").exists());
+
+        // _Keep, Keep: stays put.
+        assert_eq!(apply_batch(&authorized, &db, vec![k1.clone()], "keep", None).done.len(), 1);
+        assert!(dir.join("_Keep/k1.png").exists() && !dir.join("_Keep/_Keep").exists());
+
+        drop(db);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(not(feed_standalone))]
+    fn batch_actions_body() {
         let root = std::env::temp_dir().join(format!("cv_batch_{}", std::process::id()));
         let dir = root.join("out");
         std::fs::create_dir_all(&dir).unwrap();

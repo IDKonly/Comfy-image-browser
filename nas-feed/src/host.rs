@@ -206,7 +206,7 @@ impl FeedHost for NasHost {
 
     /// A file that has taken the original name since is left alone; the restored one lands
     /// beside it as `name_1.png`.
-    fn undo(&self, original: &str, current: &str) -> Result<(), String> {
+    fn undo(&self, original: &str, current: &str) -> Result<String, String> {
         let src = Path::new(current);
         if !src.exists() {
             return Err("Source file for undo does not exist".to_string());
@@ -218,7 +218,8 @@ impl FeedHost for NasHost {
             let name = dst.file_name().ok_or("Invalid filename")?.to_os_string();
             dst = unique_dest(&parent, &name);
         }
-        fs::rename(src, &dst).map_err(|e| e.to_string())
+        fs::rename(src, &dst).map_err(|e| e.to_string())?;
+        Ok(dst.to_string_lossy().to_string())
     }
 }
 

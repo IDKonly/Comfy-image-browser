@@ -1122,7 +1122,8 @@
                 const browseList = $('browseList'); browseList.replaceChildren();
                 subfolders.forEach(f => {
                     const card = el('button', 'subfolder');
-                    const ico = el('span'); ico.textContent = '📁'; ico.style.fontSize = '1.1rem';
+                    const bucket = bucketKind(f.name);
+                    const ico = el('span'); ico.textContent = bucket === 'trash' ? '🗑️' : bucket === 'keep' ? '⭐' : '📁'; ico.style.fontSize = '1.1rem';
                     const name = el('span', 'subfolder-name'); name.textContent = f.name;
                     card.appendChild(ico); card.appendChild(name);
                     card.addEventListener('click', () => openFolder(f.path, false));
@@ -2265,6 +2266,34 @@
             });
         })();
 
+        /* ---- What Keep / Trash do where ---- */
+        /** "keep" / "trash" when a folder named `name` is a _Keep / _Trash bucket. */
+        function bucketKind(name) {
+            const n = (name || '').toLowerCase();
+            return n === '_keep' ? 'keep' : n === '_trash' ? 'trash' : null;
+        }
+
+        /** What `action` does to the image at `path`. Outside the buckets: "keep" / "trash". Reviewing
+         *  _Trash, Keep "restore"s it to the folder and Trash "delete"s it for good; reviewing _Keep,
+         *  Trash sends it to the folder's _Trash ("trash") and Keep does "none". The server applies
+         *  the same rules (mobile_server.rs, moved_to). */
+        function actionEffect(path, action) {
+            const parts = String(path).split(/[\\/]/);
+            const bucket = bucketKind(parts[parts.length - 2]);
+            if (bucket === 'trash') return action === 'keep' ? 'restore' : 'delete';
+            if (bucket === 'keep') return action === 'keep' ? 'none' : 'trash';
+            return action;
+        }
+
+        const EFFECT_DONE = { keep: 'Kept ⭐', trash: 'Trashed 🗑️', restore: 'Restored ↩', delete: 'Deleted 🗑️' };
+
+        /** Ask before anything that can't be undone. False when the user says no. */
+        function confirmDelete(n) {
+            return window.confirm(n === 1
+                ? 'Delete this image permanently? It is already in _Trash; this can\'t be undone.'
+                : 'Delete ' + n + ' images permanently? They are already in _Trash; this can\'t be undone.');
+        }
+
         /* ---- Batch classify + undo ---- */
         async function postAction(body) {
             const resp = await fetch('/api/action', {
@@ -2287,8 +2316,20 @@
         async function gridClassify(groups, opts) {
             opts = opts || {};
             commitGridUndo();
+            // Keep in _Keep moves nothing: leave those out rather than make tiles vanish.
+            let unmoved = 0;
+            groups = groups.map(g => ({ action: g.action, paths: g.paths.filter(p => {
+                const none = actionEffect(p, g.action) === 'none';
+                if (none) unmoved++;
+                return !none;
+            }) }));
             groups = groups.filter(g => g.paths.length);
-            if (!groups.length) return;
+            if (!groups.length) {
+                if (unmoved) showToast(unmoved === 1 ? 'Already in _Keep' : 'Already in _Keep (' + unmoved + ')');
+                return;
+            }
+            const deleting = groups.reduce((n, g) => n + g.paths.filter(p => actionEffect(p, g.action) === 'delete').length, 0);
+            if (deleting && !confirmDelete(deleting)) return;
             const token = grid.token;
             groups.forEach(g => g.paths.forEach(p => {
                 const t = grid.tiles.get(p);
@@ -2340,11 +2381,18 @@
 
             if (failed) showToast(failed + " couldn't be moved.", { error: true });
             if (!moved.size) return;
-            const parts = [];
-            groups.forEach(g => {
-                if (g.done.length) parts.push((g.action === 'keep' ? 'Kept ' : 'Trashed ') + g.done.length);
-            });
-            const rec = { groups: groups.filter(g => g.done.length), toast: null };
+            const counts = {};
+            groups.forEach(g => g.done.forEach(p => {
+                const e = actionEffect(p, g.action);
+                counts[e] = (counts[e] || 0) + 1;
+            }));
+            const parts = Object.keys(counts).map(e => EFFECT_DONE[e].replace(/ \S+$/, '') + ' ' + counts[e]);
+            // Deleted files have nothing to come back from.
+            const undoable = groups
+                .map(g => ({ action: g.action, done: g.done.filter(p => actionEffect(p, g.action) !== 'delete') }))
+                .filter(g => g.done.length);
+            if (!undoable.length) { showToast(parts.join(' · ')); return; }
+            const rec = { groups: undoable, toast: null };
             rec.toast = showToast(parts.join(' · '), {
                 actionLabel: 'Undo',
                 countSeconds: Math.round(UNDO_MS / 1000),
@@ -3112,6 +3160,9 @@
         async function handleFeedAction(index, action) {
             const post = $('post-' + index);
             if (!post || post.dataset.acting === '1') return;
+            const effect = actionEffect(post.dataset.path, action);
+            if (effect === 'none') { showToast('Already in _Keep'); return; }
+            if (effect === 'delete' && !confirmDelete(1)) return;
             commitPendingUndo();
 
             const path = post.dataset.path;
@@ -3163,13 +3214,16 @@
             }, Math.max(0, 300 - (Date.now() - flungAt)));
 
             const seconds = Math.round(UNDO_MS / 1000);
-            const toast = showToast(action === 'keep' ? 'Kept ⭐' : 'Trashed 🗑️', {
-                actionLabel: 'Undo',
-                countSeconds: seconds,
-                duration: UNDO_MS,
-                onAction: () => doUndo(post, path, action),
-                onTimeout: () => commitPendingUndo()
-            });
+            // A delete can't come back: no Undo, but the record still takes the post out on the next action.
+            const toast = effect === 'delete'
+                ? showToast(EFFECT_DONE.delete)
+                : showToast(EFFECT_DONE[effect], {
+                    actionLabel: 'Undo',
+                    countSeconds: seconds,
+                    duration: UNDO_MS,
+                    onAction: () => doUndo(post, path, action),
+                    onTimeout: () => commitPendingUndo()
+                });
             state.pendingUndo = { post, path, prevAction: action, toast };
         }
 
@@ -3663,6 +3717,9 @@
         async function liveAction(action) {
             const it = live.showing;
             if (!it || live.acting) return;
+            const effect = actionEffect(it.path, action);
+            if (effect === 'none') { showToast('Already in _Keep'); return; }
+            if (effect === 'delete' && !confirmDelete(1)) return;
             live.acting = true;
             const layer = $(live.front), under = $('liveUnder');
             if (live.timer) { clearTimeout(live.timer); live.timer = null; }
@@ -3695,7 +3752,8 @@
             live.arrivals = live.arrivals.filter(a => a.path !== it.path);
             gridForget(it.path, false);
             renderStrip();
-            showToast(action === 'keep' ? 'Kept ⭐' : 'Trashed 🗑️', {
+            if (effect === 'delete') showToast(EFFECT_DONE.delete);
+            else showToast(EFFECT_DONE[effect], {
                 actionLabel: 'Undo',
                 countSeconds: Math.round(UNDO_MS / 1000),
                 duration: UNDO_MS,
