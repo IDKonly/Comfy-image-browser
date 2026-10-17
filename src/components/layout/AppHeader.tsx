@@ -82,7 +82,7 @@ export const AppHeader = ({
   }, [recentOpen]);
 
   return (
-    <header className="relative flex flex-col bg-neutral-900 border-b border-white/5 shrink-0 z-20 shadow-2xl">
+    <header className="relative flex flex-col bg-solid-panel border-b border-white/5 shrink-0 z-20 shadow-2xl">
       {/* Top Row: Identity & Global Data */}
       <div className="flex flex-wrap md:flex-nowrap items-center justify-between px-4 min-h-[3.5rem] h-auto py-2 md:py-0 border-b border-black/20 gap-3">
         <div className="flex items-center gap-3">
@@ -97,7 +97,7 @@ export const AppHeader = ({
             <div ref={recentRef} className="relative flex items-center shrink-0">
               <button
                 onClick={handleOpenFolder}
-                className="flex items-center gap-2 px-4 py-2 min-h-[44px] bg-[#1a2333] hover:bg-[#25354c] border border-blue-500/20 rounded-l-lg text-[9px] font-black uppercase transition-all text-blue-400"
+                className="flex items-center gap-2 px-4 py-2 min-h-[44px] bg-tint-info hover:bg-tint-info-hover border border-blue-500/20 rounded-l-lg text-[9px] font-black uppercase transition-all text-blue-400"
               >
                 <FolderOpen className="w-3 h-3" /> Open Folder
               </button>
@@ -105,13 +105,13 @@ export const AppHeader = ({
                 onClick={() => setRecentOpen(o => !o)}
                 disabled={recentFolders.length === 0}
                 title="Recent folders"
-                className="flex items-center justify-center px-2 min-h-[44px] bg-[#1a2333] hover:bg-[#25354c] border border-l-0 border-blue-500/20 rounded-r-lg text-blue-400 transition-all disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[#1a2333]"
+                className="flex items-center justify-center px-2 min-h-[44px] bg-tint-info hover:bg-tint-info-hover border border-l-0 border-blue-500/20 rounded-r-lg text-blue-400 transition-all disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-tint-info"
               >
                 <ChevronDown className={`w-3.5 h-3.5 transition-transform ${recentOpen ? 'rotate-180' : ''}`} />
               </button>
 
               {recentOpen && recentFolders.length > 0 && (
-                <div className="absolute left-0 top-full mt-1.5 w-72 max-w-[80vw] bg-neutral-900 border border-white/10 rounded-lg shadow-2xl z-50 overflow-hidden py-1">
+                <div className="absolute left-0 top-full mt-1.5 w-72 max-w-[80vw] bg-solid-panel border border-white/10 rounded-lg shadow-2xl z-50 overflow-hidden py-1">
                   <div className="flex items-center gap-1.5 px-3 py-1.5 text-[8px] font-black uppercase tracking-widest text-neutral-500">
                     <Clock className="w-2.5 h-2.5" /> Recent Folders
                   </div>
@@ -139,7 +139,7 @@ export const AppHeader = ({
             <button
               onClick={() => setRecursive(!recursive)}
               title="Recursive Scan"
-              className={`flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-lg border text-[9px] font-black uppercase transition-all shrink-0 ${recursive ? 'bg-[#1a2333] border-blue-500/50 text-blue-400 shadow-[0_0_10px_rgba(37,99,235,0.1)]' : 'bg-[#161616] border-white/5 text-neutral-400 hover:text-neutral-200'}`}
+              className={`flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-lg border text-[9px] font-black uppercase transition-all shrink-0 ${recursive ? 'bg-tint-info border-blue-500/50 text-blue-400 shadow-[0_0_10px_rgba(37,99,235,0.1)]' : 'bg-solid-surface-elevated border-white/5 text-neutral-400 hover:text-neutral-200'}`}
             >
               <Layers className="w-3 h-3" /> Recursive
             </button>
@@ -152,11 +152,11 @@ export const AppHeader = ({
       </div>
  
       {/* Bottom Row: how the library is shown | the tools that open over it | what acts on images */}
-      <div className="flex flex-col md:flex-row items-center justify-between px-4 min-h-[3.5rem] h-auto py-2 md:py-0 bg-neutral-950/30 gap-3 w-full overflow-hidden">
+      <div className="flex flex-col md:flex-row items-center justify-between px-4 min-h-[3.5rem] h-auto py-2 md:py-0 bg-solid-base/30 gap-3 w-full overflow-hidden">
         <div className="flex items-center gap-3 max-w-full overflow-x-auto no-scrollbar shrink-0">
         {/* View switcher: only the ways of looking at the library. The tools used to sit inside
             this same control, so opening the Workshop read like switching to another view. */}
-        <div role="group" aria-label="View" className="flex p-1 bg-neutral-950 border border-white/5 rounded-xl shadow-inner min-h-[54px] items-center shrink-0">
+        <div role="group" aria-label="View" className="flex p-1 bg-solid-base border border-white/5 rounded-xl shadow-inner min-h-[54px] items-center shrink-0">
           <button 
             onClick={() => setViewMode('Single')}
             className={`flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg text-[9px] font-bold uppercase transition-all shrink-0 ${viewMode === 'Single' ? 'bg-solid-active text-white shadow-sm border border-white/5' : 'text-neutral-400 hover:text-neutral-200 border border-transparent'}`}
@@ -203,7 +203,7 @@ export const AppHeader = ({
             <button
               onClick={() => setShowWildcards(true)}
               title="Open the Wildcard Workshop"
-              className={`flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 ${images.length > 0 ? 'rounded-l-lg' : 'rounded-lg'} border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-neutral-800 hover:border-white/5 hover:text-white`}
+              className={`flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 ${images.length > 0 ? 'rounded-l-lg' : 'rounded-lg'} border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-solid-active hover:border-white/5 hover:text-white`}
             >
               <Wand2 className="w-3.5 h-3.5 text-purple-400" /> Workshop
             </button>
@@ -214,7 +214,7 @@ export const AppHeader = ({
                   setShowWildcards(true);
                 }}
                 title={`Open the Workshop with all ${images.length} images shown here as its input (replaces its image list)`}
-                className="flex items-center px-2.5 py-2 min-h-[44px] h-11 rounded-r-lg border-l border-white/10 text-[9px] font-bold uppercase transition-all shrink-0 text-purple-400 hover:bg-[#24142a] hover:text-purple-300"
+                className="flex items-center px-2.5 py-2 min-h-[44px] h-11 rounded-r-lg border-l border-white/10 text-[9px] font-bold uppercase transition-all shrink-0 text-purple-400 hover:bg-tint-violet hover:text-purple-300"
               >
                 + All
               </button>
@@ -223,14 +223,14 @@ export const AppHeader = ({
           <button
             onClick={() => setShowTagClassifier(true)}
             title="Sort prompt tags into categories (edits text — no files are moved)"
-            className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-neutral-800 hover:border-white/5 hover:text-white"
+            className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-solid-active hover:border-white/5 hover:text-white"
           >
             <Database className="w-3.5 h-3.5 text-indigo-400" /> Classifier
           </button>
           <button
             onClick={() => setShowToolkit(true)}
             title="Pipeline · Generator · Recombiner · Converter · Shrink"
-            className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-neutral-800 hover:border-white/5 hover:text-white"
+            className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-solid-active hover:border-white/5 hover:text-white"
           >
             <Wrench className="w-3.5 h-3.5 text-emerald-400" /> Toolkit
           </button>
@@ -242,7 +242,7 @@ export const AppHeader = ({
           <button 
             onClick={handleRandom}
             title={`Random Image (${shortcuts.random})`}
-            className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] bg-[#1a1a1a] border border-white/5 hover:bg-neutral-800 rounded-lg text-[9px] font-bold uppercase transition-all text-neutral-300 hover:text-white shadow-sm shrink-0"
+            className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] bg-solid-card border border-white/5 hover:bg-solid-active rounded-lg text-[9px] font-bold uppercase transition-all text-neutral-300 hover:text-white shadow-sm shrink-0"
           >
             <Dices className="w-3 h-3" /> Random
           </button>
@@ -251,18 +251,18 @@ export const AppHeader = ({
             <button
               onClick={handleClassifyNsfw}
               title="Move all NSFW-tagged images in this folder into an 'nsfw' subfolder"
-              className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] bg-[#2a0e0e] border border-white/5 hover:bg-[#3d1414] hover:border-red-500/30 rounded-lg text-[9px] font-bold uppercase transition-all text-red-400 hover:text-red-300 shadow-sm shrink-0"
+              className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] bg-tint-danger border border-white/5 hover:bg-tint-danger-hover hover:border-red-500/30 rounded-lg text-[9px] font-bold uppercase transition-all text-red-400 hover:text-red-300 shadow-sm shrink-0"
             >
               <ShieldAlert className="w-3 h-3" /> Move NSFW
             </button>
           )}
 
           {images.length > 0 && (
-            <div className="flex items-center gap-1 bg-neutral-950 p-1.5 rounded-xl border border-white/5 shadow-inner min-h-[48px] shrink-0">
+            <div className="flex items-center gap-1 bg-solid-base p-1.5 rounded-xl border border-white/5 shadow-inner min-h-[48px] shrink-0">
               <button
                 onClick={handleKeep}
                 title={`Move ${scope} to _Keep (${shortcuts.keep})`}
-                className="flex items-center gap-1.5 px-4 py-2 min-h-[38px] bg-[#142319] border border-transparent hover:border-green-500/30 hover:bg-[#1a3322] rounded-lg text-[9px] font-bold uppercase text-green-400 transition-all shadow-sm shrink-0"
+                className="flex items-center gap-1.5 px-4 py-2 min-h-[38px] bg-tint-success border border-transparent hover:border-green-500/30 hover:bg-tint-success-hover rounded-lg text-[9px] font-bold uppercase text-green-400 transition-all shadow-sm shrink-0"
               >
                 Keep{countSuffix}
               </button>
@@ -271,7 +271,7 @@ export const AppHeader = ({
                 title={isTrashFolder
                   ? `Permanently delete ${scope} — this is the _Trash folder (${shortcuts.delete})`
                   : `Move ${scope} to _Trash (${shortcuts.delete})`}
-                className={`flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-lg text-[9px] border border-transparent font-bold uppercase transition-all shadow-sm shrink-0 ${isTrashFolder ? 'bg-red-900/40 text-red-400 border-red-500/30' : 'bg-[#2a0e0e] text-red-400 hover:bg-[#3d1414] hover:border-red-500/30'}`}
+                className={`flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-lg text-[9px] border border-transparent font-bold uppercase transition-all shadow-sm shrink-0 ${isTrashFolder ? 'bg-red-900/40 text-red-400 border-red-500/30' : 'bg-tint-danger text-red-400 hover:bg-tint-danger-hover hover:border-red-500/30'}`}
               >
                 {/* Inside _Trash the same button deletes for good; it should not read as a move. */}
                 {isTrashFolder ? 'Delete' : 'Trash'}{countSuffix}

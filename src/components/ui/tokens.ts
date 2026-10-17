@@ -35,7 +35,7 @@ export const BAR_BTN_PRIMARY = "bg-blue-600 hover:bg-blue-500 text-white border-
 
 /** Neutral outline for BAR_BTN. */
 export const BAR_BTN_GHOST =
-  "bg-neutral-950 hover:bg-neutral-800 text-neutral-300 hover:text-white border-white/10";
+  "bg-solid-base hover:bg-solid-active text-neutral-300 hover:text-white border-white/10";
 
 /** Card surface for a repeated list item. */
 export const LIST_CARD =
@@ -43,12 +43,12 @@ export const LIST_CARD =
 
 /** Single-line text/number/select input. */
 export const FIELD =
-  "h-6 max-lg:h-11 w-full bg-neutral-950 border border-white/10 focus:border-blue-500/50 " +
+  "h-6 max-lg:h-11 w-full bg-solid-base border border-white/10 focus:border-blue-500/50 " +
   "rounded-md px-1.5 text-[10px] font-mono text-neutral-100 placeholder-neutral-600 " +
   "outline-none transition-colors";
 
 /** Segmented-control container. */
-export const SEGMENT = "flex bg-neutral-950 border border-white/10 rounded-md p-0.5 shrink-0";
+export const SEGMENT = "flex bg-solid-base border border-white/10 rounded-md p-0.5 shrink-0";
 
 /** One button inside a SEGMENT; append the active/inactive colours. */
 export const SEGMENT_BTN =

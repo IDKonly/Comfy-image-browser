@@ -10,7 +10,7 @@ export const ProgressBar = ({ current, total, className = "", barClassName = "" 
   const pct = total > 0 ? Math.min(100, Math.max(0, (current / total) * 100)) : 0;
   return (
     <div
-      className={`h-1 bg-neutral-900 rounded-full overflow-hidden border border-white/5 ${className}`}
+      className={`h-1 bg-solid-panel rounded-full overflow-hidden border border-white/5 ${className}`}
       role="progressbar"
       aria-valuenow={current}
       aria-valuemin={0}

@@ -105,7 +105,7 @@ export const RulesList = ({
                     className={`mt-px h-4 w-7 shrink-0 rounded-full border transition-colors ${
                       on
                         ? 'bg-blue-600/30 border-blue-500/50'
-                        : 'bg-neutral-950 border-white/10'
+                        : 'bg-solid-base border-white/10'
                     }`}
                   >
                     <span

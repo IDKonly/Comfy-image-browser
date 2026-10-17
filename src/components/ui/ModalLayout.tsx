@@ -47,7 +47,7 @@ export const ModalLayout = ({
       className={`fixed inset-0 ${zClass} ${backdropClass} flex items-center justify-center p-4 animate-in fade-in duration-300`}
       onMouseDown={closeOnBackdrop ? (e) => { if (e.target === e.currentTarget) onClose(); } : undefined}
     >
-      <div className={`bg-neutral-900 border border-white/10 rounded-3xl w-full ${maxWidthClass} ${heightClass} shadow-2xl overflow-hidden flex flex-col`}>
+      <div className={`bg-solid-panel border border-white/10 rounded-3xl w-full ${maxWidthClass} ${heightClass} shadow-2xl overflow-hidden flex flex-col`}>
         <div className="p-6 border-b border-white/5 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             {icon && (

@@ -91,7 +91,7 @@ export const Inspector = React.memo(({
   };
 
   return (
-    <aside className="w-80 border-l border-white/5 bg-neutral-900 flex flex-col shrink-0 overflow-hidden text-left">
+    <aside className="w-80 border-l border-white/5 bg-solid-panel flex flex-col shrink-0 overflow-hidden text-left">
       <div className="p-6 border-b border-white/5 flex items-center justify-between font-black uppercase tracking-widest text-[11px]">
         <span>Inspector</span>
         <div className="flex gap-3 items-center">
@@ -149,7 +149,7 @@ export const Inspector = React.memo(({
             {currentMetadata.prompt && (
               <div className="space-y-3">
                 <div className="text-blue-500 text-[9px] font-black uppercase tracking-widest text-left">Prompt</div>
-                <div className="bg-neutral-950 p-4 rounded-2xl leading-relaxed text-[11px] border border-white/5 select-text shadow-inner text-left">
+                <div className="bg-solid-base p-4 rounded-2xl leading-relaxed text-[11px] border border-white/5 select-text shadow-inner text-left">
                   {currentMetadata.prompt}
                 </div>
               </div>
@@ -164,7 +164,7 @@ export const Inspector = React.memo(({
                     {enhancement.inputCount} → {enhancement.enhancedCount} tags
                   </span>
                 </div>
-                <div className="bg-neutral-950 p-4 rounded-2xl border border-white/5 shadow-inner space-y-3 text-left">
+                <div className="bg-solid-base p-4 rounded-2xl border border-white/5 shadow-inner space-y-3 text-left">
                   {enhancement.added.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
                       {enhancement.added.map(tag => (
@@ -205,7 +205,7 @@ export const Inspector = React.memo(({
                         .then(() => showToast("Enhanced prompt copied", "success"))
                         .catch(e => showToast(`Copy failed: ${e}`, "error"));
                     }}
-                    className="w-full py-2 bg-neutral-900 hover:bg-neutral-800 border border-white/5 hover:border-white/10 rounded-xl text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-all"
+                    className="w-full py-2 bg-solid-panel hover:bg-solid-active border border-white/5 hover:border-white/10 rounded-xl text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-all"
                   >
                     Copy full enhanced prompt
                   </button>
@@ -215,7 +215,7 @@ export const Inspector = React.memo(({
             {currentMetadata.negative_prompt && (
               <div className="space-y-3">
                 <div className="text-red-500 text-[9px] font-black uppercase tracking-widest text-left">Negative</div>
-                <div className="bg-neutral-950 p-4 rounded-2xl leading-relaxed text-[11px] border border-white/5 select-text shadow-inner text-left">
+                <div className="bg-solid-base p-4 rounded-2xl leading-relaxed text-[11px] border border-white/5 select-text shadow-inner text-left">
                   {currentMetadata.negative_prompt}
                 </div>
               </div>
@@ -231,7 +231,7 @@ export const Inspector = React.memo(({
                 { label: 'Sampler', value: currentMetadata.sampler, full: true },
                 { label: 'Model', value: currentMetadata.model, full: true }
               ].map((item, i) => item.value != null && item.value !== '' && (
-                <div key={i} className={`bg-neutral-950 p-4 rounded-2xl border border-white/5 ${item.full ? 'col-span-2' : ''}`}>
+                <div key={i} className={`bg-solid-base p-4 rounded-2xl border border-white/5 ${item.full ? 'col-span-2' : ''}`}>
                   <div className="text-neutral-600 text-[9px] font-black uppercase mb-1 text-left">{item.label}</div>
                   <div className="font-bold text-[11px] truncate select-text text-neutral-200 text-left" title={String(item.value)}>{item.value}</div>
                 </div>
@@ -241,7 +241,7 @@ export const Inspector = React.memo(({
             {/* Similarity Search Section */}
             <div className="space-y-4 pt-6 border-t border-white/5 text-left">
               <div className="text-blue-500 text-[9px] font-black uppercase tracking-widest text-left">Similarity Search</div>
-              <div className="bg-neutral-950 p-4 rounded-2xl border border-white/5 space-y-4 shadow-inner text-left">
+              <div className="bg-solid-base p-4 rounded-2xl border border-white/5 space-y-4 shadow-inner text-left">
                 {similaritySearchActive ? (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
@@ -265,7 +265,7 @@ export const Inspector = React.memo(({
                               setSimilaritySearchNumTags(val);
                               onSimilaritySearch(val);
                             }}
-                            className={`flex-1 py-1.5 text-[10px] font-mono rounded-lg transition-all border ${similaritySearchNumTags === val ? 'bg-blue-600 border-blue-400 text-white shadow-lg shadow-blue-500/15' : 'bg-solid-element border-white/5 text-neutral-400 hover:text-white hover:bg-neutral-800'}`}
+                            className={`flex-1 py-1.5 text-[10px] font-mono rounded-lg transition-all border ${similaritySearchNumTags === val ? 'bg-blue-600 border-blue-400 text-white shadow-lg shadow-blue-500/15' : 'bg-solid-element border-white/5 text-neutral-400 hover:text-white hover:bg-solid-active'}`}
                           >
                             {val}
                           </button>
@@ -287,7 +287,7 @@ export const Inspector = React.memo(({
                     </button>
                     <button 
                       onClick={onClearSimilaritySearch} 
-                      className="w-full py-2.5 bg-neutral-900 hover:bg-neutral-800 border border-white/5 hover:border-white/10 rounded-xl text-[10px] font-black uppercase text-neutral-400 hover:text-white transition-all active:scale-95 shadow-md flex items-center justify-center gap-2"
+                      className="w-full py-2.5 bg-solid-panel hover:bg-solid-active border border-white/5 hover:border-white/10 rounded-xl text-[10px] font-black uppercase text-neutral-400 hover:text-white transition-all active:scale-95 shadow-md flex items-center justify-center gap-2"
                     >
                       Clear Search
                     </button>
@@ -304,7 +304,7 @@ export const Inspector = React.memo(({
                           <button
                             key={val}
                             onClick={() => setSimilaritySearchNumTags(val)}
-                            className={`flex-1 py-1.5 text-[10px] font-mono rounded-lg transition-all border ${similaritySearchNumTags === val ? 'bg-blue-600 border-blue-400 text-white shadow-lg shadow-blue-500/15' : 'bg-solid-element border-white/5 text-neutral-400 hover:text-white hover:bg-neutral-800'}`}
+                            className={`flex-1 py-1.5 text-[10px] font-mono rounded-lg transition-all border ${similaritySearchNumTags === val ? 'bg-blue-600 border-blue-400 text-white shadow-lg shadow-blue-500/15' : 'bg-solid-element border-white/5 text-neutral-400 hover:text-white hover:bg-solid-active'}`}
                           >
                             {val}
                           </button>

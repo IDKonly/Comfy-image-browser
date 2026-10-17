@@ -221,7 +221,7 @@ export const GeneratorPanel = () => {
               onChange={e => update({ mustInclude: e.target.value })}
               placeholder="1girl, masterpiece, … (leave empty for pure random)"
               aria-label="Must-include tags"
-              className="w-full h-14 bg-neutral-950 border border-white/10 focus:border-blue-500/50 rounded-md px-1.5 py-1 text-[10px] font-mono text-neutral-100 placeholder-neutral-600 outline-none resize-none scrollbar-thin transition-colors"
+              className="w-full h-14 bg-solid-base border border-white/10 focus:border-blue-500/50 rounded-md px-1.5 py-1 text-[10px] font-mono text-neutral-100 placeholder-neutral-600 outline-none resize-none scrollbar-thin transition-colors"
             />
           </Row>
           <SliderField label="Count" min={1} max={2000} step={1} value={cfg.count} onChange={n => update({ count: n })}
@@ -261,7 +261,7 @@ export const GeneratorPanel = () => {
               onClick={() => update({ seed: lastSeed || Math.floor(Math.random() * 2 ** 31) })}
               title={lastSeed ? `Lock the seed of the batch on screen (${lastSeed})` : 'Pick a random seed'}
               aria-label="Lock or randomise the seed"
-              className="h-6 max-lg:h-11 px-2 shrink-0 rounded-md border border-white/10 bg-neutral-950 text-neutral-400 hover:text-white hover:border-white/25 transition-colors"
+              className="h-6 max-lg:h-11 px-2 shrink-0 rounded-md border border-white/10 bg-solid-base text-neutral-400 hover:text-white hover:border-white/25 transition-colors"
             >
               <Dices className="w-3.5 h-3.5" />
             </button>
@@ -269,7 +269,7 @@ export const GeneratorPanel = () => {
               <button
                 onClick={() => update({ seed: 0 })}
                 title="Back to a fresh batch every run"
-                className="h-6 max-lg:h-11 px-2 shrink-0 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase tracking-wide text-neutral-400 hover:text-white transition-colors"
+                className="h-6 max-lg:h-11 px-2 shrink-0 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase tracking-wide text-neutral-400 hover:text-white transition-colors"
               >
                 Auto
               </button>
@@ -305,7 +305,7 @@ export const GeneratorPanel = () => {
                 <Row label="">
                   <button
                     onClick={() => update({ registerWeights: {} })}
-                    className="h-6 max-lg:h-11 px-2 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase tracking-wide text-neutral-400 hover:text-white transition-colors"
+                    className="h-6 max-lg:h-11 px-2 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase tracking-wide text-neutral-400 hover:text-white transition-colors"
                   >
                     Follow the corpus
                   </button>

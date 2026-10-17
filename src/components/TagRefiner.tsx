@@ -88,10 +88,10 @@ export const TagRefiner = ({ tagCounts, filter, onApply, onClose }: TagRefinerPr
       heightClass="h-[80vh]"
       zClass="z-[60]"
       footer={
-        <div className="p-6 border-t border-white/5 bg-neutral-950/30 flex gap-3">
+        <div className="p-6 border-t border-white/5 bg-solid-base/30 flex gap-3">
           <button
             onClick={onClose}
-            className="flex-1 py-3 bg-neutral-800 hover:bg-neutral-700 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all"
+            className="flex-1 py-3 bg-solid-active hover:bg-neutral-700 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all"
           >
             Cancel
           </button>
@@ -105,7 +105,7 @@ export const TagRefiner = ({ tagCounts, filter, onApply, onClose }: TagRefinerPr
       }
     >
         {/* Search & Controls */}
-        <div className="p-6 space-y-4 border-b border-white/5 bg-neutral-950/30">
+        <div className="p-6 space-y-4 border-b border-white/5 bg-solid-base/30">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-600" />
             <input
@@ -113,7 +113,7 @@ export const TagRefiner = ({ tagCounts, filter, onApply, onClose }: TagRefinerPr
               placeholder="Search tags..."
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
-              className="w-full bg-neutral-950 border border-white/5 rounded-xl py-2.5 pl-10 text-[11px] focus:outline-none focus:border-blue-500/50 transition-all"
+              className="w-full bg-solid-base border border-white/5 rounded-xl py-2.5 pl-10 text-[11px] focus:outline-none focus:border-blue-500/50 transition-all"
             />
           </div>
 
@@ -121,13 +121,13 @@ export const TagRefiner = ({ tagCounts, filter, onApply, onClose }: TagRefinerPr
             <div className="flex gap-2">
               <button
                 onClick={() => setAllVisible(true)}
-                className="flex items-center gap-2 px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-[9px] font-black uppercase transition-all"
+                className="flex items-center gap-2 px-3 py-1.5 bg-solid-active hover:bg-neutral-700 rounded-lg text-[9px] font-black uppercase transition-all"
               >
                 <CheckSquare className="w-3.5 h-3.5" /> Check All
               </button>
               <button
                 onClick={() => setAllVisible(false)}
-                className="flex items-center gap-2 px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-[9px] font-black uppercase transition-all"
+                className="flex items-center gap-2 px-3 py-1.5 bg-solid-active hover:bg-neutral-700 rounded-lg text-[9px] font-black uppercase transition-all"
               >
                 <Square className="w-3.5 h-3.5" /> Uncheck All
               </button>
@@ -139,7 +139,7 @@ export const TagRefiner = ({ tagCounts, filter, onApply, onClose }: TagRefinerPr
                 onChange={e => setHideChecked(e.target.checked)}
                 className="hidden"
               />
-              <div className={`p-1.5 rounded-lg border transition-all ${hideChecked ? 'bg-blue-600 border-blue-500 text-white' : 'bg-neutral-800 border-neutral-700 text-neutral-500 group-hover:text-neutral-300'}`}>
+              <div className={`p-1.5 rounded-lg border transition-all ${hideChecked ? 'bg-blue-600 border-blue-500 text-white' : 'bg-solid-active border-neutral-700 text-neutral-500 group-hover:text-neutral-300'}`}>
                 <EyeOff className="w-3.5 h-3.5" />
               </div>
               <span className="text-[9px] font-black uppercase text-neutral-500 group-hover:text-neutral-300 transition-colors">Hide Excluded</span>
@@ -194,7 +194,7 @@ export const TagRefiner = ({ tagCounts, filter, onApply, onClose }: TagRefinerPr
                   )}
                 </div>
                 <span
-                  className={`text-[10px] font-mono px-2 py-0.5 rounded-md shrink-0 ${isChecked ? 'bg-blue-600/20' : 'bg-neutral-800'}`}
+                  className={`text-[10px] font-mono px-2 py-0.5 rounded-md shrink-0 ${isChecked ? 'bg-blue-600/20' : 'bg-solid-active'}`}
                   title={`${count} occurrence(s)`}
                 >
                   {count}

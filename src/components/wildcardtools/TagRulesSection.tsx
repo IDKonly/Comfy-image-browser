@@ -42,7 +42,7 @@ const RuleToggle = ({ rule, active, count, onToggle, colour }: {
       aria-pressed={active}
       disabled={count === 0 && !active}
       className={`h-6 max-lg:h-10 px-2 rounded-md border text-[9px] font-black uppercase tracking-wide transition-colors shrink-0 disabled:opacity-35 ${
-        active ? on : 'bg-neutral-950 border-white/10 text-neutral-400 hover:text-white hover:border-white/25'
+        active ? on : 'bg-solid-base border-white/10 text-neutral-400 hover:text-white hover:border-white/25'
       }`}
     >
       {rule.label}
@@ -146,7 +146,7 @@ export const TagRulesSection = ({
       {open && (
         <div className="p-1.5 space-y-1.5">
           {/* Dictionary status */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-neutral-950 border border-white/5 rounded-md px-1.5 py-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-solid-base border border-white/5 rounded-md px-1.5 py-1">
             <BookOpen className="w-3 h-3 text-neutral-500 shrink-0" />
             <span className={LABEL}>Dictionary</span>
             <span className="text-[10px] font-mono text-neutral-400 tabular-nums min-w-0 truncate">
@@ -250,7 +250,7 @@ export const TagRulesSection = ({
             <button
               onClick={() => setShowFacets(!showFacets)}
               aria-expanded={showFacets}
-              className="w-full h-6 max-lg:h-11 px-1.5 flex items-center gap-1.5 bg-neutral-950 hover:bg-solid-active text-[9px] font-black uppercase tracking-wide text-neutral-300 transition-colors"
+              className="w-full h-6 max-lg:h-11 px-1.5 flex items-center gap-1.5 bg-solid-base hover:bg-solid-active text-[9px] font-black uppercase tracking-wide text-neutral-300 transition-colors"
             >
               <ChevronDown className={`w-3 h-3 transition-transform ${showFacets ? '' : '-rotate-90'}`} />
               Vary instead of drop

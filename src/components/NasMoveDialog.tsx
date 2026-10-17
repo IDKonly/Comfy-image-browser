@@ -211,7 +211,7 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
                   value={root ?? ""}
                   onChange={e => setFolder(e.target.value)}
                   disabled={busy}
-                  className="bg-neutral-800 border border-white/10 rounded-lg text-[11px] px-2 py-1"
+                  className="bg-solid-active border border-white/10 rounded-lg text-[11px] px-2 py-1"
                 >
                   {roots.map(r => <option key={r} value={r}>{baseName(r)}</option>)}
                 </select>
@@ -245,7 +245,7 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
                 onKeyDown={e => { if (e.key === "Enter") enterNew(); }}
                 disabled={busy}
                 placeholder="New folder here"
-                className="flex-1 bg-neutral-800 border border-white/10 rounded-lg text-[12px] px-2 py-1.5"
+                className="flex-1 bg-solid-active border border-white/10 rounded-lg text-[12px] px-2 py-1.5"
               />
               <button
                 onClick={enterNew}

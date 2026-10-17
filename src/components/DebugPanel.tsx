@@ -55,8 +55,8 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
   }, [folderPath]);
 
   return (
-    <div className="fixed bottom-12 left-4 z-[100] w-[450px] bg-neutral-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[80vh]">
-      <div className="p-4 border-b border-white/5 flex items-center justify-between bg-neutral-950/50">
+    <div className="fixed bottom-12 left-4 z-[100] w-[450px] bg-solid-panel border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[80vh]">
+      <div className="p-4 border-b border-white/5 flex items-center justify-between bg-solid-base/50">
         <div className="flex items-center gap-2 text-[10px] font-black uppercase text-amber-500">
           <Bug className="w-3.5 h-3.5" /> Backend Debugger
         </div>
@@ -74,7 +74,7 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
         <div className="p-4 space-y-4 overflow-y-auto scrollbar-thin flex-1">
           <div className="space-y-1">
               <label className="text-[8px] font-black uppercase text-neutral-500">Active Folder (Frontend)</label>
-              <div className="bg-neutral-950 p-2 rounded-lg text-[9px] font-mono break-all text-neutral-400 border border-white/5">
+              <div className="bg-solid-base p-2 rounded-lg text-[9px] font-mono break-all text-neutral-400 border border-white/5">
                   {folderPath || "None"}
               </div>
           </div>
@@ -82,11 +82,11 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
           {status ? (
               <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-2">
-                      <div className="bg-neutral-950 p-3 rounded-xl border border-white/5">
+                      <div className="bg-solid-base p-3 rounded-xl border border-white/5">
                           <div className="text-[8px] font-black uppercase text-neutral-600 mb-1">Total Indexed</div>
                           <div className="text-sm font-black text-blue-400">{status.total_images}</div>
                       </div>
-                      <div className="bg-neutral-950 p-3 rounded-xl border border-white/5">
+                      <div className="bg-solid-base p-3 rounded-xl border border-white/5">
                           <div className="text-[8px] font-black uppercase text-neutral-600 mb-1">In Current Folder</div>
                           <div className="text-sm font-black text-green-400">{status.folder_images}</div>
                       </div>
@@ -94,14 +94,14 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
 
                   <div className="space-y-1">
                       <label className="text-[8px] font-black uppercase text-neutral-500">Backend Logs (Recent 100 lines)</label>
-                      <div className="bg-neutral-950 p-3 rounded-lg text-[8px] font-mono whitespace-pre-wrap h-48 overflow-y-auto scrollbar-thin text-neutral-500 border border-white/5 leading-tight">
+                      <div className="bg-solid-base p-3 rounded-lg text-[8px] font-mono whitespace-pre-wrap h-48 overflow-y-auto scrollbar-thin text-neutral-500 border border-white/5 leading-tight">
                           {logs || "Waiting for logs..."}
                       </div>
                   </div>
 
                   <div className="space-y-1">
                       <label className="text-[8px] font-black uppercase text-neutral-500">DB File Path</label>
-                      <div className="bg-neutral-950 p-2 rounded-lg text-[9px] font-mono break-all text-neutral-400 border border-white/5">
+                      <div className="bg-solid-base p-2 rounded-lg text-[9px] font-mono break-all text-neutral-400 border border-white/5">
                           {status.db_path}
                       </div>
                   </div>
@@ -110,7 +110,7 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
                       <label className="text-[8px] font-black uppercase text-neutral-500">Sample Paths in DB</label>
                       <div className="space-y-1">
                           {status.samples.map((s: string, i: number) => (
-                              <div key={i} className="bg-neutral-950 p-2 rounded-lg text-[8px] font-mono break-all text-neutral-500 border border-white/5">
+                              <div key={i} className="bg-solid-base p-2 rounded-lg text-[8px] font-mono break-all text-neutral-500 border border-white/5">
                                   {s}
                               </div>
                           ))}
@@ -125,7 +125,7 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
           )}
         </div>
         
-        <div className="p-4 border-t border-white/5 space-y-3 bg-neutral-950/20">
+        <div className="p-4 border-t border-white/5 space-y-3 bg-solid-base/20">
           <button 
               onClick={clearDB}
               disabled={loading}

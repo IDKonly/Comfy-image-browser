@@ -182,7 +182,7 @@ export const ExclusionFiltersSection = ({
                   className={`h-6 max-lg:h-10 px-2 rounded-md border text-[9px] font-black uppercase tracking-wide transition-colors ${
                     target === l.id
                       ? (l.id === 'exceptions' ? 'bg-blue-600 border-blue-500 text-white' : 'bg-red-600 border-red-500 text-white')
-                      : 'bg-neutral-950 border-white/10 text-neutral-300 hover:text-white hover:border-white/25'
+                      : 'bg-solid-base border-white/10 text-neutral-300 hover:text-white hover:border-white/25'
                   }`}
                 >
                   {l.label}
@@ -214,7 +214,7 @@ export const ExclusionFiltersSection = ({
           </div>
 
           {/* Entries of the active list. Accepts comma- AND newline-separated input. */}
-          <div className="bg-neutral-950 border border-white/5 rounded-md px-1.5 py-1">
+          <div className="bg-solid-base border border-white/5 rounded-md px-1.5 py-1">
             <TagInput
               tags={entries}
               onChange={next => onFilterChange({ ...filter, [target]: next })}

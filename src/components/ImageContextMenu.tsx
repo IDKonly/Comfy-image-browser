@@ -112,7 +112,7 @@ export const ImageContextMenu = ({ menu, onClose, showToast }: ImageContextMenuP
     <div className="fixed inset-0 z-[100]" onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }}>
       <div
         ref={ref}
-        className="absolute min-w-[200px] bg-neutral-900 border border-white/10 rounded-xl shadow-2xl py-1.5 animate-in fade-in zoom-in-95 duration-100"
+        className="absolute min-w-[200px] bg-solid-panel border border-white/10 rounded-xl shadow-2xl py-1.5 animate-in fade-in zoom-in-95 duration-100"
         style={{ left: pos.x, top: pos.y }}
         onClick={(e) => e.stopPropagation()}
       >

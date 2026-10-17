@@ -42,7 +42,7 @@ export const ComponentBlocks = ({ blocks }: { blocks: DecomposeBlock[] }) => (
                 `matched by: ${placed.source}`,
                 placed.secondary ? `also: ${placed.secondary}` : null,
               ].filter(Boolean).join(' · ')}
-              className={`px-1.5 py-0.5 rounded border bg-neutral-950 text-[9px] ${
+              className={`px-1.5 py-0.5 rounded border bg-solid-base text-[9px] ${
                 TONES[block.component] ?? TONES.unclassified
               } ${placed.role === 'occluder' ? 'ring-1 ring-amber-500/50' : ''}`}
             >

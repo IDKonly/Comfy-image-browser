@@ -316,7 +316,7 @@ export const Thumbnail = ({ path, mtime, reloadTimestamp, className, onClick, on
 
   return (
     <div
-      className={`overflow-hidden bg-neutral-900 flex items-center justify-center relative ${className || ""}`}
+      className={`overflow-hidden bg-solid-panel flex items-center justify-center relative ${className || ""}`}
       onClick={onClick}
       onContextMenu={onContextMenu}
       style={{ minHeight: `${minHeight}px` }}

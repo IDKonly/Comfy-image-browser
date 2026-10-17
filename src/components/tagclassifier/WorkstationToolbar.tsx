@@ -42,7 +42,7 @@ export const WorkstationToolbar = ({
   onImportDirect, onImportFiltered, onRunAnalysis,
 }: WorkstationToolbarProps) => (
   <div className="min-h-[1.875rem] max-lg:min-h-[3.5rem] shrink-0 px-1.5 py-1 bg-solid-panel border-b border-white/5 flex flex-wrap items-center gap-x-2 gap-y-1">
-    <div className="flex bg-neutral-950 border border-white/5 rounded-md p-0.5 shrink-0">
+    <div className="flex bg-solid-base border border-white/5 rounded-md p-0.5 shrink-0">
       {MODES.map(m => (
         <button
           key={m.key}

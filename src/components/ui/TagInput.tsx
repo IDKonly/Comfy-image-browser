@@ -27,17 +27,17 @@ const VARIANT = {
   indigo: {
     glyph: "+",
     glyphColor: "text-blue-400",
-    chip: "bg-[#162235] text-blue-300 border-blue-500/25 hover:border-blue-400/60",
+    chip: "bg-tint-info text-blue-300 border-blue-500/25 hover:border-blue-400/60",
   },
   red: {
     glyph: "−",
     glyphColor: "text-red-400",
-    chip: "bg-[#2d1217] text-red-300 border-red-500/25 hover:border-red-400/60",
+    chip: "bg-tint-danger text-red-300 border-red-500/25 hover:border-red-400/60",
   },
   emerald: {
     glyph: "{}",
     glyphColor: "text-amber-400",
-    chip: "bg-[#291e13] text-amber-300 border-amber-500/25 hover:border-amber-400/60",
+    chip: "bg-tint-warn text-amber-300 border-amber-500/25 hover:border-amber-400/60",
   },
 } as const;
 
@@ -138,7 +138,7 @@ export const TagInput = ({ tags, onChange, placeholder, colorClass = "indigo", s
                         aria-label={placeholder}
                     />
                     {showSuggestions && filteredSuggestions.length > 0 && (
-                        <div className="absolute z-[110] left-0 min-w-full w-max max-w-[16rem] mt-1 bg-neutral-900 border border-white/10 rounded-lg shadow-[0_12px_30px_rgba(0,0,0,0.8)] overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-56 overflow-y-auto scrollbar-thin">
+                        <div className="absolute z-[110] left-0 min-w-full w-max max-w-[16rem] mt-1 bg-solid-panel border border-white/10 rounded-lg shadow-[0_12px_30px_rgba(0,0,0,0.8)] overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-56 overflow-y-auto scrollbar-thin">
                             {filteredSuggestions.map(s => (
                                 <button
                                   key={s}

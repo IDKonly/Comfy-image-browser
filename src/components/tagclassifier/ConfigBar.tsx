@@ -34,7 +34,7 @@ export const ConfigBar = ({
 
   return (
     <div className="flex items-center gap-1 min-w-0">
-      <div className="flex items-center gap-1 h-6 max-lg:h-11 px-1.5 bg-neutral-950 border border-white/10 rounded-md focus-within:border-blue-500/50 transition-colors min-w-0">
+      <div className="flex items-center gap-1 h-6 max-lg:h-11 px-1.5 bg-solid-base border border-white/10 rounded-md focus-within:border-blue-500/50 transition-colors min-w-0">
         <Settings2 className="w-3 h-3 text-blue-400 shrink-0" />
         <select
           className="bg-transparent text-[9.5px] font-black uppercase tracking-wide text-neutral-200 outline-none cursor-pointer hover:text-white transition-colors max-w-[8rem] truncate"
@@ -42,8 +42,8 @@ export const ConfigBar = ({
           onChange={(e) => onLoad(e.target.value)}
           aria-label="Preset configuration"
         >
-          <option value="default" className="bg-[#0c0b17] text-neutral-200">Default</option>
-          {presets.map(p => <option key={p} value={p} className="bg-[#0c0b17] text-neutral-200">{p.toUpperCase()}</option>)}
+          <option value="default" className="bg-solid-base text-neutral-200">Default</option>
+          {presets.map(p => <option key={p} value={p} className="bg-solid-base text-neutral-200">{p.toUpperCase()}</option>)}
         </select>
       </div>
 
@@ -65,7 +65,7 @@ export const ConfigBar = ({
             onFocus={e => e.currentTarget.select()}
             placeholder="Preset name"
             aria-label="Preset name"
-            className="h-6 max-lg:h-11 w-28 px-1.5 bg-neutral-950 border border-blue-500/50 rounded-md text-[10px] text-neutral-200 outline-none"
+            className="h-6 max-lg:h-11 w-28 px-1.5 bg-solid-base border border-blue-500/50 rounded-md text-[10px] text-neutral-200 outline-none"
           />
           <button type="submit" disabled={!naming.trim()} className={`${ICON_BTN} disabled:opacity-40`} title="Save preset (Enter)" aria-label="Save preset">
             <Check className="w-3.5 h-3.5" />

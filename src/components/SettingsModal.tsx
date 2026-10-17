@@ -228,7 +228,7 @@ export const SettingsModal = ({
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-10 animate-in fade-in duration-300"
       onMouseDown={(e) => { if (e.target === e.currentTarget) handleClose(); }}
     >
-      <div className="bg-neutral-900 border border-white/10 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
+      <div className="bg-solid-panel border border-white/10 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
         <div className="p-6 border-b border-white/5 flex items-center justify-between">
           <div className="flex items-center gap-3 font-black uppercase tracking-widest text-sm text-white text-left">
             <Keyboard className="w-5 h-5 text-blue-500" /> Settings
@@ -289,7 +289,7 @@ export const SettingsModal = ({
                   type="range" min="1" max="20" step="1"
                   value={imageCacheSize} 
                   onChange={e => setImageCacheSize(parseInt(e.target.value))}
-                  className="w-24 accent-blue-500 h-1 bg-neutral-950 rounded-lg appearance-none cursor-pointer"
+                  className="w-24 accent-blue-500 h-1 bg-solid-active rounded-lg appearance-none cursor-pointer"
                 />
                 <span className="text-[11px] font-mono text-blue-400 w-4 text-center">{imageCacheSize}</span>
               </div>
@@ -312,7 +312,7 @@ export const SettingsModal = ({
                 type="checkbox"
                 checked={graphMetadataFallback}
                 onChange={e => setGraphMetadataFallback(e.target.checked)}
-                className="w-4 h-4 mt-1 shrink-0 accent-blue-600 rounded bg-neutral-950 border-white/5 cursor-pointer"
+                className="w-4 h-4 mt-1 shrink-0 accent-blue-600 rounded bg-solid-base border-white/5 cursor-pointer"
               />
             </label>
             <p className="text-[8px] text-amber-500/70 italic leading-relaxed uppercase">
@@ -329,7 +329,7 @@ export const SettingsModal = ({
               value={nsfwText}
               onChange={e => setNsfwText(e.target.value)}
               onBlur={commitNsfwTags}
-              className="w-full h-24 bg-neutral-950 border border-white/5 rounded-xl p-3 text-[11px] font-mono focus:outline-none focus:border-red-500/50 resize-none scrollbar-thin"
+              className="w-full h-24 bg-solid-base border border-white/5 rounded-xl p-3 text-[11px] font-mono focus:outline-none focus:border-red-500/50 resize-none scrollbar-thin"
               placeholder="sex, nipple, penis, pussy, ..."
             />
             <p className="text-[8px] text-neutral-600 italic">Changes apply when you click away from the box.</p>
@@ -367,7 +367,7 @@ export const SettingsModal = ({
                 onBlur={commitPort}
                 onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                 title="Applied when you leave the box or press Enter"
-                className="bg-neutral-950 border border-white/5 rounded-xl px-4 py-2 text-center text-[11px] font-mono text-blue-400 w-24 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all"
+                className="bg-solid-base border border-white/5 rounded-xl px-4 py-2 text-center text-[11px] font-mono text-blue-400 w-24 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all"
               />
             </div>
             <label className="flex items-center justify-between group cursor-pointer">
@@ -411,7 +411,7 @@ export const SettingsModal = ({
                   onKeyDown={e => { if (e.key === 'Enter') savePassword(); }}
                   placeholder={passwordSet ? 'New password' : 'Password for phones'}
                   aria-label="Mobile server password"
-                  className="flex-1 min-w-0 bg-neutral-950 border border-white/5 rounded-xl px-3 py-2 text-[11px] focus:outline-none focus:border-blue-500/50"
+                  className="flex-1 min-w-0 bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[11px] focus:outline-none focus:border-blue-500/50"
                 />
                 <button
                   onClick={savePassword}
@@ -496,7 +496,7 @@ export const SettingsModal = ({
                     }}
                     readOnly
                     aria-label={`Shortcut for ${key}`}
-                    className={`bg-neutral-950 border rounded-xl px-4 py-2 text-center text-[11px] font-mono text-blue-400 w-32 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all cursor-default ${shortcutNotes[key] ? 'border-amber-500/40' : 'border-white/5'}`}
+                    className={`bg-solid-base border rounded-xl px-4 py-2 text-center text-[11px] font-mono text-blue-400 w-32 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all cursor-default ${shortcutNotes[key] ? 'border-amber-500/40' : 'border-white/5'}`}
                   />
                 </div>
                 {shortcutNotes[key] && (
@@ -516,19 +516,19 @@ export const SettingsModal = ({
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <label className="text-[8px] font-black uppercase text-neutral-600 block tracking-widest">API Key</label>
-                <input type="password" autoComplete="off" value={twitterSecrets.apiKey} onChange={e => setTwitterSecrets({...twitterSecrets, apiKey: e.target.value})} className="w-full bg-neutral-950 border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
+                <input type="password" autoComplete="off" value={twitterSecrets.apiKey} onChange={e => setTwitterSecrets({...twitterSecrets, apiKey: e.target.value})} className="w-full bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
               </div>
               <div className="space-y-2">
                 <label className="text-[8px] font-black uppercase text-neutral-600 block tracking-widest">API Secret</label>
-                <input type="password" autoComplete="off" value={twitterSecrets.apiSecret} onChange={e => setTwitterSecrets({...twitterSecrets, apiSecret: e.target.value})} className="w-full bg-neutral-950 border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
+                <input type="password" autoComplete="off" value={twitterSecrets.apiSecret} onChange={e => setTwitterSecrets({...twitterSecrets, apiSecret: e.target.value})} className="w-full bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
               </div>
               <div className="space-y-2">
                 <label className="text-[8px] font-black uppercase text-neutral-600 block tracking-widest">Access Token</label>
-                <input type="password" autoComplete="off" value={twitterSecrets.accessToken} onChange={e => setTwitterSecrets({...twitterSecrets, accessToken: e.target.value})} className="w-full bg-neutral-950 border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
+                <input type="password" autoComplete="off" value={twitterSecrets.accessToken} onChange={e => setTwitterSecrets({...twitterSecrets, accessToken: e.target.value})} className="w-full bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
               </div>
               <div className="space-y-2">
                 <label className="text-[8px] font-black uppercase text-neutral-600 block tracking-widest">Access Secret</label>
-                <input type="password" autoComplete="off" value={twitterSecrets.accessSecret} onChange={e => setTwitterSecrets({...twitterSecrets, accessSecret: e.target.value})} className="w-full bg-neutral-950 border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
+                <input type="password" autoComplete="off" value={twitterSecrets.accessSecret} onChange={e => setTwitterSecrets({...twitterSecrets, accessSecret: e.target.value})} className="w-full bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
               </div>
             </div>
             <button
@@ -550,7 +550,7 @@ export const SettingsModal = ({
               <textarea 
                 value={twitterSettings.template} 
                 onChange={e => setTwitterSettings({...twitterSettings, template: e.target.value})}
-                className="w-full h-24 bg-neutral-950 border border-white/5 rounded-xl p-3 text-[11px] focus:outline-none focus:border-blue-500/50 resize-none scrollbar-thin"
+                className="w-full h-24 bg-solid-base border border-white/5 rounded-xl p-3 text-[11px] focus:outline-none focus:border-blue-500/50 resize-none scrollbar-thin"
                 placeholder="{phrases} #AIart"
               />
               <p className="text-[8px] text-neutral-600 italic">Use {"{phrases}"} to insert picked tags.</p>
@@ -562,7 +562,7 @@ export const SettingsModal = ({
                 value={phrasesText}
                 onChange={e => setPhrasesText(e.target.value)}
                 onBlur={commitPhrases}
-                className="w-full bg-neutral-950 border border-white/5 rounded-xl px-4 py-2 text-[11px] focus:outline-none focus:border-blue-500/50"
+                className="w-full bg-solid-base border border-white/5 rounded-xl px-4 py-2 text-[11px] focus:outline-none focus:border-blue-500/50"
               />
             </div>
             <label className="flex items-center justify-between group cursor-pointer">
@@ -624,7 +624,7 @@ export const SettingsModal = ({
             </button>
           </div>
 
-          <button onClick={() => { setShortcuts(DEFAULT_SHORTCUTS); showToast('Shortcuts Reset', 'info'); }} className="w-full py-3 bg-white/5 hover:bg-neutral-800 rounded-2xl text-[10px] font-black uppercase tracking-widest text-neutral-500 hover:text-neutral-300 transition-all">Reset Shortcuts to Default</button>
+          <button onClick={() => { setShortcuts(DEFAULT_SHORTCUTS); showToast('Shortcuts Reset', 'info'); }} className="w-full py-3 bg-white/5 hover:bg-solid-active rounded-2xl text-[10px] font-black uppercase tracking-widest text-neutral-500 hover:text-neutral-300 transition-all">Reset Shortcuts to Default</button>
         </div>
       </div>
     </div>

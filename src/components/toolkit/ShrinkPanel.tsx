@@ -153,7 +153,7 @@ export const ShrinkPanel = () => {
 
         <div className="shrink-0 p-2 border-t border-white/5 bg-solid-panel space-y-1.5">
           {running && (
-            <div className="h-0.5 bg-neutral-950 rounded-full overflow-hidden">
+            <div className="h-0.5 bg-solid-base rounded-full overflow-hidden">
               <div className="h-full bg-blue-600 transition-all duration-300 ease-out" style={{ width: `${progress}%` }} />
             </div>
           )}

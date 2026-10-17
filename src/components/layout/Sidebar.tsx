@@ -146,7 +146,7 @@ export const Sidebar = ({
 
   return (
     <aside 
-      className={`flex flex-col bg-neutral-900 border-r border-white/5 h-full shrink-0 transition-none text-white ${className || ''}`}
+      className={`flex flex-col bg-solid-panel border-r border-white/5 h-full shrink-0 transition-none text-white ${className || ''}`}
       style={style}
     >
       <div className="p-4 border-b border-white/5 flex flex-col gap-4">
@@ -191,7 +191,7 @@ export const Sidebar = ({
             </button>
           )}
           {showSuggestions && suggestions.length > 0 && (
-            <div className="absolute top-full left-0 right-0 mt-1 bg-neutral-800 border border-white/10 rounded-xl overflow-hidden z-50 shadow-2xl">
+            <div className="absolute top-full left-0 right-0 mt-1 bg-solid-active border border-white/10 rounded-xl overflow-hidden z-50 shadow-2xl">
               {suggestions.map(([sug, count], idx) => (
                 <div 
                   key={idx} 
@@ -206,7 +206,7 @@ export const Sidebar = ({
                   }}
                 >
                   <span>{sug}</span>
-                  <span className="text-[9px] text-neutral-500 px-1.5 py-0.5 bg-neutral-900/50 rounded-full font-mono group-hover:text-blue-200 group-hover:bg-blue-900/30 transition-all">{count}</span>
+                  <span className="text-[9px] text-neutral-500 px-1.5 py-0.5 bg-solid-panel/50 rounded-full font-mono group-hover:text-blue-200 group-hover:bg-blue-900/30 transition-all">{count}</span>
                 </div>
               ))}
             </div>
@@ -221,7 +221,7 @@ export const Sidebar = ({
               setSearchAuthFolders(e.target.checked);
               if (similaritySearchActive) setSimilaritySearchActive(false);
             }} 
-            className="w-3.5 h-3.5 accent-blue-600 rounded bg-neutral-950 border-white/5 cursor-pointer"
+            className="w-3.5 h-3.5 accent-blue-600 rounded bg-solid-base border-white/5 cursor-pointer"
           />
           <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider group-hover/lbl:text-neutral-200 transition-colors">
             Search Library Folders
@@ -231,7 +231,7 @@ export const Sidebar = ({
         <div className="flex gap-2 items-center">
           <button 
             onClick={() => setShowFilters(!showFilters)}
-            className={`flex-1 flex items-center justify-center gap-2 py-3 min-h-[44px] rounded-xl text-[10px] font-black uppercase transition-all border ${showFilters || activeFilters.model || activeFilters.sampler ? 'bg-blue-600 border-blue-400 text-white shadow-lg' : 'bg-solid-element border-white/5 text-neutral-300 hover:text-white hover:bg-neutral-800'}`}
+            className={`flex-1 flex items-center justify-center gap-2 py-3 min-h-[44px] rounded-xl text-[10px] font-black uppercase transition-all border ${showFilters || activeFilters.model || activeFilters.sampler ? 'bg-blue-600 border-blue-400 text-white shadow-lg' : 'bg-solid-element border-white/5 text-neutral-300 hover:text-white hover:bg-solid-active'}`}
           >
             <Filter className="w-3 h-3" /> Filters
           </button>
@@ -285,7 +285,7 @@ export const Sidebar = ({
         </div>
         <div className="flex-1 min-h-0 relative">
           {showFilters && (
-            <div className="absolute inset-0 z-20 bg-neutral-900/95 backdrop-blur-sm animate-in fade-in duration-200">
+            <div className="absolute inset-0 z-20 bg-solid-panel/95 backdrop-blur-sm animate-in fade-in duration-200">
               <FilterPanel folderPath={folderPath} active={activeFilters} onFilterChange={handleFilterChange} onClose={() => setShowFilters(false)} />
             </div>
           )}

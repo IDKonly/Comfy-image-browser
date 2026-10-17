@@ -50,7 +50,7 @@ export const ToolShell = ({
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200 font-sans text-neutral-100 overflow-hidden">
       <div
         {...panelProps}
-        className={`bg-neutral-900 border border-white/10 rounded-xl ${SIZE[size]} shadow-2xl overflow-hidden flex flex-col`}
+        className={`bg-solid-panel border border-white/10 rounded-xl ${SIZE[size]} shadow-2xl overflow-hidden flex flex-col`}
       >
         <div className="h-[38px] max-lg:h-14 shrink-0 px-1.5 border-b border-white/5 flex items-center gap-2 bg-solid-panel">
           <div className="flex items-center gap-1.5 shrink-0">

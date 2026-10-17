@@ -47,7 +47,7 @@ const SortPicker = ({ order, orderSeed, onOrderChange, onReroll }: {
           className={`h-6 max-lg:h-11 px-2 text-[9px] font-black uppercase tracking-wide transition-colors ${
             order === m.id
               ? 'bg-blue-600/25 text-blue-300'
-              : 'bg-neutral-950 text-neutral-500 hover:text-neutral-300'
+              : 'bg-solid-base text-neutral-500 hover:text-neutral-300'
           }`}
         >
           {m.label}
@@ -59,7 +59,7 @@ const SortPicker = ({ order, orderSeed, onOrderChange, onReroll }: {
         onClick={onReroll}
         title={`Reroll the shuffle (seed ${orderSeed})`}
         aria-label="Reroll shuffle seed"
-        className="h-6 w-6 max-lg:h-11 max-lg:w-11 flex items-center justify-center rounded-md border border-white/10 bg-neutral-950 text-neutral-400 hover:text-white transition-colors shrink-0"
+        className="h-6 w-6 max-lg:h-11 max-lg:w-11 flex items-center justify-center rounded-md border border-white/10 bg-solid-base text-neutral-400 hover:text-white transition-colors shrink-0"
       >
         <Dices className="w-3 h-3" />
       </button>

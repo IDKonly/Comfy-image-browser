@@ -46,7 +46,7 @@ const FolderPicker = ({ value, groups, onChange }: {
     value={value}
     onChange={(e) => onChange(e.target.value)}
     title={value}
-    className="h-6 max-w-[11rem] bg-neutral-950 border border-white/10 rounded-md px-1.5 text-[9px] font-bold text-neutral-200 outline-none focus:border-blue-500/50 transition-colors shrink-0"
+    className="h-6 max-w-[11rem] bg-solid-base border border-white/10 rounded-md px-1.5 text-[9px] font-bold text-neutral-200 outline-none focus:border-blue-500/50 transition-colors shrink-0"
   >
     {groups.map(g => (
       <option key={g.folder} value={g.folder}>
@@ -367,10 +367,10 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
 
   return (
     <div className="flex flex-col w-full h-full min-h-0">
-      <div className="flex items-center gap-2 px-4 h-11 shrink-0 border-b border-white/5 bg-neutral-900/60">
+      <div className="flex items-center gap-2 px-4 h-11 shrink-0 border-b border-white/5 bg-solid-panel/60">
         <span className="text-[9px] font-black uppercase tracking-widest text-neutral-400 shrink-0">Compare</span>
 
-        <div className="flex bg-neutral-950 border border-white/10 rounded-md p-0.5 shrink-0">
+        <div className="flex bg-solid-base border border-white/10 rounded-md p-0.5 shrink-0">
           {Array.from({ length: MAX_COMPARE_SLOTS - 1 }, (_, i) => i + 2).map(count => (
             <button
               key={count}
@@ -388,24 +388,24 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
           onClick={() => setSyncView(s => !s)}
           title="Zoom and pan every pane together"
           className={`h-6 px-2 flex items-center gap-1.5 rounded-md border text-[9px] font-black uppercase transition-colors shrink-0 ${
-            syncView ? "bg-blue-600/20 border-blue-500/40 text-blue-300" : "bg-neutral-950 border-white/10 text-neutral-400 hover:text-white"
+            syncView ? "bg-blue-600/20 border-blue-500/40 text-blue-300" : "bg-solid-base border-white/10 text-neutral-400 hover:text-white"
           }`}
         >
           {syncView ? <Link2 className="w-3 h-3" /> : <Link2Off className="w-3 h-3" />} Sync
         </button>
 
         <button onClick={resetView} title="Reset zoom (or double-click a pane)"
-          className="h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-colors shrink-0">
+          className="h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-colors shrink-0">
           <Maximize className="w-3 h-3" /> Fit
         </button>
 
         <button onClick={rotateSlots} title="Rotate the pinned images (swap A and B)"
-          className="h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-colors shrink-0">
+          className="h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-colors shrink-0">
           <ArrowLeftRight className="w-3 h-3" /> Swap
         </button>
 
         <button onClick={clearCompareSlots} title="Clear every slot"
-          className="h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase text-neutral-400 hover:text-red-400 transition-colors shrink-0">
+          className="h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase text-neutral-400 hover:text-red-400 transition-colors shrink-0">
           <Trash2 className="w-3 h-3" /> Clear
         </button>
 
@@ -415,14 +415,14 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
 
         <button
           onClick={() => setShowDiff(d => !d)}
-          className="ml-auto h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-colors shrink-0"
+          className="ml-auto h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase text-neutral-400 hover:text-white transition-colors shrink-0"
         >
           {showDiff ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />} Differences
         </button>
       </div>
 
       {/* Folder pairing: step through two isolated runs of the same prompt list. */}
-      <div className="flex items-center gap-2 px-4 h-10 shrink-0 border-b border-white/5 bg-neutral-950/40 overflow-x-auto no-scrollbar">
+      <div className="flex items-center gap-2 px-4 h-10 shrink-0 border-b border-white/5 bg-solid-base/40 overflow-x-auto no-scrollbar">
         {comparePairing ? (
           <>
             <FolderSearch className="w-3.5 h-3.5 text-blue-400 shrink-0" />
@@ -437,14 +437,14 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
 
             <div className="flex items-center gap-1 ml-1 shrink-0">
               <button onClick={() => stepComparePair(-1)} title="Previous pair (←)"
-                className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-neutral-950 text-neutral-400 hover:text-white transition-colors">
+                className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-solid-base text-neutral-400 hover:text-white transition-colors">
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <span className="text-[10px] font-mono text-neutral-300 min-w-[4.5rem] text-center">
                 {pairs.length === 0 ? "0 / 0" : `${comparePairIndex + 1} / ${pairs.length}`}
               </span>
               <button onClick={() => stepComparePair(1)} title="Next pair (→)"
-                className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-neutral-950 text-neutral-400 hover:text-white transition-colors">
+                className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-solid-base text-neutral-400 hover:text-white transition-colors">
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -476,11 +476,11 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
             })()}
 
             <button onClick={rerunPairing} disabled={pairing} title="Re-run pairing"
-              className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-neutral-950 text-neutral-400 hover:text-white transition-colors shrink-0 disabled:opacity-40">
+              className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-solid-base text-neutral-400 hover:text-white transition-colors shrink-0 disabled:opacity-40">
               <RefreshCw className={`w-3 h-3 ${pairing ? "animate-spin" : ""}`} />
             </button>
             <button onClick={() => setComparePairing(null)} title="Drop the pairing"
-              className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-neutral-950 text-neutral-400 hover:text-red-400 transition-colors shrink-0">
+              className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-solid-base text-neutral-400 hover:text-red-400 transition-colors shrink-0">
               <X className="w-3 h-3" />
             </button>
           </>
@@ -499,7 +499,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
               value={compareFollowScope ?? ""}
               onChange={(e) => setCompareFollowScope(e.target.value || null)}
               title={compareFollowScope ?? "Everything currently listed"}
-              className="h-6 max-w-[12rem] bg-neutral-950 border border-white/10 rounded-md px-1.5 text-[9px] font-bold text-neutral-200 outline-none focus:border-blue-500/50 transition-colors shrink-0"
+              className="h-6 max-w-[12rem] bg-solid-base border border-white/10 rounded-md px-1.5 text-[9px] font-bold text-neutral-200 outline-none focus:border-blue-500/50 transition-colors shrink-0"
             >
               <option value="">Everything listed ({images.length})</option>
               {folderGroups.map(g => (
@@ -529,7 +529,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
             <button
               onClick={() => setCompareFollow(true)}
               title="Track the library cursor: A follows what you browse, B is matched automatically"
-              className="h-6 px-2.5 flex items-center gap-1.5 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase text-neutral-300 hover:text-white transition-colors shrink-0"
+              className="h-6 px-2.5 flex items-center gap-1.5 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase text-neutral-300 hover:text-white transition-colors shrink-0"
             >
               <Radar className="w-3 h-3" /> Follow
             </button>
@@ -561,7 +561,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
             <button
               onClick={() => runFolderPairing()}
               disabled={pairing}
-              className="h-6 px-2.5 flex items-center gap-1.5 rounded-md border border-white/10 bg-neutral-950 text-[9px] font-black uppercase text-neutral-300 hover:text-white transition-colors shrink-0 disabled:opacity-50"
+              className="h-6 px-2.5 flex items-center gap-1.5 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase text-neutral-300 hover:text-white transition-colors shrink-0 disabled:opacity-50"
             >
               <FolderSearch className="w-3 h-3" /> Pair with folder…
             </button>
@@ -570,7 +570,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
 
         <div className="flex items-center gap-1.5 ml-auto shrink-0">
           <span className="text-[9px] font-black uppercase tracking-widest text-neutral-600">Match</span>
-          <div className="flex bg-neutral-950 border border-white/10 rounded-md p-0.5">
+          <div className="flex bg-solid-base border border-white/10 rounded-md p-0.5">
             {[0.4, 0.6, 0.9].map(value => (
               <button
                 key={value}
@@ -612,7 +612,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
       {showDiff && (
         <div className="h-[36%] min-h-[190px] shrink-0">
           {filled.length < 2 ? (
-            <div className="h-full flex items-center justify-center bg-neutral-900 border-t border-white/5 text-[10px] italic text-neutral-600 px-6 text-center">
+            <div className="h-full flex items-center justify-center bg-solid-panel border-t border-white/5 text-[10px] italic text-neutral-600 px-6 text-center">
               Pin two images to compare — click thumbnails in the library, or right-click any image and choose “Add to Compare”.
             </div>
           ) : (

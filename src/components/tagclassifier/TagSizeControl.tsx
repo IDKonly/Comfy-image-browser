@@ -22,7 +22,7 @@ export const clampTagSize = (n: number) =>
  */
 export const TagSizeControl = ({ size, onChange }: TagSizeControlProps) => (
   <div
-    className="flex items-center gap-0.5 shrink-0 bg-neutral-950 border border-white/10 rounded-md px-1"
+    className="flex items-center gap-0.5 shrink-0 bg-solid-base border border-white/10 rounded-md px-1"
     role="group"
     aria-label="Tag text size"
   >

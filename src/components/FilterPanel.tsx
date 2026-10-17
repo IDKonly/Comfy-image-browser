@@ -37,7 +37,7 @@ export const FilterPanel = ({ folderPath, active, onFilterChange, onClose }: Fil
   };
 
   return (
-    <div className="w-64 bg-neutral-900 border-l border-white/5 flex flex-col h-full animate-in slide-in-from-right duration-300 shadow-2xl z-20">
+    <div className="w-64 bg-solid-panel border-l border-white/5 flex flex-col h-full animate-in slide-in-from-right duration-300 shadow-2xl z-20">
       <div className="p-4 border-b border-white/5 flex items-center justify-between">
         <div className="flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-neutral-400">
           <Filter className="w-3.5 h-3.5" /> Filters
@@ -55,7 +55,7 @@ export const FilterPanel = ({ folderPath, active, onFilterChange, onClose }: Fil
             <select 
               value={selectedModel} 
               onChange={(e) => { setSelectedModel(e.target.value); apply(e.target.value, selectedSampler); }}
-              className="w-full bg-neutral-950 border border-white/10 rounded-xl px-3 py-2 text-[11px] appearance-none focus:border-blue-500 focus:outline-none transition-colors text-neutral-300"
+              className="w-full bg-solid-base border border-white/10 rounded-xl px-3 py-2 text-[11px] appearance-none focus:border-blue-500 focus:outline-none transition-colors text-neutral-300"
             >
               <option value="">All Models</option>
               {options.models.map(m => <option key={m} value={m}>{m}</option>)}
@@ -71,7 +71,7 @@ export const FilterPanel = ({ folderPath, active, onFilterChange, onClose }: Fil
             <select 
               value={selectedSampler} 
               onChange={(e) => { setSelectedSampler(e.target.value); apply(selectedModel, e.target.value); }}
-              className="w-full bg-neutral-950 border border-white/10 rounded-xl px-3 py-2 text-[11px] appearance-none focus:border-blue-500 focus:outline-none transition-colors text-neutral-300"
+              className="w-full bg-solid-base border border-white/10 rounded-xl px-3 py-2 text-[11px] appearance-none focus:border-blue-500 focus:outline-none transition-colors text-neutral-300"
             >
               <option value="">All Samplers</option>
               {options.samplers.map(s => <option key={s} value={s}>{s}</option>)}

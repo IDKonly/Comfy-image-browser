@@ -148,7 +148,7 @@ export const CompareDiffPanel = ({
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-neutral-900 border-t border-white/5">
+    <div className="flex flex-col h-full min-h-0 bg-solid-panel border-t border-white/5">
       <div className="flex items-center gap-1 px-3 h-10 shrink-0 border-b border-white/5">
         {(Object.keys(TAB_LABELS) as Tab[]).map(key => (
           <button

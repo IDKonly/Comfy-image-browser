@@ -26,32 +26,32 @@ interface CropToolbarProps {
 
 /** Top control bar for the batch crop workspace (grid, ratio, snap, fill color, save). */
 export const CropToolbar = (p: CropToolbarProps) => (
-  <header className="h-16 border-b border-white/5 bg-neutral-900/50 flex items-center justify-between px-6 shrink-0 z-10">
+  <header className="h-16 border-b border-white/5 bg-solid-panel/50 flex items-center justify-between px-6 shrink-0 z-10">
     <div className="flex items-center gap-6">
       <div className="flex items-center gap-2"><div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center text-white"><Scissors className="w-4 h-4" /></div><h2 className="text-sm font-black uppercase tracking-widest text-white">Batch Crop</h2></div>
       <div className="w-px h-6 bg-white/10" />
       <div className="flex items-center gap-3">
-         <div className="flex items-center gap-2 bg-neutral-800 px-3 py-1.5 rounded-xl border border-white/5">
+         <div className="flex items-center gap-2 bg-solid-active px-3 py-1.5 rounded-xl border border-white/5">
             <Grid3X3 className="w-3.5 h-3.5 text-neutral-500" />
             <input type="number" value={p.gridRows} onChange={e=>p.setGridRows(Number(e.target.value))} className="w-8 bg-transparent text-[11px] text-center outline-none" />
             <span className="text-neutral-600">x</span>
             <input type="number" value={p.gridCols} onChange={e=>p.setGridCols(Number(e.target.value))} className="w-8 bg-transparent text-[11px] text-center outline-none" />
             <button onClick={e=>{e.stopPropagation(); p.addGrid(p.gridRows, p.gridCols);}} className="px-2 py-1 bg-blue-600 rounded text-[9px] uppercase font-bold">Add Grid</button>
          </div>
-         <div className="flex items-center gap-1">{p.recentGrids.map(([r, c], i) => (<button key={i} onClick={e=>{e.stopPropagation(); p.addGrid(r, c);}} className="px-2 py-1.5 bg-neutral-800 hover:bg-neutral-700 border border-white/5 rounded text-[9px] font-mono text-neutral-400">{r}x{c}</button>))}</div>
+         <div className="flex items-center gap-1">{p.recentGrids.map(([r, c], i) => (<button key={i} onClick={e=>{e.stopPropagation(); p.addGrid(r, c);}} className="px-2 py-1.5 bg-solid-active hover:bg-neutral-700 border border-white/5 rounded text-[9px] font-mono text-neutral-400">{r}x{c}</button>))}</div>
       </div>
       <div className="w-px h-6 bg-white/10" />
       <div className="flex items-center gap-3">
-         <div className="flex items-center gap-2 bg-neutral-800 px-3 py-1.5 rounded-xl border border-white/5">
+         <div className="flex items-center gap-2 bg-solid-active px-3 py-1.5 rounded-xl border border-white/5">
             <Target className={`w-3.5 h-3.5 ${p.lockedRatio ? 'text-blue-500' : 'text-neutral-500'}`} />
-            <button onClick={e=>{e.stopPropagation(); p.setLockedRatio(null);}} className={`px-2 py-0.5 rounded text-[9px] uppercase font-bold ${p.lockedRatio===null?'bg-blue-600 text-white':'bg-neutral-800 text-neutral-500'}`}>Free</button>
+            <button onClick={e=>{e.stopPropagation(); p.setLockedRatio(null);}} className={`px-2 py-0.5 rounded text-[9px] uppercase font-bold ${p.lockedRatio===null?'bg-blue-600 text-white':'bg-solid-active text-neutral-500'}`}>Free</button>
             <div className="w-px h-3 bg-white/10 mx-1" />
             <input type="number" value={p.customRatioW} onChange={e=>p.setCustomRatioW(Number(e.target.value))} className="w-6 bg-transparent text-[11px] text-center outline-none" />
             <span className="text-neutral-600">:</span>
             <input type="number" value={p.customRatioH} onChange={e=>p.setCustomRatioH(Number(e.target.value))} className="w-6 bg-transparent text-[11px] text-center outline-none" />
             <button onClick={e=>{e.stopPropagation(); p.applyRatio(p.customRatioW, p.customRatioH);}} className="ml-1 px-2 py-1 bg-neutral-700 hover:bg-blue-600 rounded text-[9px] font-bold uppercase">Set</button>
          </div>
-         <div className="flex gap-1">{p.recentRatios.map(([w,h],i)=>(<button key={i} onClick={e=>{e.stopPropagation(); p.applyRatio(w,h);}} className={`px-2 py-1.5 rounded text-[9px] font-mono border border-white/5 ${p.lockedRatio===(w/h)?'bg-blue-600 text-white':'bg-neutral-800 text-neutral-400'}`}>{w}:{h}</button>))}</div>
+         <div className="flex gap-1">{p.recentRatios.map(([w,h],i)=>(<button key={i} onClick={e=>{e.stopPropagation(); p.applyRatio(w,h);}} className={`px-2 py-1.5 rounded text-[9px] font-mono border border-white/5 ${p.lockedRatio===(w/h)?'bg-blue-600 text-white':'bg-solid-active text-neutral-400'}`}>{w}:{h}</button>))}</div>
       </div>
       <div className="w-px h-6 bg-white/10" />
       <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={p.snapEnabled} onChange={e=>p.setSnapEnabled(e.target.checked)} className="accent-blue-600 w-4 h-4" /><span className="text-[10px] text-neutral-400 uppercase font-bold">Snap</span></label>

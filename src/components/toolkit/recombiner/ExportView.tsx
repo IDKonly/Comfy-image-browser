@@ -65,7 +65,7 @@ export const ExportView = ({
           <code className="text-neutral-400">COLORS</code> list in{' '}
           <code className="text-neutral-400">rule_based_prompt_modifier.py</code> with this:
         </p>
-        <pre className="px-1.5 py-1 rounded bg-neutral-950 border border-white/10 text-[9px] text-neutral-400 overflow-x-auto whitespace-pre-wrap break-all">
+        <pre className="px-1.5 py-1 rounded bg-solid-base border border-white/10 text-[9px] text-neutral-400 overflow-x-auto whitespace-pre-wrap break-all">
           {result.coloursPatch}
         </pre>
       </div>

@@ -81,7 +81,7 @@ export const NasSettings = ({ showToast }: NasSettingsProps) => {
     if (typeof picked === "string") set("localRoot")(picked.replace(/\\/g, "/"));
   };
 
-  const input = "bg-neutral-950 border border-white/5 rounded-xl px-3 py-2 text-[11px] font-mono text-blue-400 w-56 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all";
+  const input = "bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[11px] font-mono text-blue-400 w-56 focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all";
   const remoteChoices = Array.from(new Set([...roots, ...(form.remoteRoot ? [form.remoteRoot] : [])]));
 
   return (

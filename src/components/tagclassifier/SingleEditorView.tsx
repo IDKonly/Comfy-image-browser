@@ -54,7 +54,7 @@ export const SingleEditorView = ({ lines, currentIndex, previewData, onActiveLin
     <div className="flex-1 flex flex-col min-h-0">
       <textarea
         id="prompt-textarea"
-        className="flex-1 min-h-[5rem] w-full bg-neutral-950 border border-white/5 focus:border-blue-500/50 rounded-lg px-3 py-2.5 text-[13px] font-mono text-neutral-200 focus:outline-none resize-none leading-relaxed scrollbar-thin transition-colors"
+        className="flex-1 min-h-[5rem] w-full bg-solid-base border border-white/5 focus:border-blue-500/50 rounded-lg px-3 py-2.5 text-[13px] font-mono text-neutral-200 focus:outline-none resize-none leading-relaxed scrollbar-thin transition-colors"
         value={lines[currentIndex] || ""}
         onChange={e => onActiveLineChange(e.target.value)}
         placeholder="Input dataset tag lists separated by commas…"
@@ -108,7 +108,7 @@ export const SingleEditorView = ({ lines, currentIndex, previewData, onActiveLin
                   {sub.matches.length > 0 ? sub.matches.map((m: string, i: number) => (
                     <span
                       key={i}
-                      className={`min-h-[18px] py-px px-1.5 rounded border font-mono leading-[1.5] flex items-center ${TAG_TEXT} ${sub.id === 0 ? 'bg-neutral-900 border-white/5 text-neutral-400' : 'bg-[#162235] border-blue-500/25 text-blue-300'}`}
+                      className={`min-h-[18px] py-px px-1.5 rounded border font-mono leading-[1.5] flex items-center ${TAG_TEXT} ${sub.id === 0 ? 'bg-solid-panel border-white/5 text-neutral-400' : 'bg-tint-info border-blue-500/25 text-blue-300'}`}
                     >
                       {m}
                     </span>

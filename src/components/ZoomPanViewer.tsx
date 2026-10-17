@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useMemo, memo } from "react";
 import { ZoomIn, ZoomOut, Maximize, Scan, Scissors } from "lucide-react";
 import { assetSrc } from "../api";
-import { Thumbnail, scheduleThumbnailGeneration, acquireThumbnail, notifyMainImageChange, PREVIEW_THUMB_SIZE } from "./Thumbnail";
+import { Thumbnail, acquireThumbnail, notifyMainImageChange, PREVIEW_THUMB_SIZE } from "./Thumbnail";
 
 interface ZoomPanViewerProps {
   images: any[];
@@ -60,65 +60,18 @@ export const ZoomPanViewer = memo(({
   images, currentIndex, reloadTimestamp, batchMode, batchRange, batchMap, className, onBatchCrop, setCurrentIndex, onImageContextMenu
 }: ZoomPanViewerProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const lastChangeTime = useRef(Date.now());
-  const lastIndex = useRef(currentIndex);
-  const prefetchTimers = useRef<number[]>([]);
   const lastPath = useRef<string | undefined>(undefined);
   const shownPath = images[currentIndex]?.path as string | undefined;
 
-  // --- [LCP 개선 핵심] 지능형 순차 프리페치 시스템 ---
+  // A new image on screen: speculative loads wait, so its own preview goes first. Batch mode has
+  // no full-size image to wait for, so the hold is short there. A listing change that leaves the
+  // same image on screen (a new file arriving) is not a change of image. What to warm next is
+  // App's prefetcher's business (useImagePrefetcher).
   useEffect(() => {
-    const now = Date.now();
-    const diff = now - lastChangeTime.current;
-    const direction = currentIndex >= lastIndex.current ? 1 : -1;
-
-    // 1. A new image on screen: speculative loads wait, so its own preview goes first. Batch mode
-    //    has no full-size image to wait for, so the hold is short there. A listing change that
-    //    leaves the same image on screen (a new file arriving) is not a change of image.
-    if (shownPath !== lastPath.current) {
-      notifyMainImageChange(batchMode ? 50 : 400);
-      lastPath.current = shownPath;
-    }
-
-    // 2. 예약된 모든 프리페치 타이머 취소
-    prefetchTimers.current.forEach(t => clearTimeout(t));
-    prefetchTimers.current = [];
-
-    // 3. Previews for the images the user is likely to step to next — the faster they move, the
-    //    further ahead — nearest first in the direction they are going, plus a couple behind. Batch
-    //    mode shows grid-sized tiles, which the library's own pre-cache already warms.
-    if (!batchMode) {
-      let ahead = 1;
-      if (diff < 100) ahead = 15;
-      else if (diff < 250) ahead = 8;
-      else if (diff < 500) ahead = 3;
-
-      const mainTimer = window.setTimeout(() => {
-        const order: number[] = [];
-        for (let k = 1; k <= ahead; k++) order.push(currentIndex + direction * k);
-        for (let k = 1; k <= 2; k++) order.push(currentIndex - direction * k);
-        // Spread out, so a burst of guesses never crowds the queue at once.
-        let delayOffset = 0;
-        for (const i of order) {
-          if (i < 0 || i >= images.length) continue;
-          const path = images[i].path;
-          const timer = window.setTimeout(() => {
-            scheduleThumbnailGeneration(path, 'prefetch', PREVIEW_THUMB_SIZE).catch(() => {});
-          }, delayOffset);
-          prefetchTimers.current.push(timer);
-          delayOffset += 100;
-        }
-      }, 500);
-      prefetchTimers.current.push(mainTimer);
-    }
-
-    lastChangeTime.current = now;
-    lastIndex.current = currentIndex;
-
-    return () => {
-        prefetchTimers.current.forEach(t => clearTimeout(t));
-    };
-  }, [currentIndex, shownPath, batchMode, images, reloadTimestamp]);
+    if (shownPath === lastPath.current) return;
+    notifyMainImageChange(batchMode ? 50 : 400);
+    lastPath.current = shownPath;
+  }, [shownPath, batchMode]);
 
   // DOM 스테이지 제한 (총 5장)
   const stageImages = useMemo(() => {
@@ -239,19 +192,11 @@ export const ZoomPanViewer = memo(({
     }
   }, [batchMode, batchRange, images, displayBatch.range, displayBatch.current]);
 
-  const batchSets = useMemo(() => {
-    if (!batchMode || !batchRange || !batchMap) return { current: [], next: [] };
-    
-    let nextIdx = batchRange[1] + 1;
-    const nextRange = nextIdx < images.length ? batchMap[nextIdx] : null;
-    const nextIdxs = [];
-    if (nextRange) for (let i = nextRange[0]; i <= nextRange[1]; i++) nextIdxs.push(i);
-    
-    return { 
-        current: displayBatch.current, 
-        next: nextIdxs.map(idx => images[idx]).filter(Boolean) 
-    };
-  }, [batchMode, batchRange, batchMap, images, displayBatch.current]);
+  // The tiles on show. The next batch is warmed by App's prefetcher (useImagePrefetcher).
+  const batchTiles = useMemo(
+    () => (batchMode && batchRange && batchMap ? displayBatch.current : []),
+    [batchMode, batchRange, batchMap, displayBatch.current],
+  );
 
   return (
     <div 
@@ -259,7 +204,7 @@ export const ZoomPanViewer = memo(({
       className={`relative w-full h-full overflow-hidden flex items-center justify-center bg-transparent group ${className}`}
     >
       {!batchMode && (
-        <div className="absolute top-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 bg-neutral-900/80 backdrop-blur-md rounded-full border border-white/10 opacity-0 group-hover:opacity-100 transition-all duration-300 z-50 shadow-2xl translate-y-2 group-hover:translate-y-0">
+        <div className="absolute top-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 bg-solid-panel/80 backdrop-blur-md rounded-full border border-white/10 opacity-0 group-hover:opacity-100 transition-all duration-300 z-50 shadow-2xl translate-y-2 group-hover:translate-y-0">
             {/* Equal steps both ways: −0.5 / +0.2 meant zooming out and back in never returned to 100%. */}
             <button onClick={() => setScale(s => Math.max(0.1, s - 0.25))} title="Zoom out" aria-label="Zoom out" className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomOut className="w-4 h-4 text-white" /></button>
             <span className="text-[10px] font-mono text-neutral-400 w-10 text-center select-none">{Math.round(scale * 100)}%</span>
@@ -278,9 +223,9 @@ export const ZoomPanViewer = memo(({
             <div 
                 key={`batch-${displayBatch.range?.[0]}`}
                 className={`absolute inset-0 p-8 grid gap-4 content-center justify-items-center transition-all duration-300 ${isTransitioning ? 'opacity-50 scale-98 blur-[2px]' : 'opacity-100 scale-100 blur-0'} animate-in fade-in`}
-                style={{ gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(Math.max(1, batchSets.current.length)))}, minmax(0, 1fr))` }}
+                style={{ gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(Math.max(1, batchTiles.length)))}, minmax(0, 1fr))` }}
             >
-                {batchSets.current.map((img) => (
+                {batchTiles.map((img) => (
                     <Thumbnail
                         key={img.path}
                         path={img.path} mtime={img.mtime} reloadTimestamp={reloadTimestamp} fit="contain" delay={0}
@@ -289,12 +234,6 @@ export const ZoomPanViewer = memo(({
                         onContextMenu={(e) => onImageContextMenu?.(e, img.path)}
                         className={`w-full h-full min-h-0 cursor-pointer rounded-2xl border-4 transition-all duration-200 hover:scale-[1.02] shadow-2xl ${images.indexOf(img) === currentIndex ? 'border-blue-500 ring-[4px] ring-blue-500/30' : 'border-white/5 hover:border-white/10'}`}
                     />
-                ))}
-            </div>
-            <div className="hidden" aria-hidden="true">
-                {/* 배치 모드 프리페치 지연 (400ms) */}
-                {batchSets.next.map(img => (
-                    <Thumbnail key={`next-${img.path}`} path={img.path} mtime={img.mtime} reloadTimestamp={reloadTimestamp} delay={400} priority="prefetch" />
                 ))}
             </div>
         </div>

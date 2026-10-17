@@ -68,7 +68,7 @@ export const OutputPanel = ({
           ))}
           <button
             onClick={onExportUnclassified}
-            className="h-5 max-lg:h-10 px-1.5 bg-[#2d1217] hover:bg-[#3d1820] border border-red-500/20 rounded text-[9px] font-black uppercase tracking-wide text-red-400 hover:text-white transition-colors truncate"
+            className="h-5 max-lg:h-10 px-1.5 bg-tint-danger hover:bg-tint-danger-hover border border-red-500/20 rounded text-[9px] font-black uppercase tracking-wide text-red-400 hover:text-white transition-colors truncate"
             aria-label="Export unclassified items"
           >
             Unclassified
@@ -90,7 +90,7 @@ export const OutputPanel = ({
                 <span className="text-[9px] font-mono font-black text-neutral-500 tabular-nums">#L-{String(res.lineIndex).padStart(4, '0')}</span>
                 <div className="flex-1 flex flex-wrap gap-1 min-w-0">
                   {!isOpen && hits.map((s: any) => (
-                    <span key={s.id} className={`h-[15px] px-1 rounded text-[9px] font-black uppercase tracking-wide flex items-center ${s.id === 0 ? 'bg-neutral-900 text-neutral-500' : 'bg-blue-955/30 text-blue-400'}`}>
+                    <span key={s.id} className={`h-[15px] px-1 rounded text-[9px] font-black uppercase tracking-wide flex items-center ${s.id === 0 ? 'bg-solid-panel text-neutral-500' : 'bg-blue-955/30 text-blue-400'}`}>
                       {s.name}
                     </span>
                   ))}

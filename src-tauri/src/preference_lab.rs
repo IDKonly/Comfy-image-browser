@@ -42,6 +42,8 @@ const SCREENER: &[(&str, &str)] = &[
 /// ComfyUI's address. The lab queues automatic rounds there directly.
 const COMFY_URL: &str = "http://127.0.0.1:8188";
 const FIRST_PORT: u16 = 4417;
+/// The pictures the study reads unless `--library` says otherwise.
+const DEFAULT_LIBRARY: &str = "ComfyUI/output";
 
 /// Where the app keeps its database, dictionary and settings.
 fn app_data() -> PathBuf {
@@ -55,6 +57,9 @@ struct Paths {
     /// The app's settings, for the Workshop filter the user maintains.
     settings: PathBuf,
     workspace: PathBuf,
+    /// Which pictures count as the study's library: those whose path holds one of these.
+    /// `--library <fragment>` (repeatable) replaces the default, ComfyUI's output folder.
+    library: Vec<String>,
 }
 
 impl Paths {
@@ -65,6 +70,7 @@ impl Paths {
             dict: data.join("tags").join("danbooru.csv"),
             settings: data.join(".settings.json"),
             workspace: data.join("preference-lab"),
+            library: vec![DEFAULT_LIBRARY.to_string()],
         }
     }
     fn cache(&self) -> PathBuf {
@@ -131,8 +137,9 @@ struct Screen {
 
 // ---------------------------------------------------------------------- entry
 
-/// `--workspace <dir>` keeps rounds somewhere other than beside the database, and
-/// `--no-browser` leaves opening the page to whoever started it.
+/// `--workspace <dir>` keeps rounds somewhere other than beside the database, `--library
+/// <fragment>` (repeatable) reads pictures whose path holds that instead of ComfyUI's output
+/// folder, and `--no-browser` leaves opening the page to whoever started it.
 ///
 /// Commands that run without the page: `--index` brings the database up to
 /// date with every ComfyUI output folder it already knows, printing `done/total` as it goes;
@@ -234,6 +241,14 @@ pub fn run() {
         if let Some(dir) = args.get(at + 1) {
             paths.workspace = PathBuf::from(dir);
         }
+    }
+    let library: Vec<String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--library")
+        .map(|w| w[1].replace('\\', "/"))
+        .collect();
+    if !library.is_empty() {
+        paths.library = library;
     }
     let open_browser = !args.iter().any(|a| a == "--no-browser");
     let _ = std::fs::create_dir_all(paths.rounds());
@@ -398,7 +413,7 @@ fn reread(lab: &mut Lab, exclude: &[String]) -> Result<(), String> {
     }
     let (read, boiler) = preference::read_history(
         &lab.paths.db.to_string_lossy(),
-        &["ComfyUI/output".to_string()],
+        &lab.paths.library,
         exclude,
         lab.dict.as_ref(),
     )?;
@@ -1512,6 +1527,7 @@ mod tests {
                 dict: workspace.join("missing.csv"),
                 settings: workspace.join("missing.json"),
                 workspace: workspace.to_path_buf(),
+                library: vec![DEFAULT_LIBRARY.to_string()],
             },
             dict: None,
             library: None,

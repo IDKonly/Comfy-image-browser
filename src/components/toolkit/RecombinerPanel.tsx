@@ -130,7 +130,7 @@ const CoveragePanel = ({ summary }: { summary: LexiconSummary }) => (
             <span
               key={u.tag}
               title={`${u.count} occurrence(s) · last word "${u.lastWord}"`}
-              className="px-1.5 py-0.5 rounded bg-neutral-900 border border-white/10 text-[9px] text-neutral-400"
+              className="px-1.5 py-0.5 rounded bg-solid-panel border border-white/10 text-[9px] text-neutral-400"
             >
               {u.tag}
               <span className="ml-1 font-mono tabular-nums text-neutral-600">{u.count}</span>
@@ -159,7 +159,7 @@ const NodeList = ({ nodes, onAdd }: { nodes: InjectionNode[]; onAdd: (tags: stri
         <button
           onClick={() => onAdd(node.tags)}
           title={`Node ${node.id} · ${node.classType} · identical in all ${node.images} sampled images`}
-          className="shrink-0 px-1.5 h-5 rounded border border-red-500/40 bg-neutral-950 text-[9px] text-red-300 hover:bg-white/5"
+          className="shrink-0 px-1.5 h-5 rounded border border-red-500/40 bg-solid-base text-[9px] text-red-300 hover:bg-white/5"
         >
           Add {node.tags.length}
         </button>
@@ -211,7 +211,7 @@ const InjectionList = ({ found, onAdd }: { found: RankedInjection[]; onAdd: (tag
                   key={row.tag}
                   onClick={() => onAdd([row.tag])}
                   title={`${(row.share * 100).toFixed(1)}% of prompts · ${row.component} · ${row.why}`}
-                  className={`px-1.5 py-0.5 rounded border bg-neutral-950 text-[9px] hover:bg-white/5 ${group.tone}`}
+                  className={`px-1.5 py-0.5 rounded border bg-solid-base text-[9px] hover:bg-white/5 ${group.tone}`}
                 >
                   {row.tag}
                   <span className="ml-1 font-mono tabular-nums opacity-60">
@@ -515,7 +515,7 @@ export const RecombinerPanel = () => {
                 onChange={e => update({ pastedPrompts: e.target.value })}
                 aria-label="Prompts to decompose, one per line"
                 placeholder="1girl, solo, blonde hair, white shirt, ..."
-                className="w-full h-14 bg-neutral-950 border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
+                className="w-full h-14 bg-solid-base border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
               />
             </Row>
           </>
@@ -538,7 +538,7 @@ export const RecombinerPanel = () => {
                     className={`px-1.5 h-5 rounded border text-[9px] font-black uppercase tracking-wide transition-colors ${
                       cfg.vary.includes(c.id)
                         ? 'bg-blue-600/20 border-blue-500/40 text-blue-300'
-                        : 'bg-neutral-950 border-white/10 text-neutral-600 hover:text-neutral-300'
+                        : 'bg-solid-base border-white/10 text-neutral-600 hover:text-neutral-300'
                     }`}
                   >
                     {c.label}
@@ -567,7 +567,7 @@ export const RecombinerPanel = () => {
                 onChange={e => update({ pinnedCharacter: e.target.value })}
                 aria-label="Pinned character tags"
                 placeholder="1girl, black hair, red eyes, absurdly long hair, ahoge"
-                className="w-full h-14 bg-neutral-950 border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
+                className="w-full h-14 bg-solid-base border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
               />
             </Row>
             {cfg.pinnedCharacter !== '' && (
@@ -615,7 +615,7 @@ export const RecombinerPanel = () => {
                 onChange={e => update({ excludeTags: e.target.value })}
                 aria-label="Tags to never include"
                 placeholder="simple background, quasarcake"
-                className="w-full h-10 bg-neutral-950 border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
+                className="w-full h-10 bg-solid-base border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
               />
             </Row>
             <Row label="">
@@ -651,7 +651,7 @@ export const RecombinerPanel = () => {
                 value={cfg.dislikeWords}
                 onChange={e => update({ dislikeWords: e.target.value })}
                 aria-label="Unwanted words"
-                className="w-full h-14 bg-neutral-950 border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
+                className="w-full h-14 bg-solid-base border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
               />
             </Row>
             <Row label="Unwanted tags" hint="Never in a picture, matched as the whole tag.">
@@ -659,7 +659,7 @@ export const RecombinerPanel = () => {
                 value={cfg.dislikeTags}
                 onChange={e => update({ dislikeTags: e.target.value })}
                 aria-label="Unwanted tags"
-                className="w-full h-14 bg-neutral-950 border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
+                className="w-full h-14 bg-solid-base border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
               />
             </Row>
             <Row label="Keep anyway" hint="Kept whatever the two lists above say.">
@@ -667,7 +667,7 @@ export const RecombinerPanel = () => {
                 value={cfg.dislikeExceptions}
                 onChange={e => update({ dislikeExceptions: e.target.value })}
                 aria-label="Tags to keep anyway"
-                className="w-full h-8 bg-neutral-950 border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
+                className="w-full h-8 bg-solid-base border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
               />
             </Row>
             <Row label="">

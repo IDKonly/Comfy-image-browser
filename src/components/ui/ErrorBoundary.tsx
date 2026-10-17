@@ -45,7 +45,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     const { name, onClose, inline, inlineClassName, fatal } = this.props;
 
     const card = (
-      <div role="alert" className="max-w-md w-full bg-neutral-900 border border-red-500/30 rounded-2xl p-5 space-y-3 shadow-2xl text-left">
+      <div role="alert" className="max-w-md w-full bg-solid-panel border border-red-500/30 rounded-2xl p-5 space-y-3 shadow-2xl text-left">
         <div className="flex items-center gap-2 text-red-400">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <h2 className="text-[11px] font-black uppercase tracking-widest">{name} stopped working</h2>
@@ -70,7 +70,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <>
               <button
                 onClick={this.reset}
-                className="px-4 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-[10px] font-black uppercase tracking-widest text-neutral-200"
+                className="px-4 py-2 rounded-xl bg-solid-active hover:bg-neutral-700 text-[10px] font-black uppercase tracking-widest text-neutral-200"
               >
                 Try again
               </button>

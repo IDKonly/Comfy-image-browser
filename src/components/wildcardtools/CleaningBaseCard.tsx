@@ -22,7 +22,7 @@ interface CleaningBaseCardProps {
 export const CleaningBaseCard = ({
   comparisonPath, onClearComparisonPath, onPickComparisonPath, comparisonText, onComparisonTextChange,
 }: CleaningBaseCardProps) => (
-  <div className="bg-[#1c1509] border border-amber-900/50 rounded-lg p-1.5 space-y-1" data-base-drop="">
+  <div className="bg-tint-warn border border-amber-900/50 rounded-lg p-1.5 space-y-1" data-base-drop="">
     <div className="flex items-center gap-2">
       <span className="text-[9px] font-black uppercase tracking-wide text-amber-400">Cleaning base</span>
       <span className="text-[9px] text-neutral-600 truncate">Tags subtracted from every result</span>
@@ -52,7 +52,7 @@ export const CleaningBaseCard = ({
         value={comparisonText}
         onChange={e => onComparisonTextChange(e.target.value)}
         aria-label="Subtractive tags"
-        className="flex-1 min-w-0 h-10 bg-neutral-950 border border-white/10 focus:border-amber-500/40 rounded-md px-1.5 py-1 text-[10px] font-mono text-neutral-200 placeholder-neutral-600 outline-none resize-none scrollbar-thin transition-colors"
+        className="flex-1 min-w-0 h-10 bg-solid-base border border-white/10 focus:border-amber-500/40 rounded-md px-1.5 py-1 text-[10px] font-mono text-neutral-200 placeholder-neutral-600 outline-none resize-none scrollbar-thin transition-colors"
         placeholder="masterpiece, best quality, solo…"
       />
     </div>

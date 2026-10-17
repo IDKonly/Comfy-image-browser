@@ -93,7 +93,7 @@ export const LibraryView = ({
               className={`h-6 max-lg:h-10 px-2 rounded-md border text-[9px] font-black uppercase tracking-wide transition-colors ${
                 dictActiveSubsetId === s.id
                   ? 'bg-blue-600 border-blue-500 text-white'
-                  : 'bg-neutral-950 border-white/10 text-neutral-300 hover:text-white hover:border-white/25'
+                  : 'bg-solid-base border-white/10 text-neutral-300 hover:text-white hover:border-white/25'
               }`}
               aria-label={`Target group ${s.name}`}
             >
@@ -104,7 +104,7 @@ export const LibraryView = ({
 
         <span className="w-px h-4 bg-white/10 shrink-0" aria-hidden="true" />
 
-        <div className="flex bg-neutral-950 border border-white/10 rounded-md p-0.5 shrink-0">
+        <div className="flex bg-solid-base border border-white/10 rounded-md p-0.5 shrink-0">
           <button
             onClick={() => onActionModeChange('include')}
             className={`h-5 max-lg:h-9 px-2.5 rounded flex items-center text-[9px] font-black uppercase tracking-wide transition-colors ${dictActionMode === 'include' ? 'bg-blue-600 text-white' : 'text-neutral-400 hover:text-white'}`}

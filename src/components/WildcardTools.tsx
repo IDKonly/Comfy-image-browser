@@ -660,7 +660,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
           {/* Action bar */}
           <div className="shrink-0 border-t border-white/5 bg-solid-panel p-1.5">
             {loading && (
-              <div className="h-0.5 mb-1.5 bg-neutral-950 rounded-full overflow-hidden">
+              <div className="h-0.5 mb-1.5 bg-solid-base rounded-full overflow-hidden">
                 <div className="h-full bg-blue-600 transition-all duration-300 ease-out" style={{ width: `${progress}%` }} />
               </div>
             )}

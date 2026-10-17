@@ -184,7 +184,7 @@ export const PipelinePanel = () => {
           />
           <button
             onClick={refreshPresets}
-            className="w-full h-6 max-lg:h-11 flex items-center justify-center gap-1.5 bg-neutral-950 hover:bg-neutral-800 border border-white/10 rounded-md text-[9px] font-black uppercase tracking-wide text-neutral-400 hover:text-white transition-colors"
+            className="w-full h-6 max-lg:h-11 flex items-center justify-center gap-1.5 bg-solid-base hover:bg-solid-active border border-white/10 rounded-md text-[9px] font-black uppercase tracking-wide text-neutral-400 hover:text-white transition-colors"
           >
             <RefreshCw className="w-3 h-3" /> Refresh presets
           </button>

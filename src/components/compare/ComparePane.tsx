@@ -152,7 +152,7 @@ export const ComparePane = ({
         active ? "border-blue-500/60 bg-black/40" : "border-white/5 bg-black/20"
       }`}
     >
-      <div className="flex items-center gap-2 px-3 h-9 shrink-0 border-b border-white/5 bg-neutral-900/60">
+      <div className="flex items-center gap-2 px-3 h-9 shrink-0 border-b border-white/5 bg-solid-panel/60">
         <span className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-black shrink-0 ${
           active ? "bg-blue-600 text-white" : "bg-white/10 text-neutral-300"
         }`}>

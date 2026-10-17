@@ -26,8 +26,7 @@ import { TagClassifier } from "./components/TagClassifier";
 import { ToolkitPanel } from "./components/toolkit/ToolkitPanel";
 
 // New Modular Components
-import { Thumbnail, scheduleThumbnailGeneration, GRID_THUMB_SIZE } from "./components/Thumbnail";
-import { PANE_PREVIEW_SIZE } from "./components/compare/ComparePane";
+import { useImagePrefetcher } from "./hooks/useImagePrefetcher";
 import { SettingsModal } from "./components/SettingsModal";
 import { AppHeader } from "./components/layout/AppHeader";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -37,80 +36,6 @@ import { NasMoveDialog } from "./components/NasMoveDialog";
 import { OpenFolderDialog, openFolderDialog } from "./components/OpenFolderDialog";
 import { AppFooter } from "./components/layout/AppFooter";
 import { isTypingTarget, ErrorBoundary } from "./components/ui";
-
-// Hidden preloader that warms the browser cache for full-resolution originals around
-// the current image (controlled by the "Image Cache Range" setting), so the viewer can
-// swap from the thumbnail base layer to the full-res original instantly while browsing.
-const ImageCache = ({ images, currentIndex, batchMode, batchRange, reloadTimestamp, cacheSize, isComparing }: {
-  images: any[], currentIndex: number, batchMode: boolean, batchRange: [number, number] | null,
-  reloadTimestamp: number, cacheSize: number,
-  isComparing: boolean,
-}) => {
-  const [shouldLoad, setShouldLoad] = useState(false);
-  const fullImageIndices = new Set<number>();
-  const thumbIndices = new Set<number>();
-
-  useEffect(() => {
-    setShouldLoad(false);
-    const timer = setTimeout(() => setShouldLoad(true), 150);
-    return () => clearTimeout(timer);
-  }, [currentIndex, batchMode, batchRange]);
-
-  if (!shouldLoad || images.length === 0) return null;
-
-  // Compare panes render a preview rather than the original, and warm their own neighbours;
-  // pulling whole originals in behind them would only compete for the same bandwidth.
-  if (isComparing) return null;
-
-  if (batchMode && batchRange) {
-    for (let i = 1; i <= cacheSize; i++) {
-      const prev = batchRange[0] - i;
-      const next = batchRange[1] + i;
-      if (prev >= 0) thumbIndices.add(prev);
-      if (next < images.length) thumbIndices.add(next);
-    }
-    for (let i = batchRange[0]; i <= Math.min(batchRange[1], batchRange[0] + 3); i++) {
-      fullImageIndices.add(i);
-    }
-  } else {
-    for (let i = 1; i <= cacheSize; i++) {
-      if (currentIndex + i < images.length) fullImageIndices.add(currentIndex + i);
-      if (currentIndex - i >= 0) fullImageIndices.add(currentIndex - i);
-    }
-  }
-
-  return (
-    <div className="hidden" aria-hidden="true">
-      {Array.from(fullImageIndices).map(idx => {
-        const img = images[idx];
-        if (!img || !img.path) return null;
-        return (
-          <img
-            key={`full-${img.path}-${reloadTimestamp}`}
-            src={assetSrc(img.path, reloadTimestamp)}
-            decoding="async"
-            alt=""
-          />
-        );
-      })}
-      {Array.from(thumbIndices).map(idx => {
-        const img = images[idx];
-        if (!img || !img.path) return null;
-        return (
-          <Thumbnail 
-            key={`thumb-${img.path}-${reloadTimestamp}`}
-            path={img.path}
-            mtime={img.mtime}
-            reloadTimestamp={reloadTimestamp}
-            delay={0}
-            priority="prefetch"
-            className="hidden"
-          />
-        );
-      })}
-    </div>
-  );
-};
 
 // In Single and Batch the sidebar can be dragged wider, but keeps room beside it for the
 // Inspector (w-80) and a viewer still worth looking at.
@@ -1061,35 +986,11 @@ function App() {
   }, [isComparing, comparePairing, comparePairIndex, compareSlotsKey]);
 
 
-  // Pre-caching
-  useEffect(() => {
-    // Compare pins a few images; the batch window below would queue 100+ thumbnail
-    // generations per step, all of them competing with the panes for the same worker pool.
-    if (isComparing) {
-      const timer = setTimeout(() => {
-        // Exactly the sizes a pane asks for, or the warm-up lands in the wrong cache entry.
-        comparePreloadPaths.forEach(path => {
-          scheduleThumbnailGeneration(path, 'prefetch', GRID_THUMB_SIZE).catch(() => {});
-          scheduleThumbnailGeneration(path, 'prefetch', PANE_PREVIEW_SIZE).catch(() => {});
-        });
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-    if (images.length === 0) return;
-    const timer = setTimeout(() => {
-      // In batch mode, more images around the range. Nearest first: the queue serves a rank in
-      // the order asked, and the images either side of the cursor are the ones about to be seen.
-      const [lo, hi] = batchMode && batchRange ? batchRange : [currentIndex, currentIndex];
-      const reach = batchMode && batchRange ? 60 : 40;
-      // The batch's own tiles are left out: the batch view asks for those itself, ahead of these.
-      for (let k = 1; k <= reach; k++) {
-        for (const i of [hi + k, lo - k]) {
-          if (i >= 0 && i < images.length) scheduleThumbnailGeneration(images[i].path, 'prefetch').catch(() => {});
-        }
-      }
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [currentIndex, images, batchMode, batchRange, isComparing, comparePreloadPaths]);
+  // Warming what comes next: one plan per move, for whichever view is showing.
+  useImagePrefetcher({
+    images, currentIndex, batchMode, batchRange, batchMap, comparePaths: comparePreloadPaths,
+    isComparing, cacheSize: imageCacheSize, reloadTimestamp,
+  });
 
   // What Keep/Trash will act on — the checked images, else the batch, else the current one —
   // so the buttons can say so before anything is moved.
@@ -1097,7 +998,7 @@ function App() {
     : batchMode && batchRange && !isComparing ? batchRange[1] - batchRange[0] + 1 : 1;
 
   return (
-    <div className="flex flex-col h-screen bg-neutral-950 text-neutral-100 font-sans overflow-hidden">
+    <div className="flex flex-col h-screen bg-solid-base text-neutral-100 font-sans overflow-hidden">
       <AppHeader
         viewMode={viewMode} setViewMode={setViewMode} setShowWildcards={setShowWildcards}
         batchSubMode={batchSubMode} setBatchSubMode={setBatchSubMode}
@@ -1149,7 +1050,7 @@ function App() {
           className={`w-1.5 h-full cursor-col-resize hover:bg-blue-600/50 active:bg-blue-600 transition-colors z-50 shrink-0 border-x border-black/20 ${dragWidth != null ? 'bg-blue-600' : 'bg-transparent'}`}
         />
 
-        <section className="flex-1 flex flex-col bg-[#050505] overflow-hidden relative group">
+        <section className="flex-1 flex flex-col bg-solid-canvas overflow-hidden relative group">
           {isComparing ? (
             <ErrorBoundary name="Compare" inline onClose={() => setBatchSubMode('grid')}>
               <CompareView reloadTimestamp={reloadTimestamp} onImageContextMenu={openImageMenu} />
@@ -1184,12 +1085,12 @@ function App() {
                         }}
                         title="Refine tags — exclude this image's tags from Workshop runs"
                         aria-label="Refine tags"
-                        className="p-3 bg-neutral-900/80 backdrop-blur-md border border-white/10 rounded-2xl hover:bg-blue-600/20 hover:border-blue-500/50 hover:text-blue-400 transition-all shadow-2xl"><Filter className="w-5 h-5" /></button>
+                        className="p-3 bg-solid-panel/80 backdrop-blur-md border border-white/10 rounded-2xl hover:bg-blue-600/20 hover:border-blue-500/50 hover:text-blue-400 transition-all shadow-2xl"><Filter className="w-5 h-5" /></button>
                     </div>
 
-                    <button onClick={prevImage} title={`Previous (${shortcuts.prev})`} aria-label="Previous image" className="absolute left-6 z-30 p-4 rounded-2xl bg-neutral-900/80 text-white opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 shadow-2xl backdrop-blur-xl"><ChevronLeft className="w-8 h-8" /></button>
-                    <button onClick={nextImage} title={`Next (${shortcuts.next})`} aria-label="Next image" className="absolute right-6 z-30 p-4 rounded-2xl bg-neutral-900/80 text-white opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 shadow-2xl backdrop-blur-xl"><ChevronRight className="w-8 h-8" /></button>
-                    <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-30 bg-neutral-900/90 px-6 py-2 rounded-full text-[11px] font-bold border border-white/10 backdrop-blur-2xl shadow-2xl flex items-center gap-4"><span className="opacity-50">{images[currentIndex].name}</span><div className="w-px h-3 bg-white/10" /><span className="text-blue-400">{(images[currentIndex].size / 1024 / 1024).toFixed(2)} MB</span></div>
+                    <button onClick={prevImage} title={`Previous (${shortcuts.prev})`} aria-label="Previous image" className="absolute left-6 z-30 p-4 rounded-2xl bg-solid-panel/80 text-white opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 shadow-2xl backdrop-blur-xl"><ChevronLeft className="w-8 h-8" /></button>
+                    <button onClick={nextImage} title={`Next (${shortcuts.next})`} aria-label="Next image" className="absolute right-6 z-30 p-4 rounded-2xl bg-solid-panel/80 text-white opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 shadow-2xl backdrop-blur-xl"><ChevronRight className="w-8 h-8" /></button>
+                    <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-30 bg-solid-panel/90 px-6 py-2 rounded-full text-[11px] font-bold border border-white/10 backdrop-blur-2xl shadow-2xl flex items-center gap-4"><span className="opacity-50">{images[currentIndex].name}</span><div className="w-px h-3 bg-white/10" /><span className="text-blue-400">{(images[currentIndex].size / 1024 / 1024).toFixed(2)} MB</span></div>
                   </>
                 )}
               </div>
@@ -1202,7 +1103,7 @@ function App() {
         </section>
 
         {viewMode !== 'Peaking' && (
-          <ErrorBoundary name="Inspector" inline inlineClassName="w-80 shrink-0 border-l border-white/5 bg-neutral-900">
+          <ErrorBoundary name="Inspector" inline inlineClassName="w-80 shrink-0 border-l border-white/5 bg-solid-panel">
             <Inspector
               currentMetadata={currentMetadata} handleTwitterUpload={handleTwitterUpload}
               shortcuts={shortcuts} showToast={showToast}
@@ -1229,15 +1130,6 @@ function App() {
 
       <AppFooter folderPath={folderPath} images={images} currentIndex={currentIndex} />
 
-      <ImageCache
-        images={images}
-        currentIndex={currentIndex}
-        batchMode={batchMode}
-        batchRange={batchRange}
-        reloadTimestamp={reloadTimestamp}
-        cacheSize={imageCacheSize}
-        isComparing={isComparing}
-      />
 
       {showWildcards && (
         <ErrorBoundary name="Workshop" onClose={() => setShowWildcards(false)}>

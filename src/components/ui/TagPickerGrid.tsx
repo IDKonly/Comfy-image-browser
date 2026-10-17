@@ -24,8 +24,8 @@ export interface TagVisual {
 
 const TONE_STYLE: Record<TagTone, string> = {
   none: "bg-solid-card text-neutral-300 border-white/5 hover:text-white hover:border-blue-500/30",
-  'include-soft': "bg-[#162235] text-blue-300 border-blue-500/25 border-dashed hover:bg-[#1f2e45]",
-  'exclude-soft': "bg-[#2d1217] text-red-300 border-red-500/25 border-dashed hover:bg-[#3d1820]",
+  'include-soft': "bg-tint-info text-blue-300 border-blue-500/25 border-dashed hover:bg-tint-info-hover",
+  'exclude-soft': "bg-tint-danger text-red-300 border-red-500/25 border-dashed hover:bg-tint-danger-hover",
   include: "bg-blue-600 border-blue-500 text-white font-bold",
   exclude: "bg-red-600 border-red-500 text-white font-bold",
 };
@@ -118,7 +118,7 @@ export const TagPickerGrid = ({
   );
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto bg-neutral-950 rounded-lg border border-white/5 p-2 scrollbar-thin">
+    <div className="flex-1 min-h-0 overflow-y-auto bg-solid-base rounded-lg border border-white/5 p-2 scrollbar-thin">
       {tags.length === 0 ? (
         <p className={LABEL}>{emptyMessage}</p>
       ) : (

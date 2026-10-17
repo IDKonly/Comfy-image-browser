@@ -60,7 +60,7 @@ const ModeToggle = ({ label, active, onToggle, color, title }: {
       title={title}
       aria-pressed={active}
       className={`h-6 max-lg:h-11 px-2 rounded-md border text-[9px] font-black uppercase tracking-wide transition-colors shrink-0 ${
-        active ? on : 'bg-neutral-950 border-white/10 text-neutral-500 hover:text-neutral-300'
+        active ? on : 'bg-solid-base border-white/10 text-neutral-500 hover:text-neutral-300'
       }`}
     >
       {label}
@@ -152,7 +152,7 @@ export const WorkshopSettings = ({ threshold, onThresholdChange, filter, onFilte
           value={filter.simple_exclusions}
           onChange={simple_exclusions => onFilterChange({ ...filter, simple_exclusions })}
           aria-label="Simple mode exclusions"
-          className="flex-1 min-w-0 h-10 bg-neutral-950 border border-amber-900/50 focus:border-amber-500/40 rounded-md px-1.5 py-1 text-[10px] font-mono text-neutral-200 placeholder-neutral-600 outline-none resize-none scrollbar-thin transition-colors"
+          className="flex-1 min-w-0 h-10 bg-solid-base border border-amber-900/50 focus:border-amber-500/40 rounded-md px-1.5 py-1 text-[10px] font-mono text-neutral-200 placeholder-neutral-600 outline-none resize-none scrollbar-thin transition-colors"
           placeholder="masterpiece, best quality, solo, rating:safe…"
         />
       </div>

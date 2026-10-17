@@ -63,7 +63,7 @@ const NumberBox = ({ value, min, max, step, onChange, disabled, label }: {
       onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
       aria-label={`${label} value`}
       title={`${min}–${max}`}
-      className="w-14 shrink-0 h-6 bg-neutral-950 border border-white/10 focus:border-blue-500/50 rounded-md px-1 text-right text-[10px] font-mono font-black text-blue-400 tabular-nums outline-none disabled:opacity-40"
+      className="w-14 shrink-0 h-6 bg-solid-base border border-white/10 focus:border-blue-500/50 rounded-md px-1 text-right text-[10px] font-mono font-black text-blue-400 tabular-nums outline-none disabled:opacity-40"
     />
   );
 };
@@ -101,7 +101,7 @@ export const SelectField = ({ label, value, options, onChange, hint }: {
 }) => (
   <Row label={label} hint={hint}>
     <select value={value} onChange={e => onChange(e.target.value)} aria-label={label} className={`${FIELD} cursor-pointer`}>
-      {options.map(o => <option key={o.value} value={o.value} className="bg-[#0c0b17]">{o.label}</option>)}
+      {options.map(o => <option key={o.value} value={o.value} className="bg-solid-base">{o.label}</option>)}
     </select>
   </Row>
 );
@@ -119,7 +119,7 @@ export const ToggleField = ({ label, value, onToggle, hint, danger }: {
       className={`h-6 max-lg:h-11 px-2 rounded-md border text-[9px] font-black uppercase tracking-wide transition-colors ${
         value
           ? (danger ? 'bg-red-600/20 border-red-500/40 text-red-300' : 'bg-blue-600/20 border-blue-500/40 text-blue-400')
-          : 'bg-neutral-950 border-white/10 text-neutral-500 hover:text-neutral-300'
+          : 'bg-solid-base border-white/10 text-neutral-500 hover:text-neutral-300'
       }`}
     >
       {value ? 'On' : 'Off'}

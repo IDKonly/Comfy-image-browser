@@ -42,7 +42,7 @@ export const SubsetCard = ({
 
       <button
         onClick={onActivate}
-        className={`w-4 h-4 max-lg:w-7 max-lg:h-7 shrink-0 rounded flex items-center justify-center text-[9px] font-black transition-colors ${isActive ? 'bg-blue-600 text-white' : 'bg-neutral-800 text-neutral-400 hover:text-white'}`}
+        className={`w-4 h-4 max-lg:w-7 max-lg:h-7 shrink-0 rounded flex items-center justify-center text-[9px] font-black transition-colors ${isActive ? 'bg-blue-600 text-white' : 'bg-solid-active text-neutral-400 hover:text-white'}`}
         title="Activate this group for the Library view"
         aria-label={`Activate group ${sub.name}`}
       >
