@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useMemo, memo } from "react";
 import { ZoomIn, ZoomOut, Maximize, Scan, Scissors } from "lucide-react";
 import { assetSrc } from "../api";
-import { Thumbnail, scheduleThumbnailGeneration, notifyMainImageChange } from "./Thumbnail";
+import { Thumbnail, scheduleThumbnailGeneration, acquireThumbnail, notifyMainImageChange, PREVIEW_THUMB_SIZE } from "./Thumbnail";
 
 interface ZoomPanViewerProps {
   images: any[];
@@ -28,14 +28,19 @@ const PreviewThumb = ({ path, reloadTimestamp, hidden, style }: {
   useEffect(() => {
     let active = true;
     setSrc(null);
-    // Priority request so it bypasses the main-image loading lock and paints ASAP.
-    scheduleThumbnailGeneration(path, true, 1024)
+    // First in line: this is the image on screen. Let go once the viewer moves on, so stepping
+    // quickly through a folder doesn't leave a preview queued for every image skipped.
+    const request = acquireThumbnail(path, PREVIEW_THUMB_SIZE, 'main');
+    request.promise
       .then(res => {
         if (!active) return;
         setSrc(assetSrc(res, reloadTimestamp));
       })
       .catch(() => {});
-    return () => { active = false; };
+    return () => {
+      active = false;
+      request.release();
+    };
   }, [path, reloadTimestamp]);
 
   if (!src) return null;
@@ -58,63 +63,54 @@ export const ZoomPanViewer = memo(({
   const lastChangeTime = useRef(Date.now());
   const lastIndex = useRef(currentIndex);
   const prefetchTimers = useRef<number[]>([]);
-  
-  // --- 벤치마크 상태 ---
-  const [_loadTime, setLoadTime] = useState<number | null>(null);
-  const startTime = useRef<number>(0);
+  const lastPath = useRef<string | undefined>(undefined);
+  const shownPath = images[currentIndex]?.path as string | undefined;
 
   // --- [LCP 개선 핵심] 지능형 순차 프리페치 시스템 ---
   useEffect(() => {
     const now = Date.now();
     const diff = now - lastChangeTime.current;
     const direction = currentIndex >= lastIndex.current ? 1 : -1;
-    
-    // 1. 다른 모든 '비우선순위' 로딩 즉시 중단
-    notifyMainImageChange();
-    
-    // 배치 모드라면 고해상도 로딩이 없으므로 락을 즉시 해제 (50ms)
-    if (batchMode) {
-        setTimeout(() => notifyMainImageChange(), 50); // 짧은 락 후 해제
+
+    // 1. A new image on screen: speculative loads wait, so its own preview goes first. Batch mode
+    //    has no full-size image to wait for, so the hold is short there. A listing change that
+    //    leaves the same image on screen (a new file arriving) is not a change of image.
+    if (shownPath !== lastPath.current) {
+      notifyMainImageChange(batchMode ? 50 : 400);
+      lastPath.current = shownPath;
     }
-    
+
     // 2. 예약된 모든 프리페치 타이머 취소
     prefetchTimers.current.forEach(t => clearTimeout(t));
     prefetchTimers.current = [];
 
-    // 벤치마크 시작
-    startTime.current = performance.now();
-    setLoadTime(null);
+    // 3. Previews for the images the user is likely to step to next — the faster they move, the
+    //    further ahead — nearest first in the direction they are going, plus a couple behind. Batch
+    //    mode shows grid-sized tiles, which the library's own pre-cache already warms.
+    if (!batchMode) {
+      let ahead = 1;
+      if (diff < 100) ahead = 15;
+      else if (diff < 250) ahead = 8;
+      else if (diff < 500) ahead = 3;
 
-    const batchSize = batchMode && batchRange ? (batchRange[1] - batchRange[0] + 1) : 1;
-    let multiplier = 1;
-    if (diff < 100) multiplier = 15;
-    else if (diff < 250) multiplier = 8;
-    else if (diff < 500) multiplier = 3;
-    
-    const totalBufferSize = Math.min(40, batchSize * multiplier);
-
-    // 3. 메인 이미지가 로드될 시간을 충분히 벌어줌 (500ms로 상향)
-    const mainTimer = window.setTimeout(() => {
-        const prefetchCount = totalBufferSize;
-        const start = Math.max(0, currentIndex - (direction < 0 ? prefetchCount : 2));
-        const end = Math.min(images.length - 1, currentIndex + (direction > 0 ? prefetchCount : 2));
-        // 순차적으로 요청을 보내어 브라우저 동시 요청 한도(6개)를 넘지 않도록 조절
+      const mainTimer = window.setTimeout(() => {
+        const order: number[] = [];
+        for (let k = 1; k <= ahead; k++) order.push(currentIndex + direction * k);
+        for (let k = 1; k <= 2; k++) order.push(currentIndex - direction * k);
+        // Spread out, so a burst of guesses never crowds the queue at once.
         let delayOffset = 0;
-        for (let i = start; i <= end; i++) {
-            if (i === currentIndex) continue;
-
-            const timer = window.setTimeout(() => {
-                // 싱글 모드 프리페치는 원본급(1024px)으로 요청하되 저우선순위(false)로 등록
-                scheduleThumbnailGeneration(images[i].path, false, 1024).catch(() => {});
-            }, delayOffset);
-
-            prefetchTimers.current.push(timer);
-            delayOffset += 100; 
+        for (const i of order) {
+          if (i < 0 || i >= images.length) continue;
+          const path = images[i].path;
+          const timer = window.setTimeout(() => {
+            scheduleThumbnailGeneration(path, 'prefetch', PREVIEW_THUMB_SIZE).catch(() => {});
+          }, delayOffset);
+          prefetchTimers.current.push(timer);
+          delayOffset += 100;
         }
-
-    }, 500);
-
-    prefetchTimers.current.push(mainTimer);
+      }, 500);
+      prefetchTimers.current.push(mainTimer);
+    }
 
     lastChangeTime.current = now;
     lastIndex.current = currentIndex;
@@ -122,7 +118,7 @@ export const ZoomPanViewer = memo(({
     return () => {
         prefetchTimers.current.forEach(t => clearTimeout(t));
     };
-  }, [currentIndex, batchMode, batchRange, images, reloadTimestamp]);
+  }, [currentIndex, shownPath, batchMode, images, reloadTimestamp]);
 
   // DOM 스테이지 제한 (총 5장)
   const stageImages = useMemo(() => {
@@ -288,6 +284,7 @@ export const ZoomPanViewer = memo(({
                     <Thumbnail
                         key={img.path}
                         path={img.path} mtime={img.mtime} reloadTimestamp={reloadTimestamp} fit="contain" delay={0}
+                        priority="main"
                         onClick={() => setCurrentIndex?.(images.indexOf(img))}
                         onContextMenu={(e) => onImageContextMenu?.(e, img.path)}
                         className={`w-full h-full min-h-0 cursor-pointer rounded-2xl border-4 transition-all duration-200 hover:scale-[1.02] shadow-2xl ${images.indexOf(img) === currentIndex ? 'border-blue-500 ring-[4px] ring-blue-500/30' : 'border-white/5 hover:border-white/10'}`}
@@ -297,7 +294,7 @@ export const ZoomPanViewer = memo(({
             <div className="hidden" aria-hidden="true">
                 {/* 배치 모드 프리페치 지연 (400ms) */}
                 {batchSets.next.map(img => (
-                    <Thumbnail key={`next-${img.path}`} path={img.path} mtime={img.mtime} reloadTimestamp={reloadTimestamp} delay={400} />
+                    <Thumbnail key={`next-${img.path}`} path={img.path} mtime={img.mtime} reloadTimestamp={reloadTimestamp} delay={400} priority="prefetch" />
                 ))}
             </div>
         </div>

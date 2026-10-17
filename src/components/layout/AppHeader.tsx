@@ -151,10 +151,12 @@ export const AppHeader = ({
         </button>
       </div>
  
-      {/* Bottom Row: App Navigation & Actions */}
+      {/* Bottom Row: how the library is shown | the tools that open over it | what acts on images */}
       <div className="flex flex-col md:flex-row items-center justify-between px-4 min-h-[3.5rem] h-auto py-2 md:py-0 bg-neutral-950/30 gap-3 w-full overflow-hidden">
-        {/* App Segmented Control */}
-        <div className="flex p-1 bg-neutral-950 border border-white/5 rounded-xl shadow-inner min-h-[54px] items-center overflow-x-auto max-w-full no-scrollbar shrink-0">
+        <div className="flex items-center gap-3 max-w-full overflow-x-auto no-scrollbar shrink-0">
+        {/* View switcher: only the ways of looking at the library. The tools used to sit inside
+            this same control, so opening the Workshop read like switching to another view. */}
+        <div role="group" aria-label="View" className="flex p-1 bg-neutral-950 border border-white/5 rounded-xl shadow-inner min-h-[54px] items-center shrink-0">
           <button 
             onClick={() => setViewMode('Single')}
             className={`flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg text-[9px] font-bold uppercase transition-all shrink-0 ${viewMode === 'Single' ? 'bg-solid-active text-white shadow-sm border border-white/5' : 'text-neutral-400 hover:text-neutral-200 border border-transparent'}`}
@@ -193,15 +195,34 @@ export const AppHeader = ({
             </div>
           )}
 
-          <div className="w-px h-3 bg-white/10 mx-2 my-auto shrink-0" />
-          <button 
-            onClick={() => setShowWildcards(true)}
-            className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-neutral-800 hover:border-white/5 hover:text-white"
-          >
-            <Wand2 className="w-3.5 h-3.5 text-purple-400" /> Workshop
-          </button>
+        </div>
+
+        {/* Prompt tools: each opens over the library rather than changing how it is shown. */}
+        <div role="group" aria-label="Prompt tools" className="flex items-center gap-1 p-1 rounded-xl border border-dashed border-white/10 min-h-[54px] shrink-0">
+          <div className="flex items-center shrink-0">
+            <button
+              onClick={() => setShowWildcards(true)}
+              title="Open the Wildcard Workshop"
+              className={`flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 ${images.length > 0 ? 'rounded-l-lg' : 'rounded-lg'} border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-neutral-800 hover:border-white/5 hover:text-white`}
+            >
+              <Wand2 className="w-3.5 h-3.5 text-purple-400" /> Workshop
+            </button>
+            {images.length > 0 && (
+              <button
+                onClick={() => {
+                  setWorkshopTargetPaths(images.map(i => i.path));
+                  setShowWildcards(true);
+                }}
+                title={`Open the Workshop with all ${images.length} images shown here as its input (replaces its image list)`}
+                className="flex items-center px-2.5 py-2 min-h-[44px] h-11 rounded-r-lg border-l border-white/10 text-[9px] font-bold uppercase transition-all shrink-0 text-purple-400 hover:bg-[#24142a] hover:text-purple-300"
+              >
+                + All
+              </button>
+            )}
+          </div>
           <button
             onClick={() => setShowTagClassifier(true)}
+            title="Sort prompt tags into categories (edits text — no files are moved)"
             className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-neutral-800 hover:border-white/5 hover:text-white"
           >
             <Database className="w-3.5 h-3.5 text-indigo-400" /> Classifier
@@ -214,7 +235,8 @@ export const AppHeader = ({
             <Wrench className="w-3.5 h-3.5 text-emerald-400" /> Toolkit
           </button>
         </div>
- 
+        </div>
+
         {/* Contextual Actions */}
         <div className="flex items-center gap-3 shrink-0 flex-wrap justify-center">
           <button 
@@ -253,17 +275,6 @@ export const AppHeader = ({
               >
                 {/* Inside _Trash the same button deletes for good; it should not read as a move. */}
                 {isTrashFolder ? 'Delete' : 'Trash'}{countSuffix}
-              </button>
-              <div className="w-px h-3 bg-white/10 mx-1 my-auto shrink-0" />
-              <button 
-                onClick={() => {
-                  setWorkshopTargetPaths(images.map(i => i.path));
-                  setShowWildcards(true);
-                }} 
-                className="flex items-center gap-1.5 px-4 py-2 min-h-[38px] bg-[#24142a] border border-transparent hover:bg-[#331a3d] hover:border-purple-500/30 rounded-lg text-[9px] font-bold text-purple-400 uppercase transition-all shadow-sm shrink-0"
-                title="Send all current images to Workshop"
-              >
-                <Wand2 className="w-3 h-3" /> All
               </button>
             </div>
           )}

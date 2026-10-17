@@ -150,6 +150,9 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
     if (cmd === "generate_wildcards") return [];
     if (cmd === "classify_prompts_command") return [];
     if (cmd === "get_tag_suggestions") return [];
+    if (cmd === "mobile_password_set") return false;
+    if (cmd === "set_mobile_password") return null;
+    if (cmd === "preview_auto_classify") return { total_moved: 0, folder_summary: {} };
 
     // Recombiner. The lexicon is pure Rust string work, so the browser can only report the
     // degraded shape — an empty catalog and no decompositions — which is the state the panel

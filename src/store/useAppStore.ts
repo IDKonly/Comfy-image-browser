@@ -4,7 +4,7 @@ import { AppState, DEFAULT_SHORTCUTS, DEFAULT_NSFW_TAGS, DEFAULT_TAG_RULES } fro
 import { createSessionSlice } from './slices/sessionSlice';
 import { createNavigationSlice } from './slices/navigationSlice';
 import { createSettingsSlice } from './slices/settingsSlice';
-import { createWorkshopSlice } from './slices/workshopSlice';
+import { createWorkshopSlice, withFilterDefaults } from './slices/workshopSlice';
 
 // Re-export domain/slice types so existing `import { ... } from "../store/useAppStore"`
 // call sites keep working after the slice split.
@@ -20,7 +20,7 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'comfy-image-browser-storage',
-      version: 8,
+      version: 9,
       storage: createJSONStorage(() => localStorage),
       migrate: (persistedState: any, version: number) => {
         if (version < 1) {
@@ -98,6 +98,17 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        // v9: the filter's change time, which decides between this copy and the one in
+        // `.settings.json` (workshopFilterSync). A filter kept here before is at least as new as
+        // that copy — the Workshop only ever wrote the file from this one, and the viewer's Refine
+        // wrote only here — so it is marked as set, just not when.
+        if (version < 9) {
+          if (persistedState && persistedState.workshopFilter) {
+            persistedState.workshopFilter = withFilterDefaults(persistedState.workshopFilter);
+            persistedState.workshopFilterSavedAt = persistedState.workshopFilterSavedAt ?? 1;
+          }
+        }
+
         return persistedState;
       },
       partialize: (state) => ({
@@ -121,6 +132,7 @@ export const useAppStore = create<AppState>()(
         recursive: state.recursive,
         sortMethod: state.sortMethod,
         workshopFilter: state.workshopFilter,
+        workshopFilterSavedAt: state.workshopFilterSavedAt,
         imageCacheSize: state.imageCacheSize,
         sidebarWidth: state.sidebarWidth,
         peakingColumns: state.peakingColumns,

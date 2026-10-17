@@ -13,7 +13,6 @@ use tokio::sync::{broadcast, oneshot};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 use std::net::SocketAddr;
-use tower_http::cors::CorsLayer;
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 
@@ -794,7 +793,73 @@ pub fn is_under_roots<'a>(path: &Path, roots: impl Iterator<Item = &'a String>) 
     false
 }
 
+/// Domain endings of names that only exist on a local network (or a tailnet), which a public web
+/// page can't make a browser resolve to this PC.
+const LOCAL_NAME_SUFFIXES: [&str; 7] = [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".ts.net"];
+
+/// Whether a request's `Host` names this server the way a phone or this PC would: an address,
+/// `localhost`, or a name on the local network — and only loopback ones while the server is
+/// restricted to this PC.
+///
+/// Anything else is DNS rebinding: a web page on a public domain the attacker points at this
+/// PC's address reads the API as its own origin, past both CORS and the loopback bind. A request
+/// without a `Host` isn't from a browser and passes.
+pub fn host_allowed(host: Option<&str>, local_only: bool) -> bool {
+    let Some(host) = host else { return true };
+    let host = host.trim().to_ascii_lowercase();
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((addr, _)) => addr.to_string(),
+            None => return false,
+        }
+    } else {
+        match host.rsplit_once(':') {
+            Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => name.to_string(),
+            Some(_) => return false,
+            None => host.clone(),
+        }
+    };
+    let name = name.trim_end_matches('.');
+    if let Ok(ip) = name.parse::<std::net::IpAddr>() {
+        return !local_only || ip.is_loopback();
+    }
+    if name == "localhost" || name.ends_with(".localhost") || name.ends_with(".ts.net") {
+        return true;
+    }
+    !local_only && !name.is_empty() && (!name.contains('.') || LOCAL_NAME_SUFFIXES.iter().any(|s| name.ends_with(s)))
+}
+
+async fn host_guard(local_only: bool, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let host = req.headers().get(axum::http::header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string);
+    if !host_allowed(host.as_deref(), local_only) {
+        log::warn!("Mobile server: refused a request for host {:?}", host);
+        return (StatusCode::FORBIDDEN, "Unknown host").into_response();
+    }
+    next.run(req).await
+}
+
+/// `app` with the host check outermost, so a request for some other host is turned away before
+/// anything else reads it.
+fn behind_host_guard(app: Router, local_only: bool) -> Router {
+    app.layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
+        host_guard(local_only, req, next)
+    }))
+}
+
+#[cfg(not(feed_standalone))]
+fn behind_login(app: Router, auth: Arc<crate::mobile_auth::Auth>) -> Router {
+    app.layer(axum::middleware::from_fn_with_state(auth, crate::mobile_auth::require_login))
+}
+
+/// Start the app's mobile server, behind the mobile password when one is set (see mobile_auth).
 pub async fn start_server(shared_state: SharedState) {
+    serve(shared_state, true).await
+}
+
+/// No CORS layer: the page is served from this server, so everything it fetches is same-origin
+/// already. `CorsLayer::permissive()` was what let any web page open in a browser on this PC —
+/// or the network, with the server open to it — read the API and send Keep/Trash requests.
+async fn serve(shared_state: SharedState, with_login: bool) {
     let (settings, shutdown_tx) = {
         let mut gs = shared_state.lock().unwrap();
         if gs.handle.is_some() {
@@ -815,7 +880,17 @@ pub async fn start_server(shared_state: SharedState) {
         SocketAddr::from(([0, 0, 0, 0], settings.port))
     };
 
-    let app = router(shared_state.clone()).layer(CorsLayer::permissive());
+    #[allow(unused_mut)]
+    let mut app = router(shared_state.clone());
+    #[cfg(not(feed_standalone))]
+    {
+        if with_login {
+            app = behind_login(app, crate::mobile_auth::global());
+        }
+    }
+    #[cfg(feed_standalone)]
+    let _ = with_login;
+    let app = behind_host_guard(app, settings.local_only);
 
     log::info!("Mobile server starting on {}", addr);
 
@@ -874,7 +949,7 @@ pub fn run_bench(folder: String, port: u16, html: Option<PathBuf>) {
         feed_watchers: std::collections::HashMap::new(),
     }));
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    rt.block_on(start_server(state));
+    rt.block_on(serve(state, false));
 }
 
 /// Set by the bench harness only: serve the page from disk, so edits show on reload without a
@@ -1701,6 +1776,88 @@ mod tests {
         // A root that is a string prefix but not a path prefix.
         assert_eq!(strip_root("D:/outtakes/a.png", "D:/out"), "D:/outtakes/a.png");
         assert_eq!(strip_root("D:/out/a.png", "D:/out/"), "a.png");
+    }
+
+    #[test]
+    fn hosts_a_phone_or_this_pc_would_use_are_allowed() {
+        for h in ["localhost:4882", "127.0.0.1:4882", "[::1]:4882", "localhost", "LOCALHOST:4882"] {
+            assert!(host_allowed(Some(h), true), "{h}");
+            assert!(host_allowed(Some(h), false), "{h}");
+        }
+        for h in ["192.168.50.10:4882", "100.121.189.6:4882", "desktop-abc:4882", "pc.local:4882", "pc.tail1234.ts.net"] {
+            assert!(host_allowed(Some(h), false), "{h}");
+        }
+        assert!(host_allowed(Some("pc.tail1234.ts.net"), true), "tailscale serve forwards its own name");
+        assert!(host_allowed(None, true), "not a browser");
+    }
+
+    /// DNS rebinding: a public name the attacker resolves to this PC.
+    #[test]
+    fn a_public_name_pointed_at_this_pc_is_refused() {
+        for h in ["evil.example.com:4882", "attacker.com", "127.0.0.1.nip.io:4882", "localhost.evil.com", "a:b:c"] {
+            assert!(!host_allowed(Some(h), false), "{h}");
+            assert!(!host_allowed(Some(h), true), "{h}");
+        }
+        // Restricted to this PC, only loopback names it.
+        assert!(!host_allowed(Some("192.168.50.10:4882"), true));
+        assert!(!host_allowed(Some("desktop-abc"), true));
+    }
+
+    fn test_server_state(folder: &Path) -> SharedState {
+        let folder = folder.to_string_lossy().replace('\\', "/");
+        Arc::new(Mutex::new(GlobalMobileState {
+            settings: MobileServerSettings {
+                enabled: true,
+                port: 0,
+                local_only: false,
+                authorized_folders: vec![folder.clone()],
+                nsfw_tags: Vec::new(),
+            },
+            state: MobileState { recent_folders: Vec::new(), authorized_folders: vec![folder] },
+            handle: None,
+            host: None,
+            feed_tx: broadcast::channel(16).0,
+            feed_watchers: std::collections::HashMap::new(),
+        }))
+    }
+
+    /// The whole gate as served: the host check, the password, and no CORS for other origins.
+    #[tokio::test]
+    async fn the_server_checks_the_host_and_the_password_and_shares_nothing_cross_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Arc::new(crate::mobile_auth::Auth::new(Some("pw".to_string())));
+        let app = behind_host_guard(behind_login(router(test_server_state(dir.path())), auth), false);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+        let rebound = client.get(format!("{base}/api/state")).header(reqwest::header::HOST, "evil.example.com").send().await.unwrap();
+        assert_eq!(rebound.status(), 403);
+
+        assert_eq!(client.get(format!("{base}/api/state")).send().await.unwrap().status(), 401);
+        let page = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(page.status(), 401);
+        assert!(page.text().await.unwrap().contains(r#"action="/login""#), "the root answers with the sign-in form");
+
+        let wrong = client.post(format!("{base}/login")).header("content-type", "application/x-www-form-urlencoded")
+            .body("password=nope").send().await.unwrap();
+        assert_eq!(wrong.status(), 401);
+        let signed_in = client.post(format!("{base}/login")).header("content-type", "application/x-www-form-urlencoded")
+            .body("password=pw").send().await.unwrap();
+        assert_eq!(signed_in.status(), 303);
+        let cookie = signed_in.headers().get(reqwest::header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+        assert!(!cookie.contains("pw"), "the cookie holds a derived key, not the password");
+
+        let state = client.get(format!("{base}/api/state")).header(reqwest::header::COOKIE, &cookie)
+            .header(reqwest::header::ORIGIN, "http://evil.example.com").send().await.unwrap();
+        assert_eq!(state.status(), 200);
+        assert!(state.headers().get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none(), "no CORS for other origins");
+
+        let preflight = client.request(reqwest::Method::OPTIONS, format!("{base}/api/action"))
+            .header(reqwest::header::ORIGIN, "http://evil.example.com")
+            .header(reqwest::header::ACCESS_CONTROL_REQUEST_METHOD, "POST").send().await.unwrap();
+        assert!(preflight.headers().get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
     }
 }
 

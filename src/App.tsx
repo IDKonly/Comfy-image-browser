@@ -4,12 +4,14 @@ import type { FolderDelta } from "./api";
 import type { ImageInfo } from "./store/types";
 import { runWildcardPipeline } from "./api/wildcardPipeline";
 import { settingsStore } from "./api/settings";
+import { startWorkshopFilterSync } from "./store/workshopFilterSync";
 import type { WildcardPipelineSettings } from "./store/types";
-import { DEFAULT_PIPELINE_SETTINGS, DEFAULT_SIDEBAR_WIDTH } from "./store/types";
+import { DEFAULT_PIPELINE_SETTINGS, DEFAULT_SIDEBAR_WIDTH, sharedRecentFolders } from "./store/types";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { Image as ImageIcon, ChevronLeft, ChevronRight, Filter } from "lucide-react";
 
+import { useShallow } from "zustand/react/shallow";
 import { useAppStore, SortMethod } from "./store/useAppStore";
 import { positionIn, isInFolder, folderKey } from "./store/slices/sessionSlice";
 import { useToast } from "./components/Toast";
@@ -101,6 +103,7 @@ const ImageCache = ({ images, currentIndex, batchMode, batchRange, reloadTimesta
             mtime={img.mtime}
             reloadTimestamp={reloadTimestamp}
             delay={0}
+            priority="prefetch"
             className="hidden"
           />
         );
@@ -116,6 +119,20 @@ const VIEWER_RESERVED = 320 + 360;
 const clampSidebar = (x: number) =>
   Math.max(SIDEBAR_MIN, Math.min(x, window.innerWidth - VIEWER_RESERVED));
 
+/**
+ * Show `path`'s metadata in the Inspector, if it is still the image on screen when it arrives.
+ *
+ * The lookup runs off the main thread now, so answers can come back out of order while the user
+ * steps quickly through a folder; a late one must not put another image's prompt on this one.
+ */
+const showMetadataOf = (path: string) =>
+  api.getMetadata(path)
+    .then(m => {
+      const s = useAppStore.getState();
+      if (s.images[s.currentIndex]?.path === path) s.setCurrentMetadata(m);
+    })
+    .catch(() => {});
+
 /** Index to open a scanned folder at: the file that was opened, else where the folder was left. */
 const openingIndex = (opened: string, result: { folder: string; images: ImageInfo[]; initial_index: number }) =>
   folderKey(opened) !== folderKey(result.folder)
@@ -123,15 +140,37 @@ const openingIndex = (opened: string, result: { folder: string; images: ImageInf
     : positionIn(useAppStore.getState().folderPositions, result.folder, result.images);
 
 function App() {
+  // Only what App reads, compared field by field: subscribing to the whole store re-rendered the
+  // entire layout on every change anywhere in it — each indexing-progress tick included, a few
+  // times a second for as long as a folder indexes. The footer reads the progress itself.
   const {
-    folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, indexProgress, twitterSettings, mobileServerSettings, recursive, sortMethod, imageCacheSize,
+    folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, twitterSettings, mobileServerSettings, recursive, sortMethod, imageCacheSize,
     setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setIndexProgress, setTwitterSettings, setRecursive,
     setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap, setBatchMap,
     batchSubMode, setBatchSubMode, setCompareSlot, compareSlots, comparePairing, comparePairIndex, stepComparePair, compareFollow,
     checkedIndices, clearChecks, sidebarWidth, singleSidebarWidth, setSingleSidebarWidth, batchSidebarWidth, setBatchSidebarWidth, toggleCheck,
     similaritySearchActive, setSimilaritySearchActive, setSimilaritySearchTags, searchAuthFolders,
     graphMetadataFallback
-  } = useAppStore();
+  } = useAppStore(useShallow(s => ({
+    folderPath: s.folderPath, recentFolders: s.recentFolders, images: s.images, currentIndex: s.currentIndex,
+    currentMetadata: s.currentMetadata, shortcuts: s.shortcuts, viewMode: s.viewMode, batchMode: s.batchMode,
+    twitterSettings: s.twitterSettings, mobileServerSettings: s.mobileServerSettings, recursive: s.recursive,
+    sortMethod: s.sortMethod, imageCacheSize: s.imageCacheSize,
+    setFolderPath: s.setFolderPath, setImages: s.setImages, setCurrentIndex: s.setCurrentIndex,
+    setCurrentMetadata: s.setCurrentMetadata, removeImages: s.removeImages, setShortcuts: s.setShortcuts,
+    setViewMode: s.setViewMode, setIndexProgress: s.setIndexProgress, setTwitterSettings: s.setTwitterSettings,
+    setRecursive: s.setRecursive, setWorkshopTargetPaths: s.setWorkshopTargetPaths, workshopFilter: s.workshopFilter,
+    setWorkshopFilter: s.setWorkshopFilter, batchRange: s.batchRange, setBatchRange: s.setBatchRange,
+    batchMap: s.batchMap, setBatchMap: s.setBatchMap, batchSubMode: s.batchSubMode, setBatchSubMode: s.setBatchSubMode,
+    setCompareSlot: s.setCompareSlot, compareSlots: s.compareSlots, comparePairing: s.comparePairing,
+    comparePairIndex: s.comparePairIndex, stepComparePair: s.stepComparePair, compareFollow: s.compareFollow,
+    checkedIndices: s.checkedIndices, clearChecks: s.clearChecks, sidebarWidth: s.sidebarWidth,
+    singleSidebarWidth: s.singleSidebarWidth, setSingleSidebarWidth: s.setSingleSidebarWidth,
+    batchSidebarWidth: s.batchSidebarWidth, setBatchSidebarWidth: s.setBatchSidebarWidth, toggleCheck: s.toggleCheck,
+    similaritySearchActive: s.similaritySearchActive, setSimilaritySearchActive: s.setSimilaritySearchActive,
+    setSimilaritySearchTags: s.setSimilaritySearchTags, searchAuthFolders: s.searchAuthFolders,
+    graphMetadataFallback: s.graphMetadataFallback,
+  })));
 
   const { showToast } = useToast();
 
@@ -195,7 +234,7 @@ function App() {
     prevServerSettings.current = mobileServerSettings;
     api.updateMobileServer(
       { ...mobileServerSettings, authorizedFolders: mobileServerSettings.authorizedFolders || [] },
-      recentFolders
+      sharedRecentFolders(mobileServerSettings, recentFolders)
     )
     .then(() => {
       if (mobileServerSettings.enabled && settingsChanged) {
@@ -207,6 +246,15 @@ function App() {
       showToast(`Server Sync Error: ${e}`, "error");
     });
   }, [mobileServerSettings, recentFolders]);
+
+  // The Workshop filter is the store's; the copy in `.settings.json` follows it from here, whoever
+  // changes it (the Workshop, or the viewer's Refine button).
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let unmounted = false;
+    startWorkshopFilterSync().then(s => { if (unmounted) s(); else stop = s; });
+    return () => { unmounted = true; stop?.(); };
+  }, []);
 
   // The metadata parser runs in the backend, including on the background indexing thread,
   // so the graph-fallback preference is pushed down rather than passed per call.
@@ -331,7 +379,6 @@ function App() {
     e.preventDefault();
     setImageMenu({ x: e.clientX, y: e.clientY, path });
   }, []);
-  const [_imageSrc, setImageSrc] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [showWildcards, setShowWildcards] = useState(false);
@@ -397,11 +444,7 @@ function App() {
     setFolderPath(result.folder);
     setImages(result.images);
     setCurrentIndex(index);
-    if (result.images[index]) {
-        const current = result.images[index];
-        api.getMetadata(current.path).then(m => setCurrentMetadata(m)).catch(() => {});
-        setImageSrc(assetSrc(current.path, ts));
-    }
+    if (result.images[index]) showMetadataOf(result.images[index].path);
     showToast("Reloaded and Re-indexed", 'info');
   }, [folderPath, sortMethod, recursive, images, currentIndex, setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, showToast]);
 
@@ -491,7 +534,7 @@ function App() {
       const currentImg = images[currentIndex];
       const authFolders = mobileServerSettings.authorizedFolders || [];
       if (authFolders.length === 0) {
-        showToast("Please configure Authorized Folders in Settings.", "error");
+        showToast("Add the folders to search in Settings → Library Folders.", "error");
         return;
       }
 
@@ -520,21 +563,36 @@ function App() {
     handleReload();
   }, [setSimilaritySearchActive, setSimilaritySearchTags, handleReload]);
 
+  // Moves files on disk, possibly thousands, and Undo doesn't cover it: what would move is worked
+  // out and shown first, and only then asked about. The question used to come with no count.
   const handleAutoClassify = async () => {
     if (!folderPath) return;
-    if (await confirm("Automatically classify images into subfolders based on their names/tags?")) {
-        try {
-            const result = await api.autoClassify(folderPath, recursive);
-            if (result.total_moved > 0) {
-                let summary = `Successfully moved ${result.total_moved} images:\n\n`;
-                for (const [folder, count] of Object.entries(result.folder_summary)) {
-                    summary += `• ${folder}: ${count} images\n`;
-                }
-                await message(summary, { title: "Auto-classification Complete", kind: "info" });
-                handleReload();
-            } else { showToast("No matching images found", "info"); }
-        } catch (e: any) { showToast(`Failed: ${e}`, "error"); }
-    }
+    try {
+      const plan = await api.previewAutoClassify(folderPath, recursive);
+      if (plan.total_moved === 0) {
+        showToast("Auto-sort: no image mentions a subfolder's name — nothing to move", "info");
+        return;
+      }
+      const lines = Object.entries(plan.folder_summary)
+        .sort((a, b) => b[1] - a[1])
+        .map(([folder, count]) => `• ${folder}: ${count}`)
+        .join('\n');
+      const scope = recursive ? "this folder and its subfolders" : "this folder";
+      const ok = await confirm(
+        `Move ${plan.total_moved} image file${plan.total_moved === 1 ? '' : 's'} from ${scope} into the subfolders their name or prompt mentions?\n\n${lines}\n\nThe files are moved on disk; Undo (Ctrl+Z) does not bring them back.`,
+        { title: "Auto-sort into subfolders", kind: "warning" },
+      );
+      if (!ok) return;
+      const result = await api.autoClassify(folderPath, recursive);
+      if (result.total_moved > 0) {
+        let summary = `Moved ${result.total_moved} images:\n\n`;
+        for (const [folder, count] of Object.entries(result.folder_summary)) {
+          summary += `• ${folder}: ${count} images\n`;
+        }
+        await message(summary, { title: "Auto-sort complete", kind: "info" });
+        handleReload();
+      } else { showToast("No images were moved", "info"); }
+    } catch (e: any) { showToast(`Auto-sort failed: ${e}`, "error"); }
   };
 
   const handleClassifyNsfw = async () => {
@@ -822,11 +880,7 @@ function App() {
         const state = useAppStore.getState();
         if (state.images.length > 0 && state.currentIndex !== undefined) {
             const currentImg = state.images[state.currentIndex];
-            if (currentImg && !state.currentMetadata?.prompt) {
-                api.getMetadata(currentImg.path)
-                    .then(m => setCurrentMetadata(m))
-                    .catch(() => {});
-            }
+            if (currentImg && !state.currentMetadata?.prompt) showMetadataOf(currentImg.path);
         }
         
         // [Batch Mode Fix] Re-calculate batch map as more prompts become available in DB
@@ -939,15 +993,11 @@ function App() {
 
   useEffect(() => {
     if (images.length > 0 && images[currentIndex]) {
-      const current = images[currentIndex];
-      // 1. 최우선 순위: 인덱싱 포커스 업데이트 및 메타데이터 조회
+      // 최우선 순위: 인덱싱 포커스 업데이트 및 메타데이터 조회
       api.updateScanFocus(currentIndex).catch(() => {});
-      api.getMetadata(current.path).then(m => setCurrentMetadata(m)).catch(() => {});
-
-      // 2. 메인 이미지 경로 설정 (ImageCache보다 먼저 실행됨)
-      setImageSrc(assetSrc(current.path, reloadTimestamp));
-    } else setImageSrc(null);
-  }, [currentIndex, images, reloadTimestamp, setCurrentMetadata]);
+      showMetadataOf(images[currentIndex].path);
+    }
+  }, [currentIndex, images, reloadTimestamp]);
 
   // Shortcuts. The handler is rebuilt every render and read through a ref, so it always sees the
   // current state. Its old dependency list left out `showToolkit`: the first key pressed after
@@ -1019,25 +1069,23 @@ function App() {
       const timer = setTimeout(() => {
         // Exactly the sizes a pane asks for, or the warm-up lands in the wrong cache entry.
         comparePreloadPaths.forEach(path => {
-          scheduleThumbnailGeneration(path, false, GRID_THUMB_SIZE).catch(() => {});
-          scheduleThumbnailGeneration(path, false, PANE_PREVIEW_SIZE).catch(() => {});
+          scheduleThumbnailGeneration(path, 'prefetch', GRID_THUMB_SIZE).catch(() => {});
+          scheduleThumbnailGeneration(path, 'prefetch', PANE_PREVIEW_SIZE).catch(() => {});
         });
       }, 300);
       return () => clearTimeout(timer);
     }
     if (images.length === 0) return;
     const timer = setTimeout(() => {
-      let start, end;
-      if (batchMode && batchRange) {
-        // In batch mode, pre-generate thumbnails for more images around the range
-        start = Math.max(0, batchRange[0] - 60);
-        end = Math.min(images.length - 1, batchRange[1] + 60);
-      } else {
-        start = Math.max(0, currentIndex - 40);
-        end = Math.min(images.length - 1, currentIndex + 40);
-      }
-      for (let i = start; i <= end; i++) {
-        if (i !== currentIndex) scheduleThumbnailGeneration(images[i].path, false).catch(() => {});
+      // In batch mode, more images around the range. Nearest first: the queue serves a rank in
+      // the order asked, and the images either side of the cursor are the ones about to be seen.
+      const [lo, hi] = batchMode && batchRange ? batchRange : [currentIndex, currentIndex];
+      const reach = batchMode && batchRange ? 60 : 40;
+      // The batch's own tiles are left out: the batch view asks for those itself, ahead of these.
+      for (let k = 1; k <= reach; k++) {
+        for (const i of [hi + k, lo - k]) {
+          if (i >= 0 && i < images.length) scheduleThumbnailGeneration(images[i].path, 'prefetch').catch(() => {});
+        }
       }
     }, 300);
     return () => clearTimeout(timer);
@@ -1179,7 +1227,7 @@ function App() {
       <NasMoveDialog showToast={showToast} />
       <OpenFolderDialog onOpen={loadFolder} />
 
-      <AppFooter folderPath={folderPath} indexProgress={indexProgress} images={images} currentIndex={currentIndex} />
+      <AppFooter folderPath={folderPath} images={images} currentIndex={currentIndex} />
 
       <ImageCache
         images={images}

@@ -63,7 +63,7 @@ export const Inspector = React.memo(({
       showToast("Fetching tags for Danbooru search...", "info");
       const authFolders = mobileServerSettings.authorizedFolders || [];
       if (authFolders.length === 0) {
-        showToast("Please configure Authorized Folders in Settings.", "error");
+        showToast("Add the folders to search in Settings → Library Folders.", "error");
         return;
       }
 
@@ -314,7 +314,7 @@ export const Inspector = React.memo(({
 
                     {!mobileServerSettings.authorizedFolders || mobileServerSettings.authorizedFolders.length === 0 ? (
                       <div className="text-[9px] text-amber-500/80 italic leading-relaxed uppercase p-3 bg-amber-500/5 border border-amber-500/10 rounded-xl text-center">
-                        Please add folders to "Authorized Folders" in Settings to search.
+                        Add the folders to search in Settings → Library Folders.
                       </div>
                     ) : (
                       <button 

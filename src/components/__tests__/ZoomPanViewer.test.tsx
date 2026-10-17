@@ -6,7 +6,9 @@ import { ZoomPanViewer } from '../ZoomPanViewer';
 vi.mock('../Thumbnail', () => ({
   Thumbnail: ({ path }: any) => <div data-testid="thumbnail">{path}</div>,
   scheduleThumbnailGeneration: vi.fn().mockResolvedValue(undefined),
+  acquireThumbnail: vi.fn(() => ({ promise: new Promise(() => {}), release: vi.fn() })),
   notifyMainImageChange: vi.fn(),
+  PREVIEW_THUMB_SIZE: 1024,
 }));
 
 describe('ZoomPanViewer', () => {

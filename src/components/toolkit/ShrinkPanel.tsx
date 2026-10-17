@@ -5,7 +5,7 @@ import { FileImage, FolderOpen, FolderTree, Minimize2, X } from 'lucide-react';
 import { useToast } from '../Toast';
 import { api, ShrinkReport } from '../../api';
 import { LABEL, BAR_BTN, BAR_BTN_GHOST, BAR_BTN_PRIMARY, ICON_BTN_DANGER, HOVER_TOOLS } from '../ui/tokens';
-import { SegmentField, RunButton, StatusBox, GroupLabel } from './fields';
+import { SegmentField, RunButton, StatusBox, GroupLabel, LIST_RENDER_CAP, MoreRows } from './fields';
 
 /** One spelling per file, so the Files and Folder routes dedupe against each other. */
 const normalize = (p: string) => p.replace(/\\/g, '/');
@@ -224,7 +224,7 @@ export const ShrinkPanel = () => {
         <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-1">
           {files.length === 0 ? (
             <p className={`${LABEL} p-1`}>No PNG files — add them with Files or Folder</p>
-          ) : files.map(f => (
+          ) : files.slice(0, LIST_RENDER_CAP).map(f => (
             <div key={f} className="group flex items-center gap-1.5 px-1.5 h-[20px] max-lg:h-10 rounded hover:bg-white/5">
               <span className="flex-1 min-w-0 text-[10px] font-mono text-neutral-400 truncate" title={f}>
                 {f.split(/[\\/]/).pop()}
@@ -236,6 +236,7 @@ export const ShrinkPanel = () => {
               </div>
             </div>
           ))}
+          <MoreRows total={files.length} />
         </div>
 
         {report && report.samples.length > 0 && !running && (

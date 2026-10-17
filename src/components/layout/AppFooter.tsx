@@ -1,18 +1,20 @@
 import { ProgressBar } from "../ui";
+import { useAppStore } from "../../store/useAppStore";
 
 interface AppFooterProps {
   folderPath: string | null;
-  indexProgress: { is_indexing: boolean, current: number, total: number } | null;
   images: any[];
   currentIndex: number;
 }
 
 export const AppFooter = ({
   folderPath,
-  indexProgress,
   images,
   currentIndex
 }: AppFooterProps) => {
+  // Read here, not passed down: the progress ticks a few times a second while a folder indexes,
+  // and taking it through App re-rendered the whole layout on every tick.
+  const indexProgress = useAppStore(s => s.indexProgress);
   return (
     <footer className="px-6 h-10 bg-neutral-950 border-t border-white/5 text-[10px] text-neutral-600 flex items-center justify-between shrink-0 z-10 font-medium">
       <div className="truncate font-mono italic opacity-50 w-1/4" title={folderPath || undefined}>

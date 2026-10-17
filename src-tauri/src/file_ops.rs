@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use crate::db::{DbState, DB};
+use crate::db::DbState;
 use crate::scanner::WatcherState;
 use crate::nsfw::NsfwMatcher;
 use serde::{Serialize, Deserialize};
@@ -49,79 +49,113 @@ fn unique_dest(dir: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
 /// name is renamed aside first (`name_1.png`, …) and the newest arrival takes the plain name,
 /// because that is the path an Undo of this move goes back to: the desktop and the mobile page
 /// both derive it as `<folder>/<bucket>/<file name>`.
-fn move_into_bucket(db: &DB, dir: &Path, src: &Path) -> Result<PathBuf, String> {
+///
+/// Each rename is noted in `moved`, in order, for the index to follow afterwards.
+fn move_into_bucket(moved: &mut Moved, dir: &Path, src: &Path) -> Result<PathBuf, String> {
     let name = src.file_name().ok_or("Invalid filename")?;
     let dest = dir.join(name);
     if dest.exists() {
         let aside = unique_dest(dir, name);
         fs::rename(&dest, &aside).map_err(|e| e.to_string())?;
-        let _ = db.update_image_path(&dest.to_string_lossy(), &aside.to_string_lossy());
+        moved.moved(&dest, &aside);
     }
     fs::rename(src, &dest).map_err(|e| e.to_string())?;
+    moved.moved(src, &dest);
     Ok(dest)
 }
 
-/// Helper to validate if paths are within the authorized root directory.
-pub(crate) fn validate_paths(paths: &[String], watcher_state: &tauri::State<'_, WatcherState>) -> Result<PathBuf, String> {
-    let ws = watcher_state.0.lock().unwrap();
-    let current_root = ws.current_path.as_ref()
-        .ok_or("No directory is currently open")?;
-    
-    // Normalize and canonicalize for robust comparison
-    let root_path = PathBuf::from(current_root).canonicalize()
-        .map_err(|e| format!("Invalid root path: {}", e))?;
+/// What a batch of file operations did on disk, for the index to follow once they are done.
+///
+/// The operations used to run with the database locked from the first file to the last. A rename
+/// on a network drive takes long enough that a batch held up every other query — the metadata of
+/// the image on screen included — until the whole batch was through.
+#[derive(Default)]
+struct Moved {
+    moves: Vec<(String, String)>,
+    gone: Vec<String>,
+}
 
-    for path_str in paths {
-        let path = PathBuf::from(path_str);
-        if !path.exists() { continue; } 
-        
-        let canonical_path = path.canonicalize()
-            .map_err(|e| format!("Invalid path {}: {}", path_str, e))?;
-        
-        if !canonical_path.starts_with(&root_path) {
-            return Err(format!("Access denied: Path {} is outside of the open directory", path_str));
+impl Moved {
+    fn moved(&mut self, from: &Path, to: &Path) {
+        self.moves.push((from.to_string_lossy().to_string(), to.to_string_lossy().to_string()));
+    }
+
+    /// Apply it all to the index, in one transaction. Also after a failed batch: whatever did move
+    /// before the failure has to be followed all the same.
+    fn record(self, db_state: &DbState) {
+        if self.moves.is_empty() && self.gone.is_empty() { return; }
+        let state = db_state.0.lock().unwrap();
+        if let Some(db) = state.as_ref() {
+            if let Err(e) = db.follow_moves(&self.moves, &self.gone) {
+                log::warn!("The index could not follow {} moved file(s): {}", self.moves.len() + self.gone.len(), e);
+            }
         }
     }
-    
+}
+
+/// Helper to validate if paths are within the authorized root directory.
+///
+/// Paths that don't exist are checked through their nearest existing parent: they used to be
+/// skipped, and Undo's destination — which by definition doesn't exist yet — could name any folder
+/// on disk, which Undo then created and moved the file into.
+pub(crate) fn validate_paths(paths: &[String], watcher_state: &tauri::State<'_, WatcherState>) -> Result<PathBuf, String> {
+    let root_path = crate::scanner::open_root(watcher_state)?;
+    for path_str in paths {
+        crate::scanner::check_under_root(path_str, &root_path)?;
+    }
     Ok(root_path)
 }
 
-pub fn delete_to_trash_impl(
-    db_state: &DbState, 
-    paths: Vec<String>
-) -> Result<(), String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-
-    for path in paths {
-        let p = Path::new(&path);
-        if !p.exists() { 
-            let _ = db.delete_image(&path);
-            continue; 
-        }
-
-        let parent = p.parent().ok_or("No parent directory")?;
-        let is_in_trash = parent.file_name()
-            .map(|n| n.to_string_lossy().to_lowercase() == "_trash")
-            .unwrap_or(false);
-
-        if is_in_trash {
-            fs::remove_file(p).map_err(|e| e.to_string())?;
-            let _ = db.delete_image(&path);
-        } else {
-            let trash_dir = parent.join("_Trash");
-            if !trash_dir.exists() {
-                fs::create_dir(&trash_dir).map_err(|e| e.to_string())?;
-            }
-
-            let dest = move_into_bucket(db, &trash_dir, p)?;
-            let _ = db.update_image_path(&path, &dest.to_string_lossy());
-        }
+/// `name` if it is one plain path component — a folder name to create beside the images, never a
+/// path: `parent.join` replaces everything with an absolute one, and `..` walks out.
+fn plain_folder_name(name: &str) -> Result<&str, String> {
+    use std::path::Component;
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) if !name.contains(['/', '\\', ':']) => Ok(name),
+        _ => Err(format!("Not a folder name: {name:?}")),
     }
-    Ok(())
 }
 
-#[tauri::command]
+pub fn delete_to_trash_impl(
+    db_state: &DbState,
+    paths: Vec<String>
+) -> Result<(), String> {
+    let mut moved = Moved::default();
+    let result = (|| {
+        for path in &paths {
+            let p = Path::new(path);
+            if !p.exists() {
+                moved.gone.push(path.clone());
+                continue;
+            }
+
+            let parent = p.parent().ok_or("No parent directory")?;
+            let is_in_trash = parent.file_name()
+                .map(|n| n.to_string_lossy().to_lowercase() == "_trash")
+                .unwrap_or(false);
+
+            if is_in_trash {
+                fs::remove_file(p).map_err(|e| e.to_string())?;
+                moved.gone.push(path.clone());
+            } else {
+                let trash_dir = parent.join("_Trash");
+                if !trash_dir.exists() {
+                    fs::create_dir(&trash_dir).map_err(|e| e.to_string())?;
+                }
+                move_into_bucket(&mut moved, &trash_dir, p)?;
+            }
+        }
+        Ok(())
+    })();
+    moved.record(db_state);
+    result
+}
+
+// File commands are `async`: a plain command runs on the main thread, and a batch of renames
+// (a network drive's especially) froze the window until it was through.
+
+#[tauri::command(async)]
 pub fn delete_to_trash(
     db_state: tauri::State<'_, DbState>, 
     watcher_state: tauri::State<'_, WatcherState>,
@@ -132,30 +166,30 @@ pub fn delete_to_trash(
 }
 
 pub fn move_to_keep_impl(
-    db_state: &DbState, 
+    db_state: &DbState,
     paths: Vec<String>
 ) -> Result<(), String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
+    let mut moved = Moved::default();
+    let result = (|| {
+        for path in &paths {
+            let p = Path::new(path);
+            if !p.exists() { continue; }
 
-    for path in paths {
-        let p = Path::new(&path);
-        if !p.exists() { continue; }
+            let parent = p.parent().ok_or("No parent directory")?;
+            let keep_dir = parent.join("_Keep");
 
-        let parent = p.parent().ok_or("No parent directory")?;
-        let keep_dir = parent.join("_Keep");
-        
-        if !keep_dir.exists() {
-            fs::create_dir(&keep_dir).map_err(|e| e.to_string())?;
+            if !keep_dir.exists() {
+                fs::create_dir(&keep_dir).map_err(|e| e.to_string())?;
+            }
+            move_into_bucket(&mut moved, &keep_dir, p)?;
         }
-
-        let dest = move_into_bucket(db, &keep_dir, p)?;
-        let _ = db.update_image_path(&path, &dest.to_string_lossy());
-    }
-    Ok(())
+        Ok(())
+    })();
+    moved.record(db_state);
+    result
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn move_to_keep(
     db_state: tauri::State<'_, DbState>, 
     watcher_state: tauri::State<'_, WatcherState>,
@@ -165,39 +199,40 @@ pub fn move_to_keep(
     move_to_keep_impl(&db_state, paths)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn move_files_to_folder(
-    db_state: tauri::State<'_, DbState>, 
+    db_state: tauri::State<'_, DbState>,
     watcher_state: tauri::State<'_, WatcherState>,
-    paths: Vec<String>, 
+    paths: Vec<String>,
     folder_name: String
 ) -> Result<(), String> {
     if paths.is_empty() { return Ok(()); }
     validate_paths(&paths, &watcher_state)?;
-
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
+    let folder_name = plain_folder_name(&folder_name)?;
 
     let first_path = Path::new(&paths[0]);
     let parent = first_path.parent().ok_or("No parent directory")?;
-    let dest_dir = parent.join(&folder_name);
+    let dest_dir = parent.join(folder_name);
 
     if !dest_dir.exists() {
         fs::create_dir(&dest_dir).map_err(|e| e.to_string())?;
     }
 
-    for path_str in paths {
-        let p = Path::new(&path_str);
-        if p.exists() {
-            // A same-named file already in the folder is left alone; the newcomer gets `_1`.
-            let dest = unique_dest(&dest_dir, p.file_name().ok_or("Invalid filename")?);
-            let dest_str = dest.to_string_lossy().to_string();
-            fs::rename(p, dest).map_err(|e| e.to_string())?;
-            let _ = db.update_image_path(&path_str, &dest_str);
+    let mut moved = Moved::default();
+    let result = (|| {
+        for path_str in &paths {
+            let p = Path::new(path_str);
+            if p.exists() {
+                // A same-named file already in the folder is left alone; the newcomer gets `_1`.
+                let dest = unique_dest(&dest_dir, p.file_name().ok_or("Invalid filename")?);
+                fs::rename(p, &dest).map_err(|e| e.to_string())?;
+                moved.moved(p, &dest);
+            }
         }
-    }
-
-    Ok(())
+        Ok(())
+    })();
+    moved.record(&db_state);
+    result
 }
 
 pub fn undo_move_impl(
@@ -245,7 +280,7 @@ pub fn restore_moved(
 
 /// Undo a Keep/Trash. Answers the path the file was restored to, which differs from
 /// `original_path` when another file has taken that name since.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn undo_move(
     db_state: tauri::State<'_, DbState>,
     watcher_state: tauri::State<'_, WatcherState>,
@@ -256,13 +291,54 @@ pub fn undo_move(
     restore_moved(&db_state, &original_path, &current_path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn auto_classify(
     db_state: tauri::State<'_, DbState>,
     watcher_state: tauri::State<'_, WatcherState>,
-    root: String, 
+    root: String,
     recursive: bool
 ) -> Result<AutoClassifyResult, String> {
+    let plan = plan_auto_classify(&db_state, &watcher_state, &root, recursive)?;
+    let mut moved = Moved::default();
+    let mut folder_summary = std::collections::HashMap::new();
+    for (dest_folder, paths) in plan.moves {
+        let dest_path = Path::new(&dest_folder);
+        let mut actual_moved = 0;
+        for path_str in paths {
+            let src = Path::new(&path_str);
+            if src.exists() {
+                // Never over a same-named image already sorted into that folder.
+                let dest = unique_dest(dest_path, src.file_name().unwrap());
+                if fs::rename(src, &dest).is_ok() {
+                    moved.moved(src, &dest);
+                    actual_moved += 1;
+                }
+            }
+        }
+        let folder_name = dest_path.file_name().unwrap().to_string_lossy().to_string();
+        folder_summary.insert(folder_name, actual_moved);
+    }
+    moved.record(&db_state);
+    // What did move, not what was planned: a rename that failed is not reported as moved.
+    let total_moved = folder_summary.values().sum();
+    Ok(AutoClassifyResult { total_moved, folder_summary })
+}
+
+/// Which images Auto-classify would move where, by subfolder (no file is touched), and how many.
+struct AutoClassifyPlan {
+    moves: std::collections::HashMap<String, Vec<String>>,
+    total: usize,
+}
+
+/// Plan Auto-classify: each image whose name or prompt mentions a subfolder's name goes to that
+/// subfolder (the one holding the most images, on a tie). Reads the index, then lets it go.
+fn plan_auto_classify(
+    db_state: &DbState,
+    watcher_state: &tauri::State<'_, WatcherState>,
+    root: &str,
+    recursive: bool,
+) -> Result<AutoClassifyPlan, String> {
+    let root = root.to_string();
     validate_paths(&vec![root.clone()], &watcher_state)?;
     
     let root_path = Path::new(&root);
@@ -280,12 +356,17 @@ pub fn auto_classify(
     }
 
     if subfolders.is_empty() {
-        return Ok(AutoClassifyResult { total_moved: 0, folder_summary: std::collections::HashMap::new() });
+        return Ok(AutoClassifyPlan { moves: std::collections::HashMap::new(), total: 0 });
     }
 
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    let counts = db.get_subfolder_counts(subfolders.clone()).map_err(|e| e.to_string())?;
+    let (counts, images) = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        (
+            db.get_subfolder_counts(subfolders.clone()).map_err(|e| e.to_string())?,
+            db.get_all_images_with_tags(&root, recursive).map_err(|e| e.to_string())?,
+        )
+    };
 
     subfolders.sort_by(|a, b| {
         let count_a = counts.get(a).unwrap_or(&0);
@@ -293,15 +374,19 @@ pub fn auto_classify(
         count_b.cmp(count_a)
     });
 
-    let images = db.get_all_images_with_tags(&root, recursive).map_err(|e| e.to_string())?;
-    
     let mut move_map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let mut total_moved = 0;
+
+    // Compared in one spelling: the index stores `E:/out/sub`, while `read_dir` joined the
+    // subfolders as `E:/out\sub`, so an image already sorted into one never matched it and a
+    // recursive run could carry it on into another.
+    let spelled = |p: &str| p.replace('\\', "/").to_lowercase();
+    let sorted_into: std::collections::HashSet<String> = subfolders.iter().map(|s| spelled(s)).collect();
 
     for img in images {
         let img_path = Path::new(&img.path);
         let img_parent = img_path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-        if subfolders.contains(&img_parent) { continue; }
+        if sorted_into.contains(&spelled(&img_parent)) { continue; }
 
         for folder_path_str in &subfolders {
             let folder_path = Path::new(folder_path_str);
@@ -319,33 +404,29 @@ pub fn auto_classify(
         }
     }
 
-    let mut folder_summary = std::collections::HashMap::new();
-    for (dest_folder, paths) in move_map {
-        let dest_path = Path::new(&dest_folder);
-        let mut actual_moved = 0;
-        for path_str in paths {
-            let src = Path::new(&path_str);
-            if src.exists() {
-                // Never over a same-named image already sorted into that folder.
-                let dest = unique_dest(dest_path, src.file_name().unwrap());
-                let dest_str = dest.to_string_lossy().to_string();
-                if fs::rename(src, dest).is_ok() {
-                    let _ = db.update_image_path(&path_str, &dest_str);
-                    actual_moved += 1;
-                }
-            }
-        }
-        let folder_name = dest_path.file_name().unwrap().to_string_lossy().to_string();
-        folder_summary.insert(folder_name, actual_moved);
-    }
+    Ok(AutoClassifyPlan { moves: move_map, total: total_moved })
+}
 
-    Ok(AutoClassifyResult { total_moved, folder_summary })
+/// What Auto-classify would do, without doing it: images per subfolder name. The sidebar shows
+/// this before asking, so a click on the button is never the first time anyone sees the count.
+#[tauri::command(async)]
+pub fn preview_auto_classify(
+    db_state: tauri::State<'_, DbState>,
+    watcher_state: tauri::State<'_, WatcherState>,
+    root: String,
+    recursive: bool,
+) -> Result<AutoClassifyResult, String> {
+    let plan = plan_auto_classify(&db_state, &watcher_state, &root, recursive)?;
+    let folder_summary = plan.moves.iter()
+        .map(|(folder, paths)| (Path::new(folder).file_name().unwrap_or_default().to_string_lossy().to_string(), paths.len()))
+        .collect();
+    Ok(AutoClassifyResult { total_moved: plan.total, folder_summary })
 }
 
 /// Move every image in `root` (optionally recursive) whose positive prompt or filename
 /// contains a configured NSFW keyword into a single `nsfw` subfolder under `root`. Shares
 /// the same `NsfwMatcher` the mobile SFW feed uses, so both judge identically.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn classify_nsfw(
     db_state: tauri::State<'_, DbState>,
     watcher_state: tauri::State<'_, WatcherState>,
@@ -366,9 +447,11 @@ pub fn classify_nsfw(
     }
     let dest_dir = root_path.join("nsfw");
 
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    let images = db.get_all_images_with_tags(&root, recursive).map_err(|e| e.to_string())?;
+    let images = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        db.get_all_images_with_tags(&root, recursive).map_err(|e| e.to_string())?
+    };
     let scanned = images.len();
 
     let mut to_move = Vec::new();
@@ -395,7 +478,7 @@ pub fn classify_nsfw(
         fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     }
 
-    let mut moved = 0;
+    let mut moved = Moved::default();
     for path_str in to_move {
         let src = Path::new(&path_str);
         if !src.exists() {
@@ -406,19 +489,20 @@ pub fn classify_nsfw(
             None => continue,
         };
         let dest = unique_dest(&dest_dir, fname);
-        let dest_str = dest.to_string_lossy().to_string();
         if fs::rename(src, &dest).is_ok() {
-            let _ = db.update_image_path(&path_str, &dest_str);
-            moved += 1;
+            moved.moved(src, &dest);
         }
     }
+    let count = moved.moves.len();
+    moved.record(&db_state);
 
-    Ok(NsfwClassifyResult { moved, scanned })
+    Ok(NsfwClassifyResult { moved: count, scanned })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::DB;
     use std::sync::Mutex;
 
     /// A scratch folder with its own index, removed when the guard drops.
@@ -488,6 +572,16 @@ mod tests {
         assert_eq!(fs::read(&a).unwrap(), b"new", "the newer file keeps its place");
         assert!(restored.ends_with("x_1.png"), "restored as {}", restored);
         assert_eq!(fs::read(&restored).unwrap(), b"old");
+    }
+
+    /// "Save results" names the folder after the search. A name with a path in it reached outside
+    /// the folder — `join` takes an absolute one whole.
+    #[test]
+    fn a_results_folder_is_a_plain_name() {
+        assert_eq!(plain_folder_name("blue_archive"), Ok("blue_archive"));
+        for bad in ["../x", r"..\x", "C:/Windows", r"C:\x", "a/b", "..", ".", "", "C:x"] {
+            assert!(plain_folder_name(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

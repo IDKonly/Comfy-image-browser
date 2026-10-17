@@ -569,7 +569,7 @@ pub struct ShrinkReport {
 ///
 /// The caller passes resolved file paths — the panel gets them from `scan_paths`, the same way
 /// the converter does — so folder walking and the recursive toggle live in one place.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn shrink_metadata(
     window: Window,
     paths: Vec<String>,

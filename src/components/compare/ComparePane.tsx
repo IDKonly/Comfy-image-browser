@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ImagePlus, X } from "lucide-react";
 import { assetSrc } from "../../api";
-import { cachedThumbUrl, resolveThumb, GRID_THUMB_SIZE } from "../Thumbnail";
+import { cachedThumbUrl, requestThumbUrl, GRID_THUMB_SIZE, PREVIEW_THUMB_SIZE } from "../Thumbnail";
 
 export interface PaneTransform {
   scale: number;
@@ -33,7 +33,7 @@ const clampScale = (s: number) => Math.min(Math.max(0.1, s), 10);
 const fileName = (p: string) => p.split(/[\\/]/).pop() || p;
 
 /** Size the pane renders by default; shared with the single viewer so the cache is too. */
-export const PANE_PREVIEW_SIZE = 1024;
+export const PANE_PREVIEW_SIZE = PREVIEW_THUMB_SIZE;
 
 /**
  * The best image a pane can show for `path` right now, upgrading as better ones arrive.
@@ -70,15 +70,26 @@ const useProgressiveImage = (
       setSrc(url);
     };
 
+    // An empty slot has nothing to fetch.
+    if (!path) return () => { active = false; };
+
+    // Both let go when the pane moves on, so stepping through pairs doesn't leave the panes'
+    // previews queued for every pair already passed.
+    const requests: (() => void)[] = [];
     if (!grid && !preview) {
-      resolveThumb(path, GRID_THUMB_SIZE, true, mtime, reloadTimestamp)
-        .then(url => offer(url, 1)).catch(() => {});
+      const r = requestThumbUrl(path, GRID_THUMB_SIZE, 'main', mtime, reloadTimestamp);
+      r.url.then(url => offer(url, 1)).catch(() => {});
+      requests.push(r.release);
     }
     if (!preview) {
-      resolveThumb(path, PANE_PREVIEW_SIZE, true, mtime, reloadTimestamp)
-        .then(url => offer(url, 2)).catch(() => {});
+      const r = requestThumbUrl(path, PANE_PREVIEW_SIZE, 'main', mtime, reloadTimestamp);
+      r.url.then(url => offer(url, 2)).catch(() => {});
+      requests.push(r.release);
     }
-    return () => { active = false; };
+    return () => {
+      active = false;
+      requests.forEach(release => release());
+    };
   }, [path, mtime, reloadTimestamp]);
 
   // The original is several times the bytes of the preview and no sharper than the pane can

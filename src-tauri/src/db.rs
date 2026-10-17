@@ -1,12 +1,100 @@
-use rusqlite::{params, Connection, Result};
+use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use crate::metadata::ImageMetadata;
 use crate::scanner::{ImageInfo, SortMethod};
 use serde::{Serialize, Deserialize};
 use std::sync::Mutex;
 
 pub struct DbState(pub Mutex<Option<DB>>);
+
+/// Bumped by every write to `images`, so a cache built from the index (the search box's tag
+/// suggestions) can tell it is out of date without asking the database.
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
+/// How many writes the index has seen; changes whenever an image row does.
+pub fn write_generation() -> u64 {
+    WRITES.load(Ordering::Relaxed)
+}
+
+fn wrote() {
+    WRITES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Schema revision kept in `PRAGMA user_version`.
+///
+/// 1: `tag_counts` counts images per tag, tokenised the way the similarity search reads them.
+/// Before it, every re-index of an image added its tags again without taking the old ones away,
+/// so a folder reloaded a few times had its tags counted several times over — and the similarity
+/// search, which picks the rarest tags by these counts, picked the wrong ones. Opening an older
+/// database rebuilds the table once.
+const SCHEMA_VERSION: i64 = 1;
+
+/// The distinct tags of a prompt, as `tag_counts` counts them: split the way the similarity search
+/// splits (a trailing `<lora:…>` is its own token, newlines separate tags), then trimmed and
+/// lowercased. Distinct, because the count is of images, not of mentions.
+fn prompt_tags(prompt: &str) -> HashSet<String> {
+    crate::wildcard::utils::split_prompt_tags(prompt)
+        .into_iter()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Add `sign` (±1) to `delta` for each tag of `prompt`.
+fn tally(delta: &mut HashMap<String, i64>, prompt: Option<&str>, sign: i64) {
+    if let Some(p) = prompt {
+        for tag in prompt_tags(p) {
+            *delta.entry(tag).or_insert(0) += sign;
+        }
+    }
+}
+
+/// Delete the row of `path` (forward slashes), noting its tags in `delta`. False when there was none.
+fn forget_row(conn: &Connection, path: &str, delta: &mut HashMap<String, i64>) -> Result<bool> {
+    let prompt: Option<Option<String>> = conn
+        .prepare_cached("SELECT prompt FROM images WHERE path = ?1")?
+        .query_row(params![path], |r| r.get(0))
+        .optional()?;
+    let Some(prompt) = prompt else { return Ok(false) };
+    conn.prepare_cached("DELETE FROM images WHERE path = ?1")?.execute(params![path])?;
+    tally(delta, prompt.as_deref(), -1);
+    Ok(true)
+}
+
+/// Point the row of a file that moved at its new path; a row already there gives way (see
+/// `DB::update_image_path`).
+fn move_row(conn: &Connection, old_path: &str, new_path: &str, delta: &mut HashMap<String, i64>) -> Result<()> {
+    let normalized_old = old_path.replace('\\', "/");
+    let normalized_new = new_path.replace('\\', "/");
+    if normalized_old == normalized_new { return Ok(()); }
+    let new_folder = Path::new(&normalized_new).parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let new_name = Path::new(&normalized_new).file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    forget_row(conn, &normalized_new, delta)?;
+    conn.prepare_cached("UPDATE images SET path = ?1, name = ?2, folder = ?3 WHERE path = ?4")?
+        .execute(params![normalized_new, new_name, new_folder, normalized_old])?;
+    Ok(())
+}
+
+/// Apply per-tag count changes, dropping the tags no image has any more.
+fn apply_tag_deltas(conn: &Connection, delta: &HashMap<String, i64>) -> Result<()> {
+    let mut add = conn.prepare_cached(
+        "INSERT INTO tag_counts (tag, count) VALUES (?1, ?2)
+         ON CONFLICT(tag) DO UPDATE SET count = count + excluded.count"
+    )?;
+    let mut prune = conn.prepare_cached("DELETE FROM tag_counts WHERE tag = ?1 AND count <= 0")?;
+    for (tag, d) in delta {
+        if *d == 0 { continue; }
+        add.execute(params![tag, d])?;
+        if *d < 0 { prune.execute(params![tag])?; }
+    }
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ImageInfoWithTags {
@@ -18,7 +106,7 @@ pub struct ImageInfoWithTags {
     pub negative_prompt: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_db_status(db_state: tauri::State<'_, DbState>, folder: String) -> Result<serde_json::Value, String> {
     let state = db_state.0.lock().unwrap();
     let db = state.as_ref().ok_or("Database not initialized")?;
@@ -48,18 +136,19 @@ pub fn get_db_status(db_state: tauri::State<'_, DbState>, folder: String) -> Res
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_database(db_state: tauri::State<'_, DbState>) -> Result<(), String> {
     let state = db_state.0.lock().unwrap();
     let db = state.as_ref().ok_or("Database not initialized")?;
     
     db.conn.execute("DELETE FROM images", []).map_err(|e| e.to_string())?;
     db.conn.execute("DELETE FROM tag_counts", []).map_err(|e| e.to_string())?;
-    db.conn.execute("VACUUM", []).map_err(|e| e.to_string())?; 
+    wrote();
+    db.conn.execute("VACUUM", []).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_all_prompts(db_state: tauri::State<'_, DbState>, folder: String, recursive: bool) -> Result<Vec<String>, String> {
     let state = db_state.0.lock().unwrap();
     let db = state.as_ref().ok_or("Database not initialized")?;
@@ -68,7 +157,7 @@ pub fn get_all_prompts(db_state: tauri::State<'_, DbState>, folder: String, recu
     db.get_all_prompts(&clean_folder, recursive).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_prompts_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<String>) -> Result<Vec<String>, String> {
     if paths.is_empty() { return Ok(Vec::new()); }
     let state = db_state.0.lock().unwrap();
@@ -96,7 +185,7 @@ pub fn get_prompts_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<Stri
 /// equal — yet it used to fetch every prompt in full, for the whole folder, on every change to the
 /// listing: about 18MB for 30k images, each time a new one arrived. Numbers are a few bytes each,
 /// and the page asks only for paths it has no number for.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_batch_keys(db_state: tauri::State<'_, DbState>, paths: Vec<String>) -> Result<Vec<u32>, String> {
     if paths.is_empty() { return Ok(Vec::new()); }
     let state = db_state.0.lock().unwrap();
@@ -120,7 +209,7 @@ pub fn prompt_key(prompt: &str) -> u32 {
     h.max(1)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_prompts_map_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<String>) -> Result<std::collections::HashMap<String, Option<String>>, String> {
     if paths.is_empty() { return Ok(std::collections::HashMap::new()); }
     let state = db_state.0.lock().unwrap();
@@ -146,7 +235,7 @@ pub fn get_prompts_map_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<
     Ok(results)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_folder_prompts_map(db_state: tauri::State<'_, DbState>, folder: String) -> Result<std::collections::HashMap<String, Option<String>>, String> {
     let state = db_state.0.lock().unwrap();
     let db = state.as_ref().ok_or("Database not initialized")?;
@@ -174,7 +263,7 @@ fn folder_scope(recursive: bool, idx: usize) -> String {
 }
 
 /// The same range trick against `path`, for "this file or anything under this directory".
-fn path_scope(idx: usize) -> String {
+pub(crate) fn path_scope(idx: usize) -> String {
     format!(
         "(path = ?{i} COLLATE NOCASE OR (path > ?{i} || '/' COLLATE NOCASE AND path < ?{i} || '0' COLLATE NOCASE))",
         i = idx
@@ -355,13 +444,18 @@ impl DB {
         )?;
 
         let db = DB { conn };
-        // Rebuild tag_counts if the table is empty (first launch / schema migration)
+        // Rebuild tag_counts on first launch (empty table) and when it was counted by an older
+        // revision — see SCHEMA_VERSION.
         {
+            let version: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
             let existing: i64 = db.conn
                 .query_row("SELECT COUNT(*) FROM tag_counts", [], |r| r.get(0))
                 .unwrap_or(0);
-            if existing == 0 {
-                let _ = db.rebuild_tag_counts();
+            if existing == 0 || version < SCHEMA_VERSION {
+                match db.rebuild_tag_counts() {
+                    Ok(()) => { let _ = db.conn.pragma_update(None, "user_version", SCHEMA_VERSION); }
+                    Err(e) => log::warn!("Rebuilding tag counts failed: {}", e),
+                }
             }
         }
         Ok(db)
@@ -369,88 +463,44 @@ impl DB {
 
     // ---- tag_counts helpers ----
 
-    /// Full rebuild of tag_counts from all prompts. O(N) but only on first launch or clear.
+    /// Full rebuild of tag_counts from all prompts. O(N) but only on first launch, a clear or a
+    /// schema upgrade.
     pub fn rebuild_tag_counts(&self) -> Result<()> {
-        let mut stmt = self.conn.prepare("SELECT prompt FROM images WHERE prompt IS NOT NULL")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-
         let mut counts: HashMap<String, i64> = HashMap::new();
-        for prompt_res in rows {
-            if let Ok(p) = prompt_res {
-                for tag in p.split(',') {
-                    let cleaned = crate::wildcard::utils::remove_unbalanced_braces(tag);
-                    let trimmed = cleaned.trim().to_lowercase();
-                    if !trimmed.is_empty() {
-                        *counts.entry(trimmed).or_insert(0) += 1;
-                    }
-                }
+        {
+            let mut stmt = self.conn.prepare("SELECT prompt FROM images WHERE prompt IS NOT NULL")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for p in rows.flatten() {
+                tally(&mut counts, Some(&p), 1);
             }
         }
 
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM tag_counts", [])?;
-        let mut ins = tx.prepare(
-            "INSERT OR REPLACE INTO tag_counts (tag, count) VALUES (?1, ?2)"
-        )?;
-        for (tag, count) in &counts {
-            ins.execute(params![tag, count])?;
-        }
-        drop(ins);
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Increment counts for each tag parsed from the given prompts (+1 per occurrence).
-    fn increment_tag_counts(&self, prompts: &[Option<String>]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let mut stmt = tx.prepare(
-            "INSERT INTO tag_counts (tag, count) VALUES (?1, 1)
-             ON CONFLICT(tag) DO UPDATE SET count = count + 1"
-        )?;
-        for prompt_opt in prompts {
-            if let Some(p) = prompt_opt {
-                for tag in p.split(',') {
-                    let cleaned = crate::wildcard::utils::remove_unbalanced_braces(tag);
-                    let trimmed = cleaned.trim().to_lowercase();
-                    if !trimmed.is_empty() {
-                        stmt.execute(params![trimmed])?;
-                    }
-                }
+        {
+            let mut ins = tx.prepare("INSERT OR REPLACE INTO tag_counts (tag, count) VALUES (?1, ?2)")?;
+            for (tag, count) in &counts {
+                ins.execute(params![tag, count])?;
             }
         }
-        drop(stmt);
         tx.commit()?;
         Ok(())
     }
 
-    /// Decrement counts for each tag parsed from the given prompts; remove rows that reach 0.
-    fn decrement_tag_counts(&self, prompts: &[Option<String>]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let mut dec = tx.prepare(
-            "UPDATE tag_counts SET count = count - 1 WHERE tag = ?1"
-        )?;
-        let mut del = tx.prepare(
-            "DELETE FROM tag_counts WHERE tag = ?1 AND count <= 0"
-        )?;
-        for prompt_opt in prompts {
-            if let Some(p) = prompt_opt {
-                for tag in p.split(',') {
-                    let cleaned = crate::wildcard::utils::remove_unbalanced_braces(tag);
-                    let trimmed = cleaned.trim().to_lowercase();
-                    if !trimmed.is_empty() {
-                        dec.execute(params![trimmed])?;
-                        del.execute(params![trimmed])?;
-                    }
-                }
+    /// The counts of `tags` (lowercased), one index lookup each; a tag no image has is absent.
+    pub fn get_tag_counts_for(&self, tags: &[String]) -> Result<HashMap<String, u32>> {
+        let mut stmt = self.conn.prepare_cached("SELECT count FROM tag_counts WHERE tag = ?1")?;
+        let mut map = HashMap::new();
+        for tag in tags {
+            if let Some(count) = stmt.query_row(params![tag], |r| r.get::<_, i64>(0)).optional()? {
+                map.insert(tag.clone(), count.max(0) as u32);
             }
         }
-        drop(dec);
-        drop(del);
-        tx.commit()?;
-        Ok(())
+        Ok(map)
     }
 
-    /// Read all tag counts as a HashMap (used by similarity search).
+    /// Read all tag counts as a HashMap.
+    #[allow(dead_code)]
     pub fn get_tag_counts(&self) -> Result<HashMap<String, u32>> {
         let mut stmt = self.conn.prepare("SELECT tag, count FROM tag_counts")?;
         let rows = stmt.query_map([], |row| {
@@ -467,13 +517,21 @@ impl DB {
 
     // ---- image CRUD ----
 
+    /// Write (or rewrite) the rows for `data`, keeping `tag_counts` in step.
+    ///
+    /// A re-indexed image replaces its row, so its old prompt's tags come off before the new ones
+    /// go on — counting only the new ones inflated every tag of a folder each time it was
+    /// re-indexed (Reload, an edited file). Counts change in the same transaction as the rows.
     pub fn insert_images_batch(&mut self, data: Vec<(&ImageInfo, ImageMetadata)>) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let mut new_prompts: Vec<Option<String>> = Vec::with_capacity(data.len());
+        let mut delta: HashMap<String, i64> = HashMap::new();
         {
+            // `path` is the primary key, compared exactly: the row this finds is the one the
+            // INSERT OR REPLACE below replaces.
+            let mut previous = tx.prepare("SELECT prompt FROM images WHERE path = ?1")?;
             let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO images 
-                (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw, enhanced_prompt) 
+                "INSERT OR REPLACE INTO images
+                (path, name, folder, mtime, size, prompt, negative_prompt, steps, sampler, cfg, seed, model, raw, enhanced_prompt)
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
             )?;
 
@@ -482,6 +540,12 @@ impl DB {
                 let folder = Path::new(&normalized_path).parent()
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default();
+
+                let old: Option<Option<String>> = previous
+                    .query_row(params![normalized_path], |r| r.get(0))
+                    .optional()?;
+                tally(&mut delta, old.flatten().as_deref(), -1);
+                tally(&mut delta, meta.prompt.as_deref(), 1);
 
                 stmt.execute(params![
                     normalized_path,
@@ -499,12 +563,11 @@ impl DB {
                     meta.raw,
                     meta.enhanced_prompt,
                 ])?;
-                new_prompts.push(meta.prompt.clone());
             }
         }
+        apply_tag_deltas(&tx, &delta)?;
         tx.commit()?;
-        // Incrementally update tag_counts after the main transaction succeeds.
-        let _ = self.increment_tag_counts(&new_prompts);
+        wrote();
         Ok(())
     }
 
@@ -540,52 +603,43 @@ impl DB {
     }
 
     pub fn delete_image(&self, path: &str) -> Result<()> {
-        // Fetch prompt before deletion so we can decrement tag_counts.
-        let prompt: Option<String> = self.conn
-            .query_row("SELECT prompt FROM images WHERE path = ?1", params![path], |r| r.get(0))
-            .ok()
-            .flatten();
-        self.conn.execute("DELETE FROM images WHERE path = ?1", params![path])?;
-        let _ = self.decrement_tag_counts(&[prompt]);
-        Ok(())
+        self.delete_images(&[path.to_string()])
     }
 
+    /// Remove the rows for `paths`, and their images from `tag_counts`, in one transaction.
     pub fn delete_images(&self, paths: &[String]) -> Result<()> {
-        if paths.is_empty() { return Ok(()); }
-        // Fetch all prompts first, then bulk delete, then bulk decrement.
-        let mut prompts: Vec<Option<String>> = Vec::with_capacity(paths.len());
-        {
-            let mut sel = self.conn.prepare("SELECT prompt FROM images WHERE path = ?1")?;
-            for path in paths {
-                let p: Option<String> = sel
-                    .query_row(params![path], |r| r.get(0))
-                    .ok()
-                    .flatten();
-                prompts.push(p);
-            }
-        }
-        let mut stmt = self.conn.prepare("DELETE FROM images WHERE path = ?1")?;
-        for path in paths {
-            let _ = stmt.execute(params![path]);
-        }
-        let _ = self.decrement_tag_counts(&prompts);
-        Ok(())
+        self.follow_moves(&[], paths)
     }
 
+    /// Follow a file that moved from `old_path` to `new_path`.
+    ///
+    /// Called once the file is already at `new_path`, so a row still there describes a file that
+    /// is gone (it was moved or deleted outside the app); it gives way. Left in place it made the
+    /// UPDATE fail on the primary key, which kept the moved file's row at its old path and showed
+    /// the vanished file's prompt for the new one.
     pub fn update_image_path(&self, old_path: &str, new_path: &str) -> Result<()> {
-        let normalized_old = old_path.replace("\\", "/");
-        let normalized_new = new_path.replace("\\", "/");
-        let new_folder = Path::new(&normalized_new).parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let new_name = Path::new(&normalized_new).file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+        self.follow_moves(&[(old_path.to_string(), new_path.to_string())], &[])
+    }
 
-        self.conn.execute(
-            "UPDATE images SET path = ?1, name = ?2, folder = ?3 WHERE path = ?4",
-            params![normalized_new, new_name, new_folder, normalized_old],
-        )?;
+    /// What a batch of file operations did on disk, applied to the index in one transaction: the
+    /// rows of `gone` removed, then each of `moves` (from, to) followed in order — the order matters
+    /// when a move clears a name for the next one (Keep renaming an earlier keeper aside).
+    ///
+    /// Taken once the files have moved, so the database is not held while they do: renames on a
+    /// network drive take long enough to stall every query behind them.
+    pub fn follow_moves(&self, moves: &[(String, String)], gone: &[String]) -> Result<()> {
+        if moves.is_empty() && gone.is_empty() { return Ok(()); }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut delta: HashMap<String, i64> = HashMap::new();
+        for path in gone {
+            forget_row(&tx, &path.replace('\\', "/"), &mut delta)?;
+        }
+        for (from, to) in moves {
+            move_row(&tx, from, to, &mut delta)?;
+        }
+        apply_tag_deltas(&tx, &delta)?;
+        tx.commit()?;
+        wrote();
         Ok(())
     }
 
@@ -772,20 +826,9 @@ impl DB {
             })
         })?;
 
-        let mut results = Vec::new();
-        let mut stale_paths = Vec::new();
-        for img in rows {
-            let img = img?;
-            if std::path::Path::new(&img.path).exists() {
-                results.push(img);
-            } else {
-                stale_paths.push(img.path.clone());
-            }
-        }
-        if !stale_paths.is_empty() {
-            let _ = self.delete_images(&stale_paths);
-        }
-        Ok(results)
+        // Whether each file is still there is the caller's to check once the database is let go:
+        // on a network drive that is a round trip per row (see `scanner::keep_existing`).
+        rows.collect()
     }
 
     #[allow(dead_code)]
@@ -917,20 +960,8 @@ impl DB {
             })
         })?;
 
-        let mut results = Vec::new();
-        let mut stale_paths = Vec::new();
-        for img in rows {
-            let img = img?;
-            if std::path::Path::new(&img.path).exists() {
-                results.push(img);
-            } else {
-                stale_paths.push(img.path.clone());
-            }
-        }
-        if !stale_paths.is_empty() {
-            let _ = self.delete_images(&stale_paths);
-        }
-        Ok(results)
+        // Existence is checked by the caller, outside the database lock (`scanner::keep_existing`).
+        rows.collect()
     }
 
     pub fn search_advanced_multi(
@@ -998,20 +1029,8 @@ impl DB {
             })
         })?;
 
-        let mut results = Vec::new();
-        let mut stale_paths = Vec::new();
-        for img in rows {
-            let img = img?;
-            if std::path::Path::new(&img.path).exists() {
-                results.push(img);
-            } else {
-                stale_paths.push(img.path.clone());
-            }
-        }
-        if !stale_paths.is_empty() {
-            let _ = self.delete_images(&stale_paths);
-        }
-        Ok(results)
+        // Existence is checked by the caller, outside the database lock (`scanner::keep_existing`).
+        rows.collect()
     }
 
     /// Prompts for many paths at once, keyed by lower-cased forward-slash path.
@@ -1061,5 +1080,118 @@ impl DB {
         } else {
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tag_count_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn info(path: &str) -> ImageInfo {
+        ImageInfo { path: path.to_string(), name: path.rsplit('/').next().unwrap().to_string(), mtime: 1, size: 1 }
+    }
+
+    fn meta(prompt: &str) -> ImageMetadata {
+        ImageMetadata { prompt: Some(prompt.to_string()), ..Default::default() }
+    }
+
+    fn count(db: &DB, tag: &str) -> Option<u32> {
+        db.get_tag_counts().unwrap().get(tag).copied()
+    }
+
+    /// Reload re-indexes the whole folder. Each pass used to add every tag again.
+    #[test]
+    fn reindexing_an_image_does_not_count_its_tags_again() {
+        let dir = tempdir().unwrap();
+        let mut db = DB::open(&dir.path().join("t.db")).unwrap();
+        let a = info("C:/f/a.png");
+        for _ in 0..3 {
+            db.insert_images_batch(vec![(&a, meta("1girl, smile, smile"))]).unwrap();
+        }
+        assert_eq!(count(&db, "1girl"), Some(1));
+        assert_eq!(count(&db, "smile"), Some(1), "an image counts once per tag");
+    }
+
+    #[test]
+    fn a_rewritten_prompt_moves_the_counts() {
+        let dir = tempdir().unwrap();
+        let mut db = DB::open(&dir.path().join("t.db")).unwrap();
+        let a = info("C:/f/a.png");
+        let b = info("C:/f/b.png");
+        db.insert_images_batch(vec![(&a, meta("1girl, smile")), (&b, meta("1girl, smile"))]).unwrap();
+        db.insert_images_batch(vec![(&a, meta("1girl, frown"))]).unwrap();
+        assert_eq!(count(&db, "1girl"), Some(2));
+        assert_eq!(count(&db, "smile"), Some(1));
+        assert_eq!(count(&db, "frown"), Some(1));
+    }
+
+    #[test]
+    fn deleting_takes_the_tags_with_it() {
+        let dir = tempdir().unwrap();
+        let mut db = DB::open(&dir.path().join("t.db")).unwrap();
+        let a = info("C:/f/a.png");
+        let b = info("C:/f/b.png");
+        db.insert_images_batch(vec![(&a, meta("1girl, cat ears")), (&b, meta("1girl"))]).unwrap();
+        // Backslashes are the same file; the index stores forward slashes.
+        db.delete_images(&[r"C:\f\a.png".to_string(), "C:/f/missing.png".to_string()]).unwrap();
+        assert_eq!(count(&db, "1girl"), Some(1));
+        assert_eq!(count(&db, "cat ears"), None, "a tag no image has any more is gone");
+        assert!(db.get_metadata("C:/f/a.png").unwrap().is_none());
+    }
+
+    /// The file is already at the new path when this is called, so a row there is a file that is
+    /// gone. It used to make the UPDATE fail, leaving the vanished file's prompt on the new one.
+    #[test]
+    fn a_move_onto_a_stale_row_replaces_it() {
+        let dir = tempdir().unwrap();
+        let mut db = DB::open(&dir.path().join("t.db")).unwrap();
+        let a = info("C:/f/a.png");
+        let stale = info("C:/f/_Trash/a.png");
+        db.insert_images_batch(vec![(&a, meta("1girl, cat")), (&stale, meta("dog"))]).unwrap();
+        db.update_image_path("C:/f/a.png", r"C:\f\_Trash\a.png").unwrap();
+        assert_eq!(db.get_metadata("C:/f/_Trash/a.png").unwrap().unwrap().prompt.as_deref(), Some("1girl, cat"));
+        assert!(db.get_metadata("C:/f/a.png").unwrap().is_none());
+        assert_eq!(count(&db, "dog"), None);
+        assert_eq!(count(&db, "cat"), Some(1));
+    }
+
+    /// Counted the way the similarity search looks tags up: a LoRA glued to the tag before it, or
+    /// a line break, no longer fuses two tags into one that nothing ever asks for.
+    #[test]
+    fn tags_are_split_the_way_the_similarity_search_reads_them() {
+        let dir = tempdir().unwrap();
+        let mut db = DB::open(&dir.path().join("t.db")).unwrap();
+        let a = info("C:/f/a.png");
+        db.insert_images_batch(vec![(&a, meta("White Sports Bra<lora:x:1.0>, 1girl\nsmile"))]).unwrap();
+        assert_eq!(count(&db, "white sports bra"), Some(1));
+        assert_eq!(count(&db, "<lora:x:1.0>"), Some(1));
+        assert_eq!(count(&db, "smile"), Some(1));
+    }
+
+    #[test]
+    fn an_older_database_has_its_counts_rebuilt_once() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        {
+            let mut db = DB::open(&path).unwrap();
+            db.insert_images_batch(vec![(&info("C:/f/a.png"), meta("1girl, smile"))]).unwrap();
+            // What years of Reload did to it, on a database from before the fix.
+            db.conn.execute("UPDATE tag_counts SET count = 99", []).unwrap();
+            db.conn.pragma_update(None, "user_version", 0).unwrap();
+        }
+        let db = DB::open(&path).unwrap();
+        assert_eq!(count(&db, "smile"), Some(1));
+        let version: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn writes_move_the_generation() {
+        let dir = tempdir().unwrap();
+        let mut db = DB::open(&dir.path().join("t.db")).unwrap();
+        let before = write_generation();
+        db.insert_images_batch(vec![(&info("C:/f/a.png"), meta("1girl"))]).unwrap();
+        assert!(write_generation() > before);
     }
 }

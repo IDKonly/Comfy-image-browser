@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { Bug, X, RefreshCw, Database } from "lucide-react";
 import { IconButton } from "./ui";
@@ -24,7 +25,11 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
   };
 
   const clearDB = async () => {
-    if (confirm("Are you sure you want to CLEAR the entire image database? This cannot be undone and will trigger full re-indexing of all folders.")) {
+    // The app's own dialog, as everywhere else — this was the browser's window.confirm.
+    if (await confirm(
+      "Are you sure you want to CLEAR the entire image database? This cannot be undone and will trigger full re-indexing of all folders.",
+      { title: "Clear database", kind: "warning" },
+    )) {
       setLoading(true);
       try {
         await api.clearDatabase();

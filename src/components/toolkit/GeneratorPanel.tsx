@@ -12,7 +12,7 @@ import { DEFAULT_GENERATOR_SETTINGS, DEFAULT_REGISTER_WEIGHT } from '../../store
 import { LABEL, BAR_BTN, BAR_BTN_GHOST } from '../ui/tokens';
 import {
   FolderField, SliderField, SelectField, ToggleField, Row,
-  RunButton, StatusBox, GroupLabel,
+  RunButton, StatusBox, GroupLabel, LIST_RENDER_CAP, MoreRows,
 } from './fields';
 import { FIELD } from '../ui/tokens';
 
@@ -352,7 +352,8 @@ export const GeneratorPanel = () => {
           {!running && !error && prompts.length === 0 && (
             <p className={`${LABEL} p-1`}>Generated prompts appear here</p>
           )}
-          {prompts.map((p, i) => (
+          {/* Copy and Save still take every prompt; only the drawing stops at the cap. */}
+          {prompts.slice(0, LIST_RENDER_CAP).map((p, i) => (
             <div key={i} className="flex items-start gap-1.5 px-1.5 py-1 bg-solid-card border border-white/5 rounded-md">
               <span className="w-8 shrink-0 text-right text-[9px] font-mono font-black text-neutral-600 tabular-nums leading-4">
                 {p.score.toFixed(2)}
@@ -360,6 +361,7 @@ export const GeneratorPanel = () => {
               <span className="flex-1 min-w-0 text-[10.5px] font-mono text-neutral-300 leading-4 break-words">{p.text}</span>
             </div>
           ))}
+          <MoreRows total={prompts.length} />
         </div>
       </div>
     </div>

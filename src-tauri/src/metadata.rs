@@ -272,8 +272,8 @@ fn stream_png_text_chunks(path: &Path) -> Option<HashMap<String, String>> {
     Some(out)
 }
 
-/// Same, for a buffer already in hand.
-fn png_text_chunks(buf: &[u8]) -> HashMap<String, String> {
+/// Same, for a buffer already in hand. The first chunk of each keyword wins.
+pub fn png_text_chunks(buf: &[u8]) -> HashMap<String, String> {
     let mut out = HashMap::new();
     if !buf.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) { return out; }
 
@@ -307,37 +307,49 @@ fn extract_webp(buf: &[u8]) -> Result<String, String> {
     Ok(webp.exif().map(|exif| extract_from_exif(exif.to_vec())).unwrap_or_default())
 }
 
+/// The text of a PNG text chunk (`tEXt`, `zTXt` or `iTXt`), or None for a malformed one.
+///
+/// Walked field by field. Splitting the whole chunk on NUL bytes, as this used to, misplaces the
+/// text of a compressed `iTXt`: its flag byte (1) is not a separator, so every field after it
+/// came out one position off and the decoder was handed the wrong bytes.
 fn parse_png_chunk(kind: &str, data: &[u8]) -> Option<String> {
-    match kind {
-        "tEXt" => {
-            let parts: Vec<&[u8]> = data.split(|&b| b == 0).collect();
-            if parts.len() >= 2 { return Some(String::from_utf8_lossy(parts[1]).to_string()); }
-        },
+    let rest = &data[data.iter().position(|&b| b == 0)? + 1..];
+    let text = match kind {
+        "tEXt" => latin1_or_utf8(rest),
         "zTXt" => {
-            let parts: Vec<&[u8]> = data.split(|&b| b == 0).collect();
-            if parts.len() >= 3 {
-                let mut decoder = ZlibDecoder::new(&data[parts[0].len() + 2..]);
-                let mut s = String::new();
-                if decoder.read_to_string(&mut s).is_ok() { return Some(s); }
-            }
-        },
+            let (&method, compressed) = rest.split_first()?;
+            if method != 0 { return None; }
+            latin1_or_utf8(&inflate(compressed)?)
+        }
         "iTXt" => {
-            let parts: Vec<&[u8]> = data.split(|&b| b == 0).collect();
-            if parts.len() >= 5 {
-                let compression_flag = data[parts[0].len() + 1];
-                let text_start = parts[0].len() + parts[1].len() + parts[2].len() + parts[3].len() + parts[4].len() + 5;
-                if compression_flag == 1 {
-                    let mut decoder = ZlibDecoder::new(&data[text_start..]);
-                    let mut s = String::new();
-                    if decoder.read_to_string(&mut s).is_ok() { return Some(s); }
-                } else {
-                    return Some(String::from_utf8_lossy(&data[text_start..]).to_string());
-                }
+            let (&compressed, rest) = rest.split_first()?;
+            let (&method, rest) = rest.split_first()?;
+            let rest = &rest[rest.iter().position(|&b| b == 0)? + 1..]; // language tag
+            let payload = &rest[rest.iter().position(|&b| b == 0)? + 1..]; // translated keyword
+            match (compressed, method) {
+                (0, _) => String::from_utf8_lossy(payload).into_owned(),
+                (1, 0) => String::from_utf8_lossy(&inflate(payload)?).into_owned(),
+                _ => return None,
             }
-        },
-        _ => {}
+        }
+        _ => return None,
+    };
+    Some(text.trim_end_matches('\0').to_string())
+}
+
+/// `tEXt`/`zTXt` text: Latin-1 by the PNG spec, but some writers put UTF-8 there. Valid UTF-8 is
+/// read as such, anything else as the Latin-1 it then has to be.
+fn latin1_or_utf8(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect(),
     }
-    None
+}
+
+fn inflate(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    ZlibDecoder::new(bytes).read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 fn extract_from_exif(data: Vec<u8>) -> String {
@@ -696,9 +708,22 @@ fn parse_params_into(params_line: &str, meta: &mut ImageMetadata) {
 #[cfg(not(feed_standalone))]
 use crate::db::DbState;
 
+/// The metadata of the image on screen, asked for on every step through a folder.
+///
+/// On a blocking thread rather than the main one: it waits on the database, which the indexer
+/// keeps busy, and a miss reads the file — through the network for a NAS folder, whose helper
+/// blocks on a runtime of its own and so cannot run inside an async task either.
 #[cfg(not(feed_standalone))]
 #[tauri::command]
-pub fn get_metadata(db_state: tauri::State<'_, DbState>, path: String) -> Result<ImageMetadata, String> {
+pub async fn get_metadata(app_handle: tauri::AppHandle, path: String) -> Result<ImageMetadata, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || metadata_for(&app_handle.state::<DbState>(), path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(not(feed_standalone))]
+fn metadata_for(db_state: &DbState, path: String) -> Result<ImageMetadata, String> {
     // 1. DB 캐시 확인 (최우선)
     {
         let state = db_state.0.lock().unwrap();
@@ -738,6 +763,44 @@ pub fn get_metadata(db_state: tauri::State<'_, DbState>, path: String) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn deflate(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(bytes).unwrap();
+        enc.finish().unwrap()
+    }
+
+    fn itxt(keyword: &str, text: &str, compressed: bool, language: &str, translated: &str) -> Vec<u8> {
+        let mut data = keyword.as_bytes().to_vec();
+        data.extend_from_slice(&[0, compressed as u8, 0]);
+        data.extend_from_slice(language.as_bytes());
+        data.push(0);
+        data.extend_from_slice(translated.as_bytes());
+        data.push(0);
+        if compressed { data.extend(deflate(text.as_bytes())); } else { data.extend_from_slice(text.as_bytes()); }
+        data
+    }
+
+    /// Compressed iTXt used to be decoded from the wrong offset and came back as nothing.
+    #[test]
+    fn every_itxt_form_is_read() {
+        let text = "1girl, 별빛, smile\nNegative prompt: bad hands";
+        for (compressed, language, translated) in [(false, "", ""), (true, "", ""), (true, "ko", "매개변수"), (false, "en", "")] {
+            let chunk = itxt("parameters", text, compressed, language, translated);
+            assert_eq!(parse_png_chunk("iTXt", &chunk).as_deref(), Some(text), "compressed={compressed} lang={language:?}");
+        }
+    }
+
+    #[test]
+    fn ztxt_and_text_are_read_as_latin1_unless_they_hold_utf8() {
+        let mut z = b"parameters\0\0".to_vec();
+        z.extend(deflate(b"caf\xe9"));
+        assert_eq!(parse_png_chunk("zTXt", &z).as_deref(), Some("café"));
+        assert_eq!(parse_png_chunk("tEXt", "prompt\0{\"a\": \"별\"}".as_bytes()).as_deref(), Some("{\"a\": \"별\"}"));
+        assert_eq!(parse_png_chunk("tEXt", b"prompt\0caf\xe9").as_deref(), Some("café"));
+        assert_eq!(parse_png_chunk("tEXt", b"no separator"), None);
+    }
 
     #[test]
     fn sanitizer_borrows_input_that_needs_no_repair() {

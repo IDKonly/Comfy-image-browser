@@ -6,7 +6,6 @@ use rayon::prelude::*;
 
 use crate::db::DbState;
 use crate::metadata::read_metadata;
-use crate::scanner::{validate_path, WatcherState};
 use super::types::WildcardFilter;
 use super::filter::{apply_filters, apply_filters_ordered, Abstractor, FilterContext};
 use super::merger::merge_tag_groups;
@@ -64,31 +63,34 @@ fn sync_newly_parsed_metadata(db_state: &tauri::State<'_, DbState>, paths_and_me
         .collect();
 
     if !to_sync.is_empty() {
+        // Each file is looked at (once) before the database is taken: on a network drive a stat
+        // is a round trip, and these used to happen, twice per file, with every query waiting.
+        let batch_data: Vec<(ImageInfo, ImageMetadata)> = to_sync.into_iter().map(|(path, meta)| {
+            let p = Path::new(&path);
+            let file = p.metadata().ok();
+            let mtime = file.as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()).unwrap_or(0);
+            let size = file.as_ref().map(|m| m.len()).unwrap_or(0);
+
+            (ImageInfo {
+                path: path.clone(),
+                name: p.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                mtime,
+                size,
+            }, meta)
+        }).collect();
+
         let mut state = db_state.0.lock().unwrap();
         if let Some(db) = state.as_mut() {
-            let batch_data: Vec<(ImageInfo, ImageMetadata)> = to_sync.into_iter().map(|(path, meta)| {
-                let p = Path::new(&path);
-                let mtime = p.metadata().ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs()).unwrap_or(0);
-                let size = p.metadata().map(|m| m.len()).unwrap_or(0);
-                
-                (ImageInfo {
-                    path: path.clone(),
-                    name: p.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                    mtime,
-                    size,
-                }, meta)
-            }).collect();
-            
             let refs: Vec<(&ImageInfo, ImageMetadata)> = batch_data.iter().map(|(info, meta)| (info, meta.clone())).collect();
             let _ = db.insert_images_batch(refs);
         }
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_tag_counts(
     db_state: tauri::State<'_, DbState>, 
     paths: Vec<String>
@@ -186,7 +188,7 @@ fn expand_facet_slots(lines: Vec<String>, abstractor: Option<&Abstractor>) -> Ve
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn generate_wildcards(
     db_state: tauri::State<'_, DbState>, 
     window: Window, 
@@ -368,7 +370,7 @@ pub fn generate_wildcards(
     Ok(expand_facet_slots(results, abstractor.as_ref()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn compare_tags(
     db_state: tauri::State<'_, DbState>, 
     window: Window, 
@@ -549,7 +551,7 @@ pub fn compare_tags(
     Ok(expand_facet_slots(results, abstractor.as_ref()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn expand_wildcards(wildcards: Vec<String>) -> Result<Vec<String>, String> {
     let mut all_expanded = HashSet::new();
     for wildcard in wildcards {
@@ -561,31 +563,65 @@ pub fn expand_wildcards(wildcards: Vec<String>) -> Result<Vec<String>, String> {
     Ok(result)
 }
 
+/// What the export commands may write: text, never something the system would run or load.
+const TEXT_EXTENSIONS: [&str; 6] = ["txt", "csv", "json", "yaml", "yml", "md"];
+
+/// `path` if it names a text file (by extension) that is not something else already.
+///
+/// The export commands write wherever the user's save or folder dialog pointed — anywhere on
+/// disk, so the open folder is no boundary for them. What bounds them is the kind of file: a
+/// webview that ran someone else's script could otherwise drop a `.bat` into the Startup folder.
+fn text_file_target(path: &str) -> Result<&Path, String> {
+    let p = Path::new(path);
+    let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    if !TEXT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!("Only text files can be written here ({}): {}", TEXT_EXTENSIONS.join(", "), path));
+    }
+    if p.exists() && !p.is_file() {
+        return Err(format!("Not a file: {}", path));
+    }
+    Ok(p)
+}
+
+/// Export a result to the file the user picked in a save dialog.
+///
+/// It used to be held to the open folder — except that a path that didn't exist yet skipped the
+/// check, so new files could go anywhere while re-exporting over the same file outside the folder
+/// was refused. It now goes wherever the dialog said, as a text file only.
 #[tauri::command]
-pub fn save_to_file(
-    watcher_state: tauri::State<'_, WatcherState>,
-    path: String,
-    content: String
-) -> Result<(), String> {
-    validate_path(&path, &watcher_state)?;
-    std::fs::write(path, content).map_err(|e| e.to_string())
+pub fn save_to_file(path: String, content: String) -> Result<(), String> {
+    std::fs::write(text_file_target(&path)?, content).map_err(|e| e.to_string())
 }
 
 /// Pipeline output save — no watcher-path restriction because the output folder
-/// was explicitly selected by the user via a folder picker dialog.
+/// was explicitly selected by the user via a folder picker dialog. Text files only, as above.
 #[tauri::command]
 pub fn pipeline_save_file(path: String, content: String) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
+    let p = text_file_target(&path)?;
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     std::fs::write(p, content).map_err(|e| e.to_string())
 }
 
+/// `name` if it is a bare `.txt` file name: the filter lists live in the app's data folder, and a
+/// name with a path in it (`..\x`, or an absolute one, which `push` takes whole) reached past it.
+fn filter_file_name(name: &str) -> Result<&str, String> {
+    use std::path::Component;
+    let mut parts = Path::new(name).components();
+    let plain = matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None))
+        && !name.contains(['/', '\\', ':']);
+    if !plain || !name.to_ascii_lowercase().ends_with(".txt") {
+        return Err(format!("Not a filter list name: {name:?}"));
+    }
+    Ok(name)
+}
+
 #[tauri::command]
 pub fn read_filter_file(app_handle: tauri::AppHandle, name: String) -> Result<String, String> {
+    let name = filter_file_name(&name)?;
     let mut path = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
-    path.push(&name);
+    path.push(name);
     
     if !path.exists() {
         let mut curr_path = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -609,17 +645,40 @@ pub fn read_filter_file(app_handle: tauri::AppHandle, name: String) -> Result<St
 
 #[tauri::command]
 pub fn write_filter_file(app_handle: tauri::AppHandle, name: String, content: String) -> Result<(), String> {
+    let name = filter_file_name(&name)?;
     let mut path = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
     if !path.exists() {
         std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     }
-    path.push(&name);
+    path.push(name);
     std::fs::write(path, content).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exports_are_text_files_only() {
+        assert!(text_file_target("D:/wildcards/out.txt").is_ok());
+        assert!(text_file_target("D:/wildcards/rules.YAML").is_ok());
+        for bad in ["C:/Users/me/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.bat", "D:/x.exe", "D:/x", "D:/x.txt.lnk"] {
+            assert!(text_file_target(bad).is_err(), "{bad}");
+        }
+        // A folder named like a text file is not overwritten either.
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("looks.txt");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(text_file_target(&folder.to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn filter_lists_stay_in_the_data_folder() {
+        assert_eq!(filter_file_name("default_exact_exclusion.txt"), Ok("default_exact_exclusion.txt"));
+        for bad in ["../x.txt", r"..\x.txt", "C:/x.txt", r"C:\Windows\x.txt", "sub/x.txt", "x.bat", "", ".."] {
+            assert!(filter_file_name(bad).is_err(), "{bad}");
+        }
+    }
 
     /// Tag order is the one mode that keeps each prompt's own tag order, which is exactly
     /// why it cannot lean on the set-based collapsing the other two paths get for free.

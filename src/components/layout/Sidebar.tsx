@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { api } from "../../api";
 import { Search, Zap, Filter, FolderPlus, X, Minus, Plus } from "lucide-react";
 import { ImageInfo, SortMethod, useAppStore } from "../../store/useAppStore";
@@ -83,11 +84,20 @@ export const Sidebar = ({
   className,
   style
 }: SidebarProps) => {
+  // Only these fields: the whole store re-rendered the sidebar (and its search box) on every
+  // change anywhere, indexing progress included.
   const {
     sortMethod, setSortMethod, recursive, checkedIndices, clearChecks, setCheckedIndices, viewMode,
     searchAuthFolders, setSearchAuthFolders, similaritySearchActive, setSimilaritySearchActive,
     peakingColumns, setPeakingColumns, singleColumns, setSingleColumns, batchColumns, setBatchColumns,
-  } = useAppStore();
+  } = useAppStore(useShallow(s => ({
+    sortMethod: s.sortMethod, setSortMethod: s.setSortMethod, recursive: s.recursive,
+    checkedIndices: s.checkedIndices, clearChecks: s.clearChecks, setCheckedIndices: s.setCheckedIndices,
+    viewMode: s.viewMode, searchAuthFolders: s.searchAuthFolders, setSearchAuthFolders: s.setSearchAuthFolders,
+    similaritySearchActive: s.similaritySearchActive, setSimilaritySearchActive: s.setSimilaritySearchActive,
+    peakingColumns: s.peakingColumns, setPeakingColumns: s.setPeakingColumns, singleColumns: s.singleColumns,
+    setSingleColumns: s.setSingleColumns, batchColumns: s.batchColumns, setBatchColumns: s.setBatchColumns,
+  })));
   const [suggestions, setSuggestions] = useState<[string, number][]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
 
@@ -102,16 +112,18 @@ export const Sidebar = ({
       setSuggestions([]);
       return;
     }
+    // Answers can arrive out of order; only the one for what the box says now is shown.
+    let current = true;
     const fetchSuggestions = async () => {
       try {
         const res = await api.getTagSuggestions(folderPath, currentWord, recursive);
-        setSuggestions(res);
+        if (current) setSuggestions(res);
       } catch (e) {
         console.error("Failed to fetch suggestions", e);
       }
     };
     const timer = setTimeout(fetchSuggestions, 300);
-    return () => clearTimeout(timer);
+    return () => { current = false; clearTimeout(timer); };
   }, [searchQuery, folderPath, recursive]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -212,7 +224,7 @@ export const Sidebar = ({
             className="w-3.5 h-3.5 accent-blue-600 rounded bg-neutral-950 border-white/5 cursor-pointer"
           />
           <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider group-hover/lbl:text-neutral-200 transition-colors">
-            Search Authorized Folders
+            Search Library Folders
           </span>
         </label>
         
@@ -223,12 +235,16 @@ export const Sidebar = ({
           >
             <Filter className="w-3 h-3" /> Filters
           </button>
-          <button 
+          {/* Moves files, so it says so and looks unlike the search controls around it: an
+              unlabelled bolt beside Filters read like a search option. It shows what would move
+              and asks before anything does. */}
+          <button
             onClick={handleAutoClassify}
-            className="w-11 h-11 flex items-center justify-center bg-white/5 hover:bg-amber-500/20 border border-white/5 rounded-xl text-neutral-500 hover:text-amber-500 transition-all"
-            title="Auto-classify folders"
+            disabled={!folderPath}
+            className="h-11 px-3 flex items-center justify-center gap-1.5 bg-amber-500/5 hover:bg-amber-500/15 border border-amber-500/25 hover:border-amber-500/50 rounded-xl text-[9px] font-black uppercase text-amber-500/80 hover:text-amber-400 transition-all shrink-0 disabled:opacity-40 disabled:pointer-events-none"
+            title="Auto-sort: move each image into the subfolder whose name its file name or prompt mentions. Shows what would move first."
           >
-            <Zap className="w-4 h-4" />
+            <Zap className="w-3.5 h-3.5" /> Sort
           </button>
         </div>
       </div>

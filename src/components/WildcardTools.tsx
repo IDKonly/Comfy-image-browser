@@ -6,7 +6,9 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { Wand2, ListFilter, LayoutGrid, FilePlus, FolderPlus, Play, RefreshCw, PanelRight, Trash2, FileUp } from "lucide-react";
 import { useToast } from "./Toast";
 import { TagRefiner } from "./TagRefiner";
-import { useAppStore, DEFAULT_TAG_RULES, FilterState, RuleCatalog, TagDictStatus, TagFacts } from "../store/useAppStore";
+import { useAppStore, FilterState, RuleCatalog, TagDictStatus, TagFacts } from "../store/useAppStore";
+import { withFilterDefaults } from "../store/slices/workshopSlice";
+import { hasSavedWorkshopFilter } from "../store/workshopFilterSync";
 import { splitLines, splitCommaOrNewline, splitPromptTags, uniqueMerge } from "./wildcardtools/utils";
 import { MergeFilterModal } from "./wildcardtools/MergeFilterModal";
 import { InputRail, InputTab } from "./wildcardtools/InputRail";
@@ -95,56 +97,26 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   useEffect(() => { comparisonPathRef.current = comparisonPath; }, [comparisonPath]);
   useEffect(() => { recursiveRef.current = recursive; }, [recursive]);
 
+  // The filter itself is the app store's, and is copied to `.settings.json` from there (see
+  // workshopFilterSync). Loading the file's copy over it here, as this used to, threw away
+  // whatever the viewer's Refine had changed since the Workshop last saved.
   const loadSettings = async () => {
     try {
       const savedThreshold = await settingsStore.get<number>("workshop_threshold");
-      const savedMaxWords = await settingsStore.get<number>("workshop_max_words");
-      const savedMinTags = await settingsStore.get<number>("workshop_min_tags");
-      const savedMaxDepth = await settingsStore.get<number>("workshop_max_depth");
       const savedRecursive = await settingsStore.get<boolean>("workshop_recursive");
-      const savedSimpleMode = await settingsStore.get<boolean>("workshop_simple_mode");
-      const savedFilter = await settingsStore.get<FilterState>("workshop_filter");
-
       if (savedThreshold != null) setThreshold(savedThreshold);
       if (savedRecursive != null) setRecursive(savedRecursive);
 
-      const currentFilter = { ...filter };
-      if (savedFilter) {
-          Object.assign(currentFilter, savedFilter);
-      }
-
-      setFilter({
-        ...currentFilter,
-        max_words: savedMaxWords != null ? savedMaxWords : currentFilter.max_words,
-        min_tags: savedMinTags != null ? savedMinTags : currentFilter.min_tags,
-        max_depth: savedMaxDepth != null ? savedMaxDepth : currentFilter.max_depth,
-        simple_mode: savedSimpleMode != null ? savedSimpleMode : (currentFilter.simple_mode ?? false),
-        mix_mode: currentFilter.mix_mode ?? false,
-        mix_depth: currentFilter.mix_depth ?? 2,
-        mix_tandem_min_branches: currentFilter.mix_tandem_min_branches ?? 2,
-        mix_tandem_ratio: currentFilter.mix_tandem_ratio ?? 0.51,
-        simple_exclusions: currentFilter.simple_exclusions || [],
-        preserve_order: currentFilter.preserve_order ?? false,
-        use_enhanced: currentFilter.use_enhanced ?? false,
-        result_order: currentFilter.result_order ?? 'source',
-        order_seed: currentFilter.order_seed ?? 0,
-        // A `workshop_filter` written before the tag-dictionary rules existed has none of
-        // these keys, and the rule UI reads them as arrays.
-        drop_categories: currentFilter.drop_categories ?? DEFAULT_TAG_RULES.drop_categories,
-        identity_groups: currentFilter.identity_groups ?? DEFAULT_TAG_RULES.identity_groups,
-        abstract_facets: currentFilter.abstract_facets ?? DEFAULT_TAG_RULES.abstract_facets,
-        min_post_count: currentFilter.min_post_count ?? DEFAULT_TAG_RULES.min_post_count,
-      });
-
-      // Load filter text lists ONLY if we don't have a saved filter state in settingsStore
-      if (!savedFilter) {
+      const current = useAppStore.getState().workshopFilter;
+      if (!(await hasSavedWorkshopFilter())) {
+          // A filter never set on this machine starts from the hand-kept default_*.txt lists.
           const files = [
             { key: 'exact_match', name: 'default_exact_exclusion.txt' },
             { key: 'partial_match', name: 'default_partial_exclusion.txt' },
             { key: 'exceptions', name: 'default_exception_exclusion.txt' }
           ];
 
-          const loadedFilter = { ...currentFilter };
+          const loadedFilter = withFilterDefaults(current);
           for (const file of files) {
             try {
               const content = await api.readFilterFile(file.name);
@@ -157,6 +129,9 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
             } catch (e) {}
           }
           setFilter(loadedFilter);
+      } else if (Object.keys(withFilterDefaults(current)).some(k => !(k in current))) {
+          // Stored before some of today's fields existed: fill them in, keep everything else.
+          setFilter(withFilterDefaults(current));
       }
       isLoaded.current = true;
     } catch (e) {
@@ -168,14 +143,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   const saveSettings = async () => {
     if (!isLoaded.current) return;
     settingsStore.set("workshop_threshold", threshold);
-    settingsStore.set("workshop_max_words", filter.max_words);
-    settingsStore.set("workshop_min_tags", filter.min_tags);
-    settingsStore.set("workshop_max_depth", filter.max_depth);
     settingsStore.set("workshop_recursive", recursive);
-    settingsStore.set("workshop_simple_mode", filter.simple_mode);
-    settingsStore.set("workshop_mix_mode", filter.mix_mode);
-    settingsStore.set("workshop_mix_depth", filter.mix_depth);
-    settingsStore.set("workshop_filter", filter);
     await settingsStore.save();
   };
 
@@ -243,10 +211,10 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
     };
   }, []);
 
-  // Save settings whenever relevant values change
+  // Save settings whenever relevant values change (the filter saves itself; see loadSettings)
   useEffect(() => {
     saveSettings();
-  }, [threshold, filter, recursive]);
+  }, [threshold, recursive]);
 
   // Re-read the dictionary's verdict whenever the input tag universe changes, so every
   // rule count on screen is about the tags this run would actually see.

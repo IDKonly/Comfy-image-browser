@@ -185,3 +185,16 @@ export const GroupLabel = ({ children }: { children: React.ReactNode }) => (
     <span className="flex-1 h-px bg-white/5" />
   </div>
 );
+
+/**
+ * Rows a Toolkit list draws at most. A whole folder queued is thousands of files, each row DOM the
+ * panel keeps mounted — the Toolkit keeps every tab alive — while the count above it already says
+ * how many there are.
+ */
+export const LIST_RENDER_CAP = 500;
+
+/** The note closing a list cut at `LIST_RENDER_CAP`; nothing when the list fits. */
+export const MoreRows = ({ total }: { total: number }) =>
+  total > LIST_RENDER_CAP ? (
+    <p className={`${LABEL} px-1.5 py-1`}>+{(total - LIST_RENDER_CAP).toLocaleString()} more not shown</p>
+  ) : null;

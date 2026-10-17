@@ -162,7 +162,7 @@ pub fn summarize_graph(raw: &str) -> Option<Vec<WorkflowNode>> {
     Some(nodes)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_workflow_summary(path: String) -> Result<WorkflowSummary, String> {
     let chunks = crate::metadata::read_text_chunks(&path)?;
     // `prompt` is the graph ComfyUI actually executed; `workflow` is the editor's copy and
@@ -382,7 +382,7 @@ pub fn pair_by_prompt(
 /// pairing those against themselves says nothing, so they are dropped from the left. When
 /// the caller chose both sides deliberately (two folders already in the list, or one folder
 /// against itself to surface near-duplicates) it passes `None` and both sides stand as given.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pair_images_by_prompt(
     db_state: tauri::State<'_, DbState>,
     paths_a: Vec<String>,

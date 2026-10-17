@@ -306,6 +306,10 @@ export const api = {
   autoClassify: (root: string, recursive: boolean) =>
     invoke<AutoClassifyResult>("auto_classify", { root: toBackendPath(root), recursive }),
 
+  /** What `autoClassify` would move, per subfolder, without touching a file. */
+  previewAutoClassify: (root: string, recursive: boolean) =>
+    invoke<AutoClassifyResult>("preview_auto_classify", { root: toBackendPath(root), recursive }),
+
   classifyNsfw: (root: string, recursive: boolean, tags: string[]) =>
     invoke<NsfwClassifyResult>("classify_nsfw", { root: toBackendPath(root), recursive, tags }),
 
@@ -498,6 +502,14 @@ export const api = {
 
   getLocalIp: () =>
     invoke<string>("get_local_ip"),
+
+  /** Whether the mobile server asks for a password (kept in the OS keychain). */
+  mobilePasswordSet: () =>
+    invoke<boolean>("mobile_password_set"),
+
+  /** Set the mobile server's password; "" removes it. Applies to the running server at once. */
+  setMobilePassword: (password: string) =>
+    invoke<void>("set_mobile_password", { password }),
 
   // NAS feed server (nas-feed/): address + token in the OS keychain, "Move to NAS" uploads
   nasLoadConfig: () =>

@@ -368,7 +368,7 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
           activePreset={activePreset}
           presets={presets}
           onLoad={loadPreset}
-          onSavePreset={() => { const name = prompt("Enter preset name:"); if (name) savePreset(name); }}
+          onSavePreset={savePreset}
           onDeletePreset={() => deletePreset(activePreset)}
           onImportConfig={handleImportConfig}
           onExportConfig={handleExportConfig}

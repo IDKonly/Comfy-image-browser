@@ -104,28 +104,53 @@ pub struct FolderWatcher {
 
 pub struct WatcherState(pub Mutex<FolderWatcher>);
 
-/// Security helper to ensure paths are within the currently open directory.
-pub fn validate_path(path_str: &str, watcher_state: &tauri::State<'_, WatcherState>) -> Result<PathBuf, String> {
+/// Where `path` is, for a path that may not exist yet: its nearest existing ancestor, resolved by
+/// the file system, with the rest appended as written.
+///
+/// The missing part can't contain `..` (`file_name` refuses it), so it can't climb back out of
+/// the ancestor it is checked against.
+pub fn resolve_even_if_missing(path: &Path) -> Result<PathBuf, String> {
+    let mut missing = Vec::new();
+    let mut at = path.to_path_buf();
+    loop {
+        if at.exists() {
+            let mut resolved = at.canonicalize().map_err(|e| format!("Invalid path {}: {}", path.display(), e))?;
+            resolved.extend(missing.iter().rev());
+            return Ok(resolved);
+        }
+        let name = at.file_name().ok_or_else(|| format!("Invalid path {}", path.display()))?.to_os_string();
+        missing.push(name);
+        if !at.pop() {
+            return Err(format!("Invalid path {}", path.display()));
+        }
+    }
+}
+
+/// The open folder, resolved: the root every path a file command touches must lie under.
+pub fn open_root(watcher_state: &tauri::State<'_, WatcherState>) -> Result<PathBuf, String> {
     let ws = watcher_state.0.lock().unwrap();
     let current_root = ws.current_path.as_ref()
         .ok_or("No directory is currently open")?;
-    
-    let root_path = PathBuf::from(current_root).canonicalize()
-        .map_err(|e| format!("Invalid root path: {}", e))?;
+    PathBuf::from(current_root).canonicalize()
+        .map_err(|e| format!("Invalid root path: {}", e))
+}
 
-    let path = PathBuf::from(path_str);
-    if !path.exists() {
-        return Ok(path); // Non-existent paths (like for new files) are allowed if in root
-    }
-    
-    let canonical_path = path.canonicalize()
-        .map_err(|e| format!("Invalid path {}: {}", path_str, e))?;
-    
-    if !canonical_path.starts_with(&root_path) {
+/// `path` resolved, if it lies under `root` (itself resolved) — whether or not it exists yet.
+pub fn check_under_root(path_str: &str, root: &Path) -> Result<PathBuf, String> {
+    let resolved = resolve_even_if_missing(Path::new(path_str))?;
+    if !resolved.starts_with(root) {
         return Err(format!("Access denied: Path {} is outside of the open directory", path_str));
     }
-    
-    Ok(canonical_path)
+    Ok(resolved)
+}
+
+/// Security helper to ensure paths are within the currently open directory.
+///
+/// A path that does not exist yet is checked too, through its nearest existing parent. It used to
+/// pass unchecked, which let anything that writes a new file — or moves one back on Undo — put it
+/// anywhere on disk.
+pub fn validate_path(path_str: &str, watcher_state: &tauri::State<'_, WatcherState>) -> Result<PathBuf, String> {
+    check_under_root(path_str, &open_root(watcher_state)?)
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -470,8 +495,7 @@ pub async fn scan_directory(
 
     let is_forced = force_reindex.unwrap_or(false);
     let depth = if is_recursive { 99 } else { 1 };
-    let extensions = ["png", "jpg", "jpeg", "webp"];
-    
+
     let from_nas = match crate::nas_assist::list(&root_str, is_recursive).await {
         Some(Ok(listed)) => Some(listed),
         Some(Err(e)) => {
@@ -480,33 +504,18 @@ pub async fn scan_directory(
         }
         None => None,
     };
-    let disk_entries: Vec<ImageInfo> = if let Some(listed) = from_nas { listed } else { WalkDir::new(&root)
-        .max_depth(depth)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|entry| {
-            if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                if extensions.contains(&ext.to_lowercase().as_str()) {
-                    let metadata = entry.metadata().ok()?;
-                    let modified = metadata.modified().ok()?;
-                    // A file the generator is still writing would be listed at its partial
-                    // length, and anything reading it gets a truncated image.
-                    if !crate::metadata::is_complete_image(entry.path(), metadata.len(), Some(modified)) {
-                        return None;
-                    }
-                    let mtime = modified.duration_since(UNIX_EPOCH).ok()?.as_secs();
-                    return Some(ImageInfo {
-                        path: entry.path().to_string_lossy().to_string().replace("\\", "/"),
-                        name: entry.file_name().to_string_lossy().to_string(),
-                        mtime,
-                        size: metadata.len(),
-                    });
-                }
-            }
-            None
-        })
-        .collect() };
+    // The walk is blocking work (a network drive's is slow): on a blocking thread, not one of the
+    // async workers every other command runs on. Files still being written are left out — they
+    // would be listed at their partial length, and anything reading them gets a truncated image.
+    let disk_entries: Vec<ImageInfo> = match from_nas {
+        Some(listed) => listed,
+        None => {
+            let walk_root = root_str.clone();
+            tauri::async_runtime::spawn_blocking(move || walk_complete_images(&walk_root, depth).0)
+                .await
+                .map_err(|e| e.to_string())?
+        }
+    };
 
     let mut images = disk_entries.clone();
     sort_images(&mut images, method);
@@ -621,8 +630,18 @@ pub async fn scan_directory(
     Ok(ScanResult { images, initial_index, folder: root_str })
 }
 
+/// The images in `paths` (files, and folders walked), indexing the ones the library lacks.
+///
+/// Walking, stat-ing and reading metadata are all blocking, so they run on a blocking thread:
+/// on an async worker they held up every other command scheduled there.
 #[tauri::command]
-pub async fn scan_paths(_app_handle: tauri::AppHandle, db_state: tauri::State<'_, DbState>, paths: Vec<String>, recursive: bool) -> Result<Vec<ImageInfo>, String> {
+pub async fn scan_paths(app_handle: tauri::AppHandle, paths: Vec<String>, recursive: bool) -> Result<Vec<ImageInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_paths_blocking(&app_handle.state::<DbState>(), paths, recursive))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn scan_paths_blocking(db_state: &DbState, paths: Vec<String>, recursive: bool) -> Vec<ImageInfo> {
     let extensions = ["png", "jpg", "jpeg", "webp"];
     let discovered_paths: Vec<String> = paths.par_iter().flat_map(|path| {
         let input_path = Path::new(path);
@@ -642,7 +661,7 @@ pub async fn scan_paths(_app_handle: tauri::AppHandle, db_state: tauri::State<'_
         }).collect::<Vec<_>>()
     }).collect();
 
-    if discovered_paths.is_empty() { return Ok(Vec::new()); }
+    if discovered_paths.is_empty() { return Vec::new(); }
 
     let mut all_images = Vec::with_capacity(discovered_paths.len());
     let mut paths_to_stat = Vec::new();
@@ -691,13 +710,37 @@ pub async fn scan_paths(_app_handle: tauri::AppHandle, db_state: tauri::State<'_
             let _ = db.insert_images_batch(results);
         }
     }
-    Ok(all_images)
+    all_images
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct FilterOptions { models: Vec<String>, samplers: Vec<String> }
 
-#[tauri::command]
+/// The images of `rows` still on disk, in order; the index forgets the others.
+///
+/// Checked with the database let go — on a network drive each check is a round trip, and the
+/// lock held through hundreds of them stalled every other query, the viewer's metadata for the
+/// image on screen included — and in parallel, which is what round trips want.
+fn keep_existing(db_state: &DbState, rows: Vec<ImageInfo>) -> Vec<ImageInfo> {
+    let present: Vec<bool> = rows.par_iter().map(|img| Path::new(&img.path).exists()).collect();
+    let mut kept = Vec::with_capacity(rows.len());
+    let mut stale = Vec::new();
+    for (img, here) in rows.into_iter().zip(present) {
+        if here { kept.push(img) } else { stale.push(img.path) }
+    }
+    if !stale.is_empty() {
+        log::info!("Search: forgetting {} image(s) no longer on disk.", stale.len());
+        if let Some(db) = db_state.0.lock().unwrap().as_ref() {
+            let _ = db.delete_images(&stale);
+        }
+    }
+    kept
+}
+
+// The commands below are `async`: a plain command runs on the main thread, where waiting on the
+// database (busy with the indexer) or the disk froze the whole window.
+
+#[tauri::command(async)]
 pub fn get_filter_options(db_state: tauri::State<'_, DbState>, folder: String) -> Result<FilterOptions, String> {
     let state = db_state.0.lock().unwrap();
     let db = state.as_ref().ok_or("Database not initialized")?;
@@ -706,30 +749,33 @@ pub fn get_filter_options(db_state: tauri::State<'_, DbState>, folder: String) -
     Ok(FilterOptions { models, samplers })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_advanced_images(
-    db_state: tauri::State<'_, DbState>, 
-    folder: String, 
-    query: String, 
-    model: String, 
-    sampler: String, 
-    sort_method: SortMethod, 
+    db_state: tauri::State<'_, DbState>,
+    folder: String,
+    query: String,
+    model: String,
+    sampler: String,
+    sort_method: SortMethod,
     recursive: bool,
     auth_folders: Option<Vec<String>>
 ) -> Result<Vec<ImageInfo>, String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    
-    if let Some(folders) = auth_folders {
-        if !folders.is_empty() {
-            return db.search_advanced_multi(&folders, &query, &model, &sampler, sort_method).map_err(|e| e.to_string());
+    let rows = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        match auth_folders.filter(|f| !f.is_empty()) {
+            Some(folders) => db.search_advanced_multi(&folders, &query, &model, &sampler, sort_method),
+            None => db.search_advanced(&folder, &query, &model, &sampler, sort_method, recursive),
         }
-    }
-    
-    db.search_advanced(&folder, &query, &model, &sampler, sort_method, recursive).map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
+    };
+    Ok(keep_existing(&db_state, rows))
 }
 
-#[tauri::command]
+/// The database is taken three times, briefly, for what only it knows — the image's prompt, its
+/// tags' counts, the candidates — and never across the per-candidate work, the disk checks least
+/// of all.
+#[tauri::command(async)]
 pub fn search_similar_images(
     db_state: tauri::State<'_, DbState>,
     auth_folders: Vec<String>,
@@ -742,9 +788,6 @@ pub fn search_similar_images(
     // search leaves it unset — there, matching on a shared LoRA is a legitimate signal.
     exclude_syntax_tokens: Option<bool>,
 ) -> Result<SimilarityResult, String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-
     log::info!(
         "[Similarity Search] START: active_folder={:?}, current_image='{}', num_tags={}, auth_folders={:?}",
         active_folder, current_image_path, num_tags, auth_folders
@@ -756,9 +799,12 @@ pub fn search_similar_images(
     }
 
     // 1. Get current image metadata/prompt
-    let current_meta = db.get_metadata(&current_image_path)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Current image metadata not found in database".to_string())?;
+    let current_meta = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        db.get_metadata(&current_image_path).map_err(|e| e.to_string())?
+    }
+    .ok_or_else(|| "Current image metadata not found in database".to_string())?;
 
     let prompt = current_meta.prompt.ok_or_else(|| "Current image has no prompt/tags".to_string())?;
     if prompt.trim().is_empty() {
@@ -794,9 +840,14 @@ pub fn search_similar_images(
         return Ok(SimilarityResult { images: Vec::new(), matched_tags: Vec::new() });
     }
 
-    // 4. Read pre-computed tag frequencies from the tag_counts table (O(1) index lookup).
-    let global_counts: HashMap<String, u32> = db.get_tag_counts()
-        .map_err(|e: rusqlite::Error| e.to_string())?;
+    // 4. Read pre-computed tag frequencies from the tag_counts table — for this image's tags
+    //    only (an index lookup each), not the whole table.
+    let keys: Vec<String> = filtered_tags.iter().map(|t| t.trim().to_lowercase()).collect();
+    let global_counts: HashMap<String, u32> = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        db.get_tag_counts_for(&keys).map_err(|e: rusqlite::Error| e.to_string())?
+    };
 
     // 5. Select the rarest tags
     let mut tag_freqs: Vec<(String, u32)> = filtered_tags.into_iter()
@@ -827,14 +878,14 @@ pub fn search_similar_images(
     let mut sql = "SELECT path, name, mtime, size, prompt FROM images WHERE (".to_string();
     let mut params: Vec<String> = Vec::new();
 
-    // Folder condition
+    // Folder condition, in the range form the path index can serve (see `db::path_scope`).
     for (i, folder) in auth_folders.iter().enumerate() {
         if i > 0 {
             sql.push_str(" OR ");
         }
         let normalized = folder.replace("\\", "/").trim_end_matches('/').to_string();
         let param_idx = params.len() + 1;
-        sql.push_str(&format!("(path LIKE ?{} || '/%' COLLATE NOCASE OR path = ?{} COLLATE NOCASE)", param_idx, param_idx));
+        sql.push_str(&crate::db::path_scope(param_idx));
         params.push(normalized);
     }
     sql.push_str(")");
@@ -848,33 +899,30 @@ pub fn search_similar_images(
 
     sql.push_str(" ORDER BY mtime DESC");
 
-    let mut stmt = db.conn.prepare(&sql).map_err(|e: rusqlite::Error| e.to_string())?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row: &rusqlite::Row| {
-         Ok((
-             row.get::<_, String>(0)?,
-             row.get::<_, String>(1)?,
-             row.get::<_, i64>(2)? as u64,
-             row.get::<_, i64>(3)? as u64,
-             row.get::<_, Option<String>>(4)?,
-         ))
-    }).map_err(|e: rusqlite::Error| e.to_string())?;
-
-    let candidates: Vec<_> = rows.into_iter().filter_map(|r| r.ok()).collect();
+    let candidates: Vec<(String, String, u64, u64, Option<String>)> = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        let mut stmt = db.conn.prepare(&sql).map_err(|e: rusqlite::Error| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row: &rusqlite::Row| {
+             Ok((
+                 row.get::<_, String>(0)?,
+                 row.get::<_, String>(1)?,
+                 row.get::<_, i64>(2)? as u64,
+                 row.get::<_, i64>(3)? as u64,
+                 row.get::<_, Option<String>>(4)?,
+             ))
+        }).map_err(|e: rusqlite::Error| e.to_string())?;
+        rows.into_iter().filter_map(|r| r.ok()).collect()
+    };
     let candidates_count = candidates.len();
     log::info!("[Similarity Search] SQLite candidates found: {}", candidates_count);
 
-    // 7. Verify candidates in Rust (exact match for all selected tags)
+    // 7. Verify candidates in Rust (exact match for all selected tags). Only the matches are then
+    //    looked for on disk — after the database is let go, see `keep_existing`.
     let mut matched_images = Vec::new();
-    let mut stale_paths = Vec::new();
     let lower_selected: Vec<String> = selected_tags.iter().map(|t: &String| t.trim().to_lowercase()).collect();
 
     for (path, name, mtime, size, prompt_opt) in candidates {
-        // Check if it exists on disk!
-        if !std::path::Path::new(&path).exists() {
-            stale_paths.push(path);
-            continue;
-        }
-        
         if let Some(p) = prompt_opt {
             // Parse this candidate's tags
             let candidate_tags: std::collections::HashSet<String> =
@@ -892,10 +940,7 @@ pub fn search_similar_images(
         }
     }
 
-    if !stale_paths.is_empty() {
-        log::info!("[Similarity Search] Cleaning up {} stale/deleted paths from database.", stale_paths.len());
-        let _ = db.delete_images(&stale_paths);
-    }
+    let matched_images = keep_existing(&db_state, matched_images);
 
     log::info!(
         "[Similarity Search] END: matched {} similar images from {} candidates.",
@@ -908,41 +953,114 @@ pub fn search_similar_images(
     })
 }
 
-#[tauri::command]
-pub fn get_tag_suggestions(db_state: tauri::State<'_, DbState>, folder: String, current_input: String, recursive: bool) -> Result<Vec<(String, usize)>, String> {
-    if current_input.trim().is_empty() { return Ok(Vec::new()); }
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    let prompts = db.get_all_prompts(&folder, recursive).unwrap_or_default();
-    let mut tag_counts: HashMap<String, usize> = HashMap::new();
-    let current_lower = current_input.trim().to_lowercase();
+/// One folder's tags, for the search box: (lowercased, as first written, images with it), sorted
+/// by the lowercased form so a prefix is a contiguous run.
+struct FolderTags {
+    key: String,
+    generation: u64,
+    built: std::time::Instant,
+    tags: Vec<(String, String, usize)>,
+}
+
+lazy_static! {
+    static ref SUGGESTION_TAGS: Mutex<Vec<FolderTags>> = Mutex::new(Vec::new());
+}
+
+/// Folders whose tags are kept between keystrokes.
+const SUGGESTION_FOLDERS: usize = 4;
+/// While the indexer writes, the index changes every few milliseconds. Tags this young are recent
+/// enough to suggest from; rebuilding on every keystroke would read every prompt each time again.
+const SUGGESTION_FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn folder_tags(prompts: &[String]) -> Vec<(String, String, usize)> {
+    let mut counts: HashMap<String, (String, usize)> = HashMap::new();
     for prompt in prompts {
-        for tag in prompt.split(',') {
-            let tag_trimmed = tag.trim();
-            let tag_lower = tag_trimmed.to_lowercase();
-            if tag_lower.starts_with(&current_lower) && tag_lower != current_lower { *tag_counts.entry(tag_trimmed.to_string()).or_insert(0) += 1; }
+        let mut seen = std::collections::HashSet::new();
+        for tag in crate::wildcard::utils::split_prompt_tags(prompt) {
+            let shown = tag.trim().to_string();
+            let lower = shown.to_lowercase();
+            if lower.is_empty() || !seen.insert(lower.clone()) { continue; }
+            counts.entry(lower).or_insert_with(|| (shown, 0)).1 += 1;
         }
     }
-    let mut sorted_tags: Vec<_> = tag_counts.into_iter().collect();
-    sorted_tags.sort_by(|a, b| b.1.cmp(&a.1));
-    Ok(sorted_tags.into_iter().take(5).collect())
+    let mut tags: Vec<_> = counts.into_iter().map(|(lower, (shown, n))| (lower, shown, n)).collect();
+    tags.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    tags
 }
 
+/// The five commonest tags starting with `prefix` (lowercased), the prefix itself left out.
+fn tags_with_prefix(tags: &[(String, String, usize)], prefix: &str) -> Vec<(String, usize)> {
+    let start = tags.partition_point(|(lower, _, _)| lower.as_str() < prefix);
+    let mut hits: Vec<(String, usize)> = tags[start..]
+        .iter()
+        .take_while(|(lower, _, _)| lower.starts_with(prefix))
+        .filter(|(lower, _, _)| lower != prefix)
+        .map(|(_, shown, n)| (shown.clone(), *n))
+        .collect();
+    hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    hits.truncate(5);
+    hits
+}
+
+fn suggest_tags(db_state: &DbState, folder: &str, recursive: bool, prefix: &str) -> Result<Vec<(String, usize)>, String> {
+    let key = format!("{}|{}", folder.replace('\\', "/").trim_end_matches('/').to_lowercase(), recursive);
+    let generation = crate::db::write_generation();
+    {
+        let cache = SUGGESTION_TAGS.lock().unwrap();
+        if let Some(f) = cache.iter().find(|f| f.key == key && (f.generation == generation || f.built.elapsed() < SUGGESTION_FRESH_FOR)) {
+            return Ok(tags_with_prefix(&f.tags, prefix));
+        }
+    }
+    // Only the read holds the database; the splitting and counting run after it is released.
+    let prompts = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        db.get_all_prompts(folder, recursive).unwrap_or_default()
+    };
+    let tags = folder_tags(&prompts);
+    let hits = tags_with_prefix(&tags, prefix);
+    let mut cache = SUGGESTION_TAGS.lock().unwrap();
+    cache.retain(|f| f.key != key);
+    cache.insert(0, FolderTags { key, generation, built: std::time::Instant::now(), tags });
+    cache.truncate(SUGGESTION_FOLDERS);
+    Ok(hits)
+}
+
+/// Tags of the open folder starting with what is being typed, commonest first.
+///
+/// It used to read and split every prompt of the folder on each keystroke, on the main thread and
+/// holding the database: at 30k images that is megabytes of text per letter typed. The folder's
+/// tag list is now built once and reused until the index changes.
 #[tauri::command]
+pub async fn get_tag_suggestions(app_handle: tauri::AppHandle, folder: String, current_input: String, recursive: bool) -> Result<Vec<(String, usize)>, String> {
+    let prefix = current_input.trim().to_lowercase();
+    if prefix.is_empty() { return Ok(Vec::new()); }
+    tauri::async_runtime::spawn_blocking(move || suggest_tags(&app_handle.state::<DbState>(), &folder, recursive, &prefix))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
 pub fn search_images(db_state: tauri::State<'_, DbState>, folder: String, query: String) -> Result<Vec<ImageInfo>, String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    db.search(&folder, &query).map_err(|e| e.to_string())
+    let rows = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        db.search(&folder, &query).map_err(|e| e.to_string())?
+    };
+    Ok(keep_existing(&db_state, rows))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_batch_range(db_state: tauri::State<'_, DbState>, paths: Vec<String>, current_index: usize) -> Result<(usize, usize), String> {
     if paths.is_empty() || current_index >= paths.len() { return Ok((current_index, current_index)); }
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
     let current_path = Path::new(&paths[current_index]);
     let folder = current_path.parent().map(|p| p.to_string_lossy().to_string());
-    let cached_prompts = if let Some(f) = folder { db.get_folder_prompts(&f).ok() } else { None };
+    // The folder's prompts in one query, then the lock is let go: a miss below reads the file.
+    let cached_prompts = {
+        let state = db_state.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        if let Some(f) = folder { db.get_folder_prompts(&f).ok() } else { None }
+    };
     let get_prompt = |index: usize| -> Option<String> {
         let path = &paths[index];
         if let Some(cache) = &cached_prompts { if let Some(cached_val) = cache.get(path) { return cached_val.clone(); } }
@@ -1075,5 +1193,57 @@ mod rescan_worker_tests {
 
         drop(stop);
         worker.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod path_check_tests {
+    use super::*;
+
+    /// A path that doesn't exist yet used to pass unchecked — whatever folder it named.
+    #[test]
+    fn a_path_that_does_not_exist_yet_is_checked_through_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        let root_c = root.canonicalize().unwrap();
+        let check = |p: PathBuf| check_under_root(&p.to_string_lossy(), &root_c);
+
+        assert!(check(root.join("sub").join("new.png")).is_ok());
+        assert!(check(root.join("sub").join("new_dir").join("deeper").join("x.png")).is_ok());
+        assert!(check(root.join("sub")).is_ok());
+        assert!(check(dir.path().join("other").join("x.png")).is_err());
+        assert!(check(dir.path().join("elsewhere").join("x.png")).is_err());
+        assert!(check(root.join("..").join("other").join("x.png")).is_err());
+        assert!(check(root.join("missing").join("..").join("..").join("other").join("x.png")).is_err());
+        // An existing path is resolved by the file system: this one is the root itself.
+        assert_eq!(check(root.join("sub").join("..")).unwrap(), root_c);
+    }
+}
+
+#[cfg(test)]
+mod suggestion_tests {
+    use super::*;
+
+    #[test]
+    fn commonest_tags_with_the_prefix_come_first() {
+        let prompts = vec![
+            "smile, blue sky".to_string(),
+            "Smile, blush, smile".to_string(),
+            "smiling, blue eyes, blue sky".to_string(),
+        ];
+        let tags = folder_tags(&prompts);
+        assert_eq!(tags_with_prefix(&tags, "smi"), vec![("smile".to_string(), 2), ("smiling".to_string(), 1)]);
+        assert_eq!(tags_with_prefix(&tags, "blue"), vec![("blue sky".to_string(), 2), ("blue eyes".to_string(), 1)]);
+        // What is already typed in full is not suggested back.
+        assert_eq!(tags_with_prefix(&tags, "smile"), Vec::<(String, usize)>::new());
+        assert!(tags_with_prefix(&tags, "zzz").is_empty());
+    }
+
+    #[test]
+    fn at_most_five_are_suggested() {
+        let prompts: Vec<String> = (0..9).map(|i| format!("tag{i}")).collect();
+        assert_eq!(tags_with_prefix(&folder_tags(&prompts), "tag").len(), 5);
     }
 }

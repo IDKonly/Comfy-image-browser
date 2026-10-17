@@ -1,8 +1,9 @@
-import { X, Keyboard, History, Zap, Smartphone, Link, Plus, Trash2, ShieldAlert, FileSearch } from "lucide-react";
-import { Shortcuts, DEFAULT_SHORTCUTS, DEFAULT_NSFW_TAGS, SortMethod, useAppStore } from "../store/useAppStore";
+import { X, Keyboard, History, Zap, Smartphone, Link, Plus, Trash2, ShieldAlert, FileSearch, FolderTree, KeyRound } from "lucide-react";
+import { Shortcuts, DEFAULT_SHORTCUTS, DEFAULT_NSFW_TAGS, SortMethod, useAppStore, sharedRecentFolders } from "../store/useAppStore";
 import { api } from "../api";
 import { open, confirm } from "@tauri-apps/plugin-dialog";
 import { useState, useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useEscapeLayer, isTextEntry } from "./ui";
 import { NasSettings } from "./NasSettings";
 
@@ -41,10 +42,15 @@ export const SettingsModal = ({
   setImages,
   showToast,
 }: SettingsModalProps) => {
+  // Mounted the whole time the app runs: subscribed to everything, it re-rendered on every change.
   const {
     imageCacheSize, setImageCacheSize, mobileServerSettings, setMobileServerSettings,
     graphMetadataFallback, setGraphMetadataFallback,
-  } = useAppStore();
+  } = useAppStore(useShallow(s => ({
+    imageCacheSize: s.imageCacheSize, setImageCacheSize: s.setImageCacheSize,
+    mobileServerSettings: s.mobileServerSettings, setMobileServerSettings: s.setMobileServerSettings,
+    graphMetadataFallback: s.graphMetadataFallback, setGraphMetadataFallback: s.setGraphMetadataFallback,
+  })));
   const [localIp, setLocalIp] = useState<string | null>(null);
 
   // Twitter/X credentials live in the OS keychain, not in the persisted store.
@@ -130,6 +136,39 @@ export const SettingsModal = ({
     }
   }, [show, mobileServerSettings.enabled]);
 
+  // The mobile password is in the OS keychain; only whether there is one comes back here.
+  const [passwordSet, setPasswordSet] = useState<boolean | null>(null);
+  const [passwordText, setPasswordText] = useState('');
+  useEffect(() => {
+    if (show) {
+      setPasswordText('');
+      api.mobilePasswordSet().then(setPasswordSet).catch(() => setPasswordSet(null));
+    }
+  }, [show]);
+
+  const savePassword = async () => {
+    if (!passwordText) return;
+    try {
+      await api.setMobilePassword(passwordText);
+      setPasswordSet(true);
+      setPasswordText('');
+      showToast("Mobile password saved — phones sign in once with it", "success");
+    } catch (e: any) {
+      showToast(`Could not save the password: ${e}`, "error");
+    }
+  };
+
+  const removePassword = async () => {
+    if (!(await confirm("Remove the mobile password? The server is then open to anyone who can reach it."))) return;
+    try {
+      await api.setMobilePassword('');
+      setPasswordSet(false);
+      showToast("Mobile password removed", "info");
+    } catch (e: any) {
+      showToast(`Could not remove the password: ${e}`, "error");
+    }
+  };
+
   useEffect(() => {
     if (show) {
       // Merged over blanks: a missing entry (or no keychain answer at all) left a null here,
@@ -170,7 +209,7 @@ export const SettingsModal = ({
             });
             showToast(`Indexing folder in background: ${selected}`, "info");
             api.indexFolder(selected)
-                .then(() => showToast(`Successfully indexed authorized folder: ${selected}`, "success"))
+                .then(() => showToast(`Successfully indexed library folder: ${selected}`, "success"))
                 .catch(e => showToast(`Failed to index folder: ${e}`, "error"));
         }
     }
@@ -200,7 +239,45 @@ export const SettingsModal = ({
         </div>
         
         <div className="p-8 space-y-6 max-h-[70vh] overflow-y-auto scrollbar-thin">
+          {/* Its own section: similarity search, Danbooru search and "Search Library Folders" all
+              need these, and they used to sit inside Mobile Connectivity, where nobody without a
+              phone setup would look. */}
           <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-500 flex items-center gap-2"><FolderTree className="w-3 h-3" /> Library Folders</h4>
+              <button
+                onClick={handleAddAuthorizedFolder}
+                title="Add a folder"
+                aria-label="Add library folder"
+                className="p-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-500 rounded-lg transition-all"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+            </div>
+            <p className="text-[8px] text-neutral-500 italic leading-relaxed uppercase">
+              Folders indexed as one library: Find Similar Images, Danbooru search and Search Library Folders look through them, and the mobile server shares them.
+            </p>
+            <div className="space-y-1.5">
+              {(mobileServerSettings.authorizedFolders || []).map(folder => (
+                <div key={folder} className="flex items-center justify-between gap-2 p-2 bg-black/20 border border-white/5 rounded-xl group">
+                  <span className="text-[9px] text-neutral-400 truncate flex-1" title={folder}>{folder}</span>
+                  <button
+                    onClick={() => handleRemoveAuthorizedFolder(folder)}
+                    title="Remove this folder"
+                    aria-label={`Remove ${folder}`}
+                    className="p-1 text-neutral-600 hover:text-red-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              {(!mobileServerSettings.authorizedFolders || mobileServerSettings.authorizedFolders.length === 0) && (
+                <p className="text-[8px] text-neutral-600 italic">No library folders yet — add the folders your images live in.</p>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-4 pt-6 border-t border-white/5">
             <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-500 flex items-center gap-2"><Zap className="w-3 h-3" /> Performance</h4>
             <div className="flex items-center justify-between group">
               <div className="space-y-1">
@@ -298,44 +375,70 @@ export const SettingsModal = ({
                 <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500 group-hover:text-neutral-300">Restrict to this PC</span>
                 <p className="text-[8px] text-neutral-500 italic leading-relaxed uppercase">Only allow access from this computer (Localhost).</p>
               </div>
-              <input 
-                type="checkbox" 
-                checked={mobileServerSettings.localOnly} 
+              <input
+                type="checkbox"
+                checked={mobileServerSettings.localOnly}
                 onChange={e => setMobileServerSettings({...mobileServerSettings, localOnly: e.target.checked})}
                 className="w-4 h-4 accent-blue-600"
               />
             </label>
+            <label className="flex items-center justify-between group cursor-pointer">
+              <div className="space-y-1">
+                <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500 group-hover:text-neutral-300">Share recent folders</span>
+                <p className="text-[8px] text-neutral-500 italic leading-relaxed uppercase">Besides the library folders, also serve the folders you recently opened here.</p>
+              </div>
+              <input
+                type="checkbox"
+                checked={mobileServerSettings.shareRecentFolders !== false}
+                onChange={e => setMobileServerSettings({...mobileServerSettings, shareRecentFolders: e.target.checked})}
+                className="w-4 h-4 accent-blue-600"
+              />
+            </label>
 
-            <div className="space-y-3 pt-2">
-                <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500">Authorized Folders</span>
-                    <button
-                        onClick={handleAddAuthorizedFolder}
-                        title="Add a folder"
-                        aria-label="Add authorized folder"
-                        className="p-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-500 rounded-lg transition-all"
-                    >
-                        <Plus className="w-3 h-3" />
-                    </button>
-                </div>
-                <div className="space-y-1.5">
-                    {(mobileServerSettings.authorizedFolders || []).map(folder => (
-                        <div key={folder} className="flex items-center justify-between gap-2 p-2 bg-black/20 border border-white/5 rounded-xl group">
-                            <span className="text-[9px] text-neutral-400 truncate flex-1" title={folder}>{folder}</span>
-                            <button
-                                onClick={() => handleRemoveAuthorizedFolder(folder)}
-                                title="Remove this folder"
-                                aria-label={`Remove ${folder}`}
-                                className="p-1 text-neutral-600 hover:text-red-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
-                            >
-                                <Trash2 className="w-3 h-3" />
-                            </button>
-                        </div>
-                    ))}
-                    {(!mobileServerSettings.authorizedFolders || mobileServerSettings.authorizedFolders.length === 0) && (
-                        <p className="text-[8px] text-neutral-600 italic">No permanent folders added.</p>
-                    )}
-                </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500 flex items-center gap-1.5"><KeyRound className="w-3 h-3" /> Password</span>
+                <span className={`text-[8px] font-black uppercase tracking-widest ${passwordSet ? 'text-emerald-500' : 'text-neutral-600'}`}>
+                  {passwordSet == null ? '…' : passwordSet ? 'Set' : 'None'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={passwordText}
+                  onChange={e => setPasswordText(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') savePassword(); }}
+                  placeholder={passwordSet ? 'New password' : 'Password for phones'}
+                  aria-label="Mobile server password"
+                  className="flex-1 min-w-0 bg-neutral-950 border border-white/5 rounded-xl px-3 py-2 text-[11px] focus:outline-none focus:border-blue-500/50"
+                />
+                <button
+                  onClick={savePassword}
+                  disabled={!passwordText}
+                  className="px-3 py-2 bg-blue-600/10 hover:bg-blue-600 disabled:opacity-40 disabled:hover:bg-blue-600/10 border border-blue-500/20 rounded-xl text-[9px] font-black uppercase tracking-widest text-blue-400 hover:text-white transition-all"
+                >
+                  Save
+                </button>
+                {passwordSet && (
+                  <button
+                    onClick={removePassword}
+                    title="Remove the password"
+                    aria-label="Remove the mobile password"
+                    className="p-2 text-neutral-600 hover:text-red-500 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[8px] text-neutral-500 italic leading-relaxed uppercase">
+                Kept in the OS keychain. A phone signs in once; changing it signs every phone out.
+              </p>
+              {mobileServerSettings.enabled && !mobileServerSettings.localOnly && passwordSet === false && (
+                <p className="text-[8px] text-amber-500/90 italic leading-relaxed uppercase p-2 bg-amber-500/5 border border-amber-500/15 rounded-lg">
+                  Open to the network: anyone who can reach this PC can browse these images, and trash them — in _Trash, for good. Set a password.
+                </p>
+              )}
             </div>
 
             {mobileServerSettings.enabled && (
@@ -350,7 +453,7 @@ export const SettingsModal = ({
                             const { recentFolders } = useAppStore.getState();
                             api.updateMobileServer(
                                 { ...mobileServerSettings, authorizedFolders: mobileServerSettings.authorizedFolders || [] },
-                                recentFolders
+                                sharedRecentFolders(mobileServerSettings, recentFolders)
                             ).then(() => showToast("Manual sync success", "success"))
                               .catch(e => showToast(`Sync failed: ${e}`, "error"));
                         }}
@@ -476,17 +579,17 @@ export const SettingsModal = ({
           <div className="space-y-4 pt-6 border-t border-white/5">
             <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-red-500">Database Management</h4>
             <p className="text-[9px] text-neutral-500 italic leading-relaxed">
-                If search results are incorrect or performance is lagging, you can sync/index your Authorized Folders or reset the entire indexing database.
+                If search results are incorrect or performance is lagging, you can sync/index your Library Folders or reset the entire indexing database.
             </p>
 
             <button 
                 onClick={async () => {
                     const folders = mobileServerSettings.authorizedFolders || [];
                     if (folders.length === 0) {
-                        showToast("No authorized folders configured.", "info");
+                        showToast("No library folders yet — add them at the top of Settings.", "info");
                         return;
                     }
-                    showToast("Indexing all authorized folders in background...", "info");
+                    showToast("Indexing all library folders in background...", "info");
                     for (const folder of folders) {
                         api.indexFolder(folder)
                             .then(() => showToast(`Finished indexing: ${folder}`, "success"))
@@ -495,7 +598,7 @@ export const SettingsModal = ({
                 }}
                 className="w-full py-3 bg-blue-950/10 hover:bg-blue-600 border border-blue-500/20 hover:border-blue-500 rounded-2xl text-[10px] font-black uppercase tracking-widest text-blue-500 hover:text-white transition-all flex items-center justify-center gap-2 mb-3 shadow-md"
             >
-                <History className="w-3.5 h-3.5" /> Index & Sync Authorized Folders
+                <History className="w-3.5 h-3.5" /> Index & Sync Library Folders
             </button>
 
             <button 

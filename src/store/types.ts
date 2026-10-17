@@ -257,7 +257,16 @@ export interface MobileServerSettings {
   // NSFW keywords: drive both the viewer's "Move NSFW" action and the mobile feed's SFW mode.
   // Kept here so the existing persist + backend-sync plumbing carries them automatically.
   nsfwTags: string[];
+  /**
+   * Also serve the folders recently opened in the viewer, besides the library folders. Unset
+   * (every setting saved before it existed) means yes, which is how it always behaved.
+   */
+  shareRecentFolders?: boolean;
 }
+
+/** The recent folders the mobile server gets: none when sharing them is switched off. */
+export const sharedRecentFolders = (settings: MobileServerSettings, recentFolders: string[]): string[] =>
+  settings.shareRecentFolders === false ? [] : recentFolders;
 
 // Base-form NSFW keywords. The Rust matcher handles plural/`-es` variants, so "nipple"
 // already covers "nipples". Keep in sync with `nsfw::default_nsfw_tags()` in the backend.
@@ -821,6 +830,11 @@ export interface SettingsSlice {
 
 export interface WorkshopSlice {
   workshopFilter: FilterState;
+  /**
+   * When `workshopFilter` last changed (epoch ms); 0 for a filter never set on this machine.
+   * Lets the copy in `.settings.json` be told apart as older or newer — see workshopFilterSync.
+   */
+  workshopFilterSavedAt: number;
   workshopTargetPaths: string[];
   similaritySearchActive: boolean;
   similaritySearchNumTags: number;
