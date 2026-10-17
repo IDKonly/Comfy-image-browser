@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { Wrench, GitMerge, Sparkles, ArrowLeftRight, Shuffle, Minimize2 } from 'lucide-react';
+import { Wrench, GitMerge, Sparkles, ArrowLeftRight, Shuffle, Minimize2, Wand2 } from 'lucide-react';
 import { ToolShell } from '../ui';
 import { PipelinePanel } from './PipelinePanel';
 import { GeneratorPanel } from './GeneratorPanel';
 import { ConverterPanel } from './ConverterPanel';
 import { RecombinerPanel } from './RecombinerPanel';
 import { ShrinkPanel } from './ShrinkPanel';
+import { V3Panel } from './V3Panel';
 
-export type ToolkitTab = 'pipeline' | 'generator' | 'recombiner' | 'converter' | 'shrink';
+export type ToolkitTab = 'pipeline' | 'generator' | 'recombiner' | 'v3' | 'converter' | 'shrink';
 
 interface ToolkitPanelProps {
   onClose: () => void;
@@ -19,6 +20,7 @@ const TABS = [
   { key: 'pipeline' as const, label: 'Pipeline', icon: GitMerge, blurb: 'Extract → clean → classify → save' },
   { key: 'generator' as const, label: 'Generator', icon: Sparkles, blurb: 'Sample coherent prompts from your library' },
   { key: 'recombiner' as const, label: 'Recombiner', icon: Shuffle, blurb: 'Split a prompt into its parts, then change one at a time' },
+  { key: 'v3' as const, label: 'v3', icon: Wand2, blurb: 'Scene-compiled prompts from the v3 generator (a Python process, CPU only)' },
   { key: 'converter' as const, label: 'Converter', icon: ArrowLeftRight, blurb: 'PNG ↔ WebP, ComfyUI metadata preserved' },
   { key: 'shrink' as const, label: 'Shrink', icon: Minimize2, blurb: 'Drop the duplicated batch queue from PNG metadata' },
 ];
@@ -77,6 +79,7 @@ export const ToolkitPanel = ({ onClose, initialTab = 'pipeline' }: ToolkitPanelP
       {panel('pipeline', <PipelinePanel />)}
       {panel('generator', <GeneratorPanel />)}
       {panel('recombiner', <RecombinerPanel />)}
+      {panel('v3', <V3Panel />)}
       {panel('converter', <ConverterPanel />)}
       {panel('shrink', <ShrinkPanel />)}
     </ToolShell>

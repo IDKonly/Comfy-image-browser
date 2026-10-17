@@ -18,6 +18,7 @@ mod nsfw;
 mod clipboard;
 mod convert;
 mod shrink;
+mod v3gen;
 mod compare;
 #[cfg(test)]
 mod benchmarks;
@@ -228,7 +229,8 @@ pub fn run() {
             folder_browser::folder_tree,
             convert::convert_to_webp,
             convert::convert_to_png,
-            shrink::shrink_metadata
+            shrink::shrink_metadata,
+            v3gen::v3_produce
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

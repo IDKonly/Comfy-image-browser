@@ -1,0 +1,2072 @@
+# Danbooru tags the content model would learn from the bridging posts (contexts; 20 = cap)
+# tag<TAB>contexts<TAB>lexicon component
+
+maid headdress	20	?
+viewfinder	20	?
+asymmetrical hair	20	?
+black hairband	20	?
+hairband	20	?
+hair bobbles	20	?
+hair rings	20	?
+cum on hair	20	?
+happy sex	20	?
+orange sky	20	?
+planted	20	?
+shoulder armor	20	?
+narrow waist	20	?
+tassel hair ornament	20	?
+extra arms	20	?
+alternate hairstyle	20	?
+chair	20	?
+hair down	20	?
+green skin	20	?
+official alternate hairstyle	20	?
+long hair between eyes	20	?
+single hair bun	20	?
+office chair	20	?
+swivel chair	20	?
+butterfly hair ornament	20	?
+hair spread out	20	?
+holding own tail	20	?
+multiple tails	20	?
+multiple moles	20	?
+metal hairband	20	?
+hat ornament	20	?
+eyebrows hidden by hair	20	?
+hair scrunchie	20	?
+eyes visible through hair	20	?
+loose hair strand	20	?
+shuuchiin academy school uniform	20	?
+mecha pilot suit	20	?
+hair tubes	20	?
+wide hips	20	?
+hair tie	20	?
+hair behind ear	20	?
+facing viewer	20	?
+multiple condoms	20	?
+@ @	20	quality
+coin on string	20	?
+pubic tattoo	20	?
+single hair ring	20	?
+low-tied long hair	20	?
+hair stick	20	?
+adjusting hair	20	?
+hand in own hair	20	?
+holding own hair	20	?
+happy new year	20	?
+low-braided long hair	20	?
+feather hair ornament	20	?
+short hair with long locks	20	?
+school chair	20	?
+triangle hair ornament	20	?
+x hair ornament	20	?
+star hair ornament	20	?
+bow-shaped hair	20	?
+character hair ornament	20	?
+hand in another's hair	20	?
+hair over breasts	20	?
+pendulum	20	?
+\||/	20	?
+hair over shoulder	20	?
+bone hair ornament	20	?
+blue hairband	20	?
+bat print	20	?
+blue cape	20	?
+old school swimsuit	20	?
+horn ornament	20	?
+anal hair	20	?
+viewer holding leash	20	?
+pom pom hair ornament	20	?
+hair lift	20	?
+tail ornament	20	?
+green thighhighs	20	?
+food-themed hair ornament	20	?
+multiple piercings	20	?
+feather hair	20	?
+condom in mouth	20	expression
+white hairband	20	?
+hair flowing over	20	?
+pregnant	20	unclassified
+multiple earrings	20	?
+tall female	20	?
+tiger print	20	?
+skull hair ornament	20	?
+bow hairband	20	?
+multiple bracelets	20	?
+reaching towards viewer	20	?
+leaf hair ornament	20	?
+anchor	20	?
+anchor hair ornament	20	?
+floating hair	20	?
+cross hair ornament	20	?
+lolita hairband	20	?
+headdress	20	?
+hair over eyes	20	?
+cube hair ornament	20	?
+hair in own mouth	20	?
+ear ornament	20	?
+pervert	20	?
+fellatio gesture	20	unclassified
+tucking hair	20	?
+armored boots	20	?
+fluffy hair	20	?
+curtained hair	20	?
+bikini armor	20	?
+bestiality	20	?
+peach	20	?
+tentacle hair	20	?
+hair pulled back	20	?
+brand name imitation	20	?
+merry christmas	20	?
+red hairband	20	?
+purple skin	20	?
+impossible swimsuit	20	?
+single gauntlet	20	?
+scar on nose	20	?
+gold hairband	20	?
+christmas tree	20	?
+animal ear hairband	20	?
+official alternate hair color	20	?
+super crown	20	?
+white headdress	20	?
+multiple horns	20	?
+invisible chair	20	?
+sack	20	?
+wing ornament	20	?
+multiple rings	20	?
+mouth veil	20	accessory
+hair up	20	?
+testicle grab	20	?
+rabbit ear hairband	20	?
+heart hair ornament	20	?
+blue capelet	20	?
+neck tassel	20	?
+gold	20	?
+hair bell	20	?
+orc	20	?
+carrot hair ornament	20	?
+toned female	20	?
+shield	20	?
+genderswap (ftm)	20	?
+checkered floor	20	?
+cyborg	20	?
+pink skin	20	?
+bracer	20	?
+lamia	20	?
+goblin	20	?
+multiple hair bows	20	?
+:<	20	?
+face to breasts	20	?
+cat hair ornament	20	?
+ancient egyptian	20	?
+ancient egyptian clothes	20	?
+humanization	20	?
+company name	20	?
+braided hair rings	20	?
+wing hair ornament	20	?
+snowflake hair ornament	20	?
+fairy	20	?
+fairy wings	20	?
+mini person	20	?
+obliques	20	?
+tying hair	20	?
+rigging	20	?
+pointing at viewer	20	?
+hair slicked back	20	?
+name tag	20	?
+japanese armor	20	?
+dagger	20	?
+> <	20	?
+playing with own hair	20	?
+imminent kiss	20	action
+transparent	20	?
+twirling hair	20	?
+bowlegged pose	20	?
+\m/	20	?
+mitsudomoe (shape)	20	?
+tomoe (symbol)	20	?
+crescent hair ornament	20	?
+dancer	20	?
+yellow hairband	20	?
+giant	20	?
+giantess	20	?
+robot	20	?
+mermaid	20	?
+official alternate hair length	20	?
+tabard	20	?
+purple hairband	20	?
+diamond hairband	20	?
+waist cape	20	?
+multiple belts	20	unclassified
+pauldrons	20	?
+pink hairband	20	?
+red theme	20	?
+hair extensions	20	?
+ring hair extensions	20	?
+tentacle sex	20	?
+parted hair	20	?
+breastplate	20	?
+frog hair ornament	20	?
+snake hair ornament	20	?
+aiguillette	20	?
+armchair	20	?
+hair on horn	20	?
+shark hair ornament	20	?
+dual persona	20	?
+crotch rope	20	?
+glowing eye	20	?
+fighting stance	20	?
+bullpup	20	?
+hair beads	20	?
+bow (weapon)	20	?
+holding mask	20	?
+sphere earrings	20	?
+goggles around neck	20	unclassified
+christmas ornaments	20	?
+frilled hair tubes	20	?
+hair tie in mouth	20	?
+orb	20	?
+crescent hat ornament	20	?
+greaves	20	?
+aiming	20	?
+spear	20	?
+fantasy	20	?
+frilled hairband	20	?
+rabbit hair ornament	20	?
+sadism	20	?
+multicolored background	20	?
+floating object	20	?
+roswaal mansion maid uniform	20	?
+voice actor connection	20	?
+rei no himo	20	?
+armored dress	20	?
+multiple wings	20	?
+scenery	20	?
+sailor bikini	20	?
+abyssal ship	20	?
+flat cap	20	?
+ship turret	20	?
+game console	19	?
+planted sword	19	?
+laptop	19	?
+hair ears	19	?
+green hairband	19	?
+hair horns	19	?
+bondage outfit	19	?
+plum blossoms	19	?
+armpit hair	19	?
+orange hairband	19	?
+ring hair ornament	19	?
+spider web print	19	?
+hands on another's chest	19	pose
+reverse trap	19	?
+alternate hair length	18	?
+poker chip	18	?
+bulletproof vest	18	?
+dominatrix	18	?
+wedding	18	?
+loincloth	18	?
+ladle	18	?
+cat boy	18	?
+spiked hairband	18	?
+bandaid hair ornament	18	?
+hair through headwear	18	?
+space	18	?
+spider lily	18	?
+milking machine	18	?
+torii	18	?
+cannon	18	?
+walkie-talkie	17	?
+garreg mach monastery uniform	17	?
+gakuran	17	?
+crazy eyes	17	?
+ruins	17	?
+2023	17	?
+small penis	17	?
+orange neckerchief	17	?
+musical note hair ornament	17	?
+holding dagger	17	?
+colored tongue	17	?
+mechanical wings	17	?
+thorns	17	?
+white cloak	17	?
+name connection	17	?
+multi-tied hair	17	?
+playing instrument	17	?
+2021	17	?
+sailor senshi uniform	17	?
+popped collar	17	?
+science fiction	16	?
+amazon position	16	?
+dildo riding	16	action
+checkered background	16	?
+black armor	16	?
+cross scar	16	?
+scar on leg	16	?
+breast smother	16	?
+cable tail	16	?
+bolt action	16	?
+spider web	16	?
+mecha musume	16	?
+shorts under dress	16	?
+german clothes	16	?
+harpy	16	?
+blood splatter	16	?
+colored nipples	15	?
+sink	15	unclassified
+cousins	15	?
+hairy	15	?
+feather-trimmed sleeves	15	?
+two-tone bodysuit	15	?
+female pervert	15	?
+shoulder pads	15	?
+blowing kiss	15	?
+lounge chair	15	?
+poking	15	?
+jackal ears	15	?
+torn sleeves	15	?
+between thighs	15	?
+mouse (animal)	15	?
+multicolored clothes	15	?
+long coat	15	?
+corded phone	15	?
+bat hair ornament	15	?
+star hat ornament	15	?
+faulds	15	?
+holding sheath	15	?
+flower ornament	15	?
+black feathers	15	?
+parfait	15	?
+gohei	15	?
+mushroom	14	?
+spread fingers	14	?
+faucet	14	?
+poke ball print	14	?
+shouting	14	?
+arm hair	14	?
+slime girl	14	?
+caustics	14	?
+mechanical ears	14	?
+hand on glass	14	?
+yin yang	14	?
+shotgun	14	?
+outie navel	14	?
+purple sky	14	?
+star symbol background	14	?
+taimanin suit	14	?
+miniboy	14	?
+d-pad hair ornament	14	?
+pointing up	14	?
+robot ears	14	?
+unsheathed	14	?
+feather trim	14	?
+brown leotard	14	?
+fake cover	14	?
+winged arms	14	?
+respirator	14	?
+blood from mouth	14	?
+forehead protector	14	?
+otonokizaka school uniform	14	?
+broom riding	14	?
+heads together	14	?
+back-to-back	14	?
+whispering	13	?
+one-eyed	13	?
+wide shot	13	?
+nipple jewelry	13	accessory
+alien	13	?
+turtle shell	13	?
+insect wings	13	?
+shoulder strap	13	?
+stained glass	13	?
+boxers	13	?
+finger in own mouth	13	?
+arabian clothes	13	?
+demon slayer uniform	13	?
+brown hairband	13	?
+blank eyes	13	character
+visible air	13	?
+inkling	13	?
+holding bow (weapon)	13	?
+horn ring	13	?
+yellow sclera	13	?
+holly	13	?
+obiage	13	?
+torpedo	13	?
+fur coat	13	?
+boxing gloves	13	?
+robot girl	13	?
+horn bow	13	?
+griffin & kryuger military uniform	13	?
+crescent print	13	?
+trading card	13	?
+fish hair ornament	13	?
+orange kimono	13	?
+ribbon-trimmed skirt	13	?
+trident	13	?
+gap (touhou)	13	?
+crescent pin	13	?
+stone wall	12	?
+core crystal (xenoblade)	12	?
+cracked skin	12	?
+jujutsu tech uniform	12	clothing
+different reflection	12	?
+frilled ribbon	12	?
+leg hair	12	?
+sunflower hair ornament	12	?
+looking at breasts	12	?
+animal penis	12	?
+gag harness	12	?
+kunai	12	?
+multiple braids	12	?
+drugs	12	?
+vibrator in thighhighs	12	clothing
+strap-on	12	?
+transformation	12	?
+nose ring	12	?
+hairjob	12	?
+jester cap	12	?
+infirmary	12	?
+prayer beads	12	?
+mimikaki	12	?
+vibrator under panties	12	?
+dougi	12	?
+flower bracelet	12	?
+qingdai guanmao	12	?
+crocodilian tail	12	?
+explosive	12	?
+usekh collar	12	?
+moonlight	12	?
+vial	12	?
+kissing cheek	12	?
+fur-trimmed legwear	12	?
+castle	12	?
+candy cane	12	?
+cropped vest	12	?
+flame print	12	?
+burn scar	12	?
+star pasties	12	?
+folding chair	12	?
+chaps	12	?
+anniversary	12	?
+planet	12	?
+lotus	12	?
+circle name	12	?
+lemon slice	12	?
+tail bell	12	?
+eyelash ornament	11	?
+birthday	11	?
+crazy smile	11	?
+brown lips	11	?
+unsheathing	11	?
+panda ears	11	?
+anchor choker	11	?
+cyberpunk	11	?
+lone nape hair	11	?
+envelope	11	?
+banknote	11	unclassified
+minigirl	11	?
+holding behind back	11	?
+split ponytail	11	?
+kote	11	?
+quill	11	?
+green lips	11	?
+blue tongue	11	?
+team rocket	11	?
+team rocket uniform	11	?
+untying	11	?
+staring	11	?
+bridal legwear	11	?
+talisman	11	?
+ankh	11	?
+explosion	11	?
+toilet use	11	?
+unitard	11	?
+aiming at viewer	11	?
+kalashnikov rifle	11	?
+starry sky print	11	?
+christmas present	11	?
+carrying over shoulder	11	?
+purple scarf	11	?
+power symbol	11	?
+bone	11	?
+aqua hat	11	?
+hairpods	11	?
+bleeding	11	unclassified
+french fries	11	?
+arm wrap	11	?
+arrow (projectile)	11	?
+dove	11	?
+sig sauer	11	?
+year of the ox	11	?
+diamond button	11	?
+hooded capelet	11	?
+canopy bed	10	?
+gerudo	10	?
+tengu-geta	10	?
+frog	10	?
+fatui coat	10	?
+unworn boots	10	?
+cat ear hairband	10	?
+cum in container	10	?
+year of the rabbit	10	?
+female goblin	10	?
+animal feet	10	?
+onigiri	10	?
+writing	10	?
+o o	10	?
+green bodysuit	10	?
+green capelet	10	?
+hexagram	10	?
+prison clothes	10	?
+anti-materiel rifle	10	?
+cartoon bone	10	?
+left-handed	10	?
+yellow rose	10	?
+plaid panties	10	?
+h&k ump	10	?
+german flag	10	?
+tricorne	10	?
+licking another's face	10	?
+monsterification	10	?
+checkered necktie	10	?
+brown cape	10	?
+ammunition	10	?
+cooler	10	?
+digimon (creature)	10	unclassified
+leather gloves	10	?
+diffraction spikes	10	?
+dirndl	10	?
+2020	10	?
+m4 carbine	10	?
+prehensile hair	10	?
+coat dress	10	?
+blue trim	10	clothing
+in tree	10	?
+feeding	10	?
+white hood	10	?
+circle	10	?
+two-tone bow	10	?
+cone horns	10	?
+aircraft	9	?
+gaming chair	9	?
+tribal	9	?
+monkey tail	9	?
+vertical-striped pantyhose	9	?
+steering wheel	9	?
+weightlifting	9	?
+knight	9	?
+hand on own forehead	9	?
+kouhaku nawa	9	?
+chinese hairpin	9	?
+crowd	9	?
+frilled cuffs	9	?
+full-body tattoo	9	?
+hammer	9	?
+mecha	9	?
+sobu high school uniform	9	?
+sword over shoulder	9	?
+shuujin academy school uniform	9	?
+apron lift	9	?
+rudder footwear	9	?
+tentacle pit	9	?
+multiple scars	9	?
+dirty feet	9	?
+driving	9	?
+single hair tube	9	?
+humanoid robot	9	?
+zombie pose	9	?
+champagne	9	?
+spatula	9	?
+firing	9	?
+leaf on head	9	?
+plaid vest	9	?
+inflatable toy	9	?
+utility belt	9	?
+costume switch	9	?
+eye trail	9	concept
+torn cape	9	?
+shuriken	9	?
+cold	9	?
+tuxedo	9	?
+lightning	9	?
+ankle lace-up	9	?
+octopus	9	?
+dog boy	9	?
+power symbol-shaped pupils	9	?
+bird tail	9	?
+horror (theme)	9	?
+fur-trimmed kimono	9	?
+horseshoe ornament	9	?
+harvin	9	?
+scope	9	?
+tracen swimsuit	9	?
+sheikah	8	?
+lace-trimmed hairband	8	?
+shooting star	8	?
+holding ladle	8	?
+grey hairband	8	?
+plaid pants	8	clothing
+stick	8	?
+yellow skin	8	?
+boxer briefs	8	?
+stage lights	8	?
+tail ring	8	?
+aqua gloves	8	?
+triforce	8	?
+holding coin	8	?
+before and after	8	unclassified
+sling bikini top	8	?
+alternate universe	8	?
+blue headband	8	?
+oversized breast cup	8	?
+audience	8	?
+joy-con	8	?
+multicolored hairband	8	?
+hand on hilt	8	?
+carrot necklace	8	?
+people	8	unclassified
+blue veil	8	?
+meat	8	?
+fog	8	?
+military vehicle	8	?
+dice hair ornament	8	?
+two-tone legwear	8	?
+striped hairband	8	?
+undead	8	?
+tusks	8	?
+starry hair	8	?
+mole above mouth	8	?
+legwear garter	8	?
+object namesake	8	?
+holding burger	8	?
+steak	8	?
+green one-piece swimsuit	8	?
+hagoromo	8	?
+vibrator on nipple	8	?
+tombstone	8	?
+mandarin orange	8	?
+single pauldron	8	?
+head chain	8	?
+gold coin	8	?
+monster boy	8	?
+ace of spades	8	?
+arm armor	8	?
+butterfly wings	8	?
+ship	8	?
+gae bolg (fate)	8	?
+bruise on face	8	?
+unconscious	8	?
+skeleton print	8	?
+fountain	8	?
+white fur	8	?
+happy tears	8	?
+shrimp	8	?
+wrench	8	?
+eastern dragon	8	?
+column	8	?
+claw ring	8	?
+torpedo tubes	8	?
+mechanical pencil	8	?
+debris	8	?
+kamisato clan (emblem)	8	?
+oni mask	8	?
+deer girl	8	?
+flaming eye	8	?
+greatsword	8	?
+star ornament	8	?
+holding sack	8	?
+circle skirt	8	?
+red mask	8	?
+gekkoukan high school uniform	8	?
+fluffy	7	?
+huge dildo	7	?
+crazy	7	?
+brown collar	7	?
+coconut	7	?
+rainbow hair	7	?
+happi	7	?
+horse penis	7	?
+red oni	7	?
+on lap	7	?
+new school swimsuit	7	?
+holding shirt	7	?
+red apron	7	?
+large ears	7	?
+cleaning	7	?
+alternate form	7	?
+dynamax band	7	?
+yellow apron	7	?
+transparent wings	7	?
+kurokote	7	?
+embers	7	?
+when you see it	7	?
+sex machine	7	?
+side cape	7	?
+popped button	7	?
+dumpling	7	?
+taur	7	?
+princess	7	?
+kuromorimine military uniform	7	clothing
+marker	7	?
+pectoral cleavage	7	?
+pornography	7	?
+grenade	7	?
+legband	7	?
+pizza	7	?
+tasuki	7	?
+candy hair ornament	7	?
+musou isshin (genshin impact)	7	?
+aestus estus	7	?
+barrel	7	unclassified
+tam o' shanter	7	?
+deerstalker	7	?
+smokestack hair ornament	7	?
+kusazuri	7	?
+wooden fence	7	?
+print sleeves	7	?
+sharp toenails	7	accessory
+ultra ball	7	?
+green tank top	7	?
+hololive idol uniform (origin)	7	?
+hiding	7	?
+hexagon print	7	?
+sailor	7	?
+purple-framed eyewear	7	?
+failure	7	?
+bamboo forest	7	?
+biting ear	7	?
+arrow through heart	7	?
+insignia	7	?
+single boot	7	?
+pointing at another	7	?
+ainu clothes	7	?
+love letter	7	?
+sparkle background	7	?
+animal skull	7	?
+abuse	7	?
+native american	7	?
+two-tone cape	7	?
+rubble	7	?
+smoking barrel	7	?
+glock	7	?
+banana	7	?
+red cross	7	?
+super saiyan	7	?
+doctor	7	?
+camouflage jacket	7	?
+green headband	7	?
+kitchen knife	7	?
+mechanical legs	7	exposure
+duster	7	?
+diamond hair ornament	7	?
+bass guitar	7	?
+lance	7	?
+dress swimsuit	7	?
+wooden chair	7	?
+shoulder belt	7	?
+polka dot dress	7	?
+pinching	7	?
+ladder	7	?
+mahjong tile	7	?
+gradient legwear	7	?
+round-bottom flask	7	?
+sitting in tree	7	?
+makizushi	7	?
+dalachi (headdress)	7	?
+no lineart	7	?
+kita high school uniform	7	?
+purple serafuku	7	?
+spread wings	7	?
+front ponytail	7	?
+winged helmet	7	?
+clover hair ornament	7	?
+brown wings	7	?
+roman numeral	7	?
+stuffed winged unicorn	7	?
+mechabare	7	?
+airplane	6	?
+menu	6	?
+ouji fashion	6	?
+chest hair	6	?
+body hair	6	?
+samurai	6	?
+bread slice	6	?
+locked arms	6	exposure
+cum on male	6	?
+handsfree ejaculation	6	?
+demon boy	6	?
+hooded robe	6	?
+selfcest	6	?
+flight deck	6	?
+cheek poking	6	?
+pizza box	6	?
+casino	6	?
+bus stop	6	unclassified
+buttoned cuffs	6	?
+ink	6	?
+drying hair	6	?
+messy room	6	?
+holding hammer	6	?
+multiple weapons	6	?
+perfume bottle	6	?
+palms	6	?
+naranja academy school uniform	6	?
+buck teeth	6	?
+bean bag chair	6	?
+gorget	6	?
+mash kyrielight (dangerous beast) (cosplay)	6	?
+hand mirror	6	?
+tank	6	?
+chainsaw	6	?
+chalk	6	?
+ruler	6	unclassified
+breasts on head	6	?
+cheese	6	?
+kamiyama high school uniform (hyouka)	6	?
+gibson les paul	6	unclassified
+pink cape	6	?
+sequential	6	?
+analog clock	6	?
+nudist	6	?
+back-print panties	6	?
+blue robe	6	?
+ryouou school uniform	6	?
+surprise kiss	6	?
+lizard tail	6	?
+multicolored bow	6	?
+single epaulette	6	?
+yellow butterfly	6	?
+blue shawl	6	?
+you're doing it wrong	6	?
+beer bottle	6	?
+neon trim	6	?
+ramen	6	?
+from outside	6	?
+seigaiha	6	?
+tiger	6	?
+bubble tea challenge	6	?
+stitched arm	6	?
+puppet	6	?
+black outline	6	?
+hat over one eye	6	?
+egg hair ornament	6	?
+french flag	6	?
+delinquent	6	?
+holding mop	6	?
+police badge	6	?
+sakuramon	6	?
+anchor necklace	6	?
+barefoot sandals (jewelry)	6	?
+brick floor	6	?
+dropping	6	?
+m1911	6	?
+ushanka	6	?
+tulip hat	6	?
+spiked halo	6	?
+fur-trimmed cloak	6	?
+white umbrella	6	?
+hydrokinesis	6	?
+male playboy bunny	6	?
+aqua leotard	6	?
+strawberry shortcake	6	?
+jingasa	6	?
+cat day	6	?
+lily pad	6	?
+aqua hairband	6	?
+linear hatching	6	?
+fox boy	6	?
+vampire costume	6	?
+thick arms	6	?
+orange bodysuit	6	?
+tate eboshi	6	?
+throwing	6	?
+wheelchair	6	?
+diadem	6	?
+japari symbol	6	?
+dotted line	6	?
+inkwell	6	?
+official alternate color	6	?
+adjusting necktie	6	?
+bird legs	6	?
+hadanugi dousa	6	?
+string of fate	6	?
+submerged	6	?
+company connection	6	?
+mummy	6	?
+smokestack	6	?
+eye of horus	6	?
+animalization	6	?
+hydrangea	6	?
+floating scarf	6	?
+cliff	6	?
+flame-tipped tail	6	?
+plaid bra	6	?
+green tunic	6	?
+battle axe	6	?
+tokyo-3 middle school uniform	6	?
+banner	6	?
+happy valentine	6	?
+kibito high school uniform	6	?
+holding jewelry	6	?
+kariginu	6	?
+matching outfits	6	?
+tengu	6	?
+blood stain	6	?
+extra faces	5	?
+purple umbrella	5	?
+orange ascot	5	?
+tropical fish	5	?
+spiked tail	5	?
+konohagakure symbol	5	?
+self-harm	5	?
+hand on lap	5	?
+asticassia school uniform	5	?
+2017	5	?
+title	5	?
+half mask	5	?
+cursor	5	?
+hourglass	5	?
+full armor	5	?
+owl ears	5	?
+hair flip	5	?
+zora	5	?
+armored gloves	5	?
+christmas lights	5	?
+wire	5	?
+elezen	5	?
+diving suit	5	?
+wetsuit	5	?
+kissing hand	5	?
+dwarf	5	?
+cross-laced legwear	5	?
+spitting	5	?
+broken weapon	5	?
+rice	5	?
+star brooch	5	?
+kuji-in	5	?
+extra mouth	5	?
+naoetsu high school uniform	5	?
+orange rose	5	?
+bat ears	5	?
+quiver	5	?
+electric plug	5	?
+consensual tentacles	5	?
+roots (hair)	5	?
+orange skin	5	?
+sakuragaoka high school uniform	5	?
+red sky	5	?
+sponge	5	?
+combat boots	5	?
+materia	5	?
+crepe	5	?
+video camera	5	?
+detective	5	?
+thighhighs over pantyhose	5	?
+horse	5	?
+floating card	5	?
+sidecut	5	?
+pyrokinesis	5	?
+reindeer costume	5	?
+player 2	5	?
+spirit	5	?
+tiger stripes	5	?
+desert	5	?
+ramune	5	?
+boobplate	5	?
+sidewalk	5	?
+androgyne symbol	5	?
+holding envelope	5	?
+hand puppet	5	?
+red armor	5	?
+blowing	5	?
+traditional nun	5	?
+kissing forehead	5	?
+venus symbol	5	?
+halberd	5	?
+st. gloriana's school uniform	5	?
+jaguar tail	5	?
+blue cloak	5	?
+breast conscious	5	?
+rod of remorse	5	?
+saw	5	?
+bookmark	5	?
+goldfish	5	?
+ears visible through hair	5	?
+no gloves	5	?
+applying makeup	5	?
+coral	5	?
+liquid hair	5	?
+turban	5	?
+battle	5	?
+glowstick	5	?
+wolf	5	?
+brown sash	5	?
+easel	5	?
+icing	5	?
+machine gun	5	?
+blood on arm	5	?
+queen (chess)	5	?
+| |	5	unclassified
+wakizashi	5	?
+multiple swords	5	?
+orange leotard	5	?
+holding ribbon	5	?
+heckler & koch	5	?
+poke ball symbol	5	?
+rainbow order	5	?
+blue hood	5	?
+hammer and sickle	5	?
+anzio school uniform	5	?
+lake	5	?
+burnt clothes	5	?
+non-humanoid robot	5	?
+polka dot ribbon	5	?
+skull ornament	5	?
+moss	5	?
+mahjong	5	?
+vertical-striped shorts	5	?
+blue helmet	5	?
+union jack	5	?
+bear hair ornament	5	?
+danmaku	5	?
+hatsune miku (cosplay)	5	?
+holding cane	5	?
+shell bikini	5	?
+two-tone hairband	5	?
+jaguar ears	5	?
+rectangular mouth	5	?
+infinity symbol	5	?
+rubber boots	5	?
+ankle wrap	5	?
+potara earrings	5	?
+master sword	5	?
+green belt	5	accessory
+grapes	5	?
+arm cannon	5	?
+spinning	5	?
+karakasa obake	5	?
+sword of hisou	5	?
+icho private high school uniform	5	?
+corpse	5	?
+sheep	5	?
+king (chess)	5	?
+cheek-to-cheek	5	?
+takoyaki	5	?
+watermelon bar	5	?
+burning	5	?
+easter egg	5	?
+white lily	5	?
+moon (ornament)	5	?
+wading pool	4	?
+two-sided skirt	4	?
+strawberry hair ornament	4	?
+toga	4	?
+role reversal	4	?
+salaryman	4	?
+bishounen	4	?
+ribbed bodysuit	4	?
+orange sleeves	4	?
+cooking pot	4	?
+ejaculating while penetrated	4	?
+spiked shell	4	?
+cave	4	?
+space helmet	4	?
+yellow bodysuit	4	?
+reptile girl	4	?
+pink capelet	4	?
+drawing tablet	4	?
+hand wraps	4	?
+ofuda on clothes	4	?
+rooftop	4	?
+plant girl	4	?
+sick	4	?
+scarf over mouth	4	?
+stopwatch	4	?
+penis peek	4	?
+flaming weapon	4	?
+nissin cup noodle	4	?
+star of david	4	?
+spit take	4	?
+st. gloriana's military uniform	4	?
+nostrils	4	?
+arachne	4	?
+volleyball net	4	?
+holding mirror	4	?
+ball and chain restraint	4	?
+gold armor	4	?
+glowing horns	4	?
+machine	4	?
+tablecloth	4	?
+real life insert	4	?
+yasogami school uniform	4	?
+tower	4	?
+pillbox hat	4	?
+ruffling hair	4	?
+club (weapon)	4	?
+hooded dress	4	?
+pavement	4	?
+gold crown	4	?
+deformed	4	?
+blue tabard	4	?
+railroad tracks	4	?
+globe	4	?
+open window	4	?
+shotgun shell	4	?
+flower over eye	4	?
+map	4	?
+pineapple	4	?
+weighing scale	4	?
+tri tails	4	?
+adam's apple	4	?
+object through head	4	?
+torn jacket	4	?
+blue armor	4	?
+fusion	4	?
+bamboo steamer	4	?
+hill	4	?
+noose	4	?
+print bow	4	?
+dock	4	?
+flower on head	4	?
+hakama pants	4	?
+pump action	4	?
+tonfa	4	?
+2019	4	?
+electrokinesis	4	?
+crescent facial mark	4	?
+white armor	4	?
+post-apocalypse	4	?
+tied up (nonsexual)	4	?
+bath stool	4	?
+striped tail	4	?
+2018	4	?
+fur cape	4	?
+manga cover	4	?
+triple penetration	4	?
+collared vest	4	?
+transparent umbrella	4	?
+white scales	4	?
+spandex	4	?
+kirin (armor)	4	?
+floating cape	4	?
+pink vest	4	?
+creator connection	4	?
+yellow feathers	4	?
+head on chest	4	pose
+single stripe	4	?
+drawing sword	4	?
+shoulder spikes	4	?
+cracked floor	4	?
+sam browne belt	4	?
+spoken food	4	?
+jungle	4	?
+2016	4	?
+beretta 92	4	?
+hair brush	4	?
+year of the tiger	4	?
+train station	4	?
+grey cape	4	?
+saiyan	4	?
+blood on leg	4	?
+mascot	4	?
+eyebrow cut	4	?
+asymmetrical dual wielding	4	?
+bowler hat	4	?
+scar on mouth	4	?
+graveyard	4	?
+bare pectorals	4	?
+kettle	4	?
+squirrel	4	?
+sandwich	4	?
+huge moon	4	?
+attack	4	?
+fourth east high school uniform	4	?
+what	4	?
+hologram	4	?
+human scabbard	4	?
+kinchaku	4	?
+glowing butterfly	4	?
+pine tree	4	?
+cotton candy	4	?
+holding cotton candy	4	?
+ready to draw	4	?
+laevatein (touhou)	4	?
+earth (planet)	4	?
+holding wrench	4	?
+puffy pants	4	?
+swimming	4	?
+forehead-to-forehead	4	?
+crest	4	?
+wavy eyes	4	character
+on railing	4	?
+phonograph	4	?
+tongs	4	?
+marking on cheek	4	?
+birthday cake	4	?
+ribbon-trimmed collar	4	?
+h&k hk416	4	?
+pink umbrella	4	?
+american flag legwear	4	?
+coffin	4	?
+fish print	4	?
+yellow cape	4	?
+multicolored cape	4	?
+flower in mouth	4	?
+violin	4	?
+flower brooch	4	?
+wringing clothes	4	?
+medal	4	?
+cage	4	?
+brown theme	4	?
+mars symbol	4	?
+cheek pinching	4	?
+ginkgo leaf	4	?
+object head	4	?
+holding shield	4	?
+print shorts	4	?
+darkness	4	?
+cowboy western	4	?
+tapir tail	4	?
+high kick	4	?
+egg (food)	4	?
+fried egg	4	?
+bowl cut	4	?
+holding arrow	4	?
+dowsing rod	4	?
+toast	4	?
+town	4	?
+excalibur morgan (fate)	4	?
+glowing weapon	4	?
+eden academy school uniform	4	?
+sleeping upright	4	?
+striker unit	4	?
+cocktail	4	?
+orange sailor collar	4	?
+official alternate eye color	4	?
+carrying under arm	4	?
+blood in hair	4	?
+holding spatula	4	?
+glass bottle	4	?
+casting spell	4	?
+bandaid on forehead	4	?
+duck	4	?
+behind-the-head headphones	4	?
+nail (hardware)	4	?
+holding saucer	4	?
+torn scarf	4	?
+crane (machine)	4	?
+rice bowl	4	?
+yellow sky	4	?
+breath weapon	4	?
+breathing fire	4	?
+hakurei reimu (cosplay)	4	?
+eye focus	4	?
+pie	4	?
+red track suit	4	?
+covering another's eyes	3	?
+clover print	3	?
+dakimakura (object)	3	?
+pancake	3	?
+ipod	3	?
+dog penis	3	?
+buster sword	3	?
+death	3	?
+boar	3	?
+long nose	3	?
+snack	3	?
+messy	3	unclassified
+holding teapot	3	?
+overgrown	3	?
+candlelight	3	?
+misunderstanding	3	?
+grenade launcher	3	?
+fourth wall	3	?
+swim cap	3	?
+breast expansion	3	?
+cephalopod eyes	3	?
+short jumpsuit	3	?
+clothesline	3	?
+cherry hair ornament	3	?
+checkered sash	3	?
+rubber gloves	3	?
+gymnastics	3	?
+playing sports	3	?
+scylla	3	?
+haniwa (statue)	3	?
+under tree	3	?
+beach chair	3	?
+eagle	3	?
+hand on headphones	3	?
+shopping	3	?
+torn swimsuit	3	?
+hanasakigawa school uniform	3	clothing
+monkey ears	3	?
+snake hair	3	?
+chainmail	3	?
+expressive hair	3	?
+arched crown	3	?
+horned helmet	3	?
+puff and slash sleeves	3	?
+fur-trimmed shirt	3	?
+multiple riders	3	?
+arthropod limbs	3	?
+oversized food	3	?
+crystal ball	3	?
+energy ball	3	?
+silver trim	3	?
+clown	3	?
+planet hair ornament	3	?
+heart in heart hands	3	?
+trick or treat	3	?
+layered shirt	3	?
+have to pee	3	?
+pants rolled up	3	?
+falchion (fire emblem)	3	?
+conductor baton	3	?
+akeome	3	?
+ammunition belt	3	?
+hexagon	3	?
+pet bowl	3	concept
+stitched mouth	3	?
+sidelocks tied back	3	?
+rainbow gradient	3	?
+scar on forehead	3	?
+holding letter	3	?
+shinsengumi	3	?
+paddle	3	?
+folded hair	3	?
+fireflies	3	?
+headless	3	?
+flying fish	3	?
+heart hands duo	3	?
+laundry	3	?
+curly eyebrows	3	?
+holding briefcase	3	?
+aqua kimono	3	clothing
+keizoku military uniform	3	?
+diving mask	3	?
+sideburns	3	?
+martial arts belt	3	?
+shovel	3	?
+japan national police	3	?
+grey apron	3	?
+in palm	3	?
+holding skull	3	?
+keep out	3	?
+tentacles under clothes	3	?
+swim briefs	3	?
+board game	3	?
+jojo pose	3	?
+wreath	3	?
+floating weapon	3	?
+orange theme	3	?
+sundae	3	?
+nengajou	3	?
+bear tail	3	?
+horseback riding	3	?
+pink wrist cuffs	3	?
+yuigaoka school uniform	3	?
+yellow raincoat	3	?
+camcorder	3	?
+happy halloween	3	?
+naginata	3	?
+visor (armor)	3	?
+helicopter	3	?
+flute	3	?
+pinstripe suit	3	?
+holding fishing rod	3	?
+holding stick	3	?
+hooded bodysuit	3	?
+traditional youkai	3	?
+yellow pantyhose	3	?
+bartender	3	?
+2014	3	?
+unicorn	3	?
+multiple others	3	?
+shin guards	3	?
+meiji schoolgirl uniform	3	?
+solid oval eyes	3	?
+italian flag	3	?
+sweets	3	?
+pixelated	3	?
+holding crepe	3	?
+two-sided cloak	3	?
+snow rabbit	3	?
+chewing	3	?
+brushing another's hair	3	?
+brushing hair	3	?
+brown fur	3	?
+shell hair ornament	3	?
+path	3	?
+lord camelot (fate)	3	?
+cow	3	?
+pointed crown	3	?
+mutual hug	3	?
+animal hug	3	?
+ice skates	3	?
+thermos	3	?
+rabbit boy	3	?
+time paradox	3	?
+stole	3	?
+holding branch	3	?
+drill	3	?
+no eyepatch	3	?
+pier	3	?
+windowsill	3	?
+holding fish	3	?
+newspaper	3	?
+animal on lap	3	?
+striped one-piece swimsuit	3	?
+frilled ascot	3	accessory
+polka dot swimsuit	3	?
+pearl hair ornament	3	?
+food on head	3	?
+kuromorimine school uniform	3	?
+nib pen (object)	3	?
+aqua theme	3	?
+bowing	3	?
+flower necklace	3	?
+\n/	3	?
+spring (season)	3	?
+double \m/	3	?
+crossbow	3	?
+buzz cut	3	?
+sketchbook	3	?
+finger to face	3	?
+kepi	3	?
+blue outline	3	?
+shoulder sash	3	?
+stone stairs	3	?
+utaite	3	?
+centaur	3	?
+holding gohei	3	?
+dragging	3	?
+stab	3	?
+color connection	3	?
+power armor	3	?
+jester	3	?
+shared clothes	3	?
+cauldron	3	?
+rook (chess)	3	?
+lightning bolt hair ornament	3	?
+paradis military uniform	3	?
+navel hair	3	?
+excalibur (fate/stay night)	3	?
+ivy	3	?
+aquarium	3	?
+pravda school uniform	3	?
+dvd cover	3	?
+noses touching	3	?
+costume	3	?
+kaleidostick	3	?
+canvas (object)	3	?
+concert	3	?
+traffic light	3	?
+confession	3	?
+snorkel	3	?
+drumsticks	3	?
+holding drumsticks	3	?
+crotch plate	3	?
+asa no ha (pattern)	3	?
+glutton	3	?
+earth (ornament)	3	?
+loaded interior	3	?
+telescope	3	?
+scooter	3	?
+karaoke	2	?
+hikarizaka private high school uniform	2	?
+otaku	2	?
+orange jumpsuit	2	?
+hairdressing	2	?
+hole	2	?
+school briefcase	2	?
+koi	2	?
+fish boy	2	?
+kishimen hair	2	?
+pastry	2	?
+purple rope	2	?
+mitre	2	?
+jetpack	2	?
+camellia	2	?
+hitting	2	?
+spider	2	?
+haneoka school uniform	2	?
+rice on face	2	?
+fish (food)	2	?
+grill	2	?
+kaiju	2	?
+<|> <|>	2	?
+blue jumpsuit	2	?
+black male swimwear	2	?
+ooarai military uniform	2	?
+neck fur	2	?
+blank speech bubble	2	?
+bear	2	?
+short tail	2	?
+through medium	2	?
+through screen	2	?
+bandaged fingers	2	?
+bloodshot eyes	2	?
+on shoulder	2	?
+papers	2	?
+kanabou	2	?
+spiked club	2	?
+cream on face	2	?
+hard hat	2	?
+age progression	2	?
+knotted penis	2	?
+gills	2	?
+digitigrade	2	?
+soccer uniform	2	?
+yellow fur	2	?
+sode	2	?
+character age	2	?
+purple robe	2	?
+uva academy school uniform	2	?
+sausage	2	?
+dark aura	2	?
+butterfly brooch	2	?
+wig	2	?
+electrical outlet	2	?
+historical name connection	2	?
+sakugawa school uniform	2	?
+grey theme	2	?
+solid eyes	2	?
+mega pokemon	2	?
+multiple heads	2	?
+golf club	2	?
+blue bandana	2	?
+whale	2	?
+green hakama	2	?
+sandwiched	2	?
+treasure chest	2	?
+bat girl	2	?
+wolf boy	2	?
+plaid ribbon	2	?
+shrimp tempura	2	?
+tempura	2	?
+living clothes	2	?
+purple tongue	2	?
+disembodied head	2	?
+single strap	2	?
+tools	2	?
+0 0	2	?
+scissor blade (kill la kill)	2	?
+nintendo ds	2	?
+oohashi high school uniform	2	?
+psychic	2	?
+laser	2	?
+bus	2	?
+dotted background	2	?
+ashford academy school uniform	2	?
+mithra (ff11)	2	?
+playstation portable	2	?
+cleaver	2	?
+yarn	2	?
+yarn ball	2	?
+blood from eyes	2	?
+star-shaped eyewear	2	?
+truth	2	?
+nanairogaoka middle school uniform	2	?
+bc freedom military uniform	2	?
+talons	2	?
+mace	2	?
+snail	2	?
+severed head	2	?
+clothes	2	?
+cucumber	2	?
+gunblade	2	?
+pig	2	?
+barbed wire	2	?
+checkered kimono	2	?
+stone lantern	2	?
+aurora	2	?
+shared speech bubble	2	?
+mini-hakkero	2	?
+sauce	2	?
+hot dog	2	?
+island	2	?
+collared cape	2	?
+storm	2	?
+shell necklace	2	?
+medallion	2	?
+american flag dress	2	?
+pink hakama	2	?
+squid	2	?
+torture	2	?
+truck	2	?
+skull mask	2	?
+determined	2	?
+purple armor	2	?
+hair dryer	2	?
+climbing	2	?
+antique firearm	2	?
+porch	2	?
+helm	2	?
+heart (organ)	2	?
+objectification	2	?
+single shoulder pad	2	?
+magatama earrings	2	?
+noh mask	2	?
+holding violin	2	?
+collared capelet	2	?
+corn	2	?
+they had lots of sex afterwards (meme)	2	?
+summer festival	2	?
+yunomi	2	?
+good end	2	?
+kikumon	2	?
+in-universe location	2	?
+2015	2	?
+clawed gauntlets	2	?
+fumo (doll)	2	?
+teruterubouzu	2	?
+kourindou tengu costume	2	?
+detached ahoge	2	?
+two-tone fur	2	?
+shoulder carry	2	?
+screw	2	?
+menu board	2	?
+chinese new year	2	?
+portal (object)	2	?
+candy wrapper	2	?
+motherly	2	?
+glowing wings	2	?
+print bowtie	2	?
+two-tone bowtie	2	?
+tree stump	2	?
+slime (creature)	2	?
+clock tower	2	?
+roundel	2	?
+green cloak	2	?
+poke ball theme	2	?
+split theme	2	?
+amplifier	2	?
+head on head	2	?
+clapping	2	?
+two-finger salute	2	?
+horseshoe	2	?
+cyclops	2	?
+streamers	2	?
+apartment	2	?
+sun symbol	2	?
+surrounded by penises	2	?
+head only	2	?
+cat on shoulder	2	?
+bow (music)	2	?
+bolo tie	2	?
+blood on bandages	2	?
+guro	2	?
+impaled	2	?
+nanamori school uniform	2	?
+policeman	2	?
+note	2	?
+red robe	2	?
+...?	2	?
+toast in mouth	2	?
+brick	2	?
+year of the dragon	2	?
+kaname-ishi	2	?
+gathers	2	?
+pawpads	2	?
+duel disk	2	?
+trumpet	2	?
+symmetry	2	?
+fleeing	2	?
+constellation print	2	?
+sparks	2	?
+curry	2	?
+bicycle basket	2	?
+holding scroll	2	?
+splattershot (splatoon)	2	?
+video game	2	?
+bird print	2	?
+circled 9	2	?
+under kotatsu	2	?
+destruction	2	?
+cockpit	2	?
+shiny pokemon	2	?
+bandolier	2	?
+glowing sword	2	?
+birdcage	2	?
+hands in opposite sleeves	2	?
+sunburst	2	?
+holding cake	2	?
+2013	2	?
+radiation symbol	2	?
+donation box	2	?
+multiple legs	2	?
+mitakihara school uniform	2	?
+family crest	2	?
+radio	2	?
+duel	2	?
+checkered scarf	2	?
+hospital	2	?
+solid circle pupils	2	?
+holding pokemon	2	?
+shared scarf	2	?
+art tools in frame	2	?
+nail bat	2	?
+layered kimono	2	?
+lava	2	?
+pelt	2	?
+puffy shorts	2	?
+vocaloid append	2	?
+flock	2	?
+beak	2	?
+winged hat	2	?
+wheat	2	?
+pants tucked in	2	?
+arm on another's shoulder	2	?
+red feathers	2	?
+age regression	2	?
+lalafell	2	?
+whiteboard	2	?
+sorcerer's sutra scroll	2	?
+square-end necktie	2	?
+plume	2	?
+real world location	2	?
+shrine	2	?
+floating book	2	?
+song name	2	?
+hair color connection	2	?
+glowing hair	2	?
+lyrics	2	?
+pagoda	2	?
+alice (alice in wonderland) (cosplay)	2	?
+footwear ribbon	2	?
+kesa	2	?
+<o> <o>	2	?
+chimney	2	?
+stalk in mouth	2	?
+triangle print	2	?
+bubble skirt	2	?
+zodiac	2	?
+easter	2	?
+clothed animal	2	?
+frog print	2	?
+jeweled branch of hourai	2	?
+yin yang orb	2	?
+quarter note	2	?
+mochi	2	?
+dixie cup hat	2	?
+ema	2	?
+hooded cardigan	2	?
+sailor moon redraw challenge (meme)	2	?
+short-sleeved sweater	2	?
+duel academy uniform (yu-gi-oh! gx)	2	?
+butterfly sitting	2	?
+rayman limbs	1	?
+sidesaddle	1	?
+no testicles	1	?
+multicolored fur	1	?
+fiery hair	1	?
+hoop	1	?
+tsukinomori school uniform	1	?
+hospital gown	1	?
+ornate border	1	?
+tentacles on male	1	?
+anglerfish	1	?
+panzer iv	1	?
+themed object	1	?
+crane (animal)	1	?
+green eyeshadow	1	?
+japanese flag	1	?
+implied yaoi	1	?
+priest	1	?
+old woman	1	?
+webbed hands	1	?
+windmill	1	?
+kine	1	?
+mallet	1	?
+wyvern	1	?
+patterned	1	?
+power suit	1	?
+wheel	1	?
+red outline	1	?
+waiter	1	?
+light bulb	1	?
+white tiger	1	?
+soldier	1	?
+on roof	1	?
+monkey	1	?
+kiyosumi school uniform	1	?
+otter ears	1	?
+clothed pokemon	1	?
+masked	1	?
+spacesuit	1	?
+white male underwear	1	?
+wanted poster	1	?
+parrot	1	?
+net	1	?
+holding photo	1	?
+picnic	1	?
+tokisadame school uniform	1	?
+ass-to-ass	1	?
+bulletin board	1	?
+reins	1	?
+deer tail	1	?
+bullying	1	?
+light machine gun	1	?
+bird boy	1	?
+ao dai	1	?
+fiery horns	1	?
+embellished costume	1	?
+fleur de lapin uniform	1	?
+alpaca ears	1	?
+take your pick	1	?
+sitting on shoulder	1	?
+bad food	1	?
+squidbeak splatoon	1	?
+werewolf	1	?
+kappougi	1	?
+painting (action)	1	?
+rabbit house uniform	1	?
+purple fur	1	?
+salad	1	?
+argyle sweater	1	?
+sneezing	1	?
+caliburn (fate)	1	?
+red nose	1	?
+food stand	1	?
+minotaur	1	?
+screwdriver	1	?
+pasta	1	?
+spaghetti	1	?
+radish	1	unclassified
+recorder	1	?
+starter pokemon trio	1	?
+child's drawing	1	?
+daruma doll	1	?
+koishi day	1	?
+in bucket	1	?
+white day	1	?
+shared food	1	?
+hands on hilt	1	?
+shimokitazawa high school uniform	1	?
+playing guitar	1	?
+scarlet devil mansion	1	?
+saunders military uniform	1	?
+cutting hair	1	?
+popcorn	1	?
+eldritch abomination	1	?
+propeller	1	?
+lighthouse	1	?
+mannequin	1	?
+grey fur	1	?
+devil fruit power	1	?
+standing on liquid	1	?
+animal on arm	1	?
+theft	1	?
+blue sclera	1	?
+protecting	1	?
+huge eyebrows	1	?
+shared umbrella	1	?
+onmyouji	1	?
+3others	1	?
+self hug	1	?
+april fools	1	?
+oversized animal	1	?
+expressive clothes	1	?
+potato	1	?
+pig ears	1	?
+energy sword	1	?
+sophist's robe (ff14)	1	?
+rocket	1	?
+rocket launcher	1	?
+seal (animal)	1	?
+male maid	1	?
+ladybug	1	?
+window (computing)	1	?
+dress shoes	1	?
+holding bow (music)	1	?
+flaming sword	1	?
+ero guro	1	?
+sailor senshi	1	?
+freediving	1	?
+year of the rat	1	?
+head bump	1	?
+fuuin no tsue	1	?
+floating island	1	?
+cow boy	1	?
+bayonet	1	?
+leather armor	1	?
+dragonfly	1	?
+honda	1	?
+green sclera	1	?
+tanabata	1	?
+tanzaku	1	?
+cart	1	?
+poncho	1	?
+pink blood	1	?
+green wings	1	?
+washing	1	?
+yordle	1	?
+pancake stack	1	?
+pith helmet	1	?
+rising sun flag	1	?
+art brush	1	?
+heads-up display	1	?
+stand (jojo)	1	?
+spitroast	1	?
+acoustic guitar	1	?
+bud	1	?
+ketchup	1	?
+tomoeda elementary school uniform	1	?
+plate armor	1	?
+bo staff	1	?
+xd	1	?
+propeller fighter	1	?
+pokedex number	1	?
+comforting	1	?
+battle rifle	1	?
+duckling	1	?
+varia suit	1	?
+leg between thighs	1	?
+child carry	1	?
+watering can	1	?
+mast	1	?
+red crown	1	?
+couter	1	?
+dust	1	?
+parka	1	?
+brown border	1	?
+fighting	1	?
+a certain high school uniform	1	?
+rider belt	1	?
+mixing bowl	1	?
+henshin	1	?
+square	1	?
+kimono skirt	1	?
+holding pizza	1	?
+pizza slice	1	?
+multicolored scarf	1	?
+bullet hole	1	?
+bound together	1	?
+yurigaoka girls academy school uniform	1	?
+broken window	1	?
+oven mitts	1	?
+furigana	1	?
+pool of blood	1	?
+decapitation	1	?
+anemone (flower)	1	?
+nata (tool)	1	?
+art nouveau	1	?
+mechanization	1	?
+body armor	1	?
+solid circle eyes	1	?
+spacecraft	1	?
+uchikake	1	?
+green fur	1	?
+aria company uniform	1	?
+nihonga	1	?
+bee	1	?
+peace symbol	1	?
+cropped head	1	?
+patchwork clothes	1	?
+still life	1	?
+bunching hair	1	?
+diving mask on head	1	?
+fishing line	1	?
+everyone	1	?
+wrestling ring	1	?
+bass clef	1	?
+butterfly net	1	?
+hand net	1	?
+three-dimensional maneuver gear	1	?
+zabuton	1	?
+multiple persona	1	?
+fishing	1	?
+acorn	1	?
+symbolism	1	?
+if they mated	1	?
+merman	1	?
+no feet	1	?
+needle	1	?
+stream	1	?
+holding leaf	1	?
+adapted turret	1	?
+pond	1	?
+sparrow	1	?
+shinda sekai sensen uniform	1	?
+onbashira	1	?
+above clouds	1	?
+2012	1	?
+slashing	1	?
+voice actor	1	?
+dolphin	1	?
+two-tone scarf	1	?
+assault visor	1	?
+6+others	1	?
+friends	1	?
+checkerboard cookie	1	?
+pompadour	1	?
+musical note print	1	?
+keyboard (instrument)	1	?
+bindi	1	?
+in food	1	?
+glaive (polearm)	1	?
+bomb	1	?
+chalice	1	?
+goat	1	?
+kiwi (fruit)	1	?
+look-alike	1	?
+chasing	1	?
+green tea	1	?
+\o/	1	?
+caterpillar tracks	1	?
+catchphrase	1	?
+in the face	1	?
+contrast	1	?
+plant roots	1	?
+headlamp	1	?
+tegaki	1	?
+beetle	1	?
+snowball	1	?
+melon bread	1	?
+dandelion	1	?
+alternate weapon	1	?
+valkyrie	1	?
+cheek pull	1	?
+pectoral grab	1	?
+pokemon on head	1	?
+chef	1	?
+motorcycle helmet	1	?
+sweet potato	1	?
+binoculars	1	?
+bishop (chess)	1	?
+blood drip	1	?
+fur cloak	1	?
+rabbit hat	1	?
+pocky kiss	1	?
+fortissimo	1	?
+lyre	1	?
+trigram	1	?
+playing	1	?
+party popper	1	?
+log	1	?
+bamboo broom	1	?
+oversized limbs	1	?
+lute (instrument)	1	?
+gift bag	1	?
+orange fur	1	?
+claw (weapon)	1	?
+neck ruff	1	?
+bear costume	1	?
+leopard ears	1	?
+leopard tail	1	?
+spear the gungnir	1	?
+overcoat	1	?
+tantou	1	?
+ajirogasa	1	?
+looking at food	1	?
+cat on head	1	?
+shirt under shirt	1	?
+astronaut	1	?
+puppet strings	1	?
+wa lolita	1	?
+snowflake background	1	?
+tea set	1	?
+chrysanthemum	1	?
+raised fist	1	?

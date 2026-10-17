@@ -229,7 +229,7 @@ export const AppHeader = ({
           </button>
           <button
             onClick={() => setShowToolkit(true)}
-            title="Pipeline · Generator · Recombiner · Converter · Shrink"
+            title="Pipeline · Generator · Recombiner · v3 · Converter · Shrink"
             className="flex items-center gap-1.5 px-4 py-2 min-h-[44px] h-11 rounded-lg border border-transparent text-[9px] font-bold uppercase transition-all shrink-0 text-neutral-400 hover:bg-solid-active hover:border-white/5 hover:text-white"
           >
             <Wrench className="w-3.5 h-3.5 text-emerald-400" /> Toolkit

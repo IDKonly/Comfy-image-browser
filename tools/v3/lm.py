@@ -1,0 +1,313 @@
+"""The content model (v3 L2): a small transformer that writes a prompt tag by tag, conditioned on the scene's
+plan, learnt from the tag-screening prompts. One model for one girl and for a girl and a boy, for SFW and
+NSFW: the plan's first tokens say which.
+
+  sequence   <bos> <cast=…> <rating=…> <stage=…> <len=…>  her tags  the rest in the tree's order  <eos>
+             (the tree's order: the facet steps of treegen.TREES for the line's rating; inside a step the
+             order is shuffled every epoch, since a prompt is a set)
+  model      decoder-only, 4 layers, 256 wide, 4 heads, context 112
+  training   resumable: a checkpoint (model, optimiser, epoch, RNG) after every epoch, written aside and swapped
+
+    "E:\\GEMINI workspace\\eg2-venv\\Scripts\\python.exe" -m v3.lm build     corpus + vocabulary -> lm/corpus.json
+    ... -m v3.lm train [--epochs 200] [--patience 10]    lm/ckpt.pt (continues if present), lm/best.pt (the generator's)
+"""
+import argparse
+import collections
+import json
+import math
+import os
+import random
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.dirname(HERE)
+sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "autoloop")]
+OUT = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "v3", "lm")
+CTX = 112
+MIN_TAG = 2
+SPECIAL = ["<pad>", "<bos>", "<eos>", "<cast=solo>", "<cast=pair>", "<rating=sfw>", "<rating=nsfw>",
+           "<stage=none>", "<stage=0>", "<stage=1>", "<stage=2>", "<stage=3>", "<stage=4>"] + \
+          [f"<len={k}>" for k in range(0, 80, 5)]
+CAST_TAGS = {"1girl", "1boy", "hetero", "solo"}
+GIVEN = ["<given>", "</given>"]   # a block of tags handed to the model (conditional training)
+
+
+def len_token(n):
+    return f"<len={min(n // 5 * 5, 75)}>"
+
+
+def under(folders):
+    """A test on a picture's path: inside one of these folders (or their subfolders)."""
+    roots = [f.replace("\\", "/").rstrip("/").lower() + "/" for f in folders]
+    return lambda path: any(path.replace("\\", "/").lower().startswith(r) for r in roots)
+
+
+def build(args):
+    """corpus.json: the lines to learn from. `--source` folders are the lines the generator should write like
+    (its held-out check and its fine-tuning); `--pretrain-requests` adds every other library prompt of that
+    export as pretraining lines (`pre`), so a tag written anywhere in the library is in the vocabulary."""
+    from hierarchy import line_stage
+    from multicast import library
+    from treegen import Facets, TREES, rating, step_of, tag_screening_lines
+    if args.source:
+        # the user's own picture folders (2026-10-15: output/_Keep and output/tag screening), read from a
+        # library export (preference-lab --index, then --export <file>)
+        solo, pair = library(only=under(args.source), requests=args.requests)
+    else:
+        solo, pair = tag_screening_lines()
+    lines = [("solo", T, False) for T in solo] + [("pair", T, False) for T in pair]
+    n_pre = 0
+    if getattr(args, "pretrain_requests", None):
+        mine = {tuple(T) for _, T, _ in lines}
+        ps, pp = library(requests=args.pretrain_requests)
+        pre = [("solo", T, True) for T in ps if tuple(T) not in mine]
+        pre += [("pair", T, True) for T in pp if tuple(T) not in mine]
+        n_pre = len(pre)
+        lines += pre
+    if getattr(args, "extra", None):
+        # bridging lines from elsewhere (danbooru_pool.py select): pretraining only, never the held-out check
+        extra = json.load(open(args.extra, encoding="utf-8"))["lines"]
+        lines += [(L["cast"], L["tags"], True) for L in extra]
+        n_pre += len(extra)
+    n = collections.Counter(t for _, T, _ in lines for t in set(T) if t not in CAST_TAGS)
+    vocab = sorted(t for t, c in n.items() if c >= MIN_TAG)
+    fac = Facets(vocab)
+    corpus = []
+    for cast, T, is_pre in lines:
+        rt = rating(T)
+        tags = [t for t in dict.fromkeys(T) if t in fac.of and t not in CAST_TAGS]
+        st = line_stage(T) if rt == "nsfw" else None
+        steps = [step_of(rt, fac(t)) for t in tags]
+        line = {"cast": cast, "rating": rt, "stage": None if st is None else int(round(st)), "tags": tags,
+                "steps": steps}
+        if is_pre:
+            line["pre"] = True
+        corpus.append(line)
+    os.makedirs(OUT, exist_ok=True)
+    json.dump({"vocab": SPECIAL + GIVEN + vocab, "corpus": corpus,
+               "step_names": {k: [s for s, _ in v] for k, v in TREES.items()},
+               "source": {"folders": args.source or ["(tag screening, default)"], "requests": args.requests,
+                          "solo": len(solo), "pair": len(pair),
+                          "pretrain_requests": getattr(args, "pretrain_requests", None), "pretrain_lines": n_pre,
+                          "extra": getattr(args, "extra", None)}},
+              open(os.path.join(OUT, "corpus.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    print(len(corpus), "lines,", len(vocab), "tags",
+          f"({len(solo)} one girl, {len(pair)} girl and boy, {n_pre} pretraining)")
+
+
+def encode(line, ix, rng, given_p=0.0):
+    """The token ids of a line, its steps shuffled inside, and the positions whose prediction is not learnt.
+
+    With probability `given_p` (and when the vocabulary has the markers) a few of the line's tags are shown first
+    as `<given> ... </given>` after her block and left out of the rest: the model learns to write a scene around
+    tags it is handed, wherever they belong (a required tag at generation goes there)."""
+    by = collections.defaultdict(list)
+    for t, s in zip(line["tags"], line["steps"]):
+        by[s].append(t)
+    her = by.pop(0, [])
+    rest = [t for s in sorted(by) for t in by[s]]
+    given = []
+    if given_p and "<given>" in ix and len(rest) >= 3 and rng.random() < given_p:
+        given = rng.sample(rest, rng.randint(1, min(4, len(rest) - 2)))
+    order = []
+    for s in sorted(by):
+        g = [t for t in by[s] if t not in given]
+        rng.shuffle(g)
+        order += g
+    rng.shuffle(her)
+    head = ["<bos>", f"<cast={line['cast']}>", f"<rating={line['rating']}>",
+            "<stage=none>" if line["stage"] is None else f"<stage={line['stage']}>",
+            len_token(len(her) + len(given) + len(order))]
+    toks = head + her
+    skip = set()
+    if given:
+        skip = set(range(len(toks), len(toks) + len(given) + 2))     # the block is handed in, not written
+        toks += ["<given>"] + given + ["</given>"]
+    toks += order
+    ids = [ix[t] for t in toks if t in ix] + [ix["<eos>"]]
+    return ids[:CTX + 1], skip
+
+
+def model(V, dim=256, layers=4, heads=4, dropout=0.1):
+    import torch
+    import torch.nn as nn
+
+    class GPT(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.tok = nn.Embedding(V, dim)
+            self.pos = nn.Embedding(CTX, dim)
+            layer = nn.TransformerEncoderLayer(dim, heads, 4 * dim, dropout, batch_first=True, norm_first=True)
+            self.body = nn.TransformerEncoder(layer, layers)
+            self.norm = nn.LayerNorm(dim)
+            self.out = nn.Linear(dim, V, bias=False)
+            self.out.weight = self.tok.weight
+            self.register_buffer("mask", torch.triu(torch.full((CTX, CTX), float("-inf")), 1))
+
+        def forward(self, x):
+            n = x.shape[1]
+            h = self.tok(x) + self.pos(torch.arange(n, device=x.device))
+            h = self.body(h, mask=self.mask[:n, :n], is_causal=True)
+            return self.out(self.norm(h))
+    return GPT()
+
+
+def save_atomic(obj, path):
+    import torch
+    tmp = path + ".tmp"
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
+def train(args):
+    """Two stages when the corpus has pretraining lines: `--pretrain-epochs` over every line, then the source
+    lines alone, stopping after `--patience` epochs without a better held-out loss (held-out: 5% of the source
+    lines, never trained on). `--device auto` takes the GPU for an epoch only while ComfyUI is idle and has room."""
+    import torch
+    data = json.load(open(os.path.join(OUT, "corpus.json"), encoding="utf-8"))
+    vocab = data["vocab"]
+    ix = {t: i for i, t in enumerate(vocab)}
+    corpus = data["corpus"]
+    rng = random.Random(0)
+    mine = [i for i, L in enumerate(corpus) if not L.get("pre")]
+    pre = [i for i, L in enumerate(corpus) if L.get("pre")]
+    rng.shuffle(mine)
+    hold = set(mine[: len(mine) // 20])               # 5% of the source lines held out, never trained on
+    given_p = getattr(args, "given", 0.0) or 0.0
+    pre_epochs = (getattr(args, "pretrain_epochs", 0) or 0) if pre else 0
+
+    def device():
+        if args.device in ("cuda", "cpu"):
+            return args.device
+        if not torch.cuda.is_available():
+            return "cpu"
+        try:
+            import urllib.request
+            q = json.loads(urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=3).read())
+            busy = bool(q.get("queue_running") or q.get("queue_pending"))
+        except Exception:
+            busy = False
+        free = torch.cuda.mem_get_info()[0] / 2 ** 30
+        return "cuda" if not busy and free > 4 else "cpu"
+
+    dev = device()
+    net = model(len(vocab)).to(dev)
+    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.05)
+    ckpt = os.path.join(OUT, "ckpt.pt")
+    best_path = os.path.join(OUT, "best.pt")
+    start, best, best_epoch = 0, None, 0
+    if os.path.exists(ckpt):
+        st = torch.load(ckpt, map_location=dev, weights_only=False)
+        net.load_state_dict(st["model"])
+        opt.load_state_dict(st["opt"])
+        start = st["epoch"]
+        rng.setstate(st["rng"])
+        best, best_epoch = st.get("best", st["held_out"]), st.get("best_epoch", st["epoch"])
+        if not os.path.exists(best_path):
+            save_atomic({"model": st["model"], "epoch": start, "vocab": vocab, "held_out": st["held_out"]}, best_path)
+        print("continuing after epoch", start, flush=True)
+        if start >= pre_epochs and args.patience and start - best_epoch >= args.patience:
+            # a run that had already stopped: restarting it (to swap it in) trains nothing more
+            print(f"already stopped; best epoch {best_epoch} (held out {best:.3f}, perplexity {math.exp(best):.0f})",
+                  flush=True)
+            return
+    pad = ix["<pad>"]
+
+    def move(to):
+        nonlocal dev
+        if to == dev:
+            return
+        net.to(to)
+        for state in opt.state.values():
+            for k, v in state.items():
+                if torch.is_tensor(v):
+                    state[k] = v.to(to)
+        dev = to
+        if to == "cpu":
+            torch.cuda.empty_cache()
+
+    def batches(items, size):
+        for k in range(0, len(items), size):
+            chunk = items[k:k + size]
+            L = max(len(s) for s, _ in chunk)
+            x = torch.full((len(chunk), L), pad, dtype=torch.long)
+            no = torch.zeros((len(chunk), L), dtype=torch.bool)
+            for i, (s, skip) in enumerate(chunk):
+                x[i, :len(s)] = torch.tensor(s)
+                for j in skip:
+                    if 0 < j < len(s):
+                        no[i, j - 1] = True           # token j is predicted at position j-1
+            yield x.to(dev), no.to(dev)
+
+    def loss_of(x, no):
+        logits = net(x[:, :-1])
+        y = x[:, 1:].clone()
+        y[y == pad] = -100
+        y[:, :4] = -100                               # the plan is given, not predicted
+        y[no[:, :-1]] = -100                          # nor is a <given> block
+        return torch.nn.functional.cross_entropy(logits.reshape(-1, logits.shape[-1]), y.reshape(-1),
+                                                 ignore_index=-100)
+
+    for ep in range(start, args.epochs):
+        move(device())
+        pretraining = ep < pre_epochs
+        use = [i for i in mine if i not in hold] + (pre if pretraining else [])
+        net.train()
+        items = [encode(corpus[i], ix, rng, given_p) for i in use]
+        rng.shuffle(items)
+        tot, n = 0.0, 0
+        for x, no in batches(items, 64):
+            loss = loss_of(x, no)
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            tot += float(loss.detach()) * len(x)
+            n += len(x)
+        net.eval()
+        with torch.no_grad():
+            hold_items = [encode(corpus[i], ix, random.Random(i)) for i in sorted(hold)]
+            hl = [float(loss_of(x, no)) * len(x) for x, no in batches(hold_items, 128)]
+        hloss = sum(hl) / len(hold_items)
+        if dev == "cuda":
+            # give back what the epoch's batches cached: else the next epoch's room check (and ComfyUI) sees this
+            # training's own leftovers as taken (2026-10-16: the Danbooru run fell to the CPU after one GPU epoch)
+            del x, no
+            torch.cuda.empty_cache()
+        if pretraining:
+            best_epoch = ep + 1                       # the stopping clock starts with fine-tuning
+        else:
+            best = min(best, hloss) if best is not None else hloss
+            if hloss <= best:
+                best_epoch = ep + 1
+                # the model as it reads lines it never saw best: what the generator loads (best.pt)
+                save_atomic({"model": net.state_dict(), "epoch": ep + 1, "vocab": vocab, "held_out": hloss},
+                            best_path)
+        mark = "  best" if best_epoch == ep + 1 and not pretraining else ""
+        print(f"epoch {ep + 1}{' (pretraining)' if pretraining else ''} on {dev}: train {tot / n:.3f}  "
+              f"held out {hloss:.3f} (perplexity {math.exp(hloss):.0f}){mark}", flush=True)
+        save_atomic({"model": net.state_dict(), "opt": opt.state_dict(), "epoch": ep + 1, "rng": rng.getstate(),
+                     "vocab": vocab, "held_out": hloss, "best": best, "best_epoch": best_epoch}, ckpt)
+        if not pretraining and args.patience and ep + 1 - best_epoch >= args.patience:
+            print(f"no better held-out loss for {args.patience} epochs: stopped; best epoch {best_epoch} "
+                  f"(held out {best:.3f}, perplexity {math.exp(best):.0f})", flush=True)
+            break
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["build", "train"])
+    ap.add_argument("--epochs", type=int, default=20)
+    ap.add_argument("--lr", type=float, default=5e-4)
+    ap.add_argument("--source", action="append", help="build: a picture folder to learn from (repeatable)")
+    ap.add_argument("--requests", help="build: the library export to read (default: preference-lab/solo/requests.jsonl)")
+    ap.add_argument("--device", choices=["cuda", "cpu", "auto"], help="train: auto = the GPU while ComfyUI is idle")
+    ap.add_argument("--pretrain-requests", help="build: a library export whose other prompts pretrain the model")
+    ap.add_argument("--pretrain-epochs", type=int, default=0, help="train: epochs over every line before fine-tuning")
+    ap.add_argument("--extra", help="build: more pretraining lines (danbooru_bridge.json)")
+    ap.add_argument("--given", type=float, default=0.0, help="train: share of lines shown with a <given> block")
+    ap.add_argument("--patience", type=int, default=10, help="train: stop after this many epochs without a better "
+                                                               "held-out loss (0: run all --epochs)")
+    a = ap.parse_args()
+    {"build": build, "train": train}[a.cmd](a)

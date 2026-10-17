@@ -1,0 +1,109 @@
+"""Retrain the v3 content model on chosen picture folders, and pick up where it stopped if the PC was off.
+
+  1. the current model is kept aside (lm -> lm_<date>) unless the model in place was already built from these
+     folders (then this is a resumed run: training continues from its last epoch)
+  2. corpus + vocabulary from the folders' prompts (lm.py build --source ...), with --pretrain-requests the rest
+     of the library as pretraining lines
+  3. training (lm.py train, a checkpoint every epoch; --pretrain-epochs over everything, then the folders alone
+     until --patience epochs bring no better held-out loss; --given trains <given> blocks for required tags;
+     the GPU only while ComfyUI is idle)
+  4. the production generator's long-run mix (produce_state.json) is set aside: it described the old model
+
+    "E:\\GEMINI workspace\\eg2-venv\\Scripts\\python.exe" -m v3.retrain --requests <export.jsonl>
+        --source "E:\\ComfyUI_windows_portable_nvidia\\ComfyUI\\output\\_Keep"
+        --source "E:\\ComfyUI_windows_portable_nvidia\\ComfyUI\\output\\tag screening" [--epochs 200] [--patience 10]
+"""
+import argparse
+import datetime
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.dirname(HERE)
+sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "autoloop")]
+from v3 import lm  # noqa: E402
+from v3.produce import STATE  # noqa: E402
+
+
+def built_from(folders, pretrain, extra=None):
+    path = os.path.join(lm.OUT, "corpus.json")
+    if not os.path.exists(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        src = json.load(f).get("source", {})
+    return (sorted(src.get("folders") or []) == sorted(folders) and src.get("pretrain_requests") == pretrain
+            and src.get("extra") == extra)
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--source", action="append", required=True)
+    ap.add_argument("--requests", required=True)
+    ap.add_argument("--epochs", type=int, default=200)
+    ap.add_argument("--lr", type=float, default=5e-4)
+    ap.add_argument("--device", choices=["cuda", "cpu", "auto"], default="auto")
+    ap.add_argument("--pretrain-requests", help="pretrain on every other prompt of this library export first")
+    ap.add_argument("--pretrain-epochs", type=int, default=0)
+    ap.add_argument("--given", type=float, default=0.0, help="share of lines trained with a <given> block")
+    ap.add_argument("--extra", help="more pretraining lines (danbooru_pool.py select -> danbooru_bridge.json)")
+    ap.add_argument("--patience", type=int, default=10)
+    ap.add_argument("--staging", action="store_true",
+                    help="train beside the model in use (lm_next) and swap it in when training ends")
+    a = ap.parse_args()
+    live = lm.OUT
+    if a.staging:
+        lm.OUT = live + "_next"         # the generator keeps the model in use until this one is done
+    stamp = f"{datetime.datetime.now():%Y-%m-%d %H:%M}"
+    if built_from(a.source, a.pretrain_requests, a.extra):
+        print(stamp, "the model in place comes from these folders: training goes on from its checkpoint", flush=True)
+    else:
+        if os.path.exists(lm.OUT):
+            aside = f"{lm.OUT}_{datetime.datetime.now():%Y%m%d_%H%M}"
+            os.replace(lm.OUT, aside)
+            print(stamp, "previous model kept at", aside, flush=True)
+        lm.build(a)
+        if not a.staging:
+            reset_mix()
+    lm.train(a)
+    if a.staging:
+        swap(live)
+    print(f"{datetime.datetime.now():%Y-%m-%d %H:%M} done", flush=True)
+
+
+def reset_mix():
+    if os.path.exists(STATE):
+        os.replace(STATE, STATE + f".{datetime.datetime.now():%Y%m%d_%H%M}")
+        print("the production generator's mix starts afresh (old counts kept aside)", flush=True)
+
+
+def others():
+    """Other trainings writing into the model in use (a retrain without --staging)."""
+    import subprocess
+    out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                          "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+                          "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"],
+                         capture_output=True, text=True).stdout
+    me = os.getpid()
+    return [l for l in out.splitlines() if "	" in l and int(l.split("	")[0]) != me
+            and ("v3.retrain" in l or "v3.lm train" in l) and "--staging" not in l]
+
+
+def swap(live):
+    """The trained model takes the place of the one in use, once nothing else trains into that one."""
+    import time
+    while others():
+        print(f"{datetime.datetime.now():%H:%M} another training still writes the model in use: waiting", flush=True)
+        time.sleep(600)
+    if os.path.exists(live):
+        aside = f"{live}_{datetime.datetime.now():%Y%m%d_%H%M}"
+        os.replace(live, aside)
+        print("model in use kept at", aside, flush=True)
+    os.replace(lm.OUT, live)
+    reset_mix()
+    print("the new model is in use", flush=True)
+
+
+if __name__ == "__main__":
+    main()

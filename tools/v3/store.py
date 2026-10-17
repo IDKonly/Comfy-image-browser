@@ -1,0 +1,115 @@
+"""The event store: every prompt, every picture, every judgement and every choice of the user, in one SQLite
+file (the v3 architecture, 2026-10-13). Written in WAL mode, in short transactions, so a PC switched off
+half-way loses at most the batch in flight and never a written one.
+
+Tables
+  prompt    one row a distinct prompt text (id = sha1 of the text)
+  render    one row a picture: prompt, seed, workflow, where it came from, its file
+  tagger    the tagger's full reading of a picture (every tag at 0.05 and over), by tagger name
+  label     what decided a picture: the loop's judge, the user's _Keep/_Trash, a human batch
+  job       the work queue (jobs.py): idempotent, resumable
+"""
+import hashlib
+import json
+import os
+import sqlite3
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(os.environ.get("APPDATA", HERE), "com.kill9.comfyview", "preference-lab", "v3")
+DB = os.path.join(DATA, "v3.sqlite")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS prompt (
+  id TEXT PRIMARY KEY, text TEXT NOT NULL, n_tags INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS render (
+  id TEXT PRIMARY KEY, prompt_id TEXT NOT NULL REFERENCES prompt(id), seed INTEGER NOT NULL,
+  workflow TEXT NOT NULL, source TEXT NOT NULL, task TEXT, mode TEXT, file TEXT, made REAL
+);
+CREATE INDEX IF NOT EXISTS render_prompt ON render(prompt_id);
+CREATE INDEX IF NOT EXISTS render_source ON render(source);
+CREATE TABLE IF NOT EXISTS tagger (
+  render_id TEXT NOT NULL REFERENCES render(id), tagger TEXT NOT NULL, tags TEXT NOT NULL, read REAL,
+  PRIMARY KEY (render_id, tagger)
+);
+CREATE TABLE IF NOT EXISTS label (
+  render_id TEXT NOT NULL REFERENCES render(id), source TEXT NOT NULL, value TEXT NOT NULL, at REAL,
+  PRIMARY KEY (render_id, source)
+);
+CREATE TABLE IF NOT EXISTS job (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0, beat REAL, result TEXT, made REAL
+);
+CREATE INDEX IF NOT EXISTS job_kind_status ON job(kind, status);
+"""
+
+
+def connect(path=DB):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    con = sqlite3.connect(path, timeout=60, isolation_level=None)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
+    con.execute("PRAGMA foreign_keys=ON")
+    con.executescript(SCHEMA)
+    return con
+
+
+def sha1(*parts):
+    return hashlib.sha1("\x1f".join(str(p) for p in parts).encode("utf-8")).hexdigest()
+
+
+def tags_of(text):
+    return [t.strip() for t in text.split(",") if t.strip()]
+
+
+def prompt_id(text):
+    return sha1(", ".join(tags_of(text)))
+
+
+def render_id(text, seed, workflow):
+    return sha1(prompt_id(text), seed, workflow)
+
+
+def add_prompt(con, text):
+    T = tags_of(text)
+    pid = sha1(", ".join(T))
+    con.execute("INSERT OR IGNORE INTO prompt(id, text, n_tags) VALUES (?, ?, ?)", (pid, ", ".join(T), len(T)))
+    return pid
+
+
+def add_render(con, text, seed, workflow, source, task=None, mode=None, file=None, made=None):
+    pid = add_prompt(con, text)
+    rid = sha1(pid, seed, workflow)
+    con.execute("INSERT OR IGNORE INTO render(id, prompt_id, seed, workflow, source, task, mode, file, made) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (rid, pid, int(seed), workflow, source, task, mode, file, made))
+    if file:
+        con.execute("UPDATE render SET file = ? WHERE id = ? AND (file IS NULL OR file != ?)", (file, rid, file))
+    return rid
+
+
+def set_label(con, rid, source, value, at=None):
+    con.execute("INSERT INTO label(render_id, source, value, at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(render_id, source) DO UPDATE SET value = excluded.value, at = excluded.at",
+                (rid, source, value, at or time.time()))
+
+
+def set_tagger(con, rid, tagger, tags):
+    con.execute("INSERT INTO tagger(render_id, tagger, tags, read) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(render_id, tagger) DO UPDATE SET tags = excluded.tags, read = excluded.read",
+                (rid, tagger, json.dumps(tags, ensure_ascii=False, separators=(",", ":")), time.time()))
+
+
+class batch:
+    """`with batch(con):` one transaction; committed whole or not at all."""
+
+    def __init__(self, con):
+        self.con = con
+
+    def __enter__(self):
+        self.con.execute("BEGIN IMMEDIATE")
+        return self.con
+
+    def __exit__(self, kind, *_):
+        self.con.execute("ROLLBACK" if kind else "COMMIT")
+        return False

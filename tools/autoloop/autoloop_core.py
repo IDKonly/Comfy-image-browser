@@ -42,8 +42,23 @@ import numpy as np
 KEEP = ("keep",)
 
 
+# Actions a world defines by name (`("custom", name)`): a swap of tags, a cue written in only when
+# something holds. The world registers them when it starts; an unknown one leaves the prompt alone.
+CUSTOM = {}
+_CHANCE = random.Random(20261008)
+
+
 def perform(tags, action):
-    """One action on a tag list: keep it, drop a tag, or write a cue at the end."""
+    """One action on a tag list: keep it, drop a tag, write a cue at the end, drop with a chance
+    (`("maybe-drop", p, *tags)`), or a world's own (`("custom", name)`)."""
+    if action[0] == "maybe-drop":
+        if _CHANCE.random() >= action[1]:
+            return tags
+        gone = set(action[2:])
+        return [t for t in tags if t not in gone]
+    if action[0] == "custom":
+        f = CUSTOM.get(action[1])
+        return f(tags) if f else tags
     if action[0] == "drop":
         gone = set(action[1:])
         return [t for t in tags if t not in gone]
@@ -157,7 +172,13 @@ def graft(tree, path, sub):
 def show(tree, name=str, indent=""):
     if tree[0] == "leaf":
         a = tree[1]
-        return indent + ("keep" if a == KEEP else f"{a[0]} {name(a[1])}")
+        if a == KEEP:
+            return indent + "keep"
+        if a[0] == "maybe-drop":
+            return indent + f"drop {', '.join(name(t) for t in a[2:])} with chance {a[1]:.0%}"
+        if a[0] == "custom":
+            return indent + f"custom {a[1]}"
+        return indent + f"{a[0]} {', '.join(name(t) for t in a[1:])}"
     return (f"{indent}if {name(tree[1])}:\n{show(tree[3], name, indent + '  ')}\n"
             f"{indent}else:\n{show(tree[2], name, indent + '  ')}")
 
@@ -165,15 +186,21 @@ def show(tree, name=str, indent=""):
 # ------------------------------------------------------------------------------ sites, hypotheses
 
 class Site:
-    """Two tags that conflict, what may be done about them, and the tree that decides."""
+    """Two sides that conflict, what may be done about them, and the tree that decides.
 
-    def __init__(self, sid, a, b, cues, contexts=(), placebo=False):
+    A side is a tag, or a family of tags (`ma`, `mb`: the tags it stands for). A family side is
+    present when any of its tags is, and dropping it drops whichever of its tags the prompt has."""
+
+    def __init__(self, sid, a, b, cues, contexts=(), placebo=False, ma=None, mb=None):
         self.sid, self.a, self.b = sid, a, b
-        self.actions = [KEEP, ("drop", a), ("drop", b)] + [("insert", c) for c in cues]
+        self.ma = frozenset(ma) if ma else frozenset([a])
+        self.mb = frozenset(mb) if mb else frozenset([b])
+        self.set_drops()
+        self.actions = [KEEP, self.drop_a, self.drop_b] + [("insert", c) for c in cues]
         # What the first test weighs against keeping both: each action everywhere, and each drop
         # only beside a context the scan pointed at (a depth-1 tree from the start).
         self.policies = [("leaf", x) for x in self.actions[1:]] + [
-            ("split", c, ("leaf", KEEP), ("leaf", ("drop", x))) for c in contexts for x in (a, b)]
+            ("split", c, ("leaf", KEEP), ("leaf", x)) for c in contexts for x in (self.drop_a, self.drop_b)]
         self.history = [("leaf", KEEP)]
         self.status = "proposed"
         self.pool = []                # blocks with every action rendered: (feats, {action: U})
@@ -193,8 +220,23 @@ class Site:
     def parent(self):
         return self.history[-2] if len(self.history) > 1 else None
 
+    def set_drops(self):
+        self.drop_a = ("drop", *sorted(self.ma))
+        self.drop_b = ("drop", *sorted(self.mb))
+        self.drop_both = ("drop", *sorted(self.ma | self.mb))
+
+    def __setstate__(self, state):
+        # sites pickled before families existed are single tags
+        self.__dict__.update(state)
+        if "ma" not in state:
+            self.ma, self.mb = frozenset([self.a]), frozenset([self.b])
+            self.set_drops()
+
     def fires(self, tags):
-        return self.a in tags and self.b in tags
+        if len(self.ma) == 1 and len(self.mb) == 1:
+            (x,), (y,) = self.ma, self.mb
+            return x in tags and y in tags
+        return any(t in self.ma for t in tags) and any(t in self.mb for t in tags)
 
 
 class Hypothesis:
@@ -268,13 +310,40 @@ class Loop:
         seen = None
         for s in self.program + ([extra] if extra is not None else []):
             if s.fires(tags):
-                feats = frozenset(tags)
+                feats = self.feats_of(tags)
                 if s is at:
                     seen = feats
                     tags = perform(tags, action)
                 else:
                     tags = perform(tags, act(s.tree, feats))
         return tags, seen
+
+    def feats_of(self, tags):
+        """What a tree may split on: the prompt's tags (a world with families adds those)."""
+        return frozenset(tags)
+
+    def columns(self, tags, width):
+        """A record's columns for discovery."""
+        return [t for t in tags if t < width]
+
+    def members(self, i):
+        """The tags an id stands for when it is a family, or None for a plain tag."""
+        return None
+
+    def priority_pair(self, a, b):
+        """Pairs to suspect first (a world with tag families: two values of one attribute)."""
+        return False
+
+    def blocked(self, i):
+        """Ids discovery may adjust for but never propose (in a real world: how a prompt was made)."""
+        return False
+
+    def col_of(self, i):
+        """An id's column in discovery (None: it has none)."""
+        return i
+
+    def id_of_col(self, c):
+        return c
 
     def population(self, site):
         kind = "production" if self.rng.random() < 0.5 else "tempered"
@@ -325,6 +394,7 @@ class Loop:
             avail.append("split")
         if any(self.due(s) for s in self.program):
             avail.append("maintain")
+        avail += self.extra_avail()
         total = self.renders + 1
         behind = [k for k in avail if self.shares[k] * total - self.used[k] > 0]
         self.task = max(behind, key=lambda k: self.shares[k] * total - self.used[k]) if behind else "explore"
@@ -335,6 +405,14 @@ class Loop:
         if self.renders - self.last_tune >= 4000:
             self.last_tune = self.renders
             self.tune()
+
+    def extra_avail(self):
+        """Tasks a subclass adds, each with a share in self.shares and a do_<task> method."""
+        return []
+
+    # A site is adopted on its gain alone when False (the real loop, 2026-10-09): whether two tags
+    # fail together or one of them fails anyway, dropping as the tree says is what helps the prompts.
+    require_interaction = True
 
     def do_monitor(self, kind="production", force=(), source="free"):
         intent = self.world.generate(kind, force=force)
@@ -360,11 +438,21 @@ class Loop:
         """One block for a site on trial (is any policy better than keeping both tags?) or for an
         adopted site being re-certified after the world changed (is its tree still better?)."""
         recert = [h for h in self.running if h.kind == "recert"]
-        h = min(recert or [h for h in self.running if h.kind == "site"], key=lambda h: h.blocks)
+        cands = recert or [h for h in self.running if h.kind == "site"]
+        # the test nearest its bar first, most of the time (round-robin left a site over its bar
+        # waiting a day, 2026-10-09); the least visited otherwise, so none starves
+        bar = lambda h: math.log(1 / h.alpha)
+        near = [h for h in cands if h.eproc.log_k >= 0.4 * bar(h)]
+        if near and self.rng.random() < 0.7:
+            h = max(near, key=lambda h: h.eproc.log_k / bar(h))
+        else:
+            # any of them, so a site neither near its bar nor the least visited is not left waiting
+            # (black thighhighs + black shorts sat at 92 blocks for a day, 2026-10-10)
+            h = self.rng.choice(cands)
         site = h.site
         trial = h.kind == "site"
         policies = site.policies if trial else [site.tree]
-        both = ("drop", site.a, site.b)
+        both = site.drop_both
         before = self.renders
         got = self.block(site, lambda f: site.actions + [both], trial=trial)
         h.renders += self.renders - before
@@ -374,7 +462,7 @@ class Loop:
         feats, U, V = got
         # the pair's interaction on V, halved into [-1, 1]: positive when they fail together more
         # than apart (H0: no conflict, E <= 0)
-        inter = -(V[KEEP] - V[("drop", site.a)] - V[("drop", site.b)] + V[both]) / 2
+        inter = -(V[KEEP] - V[site.drop_a] - V[site.drop_b] + V[both]) / 2
         h.inter.update(inter)
         h.inter_sum += inter
         if h.inter.log_k >= math.log(1 / h.alpha):
@@ -389,7 +477,7 @@ class Loop:
             h.gain2[k] += gain[k] ** 2
         h.blocks += 1
         site.pool.append((feats, U))
-        if h.eproc.log_k >= math.log(1 / h.alpha) and h.inter_shown:
+        if h.eproc.log_k >= math.log(1 / h.alpha) and (h.inter_shown or not self.require_interaction):
             if trial:
                 return self.adopt_site(h, policies[max(options, key=lambda k: h.gain[k])])
             self.elond.rejections += 1
@@ -400,7 +488,7 @@ class Loop:
         # be as quick as it likes; it costs only power on small effects.
         means = [h.gain[k] / h.blocks for k in options]
         no_gain = h.blocks >= 60 and h.eproc.log_k < 1.0 and max(means) < 0.03
-        no_conflict = h.blocks >= 100 and not h.inter_shown and h.inter.log_k < 1.0 and h.inter_sum / h.blocks < 0.02
+        no_conflict = self.require_interaction and h.blocks >= 100 and not h.inter_shown and h.inter.log_k < 1.0             and h.inter_sum / h.blocks < 0.02
         if no_gain or no_conflict or h.blocks >= 400:
             if trial:
                 self.close(h, "no gain")
@@ -591,7 +679,7 @@ class Loop:
             return
         if placebo and key in self.sites:
             return
-        site = Site(len(self.sites), a, b, self.cues, contexts, placebo)
+        site = Site(len(self.sites), a, b, self.cues, contexts, placebo, self.members(a), self.members(b))
         site.epoch = self.epoch
         self.sites[key] = site
         self.propose("site", site, score, placebo=placebo)
@@ -624,16 +712,25 @@ class Loop:
         width = self.world.width
         X = np.zeros((len(recs), width), np.float32)
         for i, (tags, _, _) in enumerate(recs):
-            X[i, list(tags)] = 1
+            # a real world has more tags than discovery looks at: the rare ones fall outside
+            X[i, self.columns(tags, width)] = 1
         y = np.array([f for _, f, _ in recs], float)
         if len(recs) < 500 or y.sum() < 20 or y.sum() > len(y) - 20:
             return
-        known = [(s.a, s.b) for s in self.sites.values() if not s.placebo and s.epoch == self.epoch]
-        suspects = [q for q in self.candidates if self.open_pair(*q) and q not in known]
+        # discovery works in columns; sites, candidates and proposals are in ids (the same in a world
+        # without families)
+        col = lambda i: self.col_of(i)
+        known = [(col(s.a), col(s.b)) for s in self.sites.values() if not s.placebo and s.epoch == self.epoch
+                 and col(s.a) is not None and col(s.b) is not None]
+        suspects = [(col(a), col(b)) for a, b in self.candidates if self.open_pair(a, b)
+                    and col(a) is not None and col(b) is not None and (col(a), col(b)) not in known]
         count = X.T @ X
         obs = (X * y[:, None]).T @ X
         iu = np.triu_indices(width, 1)
         o, c = obs[iu], count[iu]
+        # a tag in nearly every prompt (1girl, solo) makes every pair with it a test of the other tag alone
+        prev = X.mean(0)
+        c = np.where((prev[iu[0]] < 0.8) & (prev[iu[1]] < 0.8), c, 0)
         made = 0
         while True:
             p, z_sus, own = self.fit_expected(X, y, known, suspects)
@@ -648,24 +745,31 @@ class Loop:
                 q = (int(iu[0][k]), int(iu[1][k]))
                 if q not in suspects:
                     ranked.append((float(pval[k]), q, float(o[k] - e[k])))
-            ranked.sort(key=lambda r: r[0])
+            # pairs the world marks as first suspects (two values of one attribute) go first and
+            # are proposed on less: fewer of them are tested, and only fresh renders adopt anything
+            ranked.sort(key=lambda r: r[0] * (0.01 if self.priority_pair(self.id_of_col(r[1][0]), self.id_of_col(r[1][1])) else 1.0))
             pick, keep = None, []
             for pv, (qa, qb), excess in ranked:
                 if pv > 0.05 or len(keep) >= 40:
                     break
-                if qa in self.cues or qb in self.cues or not self.open_pair(qa, qb):
+                ia, ib = sorted((self.id_of_col(qa), self.id_of_col(qb)))
+                if ia in self.cues or ib in self.cues or self.blocked(ia) or self.blocked(ib) or not self.open_pair(ia, ib):
                     continue
+                ma, mb = self.members(ia) or {ia}, self.members(ib) or {ib}
+                if ma & mb:
+                    continue          # a tag and its own family: not two things
                 # the context scan needs the pair's own failures visible: take its own term out
                 ctx, p_ctx = self.context_of(X, y, own(qa, qb) if (qa, qb) in suspects else p, qa, qb)
-                if pick is None and made < 3 and (pv <= 1e-5 or p_ctx <= 1e-4):
-                    pick = (qa, qb, excess if excess is not None else -math.log(max(pv, 1e-300)),
-                            [ctx] if p_ctx <= 1e-3 else [])
+                bar = 1e-3 if self.priority_pair(ia, ib) else 1e-5
+                if pick is None and made < 3 and (pv <= bar or p_ctx <= 1e-4):
+                    pick = (qa, qb, ia, ib, excess if excess is not None else -math.log(max(pv, 1e-300)),
+                            [self.id_of_col(ctx)] if p_ctx <= 1e-3 else [])
                 else:
-                    keep.append((qa, qb))
+                    keep.append((ia, ib))
             if pick is None:
                 break
-            qa, qb, score, contexts = pick
-            self.propose_site(qa, qb, score=score, contexts=contexts)
+            qa, qb, ia, ib, score, contexts = pick
+            self.propose_site(ia, ib, score=score, contexts=contexts)
             known.append((qa, qb))
             if (qa, qb) in suspects:
                 suspects.remove((qa, qb))
@@ -678,29 +782,49 @@ class Loop:
         old = self.sites.get((a, b))
         return old is None or (old.status in ("rejected", "suspended", "rolled back") and old.epoch < self.epoch)
 
-    @staticmethod
-    def fit_expected(X, y, known, suspects):
+    fit_c = 1.0         # inverse L2 strength of the discovery fit
+    min_support = 20    # a tag gets an effect of its own in the fit only when this many records have it
+    folds = 2
+
+    def fit_expected(self, X, y, known, suspects):
         """Each render's failure chance from its tags' own effects, the known pairs and the suspects'
-        own terms; each suspect's term as a z (its variance from the curvature of the penalised
-        fit); and, for the context scan, the chances with one suspect's own term taken out."""
+        own terms — cross-fitted: the model that predicts a record never saw it. Fitted in-sample,
+        2,000 tag effects on 4,758 real records learned the failures prompt by prompt and left no
+        excess anywhere (2026-10-07: not one pair at p < .05 where chance alone gives hundreds);
+        cross-fitted, a permuted null gives none at p < 1e-5 and the real records a few.
+
+        Returns the chances, each suspect's evidence as a z (its failures against the chances with
+        its own term taken out, Poisson), and that "taken out" for the context scan."""
+        from scipy.stats import norm, poisson
         from sklearn.linear_model import LogisticRegression
         pairs = known + suspects
-        Z = np.hstack([X] + [X[:, [a]] * X[:, [b]] for a, b in pairs]) if pairs else X
-        C = 1.0
-        m = LogisticRegression(C=C, max_iter=1000).fit(Z, y)
-        coef = m.coef_[0]
-        logit = Z @ coef + m.intercept_[0]
+        use = np.nonzero(X.sum(0) >= self.min_support)[0]
+        Z = np.hstack([X[:, use]] + [X[:, [a]] * X[:, [b]] for a, b in pairs]) if pairs else X[:, use]
+        n = len(y)
+        fold = np.random.default_rng(self.renders).integers(self.folds, size=n)
+        logit = np.zeros(n)
+        own_part = np.zeros((n, len(suspects)))
+        first = len(use) + len(known)
+        for f in range(self.folds):
+            tr, te = fold != f, fold == f
+            if y[tr].min() == y[tr].max():
+                logit[te] = math.log(max(y.mean(), 1e-3) / max(1 - y.mean(), 1e-3))
+                continue
+            m = LogisticRegression(C=self.fit_c, max_iter=2000).fit(Z[tr], y[tr])
+            coef = m.coef_[0]
+            logit[te] = Z[te] @ coef + m.intercept_[0]
+            for j in range(len(suspects)):
+                own_part[te, j] = Z[te, first + j] * coef[first + j]
         p = 1 / (1 + np.exp(-logit))
-        col = {q: X.shape[1] + len(known) + j for j, q in enumerate(suspects)}
+        col = {q: j for j, q in enumerate(suspects)}
 
         def own(a, b):
-            k = col[(a, b)]
-            return 1 / (1 + np.exp(-(logit - Z[:, k] * coef[k])))
-        if not suspects:
-            return p, [], own
-        w = p * (1 - p)
-        cov = np.linalg.inv((Z * w[:, None]).T @ Z + np.eye(Z.shape[1]) / C)
-        z = [coef[col[q]] / math.sqrt(max(cov[col[q], col[q]], 1e-12)) for q in suspects]
+            return 1 / (1 + np.exp(-(logit - own_part[:, col[(a, b)]])))
+        z = []
+        for (a, b) in suspects:
+            both = (X[:, a] > 0) & (X[:, b] > 0)
+            o, e = float(y[both].sum()), float(own(a, b)[both].sum())
+            z.append(float(norm.isf(max(poisson.sf(o - 1, max(e, 1e-9)), 1e-300))) if o > e else 0.0)
         return p, z, own
 
     def context_of(self, X, y, p, a, b):
@@ -715,6 +839,7 @@ class Loop:
         o, e, c = Xb.T @ y[both], Xb.T @ p[both], Xb.sum(0)
         ok = (c >= 8) & (c <= n - 4) & (o - e >= 4)
         ok[[a, b] + [t for t in self.cues if t < len(ok)]] = False
+        ok[[c for c in range(len(ok)) if self.blocked(self.id_of_col(c))]] = False
         if not ok.any():
             return None, 1.0
         pv = np.where(ok, poisson.sf(o - 1, np.maximum(e, 1e-9)), 1.0)
@@ -729,7 +854,8 @@ class Loop:
         feats = [f for f, _ in blocks]
         counts = collections.Counter(t for f in feats for t in f)
         universe = [t for t, c in counts.items()
-                    if min_leaf <= c <= len(blocks) - min_leaf and t not in (site.a, site.b)]
+                    if min_leaf <= c <= len(blocks) - min_leaf and t not in (site.a, site.b)
+                    and t not in site.ma and t not in site.mb]
         if placebo:
             universe = [t for t in universe if t in self.inert]
             universe = [self.rng.choice(universe)] if universe else []
