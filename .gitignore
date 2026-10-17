@@ -55,3 +55,7 @@ tools/poc-output/
 tools/tipo-dataset/*
 !tools/tipo-dataset/*.py
 !tools/tipo-dataset/wiring.txt
+
+# Pre-edit backups that experiment sessions leave beside a script (x.py.bak_<label>)
+*.bak
+*.bak_*

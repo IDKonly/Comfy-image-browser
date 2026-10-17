@@ -153,6 +153,43 @@ pub fn validate_path(path_str: &str, watcher_state: &tauri::State<'_, WatcherSta
     check_under_root(path_str, &open_root(watcher_state)?)
 }
 
+/// Folders of the operating system and of installed programs, resolved. Nothing a picture tool
+/// has any business rewriting or deleting in.
+fn system_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    let candidates: Vec<PathBuf> = ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect();
+    #[cfg(not(windows))]
+    let candidates: Vec<PathBuf> = ["/bin", "/sbin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/sys", "/usr", "/System", "/Library", "/Applications"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    candidates.into_iter().filter_map(|d| d.canonicalize().ok()).collect()
+}
+
+/// A file the user picked themselves (Toolkit's Converter and Shrink take files and folders from
+/// anywhere, not only the open folder), checked before it is rewritten or deleted: it must exist,
+/// be a regular file and not a link (writing through a link changes the file it points at), and
+/// not lie in a system folder. Answers the resolved path.
+pub fn check_picked_file(path_str: &str) -> Result<PathBuf, String> {
+    let path = Path::new(path_str);
+    let meta = std::fs::symlink_metadata(path).map_err(|_| format!("Not found: {path_str}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("Refused: {path_str} is a link"));
+    }
+    if !meta.is_file() {
+        return Err(format!("Not a file: {path_str}"));
+    }
+    let resolved = path.canonicalize().map_err(|e| format!("Invalid path {path_str}: {e}"))?;
+    if system_dirs().iter().any(|d| resolved.starts_with(d)) {
+        return Err(format!("Refused: {path_str} is in a system folder"));
+    }
+    Ok(resolved)
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ImageInfo {
     pub path: String,
@@ -1187,6 +1224,39 @@ mod path_check_tests {
         assert!(check(root.join("missing").join("..").join("..").join("other").join("x.png")).is_err());
         // An existing path is resolved by the file system: this one is the root itself.
         assert_eq!(check(root.join("sub").join("..")).unwrap(), root_c);
+    }
+
+    #[test]
+    fn a_picked_file_must_be_a_plain_file_outside_system_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.png");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(check_picked_file(&file.to_string_lossy()).unwrap(), file.canonicalize().unwrap());
+        assert!(check_picked_file(&dir.path().join("missing.png").to_string_lossy()).is_err());
+        assert!(check_picked_file(&dir.path().to_string_lossy()).is_err(), "a folder is not a file");
+
+        #[cfg(windows)]
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("notepad.exe");
+        #[cfg(not(windows))]
+        let system = std::path::PathBuf::from("/etc/hosts");
+        if system.exists() {
+            assert!(check_picked_file(&system.to_string_lossy()).unwrap_err().contains("system folder"));
+        }
+
+        // Making a link needs a privilege Windows does not give by default; test it where it can.
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.png");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(check_picked_file(&link.to_string_lossy()).unwrap_err().contains("link"));
+        }
+        #[cfg(windows)]
+        {
+            let link = dir.path().join("link.png");
+            if std::os::windows::fs::symlink_file(&file, &link).is_ok() {
+                assert!(check_picked_file(&link.to_string_lossy()).unwrap_err().contains("link"));
+            }
+        }
     }
 }
 

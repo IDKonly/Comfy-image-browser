@@ -456,6 +456,9 @@ fn shrink_one(path: &Path, dry_run: bool) -> Outcome {
 }
 
 fn try_shrink(path: &Path, dry_run: bool) -> Result<Outcome, String> {
+    // Rewritten in place, from wherever the user picked it: never through a link or in a
+    // system folder.
+    crate::scanner::check_picked_file(&path.to_string_lossy())?;
     let meta = fs::metadata(path).map_err(|e| format!("stat failed: {e}"))?;
     let orig = meta.len();
     let chunks = read_chunks(path)?;

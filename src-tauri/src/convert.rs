@@ -272,7 +272,9 @@ fn convert_all(
         let src = Path::new(p);
         let ext_ok = src.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(from));
         if !ext_ok { return Converted::Failed(format!("Not a .{from} file: {p}")); }
-        if !src.is_file() { return Converted::Failed(format!("Not found: {p}")); }
+        // Picked anywhere by the user, so not held to the open folder — but never a link or a
+        // file in a system folder, since the original may be deleted.
+        if let Err(e) = crate::scanner::check_picked_file(p) { return Converted::Failed(e); }
         let dst = src.with_extension(to);
         if dst.exists() { return Converted::Skipped(dst.to_string_lossy().to_string()); }
         match convert(src, &dst) {
