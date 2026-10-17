@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { X } from "lucide-react";
+import { Merge } from "lucide-react";
 import { splitCommaOrNewline } from "./utils";
-import { useEscapeLayer } from "../ui";
+import { ModalLayout } from "../ui";
 
 interface MergeFilterModalProps {
   onMerge: (tags: string[]) => void;
@@ -11,8 +11,6 @@ interface MergeFilterModalProps {
 /** Small modal to paste comma/newline-separated tags and merge them into a filter list. */
 export const MergeFilterModal = ({ onMerge, onClose }: MergeFilterModalProps) => {
   const [input, setInput] = useState("");
-  // Without a layer of its own, Esc here fell through to the Workshop and closed it instead.
-  useEscapeLayer(() => onClose());
 
   const processMerge = () => {
     const tags = splitCommaOrNewline(input);
@@ -21,12 +19,16 @@ export const MergeFilterModal = ({ onMerge, onClose }: MergeFilterModalProps) =>
   };
 
   return (
-    <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-xl flex items-center justify-center p-4">
-      <div className="bg-solid-panel border border-white/10 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
-        <div className="p-6 border-b border-white/5 flex items-center justify-between">
-          <h3 className="text-xs font-black uppercase tracking-widest text-white">Merge Tags</h3>
-          <button onClick={onClose} className="p-2 hover:bg-white/5 rounded-full" title="Close (Esc)" aria-label="Close"><X className="w-4 h-4" /></button>
-        </div>
+    // Its own Esc layer (ModalLayout's): without one, Esc here fell through to the Workshop and
+    // closed it instead. Pasted text is lost on close, so a stray click outside does not close it.
+    <ModalLayout
+      onClose={onClose}
+      title="Merge Tags"
+      icon={<Merge className="w-5 h-5 text-blue-400" />}
+      maxWidthClass="max-w-md"
+      zClass="z-[70]"
+      closeOnBackdrop={false}
+    >
         <div className="p-6 space-y-4">
             <p className="text-[10px] text-neutral-300 font-bold uppercase">Paste tags (comma or newline separated)</p>
             <textarea
@@ -42,7 +44,6 @@ export const MergeFilterModal = ({ onMerge, onClose }: MergeFilterModalProps) =>
                 Merge Into List
             </button>
         </div>
-      </div>
-    </div>
+    </ModalLayout>
   );
 };

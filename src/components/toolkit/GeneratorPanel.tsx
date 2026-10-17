@@ -14,6 +14,7 @@ import {
   FolderField, SliderField, SelectField, ToggleField, Row,
   RunButton, StatusBox, GroupLabel, LIST_RENDER_CAP, MoreRows,
 } from './fields';
+import { WorkshopFilterApplied } from './WorkshopFilterLink';
 import { FIELD } from '../ui/tokens';
 
 /** One number from a finished run, with the label under it. */
@@ -198,6 +199,8 @@ export const GeneratorPanel = () => {
               hint="Draw fragments only from this scene, keeping combinations coherent."
             />
           )}
+
+          <WorkshopFilterApplied />
 
           <GroupLabel>Generation</GroupLabel>
           <SelectField

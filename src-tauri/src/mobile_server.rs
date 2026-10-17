@@ -1425,11 +1425,7 @@ async fn post_action_handler(
 #[cfg(not(feed_standalone))]
 impl FeedHost for crate::db::DbState {
     fn folder_prompts(&self, folder: &str) -> std::collections::HashMap<String, Option<String>> {
-        let guard = self.0.lock().unwrap();
-        match guard.as_ref().map(|db| db.get_folder_prompts(folder)) {
-            Some(Ok(prompts)) => prompts,
-            _ => Default::default(),
-        }
+        self.read(|db| db.get_folder_prompts(folder).map_err(|e| e.to_string())).unwrap_or_default()
     }
     fn keep(&self, path: &str) -> Result<(), String> {
         crate::file_ops::move_to_keep_impl(self, vec![path.to_string()])
@@ -1615,7 +1611,7 @@ mod tests {
         let (t1, t2, k1) = (file("_Trash/t1.png"), file("_Trash/t2.png"), file("_Keep/k1.png"));
         let roots = vec![dir.to_string_lossy().to_string()];
         let authorized = |p: &Path| is_under_roots(p, roots.iter());
-        let db = crate::db::DbState(Mutex::new(Some(crate::db::DB::open(&root.join("t.db")).unwrap())));
+        let db = crate::db::DbState::with(crate::db::DB::open(&root.join("t.db")).unwrap());
 
         // _Trash, Keep: restored to the folder; Undo returns it to _Trash.
         assert_eq!(apply_batch(&authorized, &db, vec![t1.clone()], "keep", None).done.len(), 1);
@@ -1660,7 +1656,7 @@ mod tests {
         // The server's own root check, over just this folder.
         let roots = vec![dir.to_string_lossy().to_string()];
         let authorized = |p: &Path| is_under_roots(p, roots.iter());
-        let db = crate::db::DbState(Mutex::new(Some(crate::db::DB::open(&root.join("t.db")).unwrap())));
+        let db = crate::db::DbState::with(crate::db::DB::open(&root.join("t.db")).unwrap());
 
         // Trash two, one of which is outside the authorized folder.
         let r = apply_batch(&authorized, &db, vec![a.clone(), outside.to_string_lossy().to_string()], "trash", None);

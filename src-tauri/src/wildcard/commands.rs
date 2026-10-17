@@ -96,14 +96,9 @@ pub fn get_tag_counts(
     paths: Vec<String>
 ) -> Result<HashMap<String, u32>, String> {
     let mut db_prompts: HashMap<String, Option<String>> = HashMap::new();
-    {
-        let state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_ref() {
-            if let Ok(images) = db.get_images_by_paths(&paths) {
-                for img in images {
-                    db_prompts.insert(img.path, img.prompt);
-                }
-            }
+    if let Ok(images) = db_state.read(|db| db.get_images_by_paths(&paths).map_err(|e| e.to_string())) {
+        for img in images {
+            db_prompts.insert(img.path, img.prompt);
         }
     }
 
@@ -220,8 +215,7 @@ pub fn generate_wildcards(
     // silently substituting the plain prompt would defeat it.
     let mut db_prompts = HashMap::new();
     if !paths.is_empty() {
-        let state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_ref() {
+        let _ = db_state.read(|db| {
             if filter.use_enhanced {
                 if let Ok(map) = db.get_enhanced_prompts_by_paths(&paths) {
                     db_prompts = map;
@@ -233,7 +227,8 @@ pub fn generate_wildcards(
                     }
                 }
             }
-        }
+            Ok(())
+        });
     }
 
     // Enhancer output is only ever read from the index; parsing it back out of every
@@ -400,8 +395,7 @@ pub fn compare_tags(
     let mut db_prompts = HashMap::new();
     let mut enhanced_targets = HashMap::new();
     if !target_paths.is_empty() || !comparison_paths.is_empty() {
-        let state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_ref() {
+        let _ = db_state.read(|db| {
             let all_paths: Vec<_> = target_paths.iter().chain(comparison_paths.iter()).cloned().collect();
             if let Ok(images) = db.get_images_by_paths(&all_paths) {
                 for img in images {
@@ -415,7 +409,8 @@ pub fn compare_tags(
                     enhanced_targets = map;
                 }
             }
-        }
+            Ok(())
+        });
     }
 
     // 2. Build Target Tag Sets (Images + Text)

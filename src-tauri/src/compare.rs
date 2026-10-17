@@ -246,10 +246,8 @@ fn resolve_prompts(
     let mut missing: Vec<&String> = Vec::new();
 
     {
-        let state = db_state.0.lock().unwrap();
-        let indexed = state
-            .as_ref()
-            .and_then(|db| db.get_prompts_map(paths).ok())
+        let indexed = db_state
+            .read(|db| db.get_prompts_map(paths).map_err(|e| e.to_string()))
             .unwrap_or_default();
         for path in paths {
             match indexed.get(&path.to_lowercase()) {

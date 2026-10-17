@@ -613,6 +613,8 @@ export interface RecombinerSettings {
   dislikeTags: string;
   /** Kept whatever the two dislike lists say. */
   dislikeExceptions: string;
+  /** Also leave out what the Workshop's exclusion filter does (its tags, words and exceptions). */
+  useWorkshopFilter?: boolean;
   /** At most this many accessory, exposure and expression tags per prompt; 0 is off. */
   minorTagCap: number;
   /** Strip hardcoded colours and patterns off the outfit. */

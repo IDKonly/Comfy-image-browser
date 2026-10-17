@@ -14,6 +14,7 @@ import {
   FolderField, SliderField, SelectField, ToggleField, SegmentField,
   RunButton, StatusBox, GroupLabel,
 } from './fields';
+import { WorkshopFilterApplied } from './WorkshopFilterLink';
 
 type SeparationMode = WildcardPipelineSettings['separationMode'];
 
@@ -156,6 +157,7 @@ export const PipelinePanel = () => {
             format={n => n.toFixed(2)}
             hint="Shared with Wildcard Workshop, along with its exclusion filters."
           />
+          <WorkshopFilterApplied />
 
           <GroupLabel>Output options</GroupLabel>
           <ToggleField label="Dedupe" value={cfg.removeDuplicates} onToggle={() => update({ removeDuplicates: !cfg.removeDuplicates })} />

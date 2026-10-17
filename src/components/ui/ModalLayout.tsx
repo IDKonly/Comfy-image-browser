@@ -18,11 +18,17 @@ interface ModalLayoutProps {
   zClass?: string;
   backdropClass?: string;
   closeOnBackdrop?: boolean;
+  /** What Esc does; closes by default. A form that commits on blur ends the edit first. */
+  onEscape?: () => void;
 }
 
 /**
- * Shared centered-modal shell: backdrop + panel + structured header (icon/title/subtitle/
- * close) + body slot + optional footer. Handles Esc-to-close and backdrop-click-to-close.
+ * The frame for dialogs: backdrop + panel + structured header (icon/title/subtitle/close) +
+ * body slot + optional footer. Handles Esc-to-close and backdrop-click-to-close.
+ *
+ * One of the app's two frames: `ToolShell` is for the large tool panels (Workshop, Classifier,
+ * Toolkit), this for everything that asks or sets something and goes away (Settings, Open Folder,
+ * Move to NAS, Refine, Merge Tags). Batch Crop is a full-screen editor rather than a dialog.
  */
 export const ModalLayout = ({
   onClose,
@@ -37,10 +43,11 @@ export const ModalLayout = ({
   zClass = "z-50",
   backdropClass = "bg-black/80 backdrop-blur-xl",
   closeOnBackdrop = true,
+  onEscape,
 }: ModalLayoutProps) => {
   // Only while this is the top-most window: a modal opened over a tool panel must not take
   // the panel down with it.
-  useEscapeLayer(() => onClose());
+  useEscapeLayer(() => (onEscape ?? onClose)());
 
   return (
     <div

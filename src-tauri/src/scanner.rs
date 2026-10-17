@@ -539,11 +539,9 @@ pub async fn scan_directory(
         let db_state = app_handle.state::<DbState>();
         if CURRENT_SCAN_ID.load(Ordering::SeqCst) != scan_id { return; }
 
-        let indexed_stats = {
-            let state = db_state.0.lock().unwrap();
-            let db = state.as_ref().unwrap();
-            db.get_folder_stats(&root_str_clone, is_recursive).unwrap_or_default()
-        };
+        let indexed_stats = db_state
+            .read(|db| Ok(db.get_folder_stats(&root_str_clone, is_recursive).unwrap_or_default()))
+            .unwrap_or_default();
 
         let disk_paths: std::collections::HashSet<_> = disk_entries.iter().map(|img| img.path.clone()).collect();
         let stale_paths: Vec<_> = indexed_stats.keys().filter(|p| !disk_paths.contains(*p)).cloned().collect();
@@ -666,17 +664,16 @@ fn scan_paths_blocking(db_state: &DbState, paths: Vec<String>, recursive: bool) 
     let mut all_images = Vec::with_capacity(discovered_paths.len());
     let mut paths_to_stat = Vec::new();
 
-    {
-        let state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_ref() {
-            let indexed_data = db.get_images_by_paths(&discovered_paths).unwrap_or_default();
+    match db_state.read(|db| Ok(db.get_images_by_paths(&discovered_paths).unwrap_or_default())) {
+        Ok(indexed_data) => {
             let indexed_map: HashMap<String, crate::db::ImageInfoWithTags> = indexed_data.into_iter().map(|img| (img.path.clone(), img)).collect();
             for path in discovered_paths {
                 if let Some(indexed) = indexed_map.get(&path) {
                     all_images.push(ImageInfo { path: indexed.path.clone(), name: indexed.name.clone(), mtime: indexed.mtime, size: indexed.size });
                 } else { paths_to_stat.push(path); }
             }
-        } else { paths_to_stat = discovered_paths; }
+        }
+        Err(_) => paths_to_stat = discovered_paths,
     }
 
     if !paths_to_stat.is_empty() {
@@ -689,18 +686,12 @@ fn scan_paths_blocking(db_state: &DbState, paths: Vec<String>, recursive: bool) 
         all_images.extend(new_images);
     }
 
-    let needs_parsing: Vec<ImageInfo> = {
-        let state = db_state.0.lock().unwrap();
-        match state.as_ref() {
-            Some(db) => {
-                let path_strings: Vec<String> = all_images.iter().map(|img| img.path.clone()).collect();
-                let indexed_stats = db.get_indexed_stats_batch(&path_strings).unwrap_or_default();
-                all_images.iter().filter(|img| {
-                    match indexed_stats.get(&img.path) { Some(&(m, s)) => m != img.mtime || s != img.size, None => true }
-                }).cloned().collect()
-            }
-            None => Vec::new(),
-        }
+    let path_strings: Vec<String> = all_images.iter().map(|img| img.path.clone()).collect();
+    let needs_parsing: Vec<ImageInfo> = match db_state.read(|db| Ok(db.get_indexed_stats_batch(&path_strings).unwrap_or_default())) {
+        Ok(indexed_stats) => all_images.iter().filter(|img| {
+            match indexed_stats.get(&img.path) { Some(&(m, s)) => m != img.mtime || s != img.size, None => true }
+        }).cloned().collect(),
+        Err(_) => Vec::new(),
     };
     // A chunk at a time, read outside the lock: the same reason as in rescan_watched_folder.
     for chunk in needs_parsing.chunks(RESCAN_INDEX_CHUNK) {
@@ -742,11 +733,11 @@ fn keep_existing(db_state: &DbState, rows: Vec<ImageInfo>) -> Vec<ImageInfo> {
 
 #[tauri::command(async)]
 pub fn get_filter_options(db_state: tauri::State<'_, DbState>, folder: String) -> Result<FilterOptions, String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    let models = db.get_distinct_models(&folder).map_err(|e| e.to_string())?;
-    let samplers = db.get_distinct_samplers(&folder).map_err(|e| e.to_string())?;
-    Ok(FilterOptions { models, samplers })
+    db_state.read(|db| {
+        let models = db.get_distinct_models(&folder).map_err(|e| e.to_string())?;
+        let samplers = db.get_distinct_samplers(&folder).map_err(|e| e.to_string())?;
+        Ok(FilterOptions { models, samplers })
+    })
 }
 
 #[tauri::command(async)]
@@ -760,15 +751,13 @@ pub fn search_advanced_images(
     recursive: bool,
     auth_folders: Option<Vec<String>>
 ) -> Result<Vec<ImageInfo>, String> {
-    let rows = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
+    let rows = db_state.read(|db| {
         match auth_folders.filter(|f| !f.is_empty()) {
             Some(folders) => db.search_advanced_multi(&folders, &query, &model, &sampler, sort_method),
             None => db.search_advanced(&folder, &query, &model, &sampler, sort_method, recursive),
         }
-        .map_err(|e| e.to_string())?
-    };
+        .map_err(|e| e.to_string())
+    })?;
     Ok(keep_existing(&db_state, rows))
 }
 
@@ -799,11 +788,7 @@ pub fn search_similar_images(
     }
 
     // 1. Get current image metadata/prompt
-    let current_meta = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
-        db.get_metadata(&current_image_path).map_err(|e| e.to_string())?
-    }
+    let current_meta = db_state.read(|db| db.get_metadata(&current_image_path).map_err(|e| e.to_string()))?
     .ok_or_else(|| "Current image metadata not found in database".to_string())?;
 
     let prompt = current_meta.prompt.ok_or_else(|| "Current image has no prompt/tags".to_string())?;
@@ -843,11 +828,8 @@ pub fn search_similar_images(
     // 4. Read pre-computed tag frequencies from the tag_counts table — for this image's tags
     //    only (an index lookup each), not the whole table.
     let keys: Vec<String> = filtered_tags.iter().map(|t| t.trim().to_lowercase()).collect();
-    let global_counts: HashMap<String, u32> = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
-        db.get_tag_counts_for(&keys).map_err(|e: rusqlite::Error| e.to_string())?
-    };
+    let global_counts: HashMap<String, u32> =
+        db_state.read(|db| db.get_tag_counts_for(&keys).map_err(|e: rusqlite::Error| e.to_string()))?;
 
     // 5. Select the rarest tags
     let mut tag_freqs: Vec<(String, u32)> = filtered_tags.into_iter()
@@ -899,9 +881,7 @@ pub fn search_similar_images(
 
     sql.push_str(" ORDER BY mtime DESC");
 
-    let candidates: Vec<(String, String, u64, u64, Option<String>)> = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
+    let candidates: Vec<(String, String, u64, u64, Option<String>)> = db_state.read(|db| {
         let mut stmt = db.conn.prepare(&sql).map_err(|e: rusqlite::Error| e.to_string())?;
         let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row: &rusqlite::Row| {
              Ok((
@@ -912,8 +892,8 @@ pub fn search_similar_images(
                  row.get::<_, Option<String>>(4)?,
              ))
         }).map_err(|e: rusqlite::Error| e.to_string())?;
-        rows.into_iter().filter_map(|r| r.ok()).collect()
-    };
+        Ok(rows.into_iter().filter_map(|r| r.ok()).collect())
+    })?;
     let candidates_count = candidates.len();
     log::info!("[Similarity Search] SQLite candidates found: {}", candidates_count);
 
@@ -1012,11 +992,7 @@ fn suggest_tags(db_state: &DbState, folder: &str, recursive: bool, prefix: &str)
         }
     }
     // Only the read holds the database; the splitting and counting run after it is released.
-    let prompts = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
-        db.get_all_prompts(folder, recursive).unwrap_or_default()
-    };
+    let prompts = db_state.read(|db| Ok(db.get_all_prompts(folder, recursive).unwrap_or_default()))?;
     let tags = folder_tags(&prompts);
     let hits = tags_with_prefix(&tags, prefix);
     let mut cache = SUGGESTION_TAGS.lock().unwrap();
@@ -1042,11 +1018,7 @@ pub async fn get_tag_suggestions(app_handle: tauri::AppHandle, folder: String, c
 
 #[tauri::command(async)]
 pub fn search_images(db_state: tauri::State<'_, DbState>, folder: String, query: String) -> Result<Vec<ImageInfo>, String> {
-    let rows = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
-        db.search(&folder, &query).map_err(|e| e.to_string())?
-    };
+    let rows = db_state.read(|db| db.search(&folder, &query).map_err(|e| e.to_string()))?;
     Ok(keep_existing(&db_state, rows))
 }
 
@@ -1056,11 +1028,7 @@ pub fn get_batch_range(db_state: tauri::State<'_, DbState>, paths: Vec<String>, 
     let current_path = Path::new(&paths[current_index]);
     let folder = current_path.parent().map(|p| p.to_string_lossy().to_string());
     // The folder's prompts in one query, then the lock is let go: a miss below reads the file.
-    let cached_prompts = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
-        if let Some(f) = folder { db.get_folder_prompts(&f).ok() } else { None }
-    };
+    let cached_prompts = db_state.read(|db| Ok(folder.and_then(|f| db.get_folder_prompts(&f).ok())))?;
     let get_prompt = |index: usize| -> Option<String> {
         let path = &paths[index];
         if let Some(cache) = &cached_prompts { if let Some(cached_val) = cache.get(path) { return cached_val.clone(); } }

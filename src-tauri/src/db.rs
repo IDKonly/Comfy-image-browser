@@ -7,7 +7,111 @@ use crate::scanner::{ImageInfo, SortMethod};
 use serde::{Serialize, Deserialize};
 use std::sync::Mutex;
 
-pub struct DbState(pub Mutex<Option<DB>>);
+/// The library index: one writer connection (`.0`) and a few read-only ones (`.1`).
+///
+/// Everything used to share the one connection behind one lock, so a search or the Inspector's
+/// metadata lookup waited for the indexer's batch inserts, and a long search held up indexing.
+/// The database is in WAL mode, where readers on their own connections see the last committed
+/// state without blocking the writer or each other — so reads go through [`DbState::read`],
+/// and only writes take `.0`.
+pub struct DbState(pub Mutex<Option<DB>>, pub Readers);
+
+/// Read-only connections to the open database, opened on first use and kept for the next read.
+#[derive(Default)]
+pub struct Readers {
+    path: Mutex<Option<std::path::PathBuf>>,
+    idle: Mutex<Vec<Connection>>,
+}
+
+/// Idle read connections kept open; a burst beyond this opens more and closes them after.
+const IDLE_READERS: usize = 4;
+
+impl Default for DbState {
+    fn default() -> Self {
+        DbState(Mutex::new(None), Readers::default())
+    }
+}
+
+impl DbState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A state with `db` already open (tests, tools).
+    #[allow(dead_code)]
+    pub fn with(db: DB) -> Self {
+        let state = Self::new();
+        state.install(db);
+        state
+    }
+
+    /// Make `db` the writer, and point the readers at its file.
+    pub fn install(&self, db: DB) {
+        let path = db.conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+        *self.1.path.lock().unwrap() = path;
+        self.1.idle.lock().unwrap().clear();
+        *self.0.lock().unwrap() = Some(db);
+    }
+
+    /// Close every connection, so the file can be removed.
+    #[allow(dead_code)]
+    pub fn close(&self) {
+        *self.1.path.lock().unwrap() = None;
+        self.1.idle.lock().unwrap().clear();
+        self.0.lock().unwrap().take();
+    }
+
+    /// Run a read on a connection of its own. Falls back to the writer when no read connection
+    /// can be had (an in-memory database, or one that failed to open). `f` must not write.
+    pub fn read<T>(&self, f: impl FnOnce(&DB) -> std::result::Result<T, String>) -> std::result::Result<T, String> {
+        if let Some(conn) = self.1.checkout() {
+            let db = DB { conn };
+            let out = f(&db);
+            self.1.checkin(db.conn);
+            return out;
+        }
+        let state = self.0.lock().unwrap();
+        let db = state.as_ref().ok_or("Database not initialized")?;
+        f(db)
+    }
+}
+
+impl Readers {
+    fn checkout(&self) -> Option<Connection> {
+        if let Some(conn) = self.idle.lock().unwrap().pop() {
+            return Some(conn);
+        }
+        let path = self.path.lock().unwrap().clone()?;
+        match open_reader(&path) {
+            Ok(conn) => Some(conn),
+            Err(e) => {
+                log::warn!("Read connection to {} failed, reading on the writer: {}", path.display(), e);
+                None
+            }
+        }
+    }
+
+    fn checkin(&self, conn: Connection) {
+        // A database closed or replaced while this read ran: its connection is not kept.
+        if self.path.lock().unwrap().is_none() {
+            return;
+        }
+        let mut idle = self.idle.lock().unwrap();
+        if idle.len() < IDLE_READERS {
+            idle.push(conn);
+        }
+    }
+}
+
+fn open_reader(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
 
 /// Bumped by every write to `images`, so a cache built from the index (the search box's tag
 /// suggestions) can tell it is out of date without asking the database.
@@ -108,9 +212,7 @@ pub struct ImageInfoWithTags {
 
 #[tauri::command(async)]
 pub fn get_db_status(db_state: tauri::State<'_, DbState>, folder: String) -> Result<serde_json::Value, String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    
+    db_state.read(|db| {
     let normalized_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
 
     let total_count: i64 = db.conn.query_row("SELECT COUNT(*) FROM images", [], |r| r.get(0)).unwrap_or(0);
@@ -134,6 +236,7 @@ pub fn get_db_status(db_state: tauri::State<'_, DbState>, folder: String) -> Res
         "folder_images": folder_count,
         "samples": samples
     }))
+    })
 }
 
 #[tauri::command(async)]
@@ -150,20 +253,15 @@ pub fn clear_database(db_state: tauri::State<'_, DbState>) -> Result<(), String>
 
 #[tauri::command(async)]
 pub fn get_all_prompts(db_state: tauri::State<'_, DbState>, folder: String, recursive: bool) -> Result<Vec<String>, String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-
     let clean_folder = folder.replace("\\", "/").trim_end_matches('/').to_string();
-    db.get_all_prompts(&clean_folder, recursive).map_err(|e| e.to_string())
+    db_state.read(|db| db.get_all_prompts(&clean_folder, recursive).map_err(|e| e.to_string()))
 }
 
 #[tauri::command(async)]
 pub fn get_prompts_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<String>) -> Result<Vec<String>, String> {
     if paths.is_empty() { return Ok(Vec::new()); }
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    
     let clean_paths: Vec<String> = paths.into_iter().map(|p| p.replace("\\", "/")).collect();
+    db_state.read(|db| {
     let mut results = Vec::new();
     
     for chunk in clean_paths.chunks(500) {
@@ -176,6 +274,7 @@ pub fn get_prompts_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<Stri
         }
     }
     Ok(results)
+    })
 }
 
 /// Which batch each path belongs to, in the order given: a number per distinct prompt (a hash of
@@ -188,9 +287,7 @@ pub fn get_prompts_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<Stri
 #[tauri::command(async)]
 pub fn get_batch_keys(db_state: tauri::State<'_, DbState>, paths: Vec<String>) -> Result<Vec<u32>, String> {
     if paths.is_empty() { return Ok(Vec::new()); }
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    let prompts = db.get_prompts_map(&paths).map_err(|e| e.to_string())?;
+    let prompts = db_state.read(|db| db.get_prompts_map(&paths).map_err(|e| e.to_string()))?;
     Ok(paths.iter().map(|p| {
         let key = p.replace('\\', "/").to_lowercase();
         prompts.get(&key).and_then(|v| v.as_deref()).map_or(0, prompt_key)
@@ -212,10 +309,8 @@ pub fn prompt_key(prompt: &str) -> u32 {
 #[tauri::command(async)]
 pub fn get_prompts_map_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<String>) -> Result<std::collections::HashMap<String, Option<String>>, String> {
     if paths.is_empty() { return Ok(std::collections::HashMap::new()); }
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-
     let clean_paths: Vec<String> = paths.into_iter().map(|p| p.replace("\\", "/")).collect();
+    db_state.read(|db| {
     let mut results = std::collections::HashMap::new();
 
     for chunk in clean_paths.chunks(500) {
@@ -233,13 +328,12 @@ pub fn get_prompts_map_by_paths(db_state: tauri::State<'_, DbState>, paths: Vec<
         }
     }
     Ok(results)
+    })
 }
 
 #[tauri::command(async)]
 pub fn get_folder_prompts_map(db_state: tauri::State<'_, DbState>, folder: String) -> Result<std::collections::HashMap<String, Option<String>>, String> {
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    db.get_folder_prompts(&folder).map_err(|e| e.to_string())
+    db_state.read(|db| db.get_folder_prompts(&folder).map_err(|e| e.to_string()))
 }
 
 /// SQL for "this folder, and everything beneath it", written so SQLite can serve it from
@@ -1087,6 +1181,39 @@ impl DB {
 mod tag_count_tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn a_read_runs_while_the_writer_is_held_and_sees_what_it_committed() {
+        let dir = tempdir().unwrap();
+        let state = DbState::with(DB::open(&dir.path().join("t.db")).unwrap());
+        state.0.lock().unwrap().as_ref().unwrap()
+            .insert_image(&info("C:/f/a.png"), &meta("1girl, solo")).unwrap();
+        // The indexer holds the writer for a batch: a read does not wait for it.
+        let writer = state.0.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let prompts = state.read(|db| db.get_folder_prompts("C:/f").map_err(|e| e.to_string())).unwrap();
+                tx.send(prompts).unwrap();
+            });
+            let prompts = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("read waited for the writer");
+            assert_eq!(prompts.get("C:/f/a.png"), Some(&Some("1girl, solo".to_string())));
+        });
+        drop(writer);
+        // Read connections are read-only.
+        let write = state.read(|db| db.conn.execute("DELETE FROM images", []).map_err(|e| e.to_string()));
+        assert!(write.is_err());
+        state.close();
+        assert!(state.read(|_| Ok(())).is_err(), "closed: nothing to read from");
+    }
+
+    #[test]
+    fn an_in_memory_database_reads_on_the_writer() {
+        let state = DbState::new();
+        state.install(DB { conn: Connection::open_in_memory().unwrap() });
+        let n: i64 = state.read(|db| db.conn.query_row("SELECT 1", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(n, 1);
+    }
 
     fn info(path: &str) -> ImageInfo {
         ImageInfo { path: path.to_string(), name: path.rsplit('/').next().unwrap().to_string(), mtime: 1, size: 1 }

@@ -1,10 +1,10 @@
-import { X, Keyboard, History, Zap, Smartphone, Link, Plus, Trash2, ShieldAlert, FileSearch, FolderTree, KeyRound } from "lucide-react";
+import { Keyboard, History, Zap, Smartphone, Link, Plus, Trash2, ShieldAlert, FileSearch, FolderTree, KeyRound } from "lucide-react";
 import { Shortcuts, DEFAULT_SHORTCUTS, DEFAULT_NSFW_TAGS, SortMethod, useAppStore, sharedRecentFolders } from "../store/useAppStore";
 import { api } from "../api";
 import { open, confirm } from "@tauri-apps/plugin-dialog";
 import { useState, useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useEscapeLayer, isTextEntry } from "./ui";
+import { ModalLayout, isTextEntry } from "./ui";
 import { NasSettings } from "./NasSettings";
 
 /** How a stored shortcut key reads in the editor: the space bar is otherwise a blank box. */
@@ -124,11 +124,11 @@ export const SettingsModal = ({
   };
 
   // Esc in a field ends the edit (blur commits it); Esc anywhere else closes the dialog.
-  useEscapeLayer(() => {
+  const handleEscape = () => {
     const el = document.activeElement as HTMLElement | null;
     if (isTextEntry(el)) el?.blur();
     else handleClose();
-  }, show);
+  };
 
   useEffect(() => {
     if (show && mobileServerSettings.enabled) {
@@ -224,20 +224,14 @@ export const SettingsModal = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-10 animate-in fade-in duration-300"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) handleClose(); }}
+    <ModalLayout
+      onClose={handleClose}
+      onEscape={handleEscape}
+      title="Settings"
+      icon={<Keyboard className="w-5 h-5 text-blue-500" />}
+      maxWidthClass="max-w-md"
+      backdropClass="bg-black/80 backdrop-blur-md"
     >
-      <div className="bg-solid-panel border border-white/10 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
-        <div className="p-6 border-b border-white/5 flex items-center justify-between">
-          <div className="flex items-center gap-3 font-black uppercase tracking-widest text-sm text-white text-left">
-            <Keyboard className="w-5 h-5 text-blue-500" /> Settings
-          </div>
-          <button onClick={handleClose} title="Close (Esc)" aria-label="Close settings" className="p-2 hover:bg-white/5 rounded-full transition-colors">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-        
         <div className="p-8 space-y-6 max-h-[70vh] overflow-y-auto scrollbar-thin">
           {/* Its own section: similarity search, Danbooru search and "Search Library Folders" all
               need these, and they used to sit inside Mobile Connectivity, where nobody without a
@@ -626,7 +620,6 @@ export const SettingsModal = ({
 
           <button onClick={() => { setShortcuts(DEFAULT_SHORTCUTS); showToast('Shortcuts Reset', 'info'); }} className="w-full py-3 bg-white/5 hover:bg-solid-active rounded-2xl text-[10px] font-black uppercase tracking-widest text-neutral-500 hover:text-neutral-300 transition-all">Reset Shortcuts to Default</button>
         </div>
-      </div>
-    </div>
+    </ModalLayout>
   );
 };

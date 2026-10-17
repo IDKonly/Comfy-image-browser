@@ -1,12 +1,7 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { api, assetSrc, listingChecksum, refreshNasMapping } from "./api";
-import type { FolderDelta } from "./api";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { api, assetSrc, refreshNasMapping } from "./api";
 import type { ImageInfo } from "./store/types";
-import { runWildcardPipeline } from "./api/wildcardPipeline";
-import { settingsStore } from "./api/settings";
-import { startWorkshopFilterSync } from "./store/workshopFilterSync";
-import type { WildcardPipelineSettings } from "./store/types";
-import { DEFAULT_PIPELINE_SETTINGS, DEFAULT_SIDEBAR_WIDTH, sharedRecentFolders } from "./store/types";
+import { DEFAULT_SIDEBAR_WIDTH } from "./store/types";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { Image as ImageIcon, ChevronLeft, ChevronRight, Filter } from "lucide-react";
@@ -27,6 +22,11 @@ import { ToolkitPanel } from "./components/toolkit/ToolkitPanel";
 
 // New Modular Components
 import { useImagePrefetcher } from "./hooks/useImagePrefetcher";
+import { useSidebarResize, SIDEBAR_MIN, VIEWER_RESERVED } from "./hooks/useSidebarResize";
+import { useBackendSync } from "./hooks/useBackendSync";
+import { useBatchMap } from "./hooks/useBatchMap";
+import { useCompareSync } from "./hooks/useCompareSync";
+import { useFolderEvents, showMetadataOf } from "./hooks/useFolderEvents";
 import { SettingsModal } from "./components/SettingsModal";
 import { AppHeader } from "./components/layout/AppHeader";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -36,27 +36,6 @@ import { NasMoveDialog } from "./components/NasMoveDialog";
 import { OpenFolderDialog, openFolderDialog } from "./components/OpenFolderDialog";
 import { AppFooter } from "./components/layout/AppFooter";
 import { isTypingTarget, ErrorBoundary } from "./components/ui";
-
-// In Single and Batch the sidebar can be dragged wider, but keeps room beside it for the
-// Inspector (w-80) and a viewer still worth looking at.
-const SIDEBAR_MIN = 200;
-const VIEWER_RESERVED = 320 + 360;
-const clampSidebar = (x: number) =>
-  Math.max(SIDEBAR_MIN, Math.min(x, window.innerWidth - VIEWER_RESERVED));
-
-/**
- * Show `path`'s metadata in the Inspector, if it is still the image on screen when it arrives.
- *
- * The lookup runs off the main thread now, so answers can come back out of order while the user
- * steps quickly through a folder; a late one must not put another image's prompt on this one.
- */
-const showMetadataOf = (path: string) =>
-  api.getMetadata(path)
-    .then(m => {
-      const s = useAppStore.getState();
-      if (s.images[s.currentIndex]?.path === path) s.setCurrentMetadata(m);
-    })
-    .catch(() => {});
 
 /** Index to open a scanned folder at: the file that was opened, else where the folder was left. */
 const openingIndex = (opened: string, result: { folder: string; images: ImageInfo[]; initial_index: number }) =>
@@ -70,12 +49,11 @@ function App() {
   // times a second for as long as a folder indexes. The footer reads the progress itself.
   const {
     folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, twitterSettings, mobileServerSettings, recursive, sortMethod, imageCacheSize,
-    setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setIndexProgress, setTwitterSettings, setRecursive,
-    setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap, setBatchMap,
-    batchSubMode, setBatchSubMode, setCompareSlot, compareSlots, comparePairing, comparePairIndex, stepComparePair, compareFollow,
+    setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setTwitterSettings, setRecursive,
+    setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap,
+    batchSubMode, setBatchSubMode, comparePairing, stepComparePair,
     checkedIndices, clearChecks, sidebarWidth, singleSidebarWidth, setSingleSidebarWidth, batchSidebarWidth, setBatchSidebarWidth, toggleCheck,
     similaritySearchActive, setSimilaritySearchActive, setSimilaritySearchTags, searchAuthFolders,
-    graphMetadataFallback
   } = useAppStore(useShallow(s => ({
     folderPath: s.folderPath, recentFolders: s.recentFolders, images: s.images, currentIndex: s.currentIndex,
     currentMetadata: s.currentMetadata, shortcuts: s.shortcuts, viewMode: s.viewMode, batchMode: s.batchMode,
@@ -83,213 +61,25 @@ function App() {
     sortMethod: s.sortMethod, imageCacheSize: s.imageCacheSize,
     setFolderPath: s.setFolderPath, setImages: s.setImages, setCurrentIndex: s.setCurrentIndex,
     setCurrentMetadata: s.setCurrentMetadata, removeImages: s.removeImages, setShortcuts: s.setShortcuts,
-    setViewMode: s.setViewMode, setIndexProgress: s.setIndexProgress, setTwitterSettings: s.setTwitterSettings,
+    setViewMode: s.setViewMode, setTwitterSettings: s.setTwitterSettings,
     setRecursive: s.setRecursive, setWorkshopTargetPaths: s.setWorkshopTargetPaths, workshopFilter: s.workshopFilter,
     setWorkshopFilter: s.setWorkshopFilter, batchRange: s.batchRange, setBatchRange: s.setBatchRange,
-    batchMap: s.batchMap, setBatchMap: s.setBatchMap, batchSubMode: s.batchSubMode, setBatchSubMode: s.setBatchSubMode,
-    setCompareSlot: s.setCompareSlot, compareSlots: s.compareSlots, comparePairing: s.comparePairing,
-    comparePairIndex: s.comparePairIndex, stepComparePair: s.stepComparePair, compareFollow: s.compareFollow,
+    batchMap: s.batchMap, batchSubMode: s.batchSubMode, setBatchSubMode: s.setBatchSubMode,
+    comparePairing: s.comparePairing, stepComparePair: s.stepComparePair,
     checkedIndices: s.checkedIndices, clearChecks: s.clearChecks, sidebarWidth: s.sidebarWidth,
     singleSidebarWidth: s.singleSidebarWidth, setSingleSidebarWidth: s.setSingleSidebarWidth,
     batchSidebarWidth: s.batchSidebarWidth, setBatchSidebarWidth: s.setBatchSidebarWidth, toggleCheck: s.toggleCheck,
     similaritySearchActive: s.similaritySearchActive, setSimilaritySearchActive: s.setSimilaritySearchActive,
     setSimilaritySearchTags: s.setSimilaritySearchTags, searchAuthFolders: s.searchAuthFolders,
-    graphMetadataFallback: s.graphMetadataFallback,
   })));
 
   const { showToast } = useToast();
 
-  // Sidebar resizing. Each view keeps its own width. While dragging, the width lives here (one
-  // update per frame) and is stored on release, instead of rewriting the saved settings on every
-  // mouse move.
-  const isResizing = useRef(false);
-  const dragX = useRef<number | null>(null);
-  const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    isResizing.current = true;
-    dragX.current = null;
-    document.body.style.cursor = 'col-resize';
-  }, []);
+  const { dragWidth, handleMouseDown } = useSidebarResize();
 
-  useEffect(() => {
-    const widthAt = (x: number) => useAppStore.getState().viewMode === 'Peaking'
-      ? Math.max(100, Math.min(window.innerWidth * 0.8, x))
-      : clampSidebar(x);
-    let frame = 0;
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!isResizing.current) return;
-      dragX.current = e.clientX;
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        if (dragX.current != null) setDragWidth(widthAt(dragX.current));
-      });
-    };
-    const handleMouseUp = () => {
-      if (!isResizing.current) return;
-      isResizing.current = false;
-      document.body.style.cursor = 'default';
-      if (frame) { cancelAnimationFrame(frame); frame = 0; }
-      setDragWidth(null);
-      // A click, or the first half of a double-click, moved nothing.
-      if (dragX.current == null) return;
-      const width = widthAt(dragX.current);
-      const s = useAppStore.getState();
-      if (s.viewMode === 'Single') s.setSingleSidebarWidth(width);
-      else if (s.viewMode === 'Batch') s.setBatchSidebarWidth(width);
-      else s.setSidebarWidth(width);
-    };
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      if (frame) cancelAnimationFrame(frame);
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, []);
-
-  // Mobile Server Sync — push settings + recent folders to the backend whenever
-  // either changes. Only surface a success toast when the user actually changed the
-  // server settings (object identity changes), not on every recentFolders update
-  // (e.g. opening a folder), which would otherwise spam the toast on each folder open.
-  const prevServerSettings = useRef(mobileServerSettings);
-  useEffect(() => {
-    const settingsChanged = prevServerSettings.current !== mobileServerSettings;
-    prevServerSettings.current = mobileServerSettings;
-    api.updateMobileServer(
-      { ...mobileServerSettings, authorizedFolders: mobileServerSettings.authorizedFolders || [] },
-      sharedRecentFolders(mobileServerSettings, recentFolders)
-    )
-    .then(() => {
-      if (mobileServerSettings.enabled && settingsChanged) {
-        showToast("Mobile server sync success", "info");
-      }
-    })
-    .catch(e => {
-      console.error("Failed to update mobile server:", e);
-      showToast(`Server Sync Error: ${e}`, "error");
-    });
-  }, [mobileServerSettings, recentFolders]);
-
-  // The Workshop filter is the store's; the copy in `.settings.json` follows it from here, whoever
-  // changes it (the Workshop, or the viewer's Refine button).
-  useEffect(() => {
-    let stop: (() => void) | undefined;
-    let unmounted = false;
-    startWorkshopFilterSync().then(s => { if (unmounted) s(); else stop = s; });
-    return () => { unmounted = true; stop?.(); };
-  }, []);
-
-  // The metadata parser runs in the backend, including on the background indexing thread,
-  // so the graph-fallback preference is pushed down rather than passed per call.
-  useEffect(() => {
-    api.setGraphMetadataFallback(graphMetadataFallback).catch(e =>
-      console.error("Failed to apply metadata fallback setting:", e)
-    );
-  }, [graphMetadataFallback]);
-
-  // One-time migration: move any legacy plaintext Twitter/X keys that were persisted in
-  // localStorage into the OS keychain, then clear them from the store.
-  useEffect(() => {
-    const s = useAppStore.getState().twitterSettings;
-    if (s.apiKey || s.apiSecret || s.accessToken || s.accessSecret) {
-      api.saveTwitterSecrets({
-        apiKey: s.apiKey,
-        apiSecret: s.apiSecret,
-        accessToken: s.accessToken,
-        accessSecret: s.accessSecret,
-      })
-        .then(() => {
-          setTwitterSettings({ ...s, apiKey: '', apiSecret: '', accessToken: '', accessSecret: '' });
-          console.info("Migrated Twitter/X keys to secure OS keychain storage.");
-        })
-        .catch(e => console.error("Twitter key migration failed:", e));
-    }
-  }, []);
+  useBackendSync(showToast);
   
-  // 배치 지도 업데이트 (프롬프트 기반 그룹화)
-  //
-  // Batches are runs of neighbours that share a prompt, so all this needs per image is which
-  // prompt it has — a number from `get_batch_keys`, kept per path+mtime. Only images without one
-  // are asked about: a new image costs one lookup instead of every prompt in the folder, which
-  // for 30k images was ~18MB per change. `refreshUnknown` re-asks the ones still at 0 (no prompt
-  // indexed yet), for when the indexer has written more.
-  const batchKeys = useRef(new Map<string, number>());
-  const BATCH_KEYS_MAX = 150_000;
-  const batchMapSeq = useRef(0);
-  const updateBatchMap = useCallback(async (currentImages: any[], refreshUnknown = false) => {
-    const seq = ++batchMapSeq.current;
-    if (currentImages.length === 0) {
-        setBatchMap({});
-        return;
-    }
-    try {
-        const keys = batchKeys.current;
-        const keyOf = (img: any) => `${img.path}|${img.mtime}`;
-        const ask: any[] = [];
-        for (const img of currentImages) {
-            const k = keys.get(keyOf(img));
-            if (k === undefined || (refreshUnknown && k === 0)) ask.push(img);
-        }
-        if (ask.length) {
-            const got = await api.getBatchKeys(ask.map((img: any) => img.path));
-            ask.forEach((img, i) => keys.set(keyOf(img), got[i] ?? 0));
-            // Bounded: over the cap, only the current listing's keys are kept (other folders'
-            // and superseded mtimes would otherwise stay for the whole session).
-            if (keys.size > BATCH_KEYS_MAX) {
-                const keep = new Set(currentImages.map(keyOf));
-                for (const k of keys.keys()) if (!keep.has(k)) keys.delete(k);
-            }
-        }
-        if (seq !== batchMapSeq.current) return;   // a newer listing is already on its way
-
-        // 동일 프롬프트를 가진 '연속된' 이미지를 묶음 (프롬프트가 없는 이미지는 개별로 취급)
-        const newMap: Record<number, [number, number]> = {};
-        let i = 0;
-        while (i < currentImages.length) {
-            const start = i;
-            const key = keys.get(keyOf(currentImages[i])) ?? 0;
-            let end = i;
-            if (key !== 0) {
-                while (end + 1 < currentImages.length && (keys.get(keyOf(currentImages[end + 1])) ?? 0) === key) end++;
-            }
-            for (let k = start; k <= end; k++) newMap[k] = [start, end];
-            i = end + 1;
-        }
-        setBatchMap(newMap);
-    } catch (e) { console.error("Batch map failed", e); }
-  }, [setBatchMap]);
-
-  // 이미지 목록 변경 시 자동 배치 지도 갱신
-  const lastMapUpdate = useRef(0);
-  const mapUpdateTimer = useRef<number | null>(null);
-
-  const triggerBatchMapUpdate = useCallback((currentImages: any[], immediate = false, refreshUnknown = false) => {
-    if (immediate) {
-        if (mapUpdateTimer.current) clearTimeout(mapUpdateTimer.current);
-        updateBatchMap(currentImages, refreshUnknown);
-        lastMapUpdate.current = Date.now();
-        return;
-    }
-
-    const now = Date.now();
-    if (now - lastMapUpdate.current > 1000) {
-        if (mapUpdateTimer.current) clearTimeout(mapUpdateTimer.current);
-        updateBatchMap(currentImages, refreshUnknown);
-        lastMapUpdate.current = now;
-    } else {
-        if (mapUpdateTimer.current) clearTimeout(mapUpdateTimer.current);
-        mapUpdateTimer.current = window.setTimeout(() => {
-            updateBatchMap(currentImages, refreshUnknown);
-            lastMapUpdate.current = Date.now();
-        }, 500);
-    }
-  }, [updateBatchMap]);
-
-  useEffect(() => {
-    triggerBatchMapUpdate(images, true);
-  }, [images, batchMode, triggerBatchMapUpdate]);
+  const { updateBatchMap, triggerBatchMapUpdate } = useBatchMap(images, batchMode);
 
   // Local UI States
   const [searchQuery, setSearchQuery] = useState("");
@@ -322,7 +112,6 @@ function App() {
   overlayOpenRef.current = showSettings || showTagClassifier || showToolkit || showBatchCrop || showViewerRefiner;
   const isTrashFolder = folderPath?.split(/[\\/]/).pop()?.toLowerCase() === '_trash';
   const isComparing = viewMode === 'Batch' && batchSubMode === 'compare';
-  const compareSlotsKey = compareSlots.join('|');
 
   useEffect(() => { showWildcardsRef.current = showWildcards; }, [showWildcards]);
 
@@ -683,144 +472,8 @@ function App() {
     return () => { unlisten.then(f => f()); };
   }, [sortMethod, recursive, setFolderPath, setImages, setCurrentIndex, showToast]);
 
-  const prevIsIndexing = useRef(false);
-
-  useEffect(() => {
-    const unlistenProgress = listen('index-progress', async (event: any) => {
-      const payload = event.payload;
-      const wasIndexing = prevIsIndexing.current;
-      prevIsIndexing.current = payload.is_indexing;
-      setIndexProgress(payload);
-
-      // Mode B: auto-run pipeline when scan transitions from running → complete
-      if (wasIndexing && !payload.is_indexing) {
-        try {
-          const pipelineCfg = await settingsStore.get<WildcardPipelineSettings>('pipeline_settings');
-          if (pipelineCfg?.autoRunOnScan && pipelineCfg.sourceFolder && pipelineCfg.outputFolder) {
-            const state = useAppStore.getState();
-            showToast('Auto Pipeline: starting...', 'info');
-            runWildcardPipeline(
-              {
-                ...DEFAULT_PIPELINE_SETTINGS,
-                ...pipelineCfg,
-                workshopFilter: state.workshopFilter,
-                nsfwTags: state.mobileServerSettings.nsfwTags,
-              },
-              () => {}
-            )
-              .then(r => showToast(`Auto Pipeline: ${r.savedFiles.length} file(s) saved`, 'success'))
-              .catch(e => showToast(`Auto Pipeline failed: ${e?.message ?? e}`, 'error'));
-          }
-        } catch {}
-      }
-    });
-    /** Show a new listing of the open folder, staying on the image being viewed if it is still there. */
-    const applyFolderListing = (newImages: ImageInfo[], initialIndex: number) => {
-      const state = useAppStore.getState();
-      const currentImages = state.images;
-      const currentIdx = state.currentIndex;
-
-      let targetIndex = initialIndex;
-      if (currentImages.length > 0 && currentIdx !== undefined && currentImages[currentIdx]) {
-          const currentPath = currentImages[currentIdx].path;
-          const newIndex = newImages.findIndex((img: any) => img.path === currentPath);
-          if (newIndex !== -1) {
-              targetIndex = newIndex;
-
-              // 현재 이미지가 유지된다면 metadata를 초기화하지 않고 목록만 업데이트
-              setImages(newImages);
-              // store의 setCurrentIndex 호출 시 currentMetadata가 null로 초기화되는 것을 방지하기 위해
-              // 직접 currentIndex 상태만 업데이트하거나, 혹은 path가 같으면 인덱스만 조용히 갱신
-              if (targetIndex !== currentIdx) {
-                  setCurrentIndex(targetIndex);
-              }
-              return;
-          }
-      }
-
-      // 이미지가 바뀌었거나 찾을 수 없는 경우에만 전체 갱신
-      setImages(newImages);
-      setCurrentIndex(targetIndex);
-    };
-
-    const unlistenUpdate = listen('folder-updated', async (event: any) => {
-      if (isOperating.current) return;
-      
-      const payload = event.payload as any;
-      const state = useAppStore.getState();
-      if (state.similaritySearchActive) return; // Do not overwrite similarity search results
-      
-      if (payload.folder === state.folderPath || state.recursive) {
-        // [Differential Update] 이미지 목록이 실제로 변경되었는지 확인
-        const isSameCount = payload.images.length === state.images.length;
-        // Size matters as much as mtime here: mtime has second resolution, so a file the
-        // generator finishes writing within the same second it created looks unchanged, and
-        // dropping that update would leave the viewer on the half-written version.
-        const isSameContent = isSameCount && payload.images.every((img: any, idx: number) =>
-            img.path === state.images[idx].path
-            && img.mtime === state.images[idx].mtime
-            && img.size === state.images[idx].size
-        );
-        
-        if (isSameContent) return;
-
-        if (isSearchingRef.current) {
-            await handleSearchRef.current();
-        } else {
-            applyFolderListing(payload.images, payload.initial_index !== undefined ? payload.initial_index : 0);
-        }
-      }
-    });
-
-    // Most watcher events arrive as a delta (scanner.rs `FolderDelta`): applied to the list the
-    // page already has and checked against the listing it should produce. A list that has drifted
-    // from the watcher's — it was mid-operation, say — comes out different, and the folder is
-    // rescanned instead.
-    const unlistenDelta = listen('folder-delta', async (event: any) => {
-      if (isOperating.current) return;
-      const d = event.payload as FolderDelta;
-      const state = useAppStore.getState();
-      if (state.similaritySearchActive) return;
-      if (!(d.folder === state.folderPath || state.recursive)) return;
-      if (isSearchingRef.current) {
-          await handleSearchRef.current();
-          return;
-      }
-      const gone = new Set(d.removed);
-      const next = gone.size ? state.images.filter(img => !gone.has(img.path)) : state.images.slice();
-      for (const [idx, info] of d.added) next.splice(Math.min(idx, next.length), 0, info);
-      if (next.length === d.total && listingChecksum(next) === d.checksum) {
-          applyFolderListing(next, 0);
-          return;
-      }
-      console.warn("[folder-delta] listing out of step with the watcher; rescanning");
-      if (!state.folderPath) return;
-      const result = await api.scanDirectory(state.folderPath, state.sortMethod, state.recursive);
-      applyFolderListing(result.images, result.initial_index);
-    });
-
-    const unlistenChunk = listen('metadata-chunk-updated', () => {
-        // When a chunk of metadata is saved to DB, re-fetch metadata for the CURRENT image
-        // just in case it was part of that chunk and is currently missing details.
-        const state = useAppStore.getState();
-        if (state.images.length > 0 && state.currentIndex !== undefined) {
-            const currentImg = state.images[state.currentIndex];
-            if (currentImg && !state.currentMetadata?.prompt) showMetadataOf(currentImg.path);
-        }
-        
-        // [Batch Mode Fix] Re-calculate batch map as more prompts become available in DB
-        if (state.batchMode) {
-            triggerBatchMapUpdate(state.images, false, true);
-        }
-    });
-
-    return () => { 
-        unlistenProgress.then(f => f()); 
-        unlistenUpdate.then(f => f());
-        unlistenDelta.then(f => f());
-        unlistenChunk.then(f => f());
-    };
-  }, [setIndexProgress, setImages, setCurrentMetadata, triggerBatchMapUpdate]);
+  // The backend's news about the open folder: indexing progress, new listings, new metadata.
+  useFolderEvents({ isOperating, isSearchingRef, handleSearchRef, triggerBatchMapUpdate, showToast });
 
   // Scans & Updates
   const initialScanDone = useRef(false);
@@ -877,44 +530,7 @@ function App() {
     } else if (viewMode === 'Single') setBatchRange(null);
   }, [currentIndex, images, viewMode, batchMap, setBatchRange]);
 
-  // Entering Compare with nothing pinned seeds A with the current image and B with the
-  // start of the next batch — the "two consecutive runs of the same prompt" case that
-  // motivates the view, ready to read without any setup. Seeding happens once per entry:
-  // emptying the slots again is a deliberate act, and re-filling them would undo it.
-  const compareSeeded = useRef(false);
-  useEffect(() => {
-    if (!isComparing) { compareSeeded.current = false; return; }
-    // Follow mode fills both slots off the cursor; seeding would only flash a stale pair.
-    if (compareSeeded.current || compareFollow || images.length === 0) return;
-    compareSeeded.current = true;
-
-    if (useAppStore.getState().compareSlots.some(Boolean)) return;
-    const first = images[currentIndex];
-    if (!first) return;
-    setCompareSlot(0, first.path);
-    const range = batchMap[currentIndex];
-    const next = images[range ? range[1] + 1 : currentIndex + 1];
-    if (next) setCompareSlot(1, next.path);
-  }, [isComparing, compareFollow, images, currentIndex, batchMap, setCompareSlot]);
-
-  // Follow mode is the mirror of the pair walk below: instead of the cursor chasing the
-  // comparison, the comparison chases the cursor, so browsing the library *is* the compare.
-  useEffect(() => {
-    if (!isComparing || !compareFollow) return;
-    const current = images[currentIndex];
-    if (current) setCompareSlot(0, current.path);
-  }, [isComparing, compareFollow, images, currentIndex, setCompareSlot]);
-
-  // Keep the library cursor on the pair's left-hand image, so the Inspector, the grid
-  // highlight and any Keep/Trash action follow along as the user steps through the run.
-  useEffect(() => {
-    if (!isComparing) return;
-    const pair = comparePairing?.pairs[comparePairIndex];
-    if (!pair) return;
-    const target = pair.a.replace(/\\/g, '/').toLowerCase();
-    const index = images.findIndex(img => img.path.replace(/\\/g, '/').toLowerCase() === target);
-    if (index >= 0 && index !== useAppStore.getState().currentIndex) setCurrentIndex(index);
-  }, [isComparing, comparePairing, comparePairIndex, images, setCurrentIndex]);
+  const comparePreloadPaths = useCompareSync({ isComparing, images, currentIndex, batchMap });
 
   useEffect(() => {
     if (images.length > 0 && images[currentIndex]) {
@@ -967,23 +583,6 @@ function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  /**
-   * The images Compare will want next: the pinned pair plus its immediate neighbours in the
-   * pairing. Kept as a joined key so the pre-cache effect only re-runs when it really changes.
-   */
-  const comparePreloadPaths = useMemo(() => {
-    if (!isComparing) return [];
-    const targets = new Set<string>();
-    for (const path of useAppStore.getState().compareSlots) if (path) targets.add(path);
-    const pairs = comparePairing?.pairs ?? [];
-    for (let offset = -1; offset <= 2; offset++) {
-      const pair = pairs[comparePairIndex + offset];
-      if (!pair) continue;
-      targets.add(pair.a);
-      if (pair.b) targets.add(pair.b);
-    }
-    return [...targets];
-  }, [isComparing, comparePairing, comparePairIndex, compareSlotsKey]);
 
 
   // Warming what comes next: one plan per move, for whichever view is showing.

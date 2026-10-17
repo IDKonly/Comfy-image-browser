@@ -725,13 +725,8 @@ pub async fn get_metadata(app_handle: tauri::AppHandle, path: String) -> Result<
 #[cfg(not(feed_standalone))]
 fn metadata_for(db_state: &DbState, path: String) -> Result<ImageMetadata, String> {
     // 1. DB 캐시 확인 (최우선)
-    {
-        let state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_ref() {
-            if let Ok(Some(meta)) = db.get_metadata(&path) {
-                return Ok(meta);
-            }
-        }
+    if let Ok(Some(meta)) = db_state.read(|db| db.get_metadata(&path).map_err(|e| e.to_string())) {
+        return Ok(meta);
     }
     
     // 2. 캐시 없으면 디스크에서 직접 읽기 (NAS 폴더면 서버가 읽어 줌)

@@ -503,7 +503,6 @@ pub fn classify_nsfw(
 mod tests {
     use super::*;
     use crate::db::DB;
-    use std::sync::Mutex;
 
     /// A scratch folder with its own index, removed when the guard drops.
     struct Fixture { root: PathBuf, dir: PathBuf, db: DbState }
@@ -513,7 +512,7 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
             let dir = root.join("out");
             fs::create_dir_all(&dir).unwrap();
-            let db = DbState(Mutex::new(Some(DB::open(&root.join("t.db")).unwrap())));
+            let db = DbState::with(DB::open(&root.join("t.db")).unwrap());
             Fixture { root, dir, db }
         }
         fn write(&self, name: &str, body: &[u8]) -> String {
@@ -524,7 +523,7 @@ mod tests {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            self.db.0.lock().unwrap().take();
+            self.db.close();
             let _ = fs::remove_dir_all(&self.root);
         }
     }

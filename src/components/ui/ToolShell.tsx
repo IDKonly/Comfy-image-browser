@@ -30,7 +30,7 @@ const SIZE = {
 };
 
 /**
- * Dense modal shell shared by the large tool panels.
+ * Dense modal shell shared by the large tool panels (dialogs use `ModalLayout`).
  *
  * Replaces the previous per-tool chrome (88px header + 56px footer inside a 1152px
  * `max-w-6xl` box) with a 38px header, a 22px status strip, and a near-viewport panel —

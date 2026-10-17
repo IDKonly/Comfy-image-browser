@@ -26,6 +26,7 @@ import { StageTraceView } from './recombiner/StageTraceView';
 import { summarise, type LexiconSummary } from './recombiner/coverage';
 import { rank, addTags, type RankedInjection } from './recombiner/injections';
 import { ExportView } from './recombiner/ExportView';
+import { WorkshopFilterToggle, useWorkshopExclusions, withExtraTags } from './WorkshopFilterLink';
 
 type Mode = 'recombine' | 'inspect' | 'rules' | 'export';
 
@@ -253,6 +254,7 @@ export const RecombinerPanel = () => {
   const [nodes, setNodes] = useState<InjectionNode[] | null>(null);
   const [exported, setExported] = useState<RuleExportResult | null>(null);
   const { showToast } = useToast();
+  const workshop = useWorkshopExclusions();
 
   useEffect(() => {
     (async () => {
@@ -358,9 +360,12 @@ export const RecombinerPanel = () => {
           dedupeCorpus: true,
           replaceUnclassified: cfg.replaceUnclassified,
           keepQuality: cfg.keepQuality,
-          excludeTags: [...splitCommaOrNewline(cfg.excludeTags), ...splitCommaOrNewline(cfg.dislikeTags)],
-          excludeContains: splitCommaOrNewline(cfg.dislikeWords),
-          excludeExceptions: splitCommaOrNewline(cfg.dislikeExceptions),
+          excludeTags: withExtraTags(
+            [...splitCommaOrNewline(cfg.excludeTags), ...splitCommaOrNewline(cfg.dislikeTags)],
+            cfg.useWorkshopFilter ? workshop.tags : [],
+          ),
+          excludeContains: withExtraTags(splitCommaOrNewline(cfg.dislikeWords), cfg.useWorkshopFilter ? workshop.words : []),
+          excludeExceptions: withExtraTags(splitCommaOrNewline(cfg.dislikeExceptions), cfg.useWorkshopFilter ? workshop.exceptions : []),
           minorTagCap: cfg.minorTagCap ?? 0,
           decolour: {
             enabled: cfg.decolourEnabled,
@@ -670,6 +675,11 @@ export const RecombinerPanel = () => {
                 className="w-full h-8 bg-solid-base border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
               />
             </Row>
+            <WorkshopFilterToggle
+              value={cfg.useWorkshopFilter ?? false}
+              onToggle={() => update({ useWorkshopFilter: !cfg.useWorkshopFilter })}
+              hint="Also leave out what the Workshop's exclusion filter does: its tags join Unwanted tags, its words join Unwanted words (matched as whole words here), its exceptions join Keep anyway."
+            />
             <Row label="">
               <button
                 onClick={() => update({

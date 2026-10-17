@@ -124,7 +124,7 @@ pub fn run() {
             current_recursive: None,
             current_sort: None,
         })))
-        .manage(db::DbState(Mutex::new(None)))
+        .manage(db::DbState::new())
         .manage(mobile_shared_state)
         .setup(|app| {
             let app_handle = app.handle();
@@ -136,7 +136,7 @@ pub fn run() {
             
             let database = db::DB::open(&db_path).map_err(|e| e.to_string())?;
             let db_state = app.state::<db::DbState>();
-            *db_state.0.lock().unwrap() = Some(database);
+            db_state.install(database);
             
             Ok(())
         })
