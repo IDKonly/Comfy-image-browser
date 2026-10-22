@@ -462,7 +462,7 @@ export const api = {
     corpusLines: string[];
     options: {
       count: number; seed: number; vary: string[]; pinnedCharacter: string[];
-      pinPolicy: string; independentDonors: boolean; conflictsEnabled: boolean;
+      pinPolicy: string; independentDonors: boolean; outfitPieces: boolean; conflictsEnabled: boolean;
       disabledRules: string[]; enabledExtraRules: string[]; dedupeCorpus: boolean;
       replaceUnclassified: boolean;
       keepQuality: boolean; excludeTags: string[];

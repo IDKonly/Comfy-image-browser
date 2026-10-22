@@ -35,6 +35,7 @@ use super::conflicts::{self, Edit, PinPolicy, ResolveOptions};
 use super::decompose::{decompose_line, PlacedTag};
 use super::bindings::Bindings;
 use super::lexicon::{Component, Region, Role};
+use super::wardrobe::{self, Wardrobe};
 
 /// Tags must be this common before a never-co-occurring pair counts as a contradiction.
 /// Same threshold the bundle sampler uses, so the two samplers' numbers compare.
@@ -61,6 +62,11 @@ pub struct RecombineOptions {
     /// Draw each varying component from a different line. More variety, less coherence.
     #[serde(default)]
     pub independent_donors: bool,
+    /// When clothing varies, use the donor's outfit as a template and fill each of its slots
+    /// (one-piece, top, bottom, legwear…) from another line (see [`super::wardrobe`]). Off, the
+    /// donor's clothing comes whole, so only outfits the library already wrote come out.
+    #[serde(default)]
+    pub outfit_pieces: bool,
     #[serde(default = "default_true")]
     pub conflicts_enabled: bool,
     #[serde(default)]
@@ -156,6 +162,8 @@ pub struct RecombineStats {
     pub contradictions: f32,
     /// Share of results that are not a verbatim corpus line.
     pub novelty: f32,
+    /// Share of dressed results whose garments, together, no corpus line wears.
+    pub novel_outfits: f32,
     pub avg_tags: f32,
     /// Tags removed by conflict rules, per prompt.
     pub conflicts_resolved: f32,
@@ -423,6 +431,12 @@ pub fn recombine(
 
     let vary: HashSet<Component> =
         options.vary.iter().filter_map(|id| Component::from_id(id)).collect();
+    // The library's clothing by slot: the fills for `outfit_pieces`, and the outfits already
+    // written, which the novelty of the results' outfits is measured against either way.
+    let wardrobe = Wardrobe::build(
+        sources.iter().map(|s| s.blocks.get(&Component::Clothing).map_or(&[][..], Vec::as_slice)),
+        &cooc,
+    );
     let pinned_block: Vec<PlacedTag> = if options.pinned_character.is_empty() {
         Vec::new()
     } else {
@@ -477,6 +491,7 @@ pub fn recombine(
         (0usize, 0.0f64, 0u32, 0usize, 0usize);
     let mut pin_unseen_sum = 0u32;
     let (mut decolour_sum, mut recolour_sum, mut bare_sum) = (0usize, 0usize, 0usize);
+    let (mut dressed, mut new_outfits) = (0usize, 0usize);
 
     for _ in 0..max_attempts {
         if prompts.len() >= want {
@@ -579,6 +594,27 @@ pub fn recombine(
         let mut seen = HashSet::new();
         tags.retain(|t| seen.insert(t.normalized.clone()));
 
+        // The swapped-in outfit as a template, its slots refilled from other lines. After the
+        // swap, so the whole prompt is there to fit and to say which garment something acts on.
+        // A pinned character's own clothing is her design and stays; a pin that wears an outfit
+        // leaves the template alone.
+        let mut outfit_edits = Vec::new();
+        let pin_dressed = pinned_block.iter().any(|p| p.assignment.component == Component::Clothing);
+        if options.outfit_pieces && vary.contains(&Component::Clothing) && !pin_dressed {
+            let is_outfit = |t: &PlacedTag| t.assignment.component == Component::Clothing;
+            let template: Vec<PlacedTag> = tags.iter().filter(|t| is_outfit(t)).cloned().collect();
+            let context: Vec<PlacedTag> = tags.iter().filter(|t| !is_outfit(t)).cloned().collect();
+            if let Some((outfit, edits)) = wardrobe.dress(&template, &context, &cooc, &mut rng) {
+                let at = tags.iter().position(|t| is_outfit(t)).unwrap_or(tags.len());
+                tags.retain(|t| !is_outfit(t));
+                let at = at.min(tags.len());
+                tags.splice(at..at, outfit);
+                let mut seen = HashSet::new();
+                tags.retain(|t| seen.insert(t.normalized.clone()));
+                outfit_edits = edits;
+            }
+        }
+
         // Resolution first, then the cures that write a tag in (`solo`, a place) on what is left.
         let (tags, conflict_edits) = if options.conflicts_enabled {
             let (tags, mut edits) = conflicts::resolve(tags, &resolve_options);
@@ -615,6 +651,15 @@ pub fn recombine(
             continue;
         }
 
+        let worn: Vec<PlacedTag> =
+            tags.iter().filter(|t| t.assignment.component == Component::Clothing).cloned().collect();
+        if let Some(key) = wardrobe::outfit_key(&worn) {
+            dressed += 1;
+            if !wardrobe.is_known(&key) {
+                new_outfits += 1;
+            }
+        }
+
         let normalized: Vec<String> = tags.iter().map(|t| t.normalized.clone()).collect();
         let mut key: Vec<&str> = normalized.iter().map(String::as_str).collect();
         key.sort_unstable();
@@ -641,6 +686,7 @@ pub fn recombine(
             contradictions,
             stages: vec![
                 StageTrace { stage: "swap", edits: swap_edits },
+                StageTrace { stage: "outfit", edits: outfit_edits },
                 StageTrace { stage: "conflict", edits: conflict_edits },
                 StageTrace { stage: "cap", edits: cap_edits },
                 StageTrace { stage: "decolour", edits: decolour_edits },
@@ -660,6 +706,7 @@ pub fn recombine(
             coherence: (coherence_sum / prompts.len().max(1) as f64) as f32,
             contradictions: contradiction_sum as f32 / n,
             novelty: 1.0 - copies as f32 / n,
+            novel_outfits: new_outfits as f32 / dressed.max(1) as f32,
             avg_tags: tag_sum as f32 / n,
             conflicts_resolved: edit_sum as f32 / n,
             decoloured: decolour_sum as f32 / n,
@@ -712,6 +759,7 @@ mod tests {
             pinned_character: Vec::new(),
             pin_policy: PinPolicy::OccluderWins,
             independent_donors: false,
+            outfit_pieces: false,
             conflicts_enabled: true,
             disabled_rules: Vec::new(),
             enabled_extra_rules: Vec::new(),
@@ -1008,6 +1056,38 @@ mod tests {
     }
 
     #[test]
+    fn outfit_pieces_dress_one_figure_in_outfits_the_corpus_never_wrote() {
+        let lines: Vec<String> = vec![
+            "1girl, solo, white shirt, pleated skirt, black thighhighs, classroom",
+            "1girl, solo, hoodie, crop top, denim shorts, white socks, street",
+            "1girl, solo, blue shirt, jeans, sneakers, park",
+            "1girl, solo, t-shirt, red skirt, loafers, school",
+            "1girl, solo, sweater, black pants, boots, snow",
+            "1girl, solo, black dress, sleeveless, high heels, night",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let run = |pieces: bool| {
+            recombine(
+                lines.clone(),
+                RecombineOptions { vary: vec!["clothing".into()], outfit_pieces: pieces, ..opts(40) },
+                None,
+            )
+        };
+        let whole = run(false);
+        let pieces = run(true);
+        assert_eq!(whole.stats.novel_outfits, 0.0, "a whole swap only hands back written outfits");
+        assert!(pieces.stats.novel_outfits > 0.3, "novel outfits {}", pieces.stats.novel_outfits);
+        for prompt in &pieces.prompts {
+            let tags: Vec<&str> = prompt.text.split(", ").collect();
+            assert!(super::super::outfits::split(&tags).len() <= 1, "two outfits: {}", prompt.text);
+            let bottoms = ["skirt", "shorts", "jeans", "pants"].iter().filter(|b| tags.iter().any(|t| t.ends_with(**b))).count();
+            assert!(bottoms <= 1, "two bottoms: {}", prompt.text);
+        }
+    }
+
+    #[test]
     fn the_trace_explains_every_change() {
         let result = recombine(
             corpus(),
@@ -1016,7 +1096,7 @@ mod tests {
         );
         for prompt in &result.prompts {
             let stages: Vec<&str> = prompt.stages.iter().map(|s| s.stage).collect();
-            assert_eq!(stages, vec!["swap", "conflict", "cap", "decolour", "recolour"]);
+            assert_eq!(stages, vec!["swap", "outfit", "conflict", "cap", "decolour", "recolour"]);
             for edit in prompt.stages.iter().flat_map(|s| &s.edits) {
                 assert!(!edit.reason.is_empty(), "an edit with no explanation");
                 assert!(matches!(edit.op, "add" | "drop" | "replace" | "keep"));

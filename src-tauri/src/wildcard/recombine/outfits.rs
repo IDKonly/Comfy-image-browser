@@ -32,7 +32,7 @@ const COMPOSITE: &[&str] = &["school uniform", "uniform", "maid", "sleepwear", "
 /// An ensemble that takes a whole garment it is made of.
 const ABSORBS: &[(&str, &str)] = &[("maid", "dress"), ("school uniform", "dress")];
 /// Head noun → the whole-outfit family it belongs to.
-const FAMILY: &[(&str, &str)] = &[
+pub(super) const FAMILY: &[(&str, &str)] = &[
     ("bikini", "swimwear"), ("swimsuit", "swimwear"), ("wetsuit", "swimwear"), ("swimwear", "swimwear"),
     ("dress", "dress"), ("gown", "dress"), ("sundress", "dress"), ("qipao", "dress"), ("cheongsam", "dress"),
     ("nightgown", "sleepwear"), ("pajamas", "sleepwear"), ("negligee", "sleepwear"), ("babydoll", "sleepwear"),
@@ -44,11 +44,11 @@ const FAMILY: &[(&str, &str)] = &[
     ("armor", "armor"), ("robe", "robe"), ("jumpsuit", "jumpsuit"), ("overalls", "overalls"),
     ("tracksuit", "tracksuit"), ("track suit", "tracksuit"), ("suit", "suit"), ("habit", "nun"),
 ];
-const TOPS: &[&str] = &[
+pub(super) const TOPS: &[&str] = &[
     "shirt", "blouse", "sweater", "hoodie", "jacket", "coat", "blazer", "cardigan", "tank top", "crop top",
     "camisole", "t-shirt", "tube top", "vest", "bustier", "corset", "parka", "windbreaker", "top",
 ];
-const BOTTOMS: &[&str] = &["skirt", "miniskirt", "pants", "shorts", "jeans", "trousers", "hakama"];
+pub(super) const BOTTOMS: &[&str] = &["skirt", "miniskirt", "pants", "shorts", "jeans", "trousers", "hakama"];
 /// Words that make a garment tag describe something done to it, or a part of it, not a garment worn.
 const SKIP_WORDS: &[&str] = &[
     "under", "unworn", "removed", "adjusting", "lift", "lifted", "pull", "pulled", "aside", "grab", "tug", "around",
@@ -57,8 +57,8 @@ const SKIP_WORDS: &[&str] = &[
     "flower", "tie", "removing", "open", "unbuttoned", "undone",
 ];
 const SKIP_PHRASES: &[&str] = &["in mouth", "on head"];
-const NOT_A_GARMENT: &[&str] = &["bikini top only", "dress shirt", "shirt dress", "sweater dress", "suit jacket", "bikini armor"];
-const ALIAS: &[(&str, &str)] = &[
+pub(super) const NOT_A_GARMENT: &[&str] = &["bikini top only", "dress shirt", "shirt dress", "sweater dress", "suit jacket", "bikini armor"];
+pub(super) const ALIAS: &[(&str, &str)] = &[
     ("bikini top", "bikini"), ("bikini bottom", "bikini"), ("bikini top only", "bikini"), ("dress shirt", "shirt"),
     ("shirt dress", "dress"), ("sweater dress", "dress"), ("suit jacket", "jacket"), ("bikini armor", "armor"),
     ("high heels", "heels"), ("miniskirt", "skirt"), ("jeans", "pants"), ("torn jeans", "pants"),
@@ -67,12 +67,12 @@ const ALIAS: &[(&str, &str)] = &[
     ("highleg swimsuit", "swimsuit"), ("highleg leotard", "leotard"),
 ];
 
-fn alias(tag: &str) -> &str {
+pub(super) fn alias(tag: &str) -> &str {
     ALIAS.iter().find(|(from, _)| *from == tag).map_or(tag, |(_, to)| to)
 }
 
 /// The longest head in `heads` the tag ends with (or is).
-fn head_of<'a>(tag: &str, heads: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+pub(super) fn head_of<'a>(tag: &str, heads: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     heads
         .filter(|h| tag == *h || (tag.ends_with(h) && tag[..tag.len() - h.len()].ends_with(' ')))
         .max_by_key(|h| h.len())
@@ -85,7 +85,7 @@ fn colour_of(tag: &str) -> Option<String> {
     })
 }
 
-fn skipped(tag: &str) -> bool {
+pub(super) fn skipped(tag: &str) -> bool {
     tag.split(' ').any(|w| SKIP_WORDS.contains(&w)) || SKIP_PHRASES.iter().any(|p| tag.contains(p))
 }
 

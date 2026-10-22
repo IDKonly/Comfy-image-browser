@@ -826,6 +826,7 @@ fn recombined(
                 pinned_character: split_prompt_tags(character),
                 pin_policy: Default::default(),
                 independent_donors: false,
+                outfit_pieces: false,
                 conflicts_enabled: true,
                 disabled_rules: Vec::new(),
                 enabled_extra_rules: Vec::new(),

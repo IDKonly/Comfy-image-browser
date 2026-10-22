@@ -1485,6 +1485,33 @@ const PAREN_QUALIFIERS: &[(&str, Component)] = &[
 /// Garment states that read as exposure: `skirt lift`, `panty pull`, `clothes aside`.
 const EXPOSURE_SUFFIXES: &[&str] = &[" lift", " pull", " aside", " tug", " slip"];
 
+/// Marks a character carries for good, wherever on the body they sit. Without these the
+/// head-noun rule files `scar on face` under the face (an expression), the `arm ` prefix makes
+/// `arm tattoo` a pose, and `scar on cheek`, `whisker markings` and `stitches` stay unplaced;
+/// recombined, such a mark then leaves its character and lands on another (user, 2026-10-09).
+/// Checked before the prefixes, which they must beat.
+const MARK_PREFIXES: &[&str] = &["scar on ", "scar across ", "scar over ", "scar under ", "scars on "];
+const MARK_SUFFIXES: &[&str] = &[
+    " tattoo", " tattoos", " scar", " scars", " markings", " marking", " birthmark", " stitches",
+];
+const MARK_WORDS: &[&str] = &["scars", "stitches", "markings", "birthmark", "prosthesis", "facial mark"];
+/// A bandaid is a mark where it patches a scrape (face, knee, arm); over the nipples or the crotch it
+/// stands in for clothing, and stays with the head noun.
+const BANDAID_COVERS: &[&str] = &["pussy", "nipple", "nipples", "crotch", "ass", "breast", "breasts", "penis", "anus"];
+
+fn is_mark(tag: &str) -> bool {
+    if tag.starts_with("no ") {
+        return false;
+    }
+    if let Some(spot) = tag.strip_prefix("bandaid on ").or_else(|| tag.strip_prefix("bandaids on ")) {
+        return !BANDAID_COVERS.contains(&spot);
+    }
+    MARK_WORDS.contains(&tag)
+        || MARK_PREFIXES.iter().any(|p| tag.starts_with(p))
+        || MARK_SUFFIXES.iter().any(|s| tag.ends_with(s))
+        || tag.starts_with("prosthetic ")
+}
+
 /// Every literal tag the lexicon marks with this region and role.
 ///
 /// The conflict rules say "any eyes occluder"; the ComfyUI node only understands literal tag
@@ -1547,6 +1574,11 @@ pub fn assign(tag: &str, dict: Option<&TagDict>) -> Assignment {
     // 1 — heads that lie.
     if let Some(found) = EXACT_INDEX.get(tag) {
         return *found;
+    }
+
+    // 1b — a mark of the character, before any prefix can claim it.
+    if is_mark(tag) {
+        return Assignment::new(Component::Character, Region::Whole, Role::Detail, Source::Morphology);
     }
 
     // 2 — the head-final assumption breaks.
@@ -1660,6 +1692,22 @@ mod tests {
         let covered = of("covered eyes");
         assert_eq!(covered.component, Component::Expression);
         assert_eq!(covered.role, Role::Occluder);
+    }
+
+    #[test]
+    fn marks_belong_to_the_character_wherever_they_sit() {
+        for tag in [
+            "scar on face", "scar on cheek", "scar across eye", "arm tattoo", "leg tattoo", "whisker markings",
+            "body markings", "stitches", "bandaid on face", "scar", "tattoo", "prosthetic arm",
+        ] {
+            assert_eq!(of(tag).component, Component::Character, "{tag}");
+        }
+        // a bandaid over the nipples covers, it is no scrape; a tag saying there is none is no mark
+        assert_ne!(of("bandaid on pussy").component, Component::Character);
+        assert_ne!(of("no tattoo").component, Component::Character);
+        // what is done to a body part is not a mark of it
+        assert_eq!(of("arm up").component, Component::Pose);
+        assert_eq!(of("hand on own face").component, Component::Pose);
     }
 
     #[test]

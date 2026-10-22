@@ -61,6 +61,11 @@ const RunStats = ({ stats }: { stats: RecombineRunResult['stats'] }) => (
       hint="Share of results that are not a verbatim corpus line. The control on coherence: without it, handing back the corpus unchanged would look perfect."
     />
     <Stat
+      label="New outfits"
+      value={pct(stats.novelOutfits ?? 0)}
+      hint="Share of dressed results whose garments, together, no line in your corpus wears."
+    />
+    <Stat
       label="Conflicts"
       value={stats.conflictsResolved.toFixed(2)}
       hint="Tags removed per prompt by the conflict rules. Rises as you vary more components — that is the cost of mixing, made visible."
@@ -354,6 +359,7 @@ export const RecombinerPanel = () => {
           pinnedCharacter: splitCommaOrNewline(cfg.pinnedCharacter),
           pinPolicy: cfg.pinPolicy,
           independentDonors: cfg.independentDonors,
+          outfitPieces: cfg.outfitPieces ?? false,
           conflictsEnabled: cfg.conflictsEnabled,
           disabledRules: cfg.disabledRules,
           enabledExtraRules: cfg.enabledExtraRules,
@@ -561,6 +567,18 @@ export const RecombinerPanel = () => {
                   : 'All changed components come from one other line, so an outfit and its accessories stay a set.'
               }
             />
+            {cfg.vary.includes('clothing') && (
+              <ToggleField
+                label="Outfit by slot"
+                value={cfg.outfitPieces ?? false}
+                onToggle={() => update({ outfitPieces: !(cfg.outfitPieces ?? false) })}
+                hint={
+                  cfg.outfitPieces
+                    ? "The donor's outfit is a template: each slot (one-piece, top, bottom, legwear, shoes…) is filled from another line, keeping how many garments it held. A skirt lift keeps a skirt; never two outfits."
+                    : "The donor's clothing comes whole, so only outfits your library already wrote come out."
+                }
+              />
+            )}
 
             <GroupLabel>Pin a character</GroupLabel>
             <Row

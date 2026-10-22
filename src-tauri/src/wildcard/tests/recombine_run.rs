@@ -17,6 +17,7 @@
 //! RUN_DECOLOUR  set to strip outfit colours
 //! RUN_RECOLOUR  set to put new ones back (needs RUN_DECOLOUR)
 //! RUN_DONOR     0..1 — how often to copy a real outfit's palette (default 0.5)
+//! RUN_OUTFIT_PIECES  set to refill the outfit's slots from other lines (clothing must vary)
 //! RUN_KEEP_QUALITY  set to keep boosters, artists and LoRA syntax in the output
 //! RUN_EXCLUDE   comma-separated tags to strip on the way in
 //! ```
@@ -65,6 +66,7 @@ fn recombine_a_real_folder() {
             pinned_character: pinned.clone(),
             pin_policy: Default::default(),
             independent_donors: false,
+            outfit_pieces: env("RUN_OUTFIT_PIECES").is_some(),
             conflicts_enabled: true,
             disabled_rules: Vec::new(),
             enabled_extra_rules: Vec::new(),
@@ -123,6 +125,7 @@ fn recombine_a_real_folder() {
         got = s.contradictions,
         frac = s.contradictions / ceiling.max(1.0) * 100.0
     );
+    println!("outfits no corpus line wears: {:.1}% of dressed prompts", s.novel_outfits * 100.0);
     if s.decoloured > 0.0 || s.recoloured > 0.0 {
         println!(
             "colour: {:.1} garments stripped, {:.1} recoloured, {:.1} left bare per prompt",

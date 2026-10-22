@@ -194,7 +194,7 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
         prompts: [],
         stats: {
           corpusLines: 0, distinctLines: 0, duplicateRate: 0, coverage: 0, coherence: 0,
-          contradictions: 0, novelty: 0, avgTags: 0, conflictsResolved: 0, decoloured: 0, recoloured: 0, leftBare: 0, pinUnseen: 0,
+          contradictions: 0, novelty: 0, novelOutfits: 0, avgTags: 0, conflictsResolved: 0, decoloured: 0, recoloured: 0, leftBare: 0, pinUnseen: 0,
           dictInstalled: false,
         },
       };

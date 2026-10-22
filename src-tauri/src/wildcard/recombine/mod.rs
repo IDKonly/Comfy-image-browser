@@ -40,4 +40,5 @@ pub mod preference;
 pub mod screen;
 pub mod solo;
 pub mod swap;
+pub mod wardrobe;
 pub mod wildsample;

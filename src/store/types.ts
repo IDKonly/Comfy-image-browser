@@ -517,6 +517,8 @@ export interface RecombineStats {
   coherence: number;
   contradictions: number;
   novelty: number;
+  /** Share of dressed results whose garments, together, no corpus line wears. */
+  novelOutfits: number;
   avgTags: number;
   conflictsResolved: number;
   /** Garments stripped back to a bare noun, per prompt. */
@@ -593,6 +595,8 @@ export interface RecombinerSettings {
   pinPolicy: 'occluderWins' | 'pinWins';
   /** Draw each varying component from a different line. More variety, less coherence. */
   independentDonors: boolean;
+  /** When clothing varies: the donor's outfit as a template, each slot filled from another line. */
+  outfitPieces?: boolean;
   conflictsEnabled: boolean;
   /** With a character pinned, also drop the source line's unclassified tags. */
   replaceUnclassified: boolean;
@@ -653,6 +657,7 @@ export const DEFAULT_RECOMBINER_SETTINGS: RecombinerSettings = {
   pinnedCharacter: '',
   pinPolicy: 'occluderWins',
   independentDonors: false,
+  outfitPieces: false,
   conflictsEnabled: true,
   // Off: unclassified holds good scene tags as well as the character names too new for the
   // dictionary, so clearing it is a choice the user makes when a stray name shows up.
