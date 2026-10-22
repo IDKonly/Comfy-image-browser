@@ -126,7 +126,8 @@ def work_render(con, flying_max=4):
             wf = "week1" if not p.get("steps") else f"week1:steps{p['steps']}"
             if p.get("dup_of"):
                 wf += ":dup"            # a duplicate is the same draw; its own row keeps the original's file and label
-            rid = add_render(con, p["text"], p["seed"], wf, f"eval:{p['round']}:{p['arm']}:{p['cast']}",
+            # an evaluation round's picture, or production's (autogen.py: its own source)
+            rid = add_render(con, p["text"], p["seed"], wf, p.get("source") or f"eval:{p['round']}:{p['arm']}:{p['cast']}",
                              None, p["cast"], path)
             enqueue(con, "tag", rid, {"render": rid, "file": path})
             finish(con, jid, {"file": path})

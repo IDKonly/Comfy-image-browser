@@ -56,6 +56,16 @@ def build(args):
     else:
         solo, pair = tag_screening_lines()
     lines = [("solo", T, False) for T in solo] + [("pair", T, False) for T in pair]
+    n_keeps = 0
+    if getattr(args, "keeps", None):
+        # prompts of v3 pictures the user kept (loop.py retrain: read from the store), as the user's own lines
+        have = {tuple(T) for _, T, _ in lines}
+        kept = [(L["cast"], L["tags"], False) for L in json.load(open(args.keeps, encoding="utf-8"))["lines"]
+                if tuple(L["tags"]) not in have]
+        n_keeps = len(kept)
+        lines += kept
+        solo = solo + [T for c, T, _ in kept if c == "solo"]
+        pair = pair + [T for c, T, _ in kept if c == "pair"]
     n_pre = 0
     if getattr(args, "pretrain_requests", None):
         mine = {tuple(T) for _, T, _ in lines}
@@ -67,7 +77,7 @@ def build(args):
     if getattr(args, "extra", None):
         # bridging lines from elsewhere (danbooru_pool.py select): pretraining only, never the held-out check
         extra = json.load(open(args.extra, encoding="utf-8"))["lines"]
-        lines += [(L["cast"], L["tags"], True) for L in extra]
+        lines += [(L["cast"], L["tags"], "extra") for L in extra]
         n_pre += len(extra)
     n = collections.Counter(t for _, T, _ in lines for t in set(T) if t not in CAST_TAGS)
     vocab = sorted(t for t, c in n.items() if c >= MIN_TAG)
@@ -82,6 +92,8 @@ def build(args):
                 "steps": steps}
         if is_pre:
             line["pre"] = True
+            if is_pre == "extra":
+                line["extra"] = True      # from outside the library: never a plan's template (gen.py)
         corpus.append(line)
     os.makedirs(OUT, exist_ok=True)
     json.dump({"vocab": SPECIAL + GIVEN + vocab, "corpus": corpus,
@@ -89,7 +101,8 @@ def build(args):
                "source": {"folders": args.source or ["(tag screening, default)"], "requests": args.requests,
                           "solo": len(solo), "pair": len(pair),
                           "pretrain_requests": getattr(args, "pretrain_requests", None), "pretrain_lines": n_pre,
-                          "extra": getattr(args, "extra", None)}},
+                          "extra": getattr(args, "extra", None), "keeps": getattr(args, "keeps", None),
+                          "keeps_lines": n_keeps}},
               open(os.path.join(OUT, "corpus.json"), "w", encoding="utf-8"), ensure_ascii=False)
     print(len(corpus), "lines,", len(vocab), "tags",
           f"({len(solo)} one girl, {len(pair)} girl and boy, {n_pre} pretraining)")
@@ -196,6 +209,13 @@ def train(args):
     ckpt = os.path.join(OUT, "ckpt.pt")
     best_path = os.path.join(OUT, "best.pt")
     start, best, best_epoch = 0, None, 0
+    init = getattr(args, "init", None)
+    if init and not os.path.exists(ckpt):
+        # fine-tuning goes on from another model's weights (same corpus and vocabulary: replay.py)
+        st = torch.load(os.path.join(init, "best.pt"), map_location=dev, weights_only=False)
+        assert st["vocab"] == vocab, "--init needs the same vocabulary"
+        net.load_state_dict(st["model"])
+        print("starting from", init, "epoch", st["epoch"], flush=True)
     if os.path.exists(ckpt):
         st = torch.load(ckpt, map_location=dev, weights_only=False)
         net.load_state_dict(st["model"])
@@ -252,6 +272,11 @@ def train(args):
         move(device())
         pretraining = ep < pre_epochs
         use = [i for i in mine if i not in hold] + (pre if pretraining else [])
+        replay = getattr(args, "replay", 0.0) or 0.0
+        if replay and not pretraining and pre:
+            # a share of pretraining lines in every fine-tuning epoch, so the tags only they write keep some
+            # probability (2026-10-20: fine-tuning on the folders alone left 3,262 known tags never sampled)
+            use += rng.sample(pre, min(len(pre), int(replay * len(use))))
         net.train()
         items = [encode(corpus[i], ix, rng, given_p) for i in use]
         rng.shuffle(items)
@@ -306,7 +331,11 @@ if __name__ == "__main__":
     ap.add_argument("--pretrain-requests", help="build: a library export whose other prompts pretrain the model")
     ap.add_argument("--pretrain-epochs", type=int, default=0, help="train: epochs over every line before fine-tuning")
     ap.add_argument("--extra", help="build: more pretraining lines (danbooru_bridge.json)")
+    ap.add_argument("--keeps", help="build: kept v3 prompts as the user's own lines (loop.py retrain)")
     ap.add_argument("--given", type=float, default=0.0, help="train: share of lines shown with a <given> block")
+    ap.add_argument("--replay", type=float, default=0.0, help="train: pretraining lines mixed into fine-tuning, as a "
+                                                              "share of the fine-tuning lines")
+    ap.add_argument("--init", help="train: start from this model folder's best.pt (same vocabulary)")
     ap.add_argument("--patience", type=int, default=10, help="train: stop after this many epochs without a better "
                                                                "held-out loss (0: run all --epochs)")
     a = ap.parse_args()

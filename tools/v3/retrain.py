@@ -26,14 +26,16 @@ from v3 import lm  # noqa: E402
 from v3.produce import STATE  # noqa: E402
 
 
-def built_from(folders, pretrain, extra=None):
+def built_from(folders, pretrain, extra=None, keeps=None):
     path = os.path.join(lm.OUT, "corpus.json")
     if not os.path.exists(path):
         return False
     with open(path, encoding="utf-8") as f:
         src = json.load(f).get("source", {})
+    n_keeps = len(json.load(open(keeps, encoding="utf-8"))["lines"]) if keeps else 0
     return (sorted(src.get("folders") or []) == sorted(folders) and src.get("pretrain_requests") == pretrain
-            and src.get("extra") == extra)
+            and src.get("extra") == extra and src.get("keeps") == keeps
+            and (not keeps or src.get("keeps_lines", 0) <= n_keeps and src.get("keeps_total") == n_keeps))
 
 
 def main():
@@ -48,6 +50,8 @@ def main():
     ap.add_argument("--pretrain-epochs", type=int, default=0)
     ap.add_argument("--given", type=float, default=0.0, help="share of lines trained with a <given> block")
     ap.add_argument("--extra", help="more pretraining lines (danbooru_pool.py select -> danbooru_bridge.json)")
+    ap.add_argument("--keeps", help="kept v3 prompts as more of the user's own lines (loop.py retrain)")
+    ap.add_argument("--replay", type=float, default=0.0, help="pretraining lines mixed into fine-tuning (share)")
     ap.add_argument("--patience", type=int, default=10)
     ap.add_argument("--staging", action="store_true",
                     help="train beside the model in use (lm_next) and swap it in when training ends")
@@ -56,7 +60,7 @@ def main():
     if a.staging:
         lm.OUT = live + "_next"         # the generator keeps the model in use until this one is done
     stamp = f"{datetime.datetime.now():%Y-%m-%d %H:%M}"
-    if built_from(a.source, a.pretrain_requests, a.extra):
+    if built_from(a.source, a.pretrain_requests, a.extra, a.keeps):
         print(stamp, "the model in place comes from these folders: training goes on from its checkpoint", flush=True)
     else:
         if os.path.exists(lm.OUT):
@@ -64,6 +68,13 @@ def main():
             os.replace(lm.OUT, aside)
             print(stamp, "previous model kept at", aside, flush=True)
         lm.build(a)
+        if a.keeps:
+            # which keep list this corpus was built from, so a resumed run is told from a new one
+            path = os.path.join(lm.OUT, "corpus.json")
+            data = json.load(open(path, encoding="utf-8"))
+            data["source"]["keeps_total"] = len(json.load(open(a.keeps, encoding="utf-8"))["lines"])
+            json.dump(data, open(path + ".tmp", "w", encoding="utf-8"), ensure_ascii=False)
+            os.replace(path + ".tmp", path)
         if not a.staging:
             reset_mix()
     lm.train(a)

@@ -76,3 +76,37 @@ if "--debug" in sys.argv:
     P = [p for p in jobs if p["arm"] == "m1" and p["cond"] == "free"][:3]
     for p in P:
         print([t for t in p["T"] if t not in vocab["m1"]], p["text"][:120])
+
+# ---- keep pass (2026-10-17)
+print("\npaired KEEP by condition (a kept-only / b kept-only, p)")
+for cast in ("solo", "pair", "both"):
+    for cond in ("free", "known", "new"):
+        out = []
+        for a, b in (("m0", "m1"), ("m1", "m2"), ("m2", "m3"), ("m1", "m3"), ("m0", "m3")):
+            sl = [s for (s, arm), p in by.items() if arm == a and cast in (p["cast"], "both") and p["cond"] == cond and (s, b) in by]
+            x = sum(by[(s, a)]["k"] > by[(s, b)]["k"] for s in sl)
+            y = sum(by[(s, b)]["k"] > by[(s, a)]["k"] for s in sl)
+            out.append(f"{a}-{b} {x}/{y} ({mc(x, y):.3f})")
+        print(f"  {cast} {cond:5s} " + "  ".join(out))
+alljobs = [json.loads(p) for p, in con.execute("SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') = ?", (R,))]
+dk = [(int(p["name"] + ".png" in keep), int(p["dup_of"] + ".png" in keep)) for p in alljobs if p.get("dup_of")]
+from v3.evalround import ac1  # noqa: E402
+k_, pa = ac1(dk)
+print(f"\nduplicates, keep: n {len(dk)}, agreement {pa:.3f}, AC1 {k_:.3f}, kept {sum(a for a, _ in dk)}/{sum(b for _, b in dk)}")
+# m3 with a Danbooru-only tag: is the character one the user's lines have?
+from genders import danbooru_dict  # noqa: E402
+cat, _ = danbooru_dict()
+mine = collections.Counter()
+for L in json.load(open(os.path.join(models["m1"], "corpus.json"), encoding="utf-8"))["corpus"]:
+    for t in L["tags"]:
+        if cat.get(t) == 4:
+            mine[t] += 1
+print("\ncharacter of the prompt (named): in the user's lines / from elsewhere / none -> keep rate")
+for cond in ("free", "known", "new"):
+    for a in ARMS:
+        P = [p for p in jobs if p["arm"] == a and p["cond"] == cond]
+        g = collections.defaultdict(list)
+        for p in P:
+            ch = [t for t in p["T"] if cat.get(t) == 4]
+            g["user's" if ch and any(mine[t] for t in ch) else "elsewhere" if ch else "none"].append(p["k"])
+        print(f"  {cond:5s} {a}: " + "  ".join(f"{k} {len(v)} keep {sum(v) / len(v):.3f}" for k, v in sorted(g.items())))

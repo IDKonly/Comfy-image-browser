@@ -116,6 +116,27 @@ def gpu():
         return "?"
 
 
+def ram():
+    """Free RAM against ComfyUI's cache headroom (10% of RAM, 2-10 GB): below it ComfyUI drops its models after every
+    picture and reloads them, ~80 s a picture instead of ~15 (2026-10-18: browser tabs took the RAM)."""
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        avail, total = vm.available / 2 ** 30, vm.total / 2 ** 30
+    except Exception:
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  "$o = Get-CimInstance Win32_OperatingSystem; \"$($o.FreePhysicalMemory) $($o.TotalVisibleMemorySize)\""],
+                                 capture_output=True, text=True, timeout=20, creationflags=0x08000000).stdout.split()
+            avail, total = int(out[0]) / 2 ** 20, int(out[1]) / 2 ** 20
+        except Exception:
+            return "?"
+    head = min(10.0, max(2.0, total * 0.10))
+    s = f"여유 {avail:.1f}/{total:.0f} GB"
+    return s + (f"  ⚠ {head:.1f} GB 미만: ComfyUI가 그림마다 모델을 다시 불러와 5배 느려집니다 (브라우저 탭 등을 정리)"
+                if avail < head else "")
+
+
 def jobs():
     try:
         con = connect()
@@ -125,15 +146,26 @@ def jobs():
         return f"읽지 못함 ({type(e).__name__})"
 
 
-ROUND = "r4"
-ROUND_SLOTS = 1200
+def current():
+    """What the queue draws now: the newest plan log (an autogen batch, round r5, or r4)."""
+    import glob
+    logs = sorted(glob.glob(os.path.join(DATA, "*_plan.log")), key=os.path.getmtime)
+    name = os.path.basename(logs[-1])[:-len("_plan.log")] if logs else "r4"
+    meta = os.path.join(DATA, f"autogen_{name}.json")
+    if os.path.exists(meta):
+        m = json.load(open(meta, encoding="utf-8"))
+        ex = f", 탐색 {m['explore']:.0%}" if m.get("explore") else ""
+        return name, m["n"], f"자동 생성 {name} ({m['n']}장{ex})"
+    if name == "r5":
+        return "r5", 400, "검증 라운드 r5 (5개 방식 × 400 슬롯 ≈ 2100장)"
+    return "r4", 1200, "비교 라운드 r4 (모델 4개 × 1200 슬롯 ≈ 5000장)"
 
 
-def round_state():
-    """The comparison round queued behind the trainings: planned slots, pictures drawn."""
+def round_state(ROUND, ROUND_SLOTS):
+    """Prompts written, pictures drawn."""
     path = os.path.join(DATA, f"{ROUND}_plan.log")
     if not os.path.exists(path):
-        return "대기 (③이 교체되면 자동으로 계획 시작)"
+        return "대기"
     text = open(path, encoding="utf-8", errors="replace").read()
     slots = re.findall(r"^slot (\d+):", text, re.M)
     try:
@@ -159,11 +191,12 @@ def draw():
         out.append(f"    {note}")
         out += [f"    {l}" for l in lines]
         out.append("")
-    out.append(f"④ 비교 라운드 {ROUND} (모델 4개 × {ROUND_SLOTS} 슬롯 ≈ 5000장)  [{round_state()}]")
+    rnd, slots, label = current()
+    out.append(f"④ {label}  [{round_state(rnd, slots)}]")
     out.append("")
     sv = supervisor_alive()
     out.append(f"감시 프로세스: {'실행 중' if sv else '꺼짐' if sv is False else '?'}  ·  그림/태깅 작업: {jobs()}")
-    out.append(f"ComfyUI: {comfy()}  ·  GPU: {gpu()}")
+    out.append(f"ComfyUI: {comfy()}  ·  GPU: {gpu()}  ·  RAM: {ram()}")
     out.append("")
     out.append("학습은 ComfyUI가 그리는 동안 CPU로, 비어 있을 때 GPU로 돕니다. 로그: " + DATA)
     os.system("cls")

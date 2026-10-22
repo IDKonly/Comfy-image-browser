@@ -1,0 +1,26 @@
+T 1.0 top-p 0.95: prompts with a tag outside the folders 6.9%, new pairs 6.6%, risk fail 0.036, risk thrown out 0.091, tags 29.2 (85 s)
+   outside tags (2): clothes aside, lifted skirt
+T 1.2 top-p 0.95: prompts with a tag outside the folders 6.2%, new pairs 11.1%, risk fail 0.038, risk thrown out 0.090, tags 29.4 (84 s)
+   outside tags (2): clothes aside, lifted skirt
+Traceback (most recent call last):
+  File "E:\GEMINI workspace\Comfy image browser\tools\v3\poc\temperature.py", line 38, in <module>
+    T = p.one(cast)
+        ^^^^^^^^^^^
+  File "E:\GEMINI workspace\Comfy image browser\tools\v3\produce.py", line 72, in one
+    T = self.finalize(self.gen.one(cast, must=must, ban=ban, boost=boost))
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\GEMINI workspace\Comfy image browser\tools\v3\gen.py", line 210, in one
+    return self.write(self.plan(cast, rating, must), must, ban, boost)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\GEMINI workspace\Comfy image browser\tools\v3\gen.py", line 185, in write
+    k = int(keep[np.searchsorted(np.cumsum(q), self.rng.random() * q.sum())])
+            ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+IndexError: index 13787 is out of bounds for axis 0 with size 13787
+T 1.0 top-p 1.0: prompts with a tag outside the folders 6.2%, new pairs 9.3%, risk fail 0.042, risk thrown out 0.096, tags 30.3 (86 s)
+   outside tags (2): clothes aside, lifted skirt
+T 1.4 top-p 0.95: prompts with a tag outside the folders 9.4%, new pairs 18.4%, risk fail 0.036, risk thrown out 0.093, tags 28.0 (83 s)
+   outside tags (2): clothes aside, lifted skirt
+T 1.4 top-p 1.0: prompts with a tag outside the folders 8.1%, new pairs 21.4%, risk fail 0.037, risk thrown out 0.092, tags 29.0 (88 s)
+   outside tags (3): clothes aside, lifted skirt, mermaid
+T 1.8 top-p 1.0: prompts with a tag outside the folders 16.2%, new pairs 39.9%, risk fail 0.041, risk thrown out 0.104, tags 30.2 (85 s)
+   outside tags (10): aiguillette, alternate hair length (shorter), ankle garter, bondage mittens, clothes aside, hair tubes, handgun cartridge, lifted skirt, naginata, simulated footjob

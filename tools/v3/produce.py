@@ -37,7 +37,7 @@ STATE = os.path.join(DATA, "produce_state.json")
 
 
 class Producer:
-    def __init__(self, rng=None, state=STATE, cards=False, model_dir=None):
+    def __init__(self, rng=None, state=STATE, cards=False, model_dir=None, temp=None):
         from finalize import finalize
         from v3.evalround import her
         from v3.gen import Gen
@@ -45,6 +45,8 @@ class Producer:
         self.finalize, self.her = finalize, her
         self.rng = rng or random.Random()
         self.gen = Gen(random.Random(self.rng.getrandbits(64)), device="cpu", model_dir=model_dir)
+        if temp:
+            self.gen.temp = temp
         if not cards:
             self.gen.cards = None          # as measured in r3 (character cards: not yet tested on their own)
         self.risk, self.pair_risk = Risk(), PairRisk()
@@ -122,12 +124,13 @@ def main():
     ap.add_argument("--must", default="", help="tags every prompt carries, comma separated")
     ap.add_argument("--ban", default="", help="tags no prompt carries, comma separated")
     ap.add_argument("--boost", default="", help="tags made likelier, comma separated (logit +BOOST each)")
+    ap.add_argument("--temp", type=float, help="sampling temperature (default 1.0; 1.2-1.4 for more new pairings)")
     a = ap.parse_args()
     split = lambda x: [t.strip().lower().replace("_", " ") for t in x.split(",") if t.strip()]  # noqa: E731
     must, ban = split(a.must), split(a.ban)
     boost = {t: BOOST for t in split(a.boost)}
     rng = random.Random(a.seed)
-    p = Producer(rng, cards=a.cards)
+    p = Producer(rng, cards=a.cards, temp=a.temp)
     lines = []
     for k in range(a.n):
         cast = "pair" if rng.random() < a.pair else "solo"

@@ -35,10 +35,14 @@ NSFW_WARDROBE = next(p["value"] for p in scene.KB["policy"] if p["id"] == "nsfw 
 
 
 class Gen:
-    def __init__(self, rng, device=None, model_dir=None):
-        """model_dir: a content model's folder (default: the one in use, lm.OUT)."""
+    def __init__(self, rng, device=None, model_dir=None, temp=T, top_p=TOP_P):
+        """model_dir: a content model's folder (default: the one in use, lm.OUT). temp / top_p: sampling (higher:
+        more new pairings, poc/temperature.py 2026-10-20: T 1.4 triples the pairs no folder line writes)."""
         import torch
         self.rng = rng
+        self.temp, self.top_p = temp, top_p
+        self.novel = 0.0           # logit bonus for tags the user's own lines never write (set_novel)
+        self.novel_max = 2         # at most this many of them a prompt: one pulls the next in (bonus 7: up to 16)
         self.torch = torch
         d = model_dir or OUT
         # the epoch that read held-out lines best (lm.py keeps it), else the last one
@@ -54,12 +58,14 @@ class Gen:
         self.net.eval()
         data = json.load(open(os.path.join(d, "corpus.json"), encoding="utf-8"))
         self.lines = data["corpus"]
-        # plans come from the user's own lines; pretraining lines (the rest of the library, Danbooru posts) only
-        # when a required tag is written nowhere else
+        # plans come from the user's own lines; the library's other prompts only when a required tag is written
+        # nowhere else. Never a Danbooru post (`extra`): r4 (2026-10-17) took its character and scene with the
+        # template (male characters as her, 17% non-sex girl+boy scenes) and keep fell from 12% to 3-4%
         self.by = collections.defaultdict(list)
         self.by_pre = collections.defaultdict(list)
         for k, L in enumerate(self.lines):
-            (self.by_pre if L.get("pre") else self.by)[L["cast"]].append(k)
+            if not L.get("extra"):
+                (self.by_pre if L.get("pre") else self.by)[L["cast"]].append(k)
         V = len(self.vocab)
         special = np.array([t.startswith("<") for t in self.vocab])
         from genders import danbooru_dict
@@ -83,6 +89,19 @@ class Gen:
             for t, st in zip(L["tags"], L["steps"]):
                 steps[(L["rating"], t)][st] += 1
         self.step = {k: c.most_common(1)[0][0] for k, c in steps.items()}
+        mine = {t for L in self.lines if not L.get("pre") for t in L["tags"]}
+        self.outside = np.array([not t.startswith("<") and t not in mine for t in self.vocab])
+        # a new tag that needs a second person: the scene compiler's tables do not know new tags, so one girl alone
+        # does not get them (2026-10-20 dry run: `poking another's breast` in a solo prompt)
+        self.outside_other = self.outside & np.array([bool(re.search(r"\banother|\bother's|\bpartner", t))
+                                                      for t in self.vocab])
+
+    def set_novel(self, bonus, most=2):
+        """A logit bonus for every tag the user's own lines never write: how often a new tag is tried. Which one
+        follows the model's own ranking among them, which reads the context only in a model fine-tuned with replay
+        (poc/outside_mass.py 2026-10-20: the best outside tag's rank 3957 -> 1724; m3 gives them no mass at all)."""
+        self.novel = float(bonus)
+        self.novel_max = most
 
     def plan(self, cast=None, rating=None, must=()):
         cast = cast or self.rng.choice(["solo", "pair"])
@@ -125,6 +144,8 @@ class Gen:
             mask |= self.cum
         for t in chosen:
             mask[self.ix[t]] = True
+        if plan["cast"] == "solo":
+            mask |= self.outside_other
         for t in ban:
             if t in self.ix:
                 mask[self.ix[t]] = True
@@ -133,6 +154,7 @@ class Gen:
             if t in self.ix:
                 bias[self.ix[t]] = b
         refused, missing = set(), []
+        n_out = 0
         pending = [t for t in dict.fromkeys(must) if t not in chosen and t not in unknown]
 
         def step_of(t):
@@ -175,14 +197,20 @@ class Gen:
             with torch.no_grad():
                 logits = self.net(torch.tensor([ids], device=self.dev))[0, -1].float().cpu().numpy()
             logits += bias
+            if self.novel:
+                if n_out < self.novel_max:
+                    logits[self.outside] += self.novel
+                else:
+                    logits[self.outside] = -np.inf
             logits[mask] = -np.inf
             for _ in range(64):
-                p = np.exp((logits - logits.max()) / T)
+                p = np.exp((logits - logits.max()) / self.temp)
                 p /= p.sum()
                 order = np.argsort(-p)
-                keep = order[: max(1, int(np.searchsorted(np.cumsum(p[order]), TOP_P)) + 1)]
+                keep = order[: max(1, int(np.searchsorted(np.cumsum(p[order]), self.top_p)) + 1)]
                 q = p[keep] / p[keep].sum()
-                k = int(keep[np.searchsorted(np.cumsum(q), self.rng.random() * q.sum())])
+                # clipped: the cumulative sum can end a hair below 1 (top-p 1.0 keeps the whole vocabulary)
+                k = int(keep[min(int(np.searchsorted(np.cumsum(q), self.rng.random() * q.sum())), len(keep) - 1)])
                 tag = self.vocab[k]
                 if tag == "<eos>" or sc.fits(tag):
                     break
@@ -202,6 +230,7 @@ class Gen:
             chosen.append(tag)
             mask[k] = True
             ids.append(k)
+            n_out += bool(self.outside[k])
         put(100)                               # whatever is still owed goes at the end
         self.last = {"plan": plan, "refused": sorted(refused), "missing": missing}
         return base + unknown + chosen
