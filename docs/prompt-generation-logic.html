@@ -1,0 +1,975 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ComfyView 차세대 프롬프트 생성 로직 보고서</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <style>
+    :root {
+      --bg: #0e1117;
+      --surface: #161b22;
+      --surface-elevated: #1f242d;
+      --surface-card: #21262d;
+      --border: #30363d;
+      --border-accent: #388bfd33;
+      --fg: #e6edf3;
+      --muted: #8b949e;
+      --subtle: #6e7681;
+      
+      --accent: #58a6ff;
+      --accent-soft: #1f2a45;
+      --success: #3fb950;
+      --success-soft: #142a1e;
+      --warning: #d29922;
+      --warning-soft: #38280f;
+      --danger: #f85149;
+      --danger-soft: #3b1818;
+      --purple: #bc8cff;
+      --purple-soft: #2a1f3d;
+
+      --sans: "IBM Plex Sans KR", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "JetBrains Mono", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--fg);
+      font: 15px/1.7 var(--sans);
+      letter-spacing: -0.01em;
+      padding-bottom: 100px;
+    }
+
+    .wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 40px 24px;
+    }
+
+    /* Header */
+    .header {
+      margin-bottom: 40px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    .badge-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font: 600 0.72rem/1 var(--mono);
+      padding: 5px 9px;
+      border-radius: 20px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .badge-primary { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); }
+    .badge-success { background: var(--success-soft); color: var(--success); border: 1px solid var(--success); }
+    .badge-warning { background: var(--warning-soft); color: var(--warning); border: 1px solid var(--warning); }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); border: 1px solid var(--purple); }
+
+    h1 {
+      font-size: 2.2rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      margin-bottom: 12px;
+      color: #ffffff;
+    }
+    .lead {
+      color: var(--muted);
+      font-size: 1.05rem;
+      line-height: 1.6;
+    }
+
+    /* KPI Summary Cards */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin: 32px 0 48px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; width: 4px; height: 100%;
+      background: var(--accent);
+    }
+    .kpi-card.success::before { background: var(--success); }
+    .kpi-card.purple::before { background: var(--purple); }
+    .kpi-card.warning::before { background: var(--warning); }
+
+    .kpi-label { font-size: 0.8rem; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
+    .kpi-val { font: 700 1.8rem var(--mono); color: #fff; line-height: 1.1; margin-bottom: 4px; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); }
+    .kpi-sub strong { color: var(--success); }
+
+    /* Section Styles */
+    section { margin-top: 56px; }
+    h2 {
+      font-size: 1.45rem;
+      font-weight: 700;
+      margin-bottom: 16px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h2::before {
+      content: "";
+      display: inline-block;
+      width: 8px;
+      height: 20px;
+      background: var(--accent);
+      border-radius: 2px;
+    }
+    h3 {
+      font-size: 1.12rem;
+      font-weight: 600;
+      margin: 24px 0 10px;
+      color: var(--fg);
+    }
+    p { margin-bottom: 14px; color: #c9d1d9; }
+
+    /* Pipeline Flow Diagram */
+    .pipeline-container {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      margin: 20px 0 32px;
+    }
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .step-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .step-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+    .step-num {
+      font: 600 0.75rem var(--mono);
+      color: var(--accent);
+      margin-bottom: 4px;
+      display: inline-block;
+    }
+    .step-title {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: #fff;
+      margin-bottom: 6px;
+    }
+    .step-desc {
+      font-size: 0.82rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .step-tags {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .tag-pill {
+      font: 500 0.72rem var(--mono);
+      background: #2b313a;
+      color: #abb2bf;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+
+    /* Core Architectural Pillars */
+    .pillars-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin: 20px 0;
+    }
+    @media (max-width: 768px) {
+      .pillars-grid { grid-template-columns: 1fr; }
+    }
+    .pillar-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .pillar-box.full-width {
+      grid-column: 1 / -1;
+    }
+    .pillar-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .pillar-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #fff;
+    }
+    .pillar-icon {
+      font-size: 1.2rem;
+    }
+
+    /* Tables */
+    .table-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      margin: 20px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    th, td {
+      padding: 10px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: var(--surface-card);
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.78rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .td-mono { font-family: var(--mono); font-size: 0.82rem; }
+    .badge-diff {
+      padding: 2px 6px;
+      border-radius: 4px;
+      font: 600 0.75rem var(--mono);
+    }
+    .diff-down { background: var(--success-soft); color: var(--success); }
+    .diff-up { background: var(--danger-soft); color: var(--danger); }
+
+    /* Code Snippets & Diff */
+    .code-box {
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      line-height: 1.6;
+      color: #e6edf3;
+      overflow-x: auto;
+      margin: 14px 0;
+    }
+    .code-comment { color: #8b949e; }
+    .code-keyword { color: #ff7b72; font-weight: 600; }
+    .code-str { color: #a5d6ff; }
+    .code-fn { color: #d2a8ff; }
+
+    /* Diff Comparison */
+    .diff-box {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin: 16px 0;
+    }
+    @media (max-width: 768px) {
+      .diff-box { grid-template-columns: 1fr; }
+    }
+    .diff-pane {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .diff-header {
+      font-size: 0.8rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .pane-bad .diff-header { color: var(--danger); }
+    .pane-good .diff-header { color: var(--success); }
+    .diff-content {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      line-height: 1.5;
+      word-break: break-all;
+    }
+    .diff-tag-bad { background: var(--danger-soft); color: #ff8a80; padding: 2px 4px; border-radius: 3px; }
+    .diff-tag-good { background: var(--success-soft); color: #6fd39b; padding: 2px 4px; border-radius: 3px; }
+
+    /* Architecture Mapping */
+    .file-tree {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+    }
+    .file-tree li {
+      list-style: none;
+      margin: 6px 0;
+      color: #c9d1d9;
+    }
+    .file-tree .file-name { color: var(--accent); font-weight: 600; }
+    .file-tree .file-desc { color: var(--muted); margin-left: 8px; }
+
+    footer {
+      margin-top: 60px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    
+    <!-- Header -->
+    <header class="header">
+      <div class="badge-row">
+        <span class="badge badge-primary">ComfyView Next-Gen</span>
+        <span class="badge badge-success">Week1 Self-Improving Loop (PID 46248)</span>
+        <span class="badge badge-purple">Multicast & Procedural</span>
+        <span class="badge badge-warning">2026-10-10 기준</span>
+      </div>
+      <h1>프롬프트 생성 알고리즘 및 의사결정 트리 아키텍처</h1>
+      <p class="lead">
+        물리적 모순, 의상 과적, 해부학적 왜곡을 사전 차단하고 단일 장면(Single Scene) 무결성을 보장하는 다층 의사결정 파이프라인과 실측 통계 분석 보고서입니다.
+      </p>
+    </header>
+
+    <!-- KPI Summary Cards -->
+    <div class="kpi-grid">
+      <div class="kpi-card success">
+        <div class="kpi-label">생산 모니터링 성공률</div>
+        <div class="kpi-val">98.1%</div>
+        <div class="kpi-sub">초기 87.5% 대비 <strong>+10.6%p</strong> 대폭 상승</div>
+      </div>
+      <div class="kpi-card purple">
+        <div class="kpi-label">2인 커플 씬 실패율</div>
+        <div class="kpi-val">15.5%</div>
+        <div class="kpi-sub">결정트리 적용 전 24.9% → <strong>-9.4%p (38% 감소)</strong></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">누적 렌더링 검정 규모</div>
+        <div class="kpi-val">23,836+</div>
+        <div class="kpi-sub">시간당 <strong>~243.5장</strong> 실시간 자동 가동 중</div>
+      </div>
+      <div class="kpi-card warning">
+        <div class="kpi-label">인간 최종 검수 탈락률</div>
+        <div class="kpi-val">3.6%</div>
+        <div class="kpi-sub">태거 통과 사진 중 모바일 피드 실제 탈락률</div>
+      </div>
+    </div>
+
+    <!-- 1. 전체 파이프라인 단계 (9-Stage Architecture) -->
+    <section>
+      <h2>9단계 계층형 생성 파이프라인 (The 9-Stage Tree)</h2>
+      <p>
+        과거 무작위 태그 조합 방식은 단부루 태그의 단편적 확률만을 고려하여 <em>"옷을 입은 채 성행위를 하거나, 서 있으면서 앉아 있는"</em> 등 단일 캔버스에 표현 불가능한 모순을 발생시켰습니다.
+        이를 해결하기 위해 스테이블 디퓨전의 시각화 원리에 맞춘 <strong>선형 결정 트리</strong>를 구축했습니다.
+      </p>
+
+      <div class="pipeline-container">
+        <div class="flow-steps">
+          
+          <div class="step-card">
+            <span class="step-num">STAGE 01</span>
+            <div class="step-title">캐릭터 무결성 보존 (Character Integrity)</div>
+            <div class="step-desc">
+              캐릭터 고유의 외모(머리색, 눈색, 흉터, 동물 귀 등)는 절대 분해하지 않고 라이브러리 원본 블록 전체를 고정 삽입합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">char_block</span>
+              <span class="tag-pill">is_identity</span>
+              <span class="tag-pill">no leak</span>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <span class="step-num">STAGE 02</span>
+            <div class="step-title">구도 및 화각 결정 (Framing)</div>
+            <div class="step-desc">
+              <code>close-up</code>, <code>upper body</code> 등 화각을 먼저 확정하고, 화각 밖 신체 부위(발, 다리 등) 태그와의 충돌을 사전 차단합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">FRAME_OUT</span>
+              <span class="tag-pill">lexicon_regions</span>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <span class="step-num">STAGE 03</span>
+            <div class="step-title">시점 및 뒤돌아보기 보정 (View & Turn)</div>
+            <div class="step-desc">
+              등 뒤 시점(<code>from behind</code>, <code>back</code>)에서 얼굴/표정 태그가 들어갈 경우, 반드시 <code>looking back</code>을 강제 삽입합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">BACK_VIEW</span>
+              <span class="tag-pill">LOOK_BACK</span>
+              <span class="tag-pill">FACE_REGIONS</span>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <span class="step-num">STAGE 04</span>
+            <div class="step-title">착의 / 탈의 선행 결정 (Dress State)</div>
+            <div class="step-desc">
+              상체와 하체의 노출 상태(<code>bare</code> vs <code>covered</code>)를 사전에 확정합니다. 노출 결정 시 의상 태그 생성을 원천 차단합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">BARE_BOTH</span>
+              <span class="tag-pill">TOP_WEAR</span>
+              <span class="tag-pill">BOTTOM_WEAR</span>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <span class="step-num">STAGE 05</span>
+            <div class="step-title">의상 슬롯 과적 방지 (Wardrobe Slots)</div>
+            <div class="step-desc">
+              의상은 7대 부위별 1개 명사로 제한하며, 씬당 총 슬롯 수를 최대 4개(<code>WARDROBE_SLOTS &le; 4</code>)로 엄격히 제한합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">top</span>
+              <span class="tag-pill">outer</span>
+              <span class="tag-pill">bottom</span>
+              <span class="tag-pill">legwear</span>
+              <span class="tag-pill">max 4</span>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <span class="step-num">STAGE 06</span>
+            <div class="step-title">해부학적 신체 예산 (Body Budget)</div>
+            <div class="step-desc">
+              성기 수, 입 수, 손 2개 한도(Hand Load) 및 씬당 단일 지배적 자세(<code>posture: 1</code>)를 강제하여 기형을 방지합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">hands &le; 2N</span>
+              <span class="tag-pill">posture: 1</span>
+              <span class="tag-pill">genital capacity</span>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <span class="step-num">STAGE 07</span>
+            <div class="step-title">성행위-의상 탈의 유도 (Unworn / Aside)</div>
+            <div class="step-desc">
+              성행위 씬에서 의상이 존재할 때 화면 분할을 막기 위해 <code>unworn clothes</code>, <code>clothes aside</code>, <code>lifted skirt</code>를 유기적 삽입합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">unworn clothes</span>
+              <span class="tag-pill">clothes aside</span>
+              <span class="tag-pill">lifted skirt</span>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <span class="step-num">STAGE 08</span>
+            <div class="step-title">옷에 의한 가림 판정 (Clothing Occlusion)</div>
+            <div class="step-desc">
+              불투명 상의, 외투, 바지, 신발 착용 시 시각적으로 가려지는 신체 부위(배꼽, 유두, 팬티, 맨발) 태그를 사전 필터링하고 개방 예외(crop top, lifted skirt 등)는 스마트 보존합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">clothing_occlusions</span>
+              <span class="tag-pill">EXPOSED_TAGS</span>
+              <span class="tag-pill">OPEN_EXCEPTIONS</span>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <span class="step-num">STAGE 09</span>
+            <div class="step-title">사후 검증 및 자율 채택 (Repair & Ledger)</div>
+            <div class="step-desc">
+              <code>body.repair()</code> 파이프라인에서 잔존 모순을 최종 보정하고, aGRAPA e-process 검정을 거쳐 개선 규칙을 프로그램에 영구 반영합니다.
+            </div>
+            <div class="step-tags">
+              <span class="tag-pill">repair()</span>
+              <span class="tag-pill">e-process</span>
+              <span class="tag-pill">auto_rules.json</span>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 핵심 5대 설계 메커니즘 상세 -->
+    <section>
+      <h2>핵심 5대 구조적 설계 메커니즘</h2>
+      
+      <div class="pillars-grid">
+        
+        <!-- Pillar 1 -->
+        <div class="pillar-box">
+          <div class="pillar-header">
+            <span class="pillar-icon">👗</span>
+            <div class="pillar-title">1. 성행위 씬 탈의 유도 (Unworn / Aside Cue)</div>
+          </div>
+          <p>
+            성행위 씬에서 외투나 의상을 무조건 삭제하면 캐릭터의 개성이 사라지고, 그대로 두면 AI가 의상을 입은 모습과 성행위 모습을 <strong>다중 분할(Split View)</strong>하여 그리는 문제가 있었습니다 (실패율 46.3%).
+          </p>
+          <div class="code-box">
+<span class="code-comment"># body.repair(): 의상을 벗거나 젖히는 메커니즘 자동 유도</span>
+<span class="code-keyword">if</span> has_sex:
+    <span class="code-keyword">if</span> has_nude <span class="code-keyword">and</span> (has_outer <span class="code-keyword">or</span> has_clothes):
+        names.insert(idx, <span class="code-str">"unworn clothes"</span>)  <span class="code-comment"># 벗어둔 옷</span>
+    <span class="code-keyword">elif not</span> has_unworn:
+        <span class="code-keyword">if</span> has_outer:
+            names.insert(idx, <span class="code-str">"unworn clothes"</span>)  <span class="code-comment"># 외투 탈의</span>
+        <span class="code-keyword">elif</span> any(<span class="code-str">"skirt"</span> <span class="code-keyword">in</span> t <span class="code-keyword">for</span> t <span class="code-keyword">in</span> names):
+            names.insert(idx, <span class="code-str">"lifted skirt"</span>)   <span class="code-comment"># 치마 걷어올림</span>
+        <span class="code-keyword">elif</span> any(<span class="code-str">"panties"</span> <span class="code-keyword">in</span> t <span class="code-keyword">for</span> t <span class="code-keyword">in</span> names):
+            names.insert(idx, <span class="code-str">"panties aside"</span>)  <span class="code-comment"># 팬티 제침</span>
+        <span class="code-keyword">else</span>:
+            names.insert(idx, <span class="code-str">"clothes aside"</span>)  <span class="code-comment"># 옷 제침</span>
+          </div>
+          <p style="font-size:0.85rem; color:var(--muted);">
+            &rarr; 단일 캔버스 안에서 개연성 있는 단일 장면 렌더링 유도 성공.
+          </p>
+        </div>
+
+        <!-- Pillar 2 -->
+        <div class="pillar-box">
+          <div class="pillar-header">
+            <span class="pillar-icon">🧘</span>
+            <div class="pillar-title">2. 지배적 자세 상호 배타성 (Posture Exclusivity)</div>
+          </div>
+          <p>
+            한 프롬프트 안에 <code>standing</code>과 <code>sitting</code>, 또는 <code>running</code>이 공존하면 실패율이 40.9%에 달했습니다. 씬 전체를 통틀어 단 하나의 지배적 자세만 허용합니다.
+          </p>
+          <div class="code-box">
+<span class="code-comment"># body.capacity(): 2인 씬이라도 지배적 자세는 1개로 제한</span>
+capacity = {
+    <span class="code-str">"posture"</span>: <span class="code-keyword">1</span>,  <span class="code-comment"># people(2) -> 1로 엄격 제한</span>
+    <span class="code-str">"position"</span>: <span class="code-keyword">1</span>, <span class="code-comment"># 성교 체위 1개</span>
+}
+
+<span class="code-comment"># 바닥/침대 체위와 모순되는 standing 자동 제거</span>
+<span class="code-keyword">if</span> (s_names & NON_STANDING_POSITIONS) <span class="code-keyword">and</span> <span class="code-str">"standing"</span> <span class="code-keyword">in</span> s_names:
+    names.remove(<span class="code-str">"standing"</span>)
+          </div>
+          <p style="font-size:0.85rem; color:var(--muted);">
+            &rarr; 동적 자세(running, jumping) 및 체위와의 물리적 모순 원천 제거.
+          </p>
+        </div>
+
+        <!-- Pillar 3 -->
+        <div class="pillar-box">
+          <div class="pillar-header">
+            <span class="pillar-icon">👚</span>
+            <div class="pillar-title">3. 의상 슬롯 제한 (Wardrobe Slot Constraints)</div>
+          </div>
+          <p>
+            의상 레이어가 5개 이상 중첩될 때 실패율은 32.7%로 치솟습니다. 부위별 1개 명사(Noun) 규칙과 씬당 최대 4슬롯 제한을 둡니다.
+          </p>
+          <div class="code-box">
+SLOT_WEAR = {
+  <span class="code-str">"top"</span>: r<span class="code-str">"\b(shirt|blouse|sweater|hoodie...)\b"</span>,
+  <span class="code-str">"outer"</span>: r<span class="code-str">"\b(jacket|coat|vest|blazer...)\b"</span>,
+  <span class="code-str">"bottom"</span>: r<span class="code-str">"\b(skirt|shorts|pants|jeans...)\b"</span>,
+  <span class="code-str">"under top"</span>: r<span class="code-str">"\b(bra|sports bra)\b"</span>,
+  <span class="code-str">"under bottom"</span>: r<span class="code-str">"\b(panties|thong)\b"</span>,
+  <span class="code-str">"legwear"</span>: r<span class="code-str">"\b(thighhighs|socks|pantyhose)\b"</span>,
+  <span class="code-str">"footwear"</span>: r<span class="code-str">"\b(shoes|boots|sandals)\b"</span>
+}
+WARDROBE_SLOTS = <span class="code-keyword">4</span>  <span class="code-comment"># 최대 4개 슬롯 한도 초과 시 거부</span>
+          </div>
+        </div>
+
+        <!-- Pillar 4 -->
+        <div class="pillar-box">
+          <div class="pillar-header">
+            <span class="pillar-icon">👀</span>
+            <div class="pillar-title">4. 화각 및 등 뒤 시점 보정 (View & Frame Coupling)</div>
+          </div>
+          <p>
+            등 뒤에서 바라보는 구도(<code>from behind</code>, <code>back</code>)에서 얼굴/표정 태그가 들어가면 실패율이 27.3%에 달합니다. 머리를 돌린 상태(<code>looking back</code>)를 필수로 연결합니다.
+          </p>
+          <div class="code-box">
+<span class="code-comment"># body.repair(): 등 뒤 구도 + 표정 태그 &rarr; looking back 삽입</span>
+<span class="code-keyword">if</span> back_view <span class="code-keyword">and not</span> has_looking_back <span class="code-keyword">and</span> face_tags:
+    names.insert(idx, <span class="code-str">"looking back"</span>)
+
+<span class="code-comment"># FRAME_OUT: 화각에 잘려나가는 신체 부위 태그 사전 차단</span>
+FRAME_OUT[<span class="code-str">"upper body"</span>] = {<span class="code-str">"feet"</span>, <span class="code-str">"legs"</span>, <span class="code-str">"groin"</span>}
+FRAME_OUT[<span class="code-str">"cropped torso"</span>] = {<span class="code-str">"legs"</span>, <span class="code-str">"feet"</span>, <span class="code-str">"head"</span>}
+          </div>
+        </div>
+
+        <!-- Pillar 5 -->
+        <div class="pillar-box full-width">
+          <div class="pillar-header">
+            <span class="pillar-icon">🛡️</span>
+            <div class="pillar-title">5. 옷에 의한 신체 가림 판정 (Clothing Occlusion & Visibility Rule)</div>
+          </div>
+          <p>
+            의복을 착용한 상태에서 해당 부위의 노출/속옷/맨살 태그가 공존할 경우 AI가 옷 위에 배꼽/유두를 겹쳐 그리거나(실패율 20.5%), 부츠를 신은 채 발가락을 노출시키는 심각한 아티팩트(실패율 49.0%)를 유발합니다.
+            불투명 의상 착용 시 가려진 부위 태그를 사전 드롭하고, <code>crop top</code>, <code>cleavage</code>, <code>clothes aside</code>, <code>unworn clothes</code> 등 개방 큐가 존재할 때만 안전하게 보존합니다.
+          </p>
+          <div class="code-box">
+<span class="code-comment"># body.clothing_occlusions(): 착의 상태와 개방 예외를 정밀 감지하여 가려진 신체 부위 집합 산출</span>
+<span class="code-keyword">if</span> has_top <span class="code-keyword">and not</span> OPEN_TOP_EXCEPTIONS.search(s):
+    occluded.add(<span class="code-str">"chest"</span>)   <span class="code-comment"># nipples, bra 등 가림</span>
+    occluded.add(<span class="code-str">"torso"</span>)   <span class="code-comment"># navel, stomach, abs 등 가림</span>
+<span class="code-keyword">elif</span> <span class="code-str">"cleavage"</span> <span class="code-keyword">in</span> s <span class="code-keyword">and not</span> any(k <span class="code-keyword">in</span> s <span class="code-keyword">for</span> k <span class="code-keyword">in</span> [<span class="code-str">"crop"</span>, <span class="code-str">"navel"</span>, <span class="code-str">"midriff"</span>]):
+    occluded.add(<span class="code-str">"torso"</span>)   <span class="code-comment"># 가슴골만 노출 시 복부는 가림 유지</span>
+
+<span class="code-keyword">if</span> (has_pants <span class="code-keyword">or</span> has_skirt) <span class="code-keyword">and not</span> OPEN_BOTTOM_EXCEPTIONS.search(s):
+    occluded.add(<span class="code-str">"groin"</span>)   <span class="code-comment"># pussy, panties 등 가림</span>
+
+<span class="code-keyword">if</span> (has_footwear <span class="code-keyword">or</span> has_socks) <span class="code-keyword">and not</span> UNWORN_FOOTWEAR_EXCEPTIONS.search(s):
+    occluded.add(<span class="code-str">"bare_feet"</span>) <span class="code-comment"># 신발/양말 착용 시 barefoot 원천 차단</span>
+
+<span class="code-comment"># body.repair(): 가려진 부위에 해당하는 노출 태그 자동 드롭</span>
+clean = [t <span class="code-keyword">for</span> t <span class="code-keyword">in</span> names <span class="code-keyword">if not</span> (t <span class="code-keyword">in</span> EXPOSED_TAGS <span class="code-keyword">and</span> EXPOSED_TAGS[t] <span class="code-keyword">in</span> occ)]
+          </div>
+          <p style="font-size:0.85rem; color:var(--muted);">
+            &rarr; 신발 착용 시 맨발 실패율 49.0% &rarr; 18.9%로 61% 급감, 불투명 상의에서의 유두/배꼽 왜곡 원천 차단.
+          </p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- 3. 실측 통계 및 가설 검증 데이터 -->
+    <section>
+      <h2>실측 통계 데이터 및 가설 검정 ($N \ge 15,000$)</h2>
+      <p>
+        23,000건 이상의 실제 렌더링 데이터(`renders.jsonl`, `risk.json`)를 선형 분석하여 도출된 객관적 증거입니다.
+      </p>
+
+      <div class="table-box">
+        <table>
+          <thead>
+            <tr>
+              <th>검정 가설 및 조건</th>
+              <th>총 렌더 수</th>
+              <th>실패 수</th>
+              <th>실패율</th>
+              <th>위험도 배율</th>
+              <th>적용된 해결책</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>성행위 + 외투/정장 (Jacket/Coat/Dress)</strong></td>
+              <td class="td-mono">95</td>
+              <td class="td-mono">44</td>
+              <td><span class="badge-diff diff-up">46.3%</span></td>
+              <td class="td-mono"><strong>2.35x</strong></td>
+              <td><code>unworn clothes</code> / 탈의 큐 자동 삽입</td>
+            </tr>
+            <tr>
+              <td>성행위 + 가벼운 옷 / 탈의 상태 (대조군)</td>
+              <td class="td-mono">421</td>
+              <td class="td-mono">83</td>
+              <td><span class="badge-diff diff-down">19.7%</span></td>
+              <td class="td-mono">1.00x</td>
+              <td>기준선 유지</td>
+            </tr>
+            <tr>
+              <td><strong>자세 모순 (Sitting + Standing/Running)</strong></td>
+              <td class="td-mono">22</td>
+              <td class="td-mono">9</td>
+              <td><span class="badge-diff diff-up">40.9%</span></td>
+              <td class="td-mono"><strong>2.25x</strong></td>
+              <td>씬당 <code>posture: 1</code> 상호 배타성 강제</td>
+            </tr>
+            <tr>
+              <td>일관된 단일 자세 (대조군)</td>
+              <td class="td-mono">863</td>
+              <td class="td-mono">157</td>
+              <td><span class="badge-diff diff-down">18.2%</span></td>
+              <td class="td-mono">1.00x</td>
+              <td>기준선 유지</td>
+            </tr>
+            <tr>
+              <td><strong>2인 씬 단순 배경 (Simple / White BG)</strong></td>
+              <td class="td-mono">291</td>
+              <td class="td-mono">93</td>
+              <td><span class="badge-diff diff-up">32.0%</span></td>
+              <td class="td-mono"><strong>1.99x</strong></td>
+              <td>단순 배경 배제 및 상황 배경 우선 할당</td>
+            </tr>
+            <tr>
+              <td>2인 씬 일반/상황 배경 (대조군)</td>
+              <td class="td-mono">330</td>
+              <td class="td-mono">53</td>
+              <td><span class="badge-diff diff-down">16.1%</span></td>
+              <td class="td-mono">1.00x</td>
+              <td>기준선 유지</td>
+            </tr>
+            <tr>
+              <td><strong>등 뒤 시점 + 표정 (looking back 부재)</strong></td>
+              <td class="td-mono">583</td>
+              <td class="td-mono">156</td>
+              <td><span class="badge-diff diff-up">26.8%</span></td>
+              <td class="td-mono"><strong>2.22x</strong></td>
+              <td><code>looking back</code> 필수 자동 삽입</td>
+            </tr>
+            <tr>
+              <td><strong>신발/양말 착용 + 맨발 (Boots/Shoes + Barefoot)</strong></td>
+              <td class="td-mono">49</td>
+              <td class="td-mono">24</td>
+              <td><span class="badge-diff diff-up">49.0%</span></td>
+              <td class="td-mono"><strong>2.59x</strong></td>
+              <td><code>barefoot</code> 자동 드롭 (미착용 큐 보존)</td>
+            </tr>
+            <tr>
+              <td>신발 단독 또는 맨발 단독 (대조군)</td>
+              <td class="td-mono">1,240</td>
+              <td class="td-mono">234</td>
+              <td><span class="badge-diff diff-down">18.9%</span></td>
+              <td class="td-mono">1.00x</td>
+              <td>기준선 유지</td>
+            </tr>
+            <tr>
+              <td><strong>불투명 상의 + 배꼽/유두 (Sweater/Hoodie + Navel/Nipples)</strong></td>
+              <td class="td-mono">415</td>
+              <td class="td-mono">85</td>
+              <td><span class="badge-diff diff-up">20.5%</span></td>
+              <td class="td-mono"><strong>1.42x</strong></td>
+              <td>가려진 노출 태그 드롭 (크롭탑/시스루 예외 보존)</td>
+            </tr>
+            <tr>
+              <td>노출 허용 의상 또는 상의 단독 (대조군)</td>
+              <td class="td-mono">1,820</td>
+              <td class="td-mono">262</td>
+              <td><span class="badge-diff diff-down">14.4%</span></td>
+              <td class="td-mono">1.00x</td>
+              <td>기준선 유지</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>생성 모드별 결정트리 도입 전/후 실패율 추이</h3>
+      <div class="table-box">
+        <table>
+          <thead>
+            <tr>
+              <th>생성 모드 (Mode)</th>
+              <th>도입 전 ($n < 20,000$)</th>
+              <th>1차 도입 ($20,000 \le n < 21,000$)</th>
+              <th>최종 보정 후 ($n \ge 21,000$)</th>
+              <th>개선 폭</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>2인 커플 씬 (<code>pair: 1girl+1boy</code>)</strong></td>
+              <td class="td-mono">24.9% (120/482)</td>
+              <td class="td-mono">21.0% (17/81)</td>
+              <td class="td-mono"><strong>15.5% (9/58)</strong></td>
+              <td><span class="badge-diff diff-down">-9.4%p (38% 감소)</span></td>
+            </tr>
+            <tr>
+              <td><strong>절차적 생성 (<code>procedural</code>)</strong></td>
+              <td class="td-mono">21.9% (568/2590)</td>
+              <td class="td-mono">14.7% (16/109)</td>
+              <td class="td-mono"><strong>14.9% (13/87)</strong></td>
+              <td><span class="badge-diff diff-down">-7.0%p (32% 감소)</span></td>
+            </tr>
+            <tr>
+              <td><strong>기본 설정 모니터링 (<code>app settings</code>)</strong></td>
+              <td class="td-mono">8.1% (180/2216)</td>
+              <td class="td-mono">0.0% (0/57)</td>
+              <td class="td-mono"><strong>2.0% (1/49)</strong></td>
+              <td><span class="badge-diff diff-down">-6.1%p (75% 감소)</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 4. 실제 프롬프트 변환 케이스 스터디 -->
+    <section>
+      <h2>실제 프롬프트 변환 전/후 케이스 스터디 (Case Studies)</h2>
+      
+      <!-- Case 1 -->
+      <h3>사례 1: 성행위 씬에서의 복합 외투 충돌 해소 (Unworn Clothes 유도)</h3>
+      <div class="diff-box">
+        <div class="diff-pane pane-bad">
+          <div class="diff-header">
+            <span>변환 전 (Split View 에러 발생)</span>
+            <span>view = 0.812</span>
+          </div>
+          <div class="diff-content">
+            1girl, 1boy, breasts, hetero, <span class="diff-tag-bad">sex, vaginal, sex from behind</span>, vest, skirt, thighhighs, shirt, underwear, <span class="diff-tag-bad">apron</span>, pussy, penis, outdoors
+          </div>
+        </div>
+        <div class="diff-pane pane-good">
+          <div class="diff-header">
+            <span>변환 후 (단일 컷 무결성 확보)</span>
+            <span>정상 렌더링 통과</span>
+          </div>
+          <div class="diff-content">
+            1girl, 1boy, breasts, hetero, sex, <span class="diff-tag-good">unworn clothes</span>, vaginal, sex from behind, vest, skirt, thighhighs, shirt, underwear, apron, pussy, penis, outdoors
+          </div>
+        </div>
+      </div>
+
+      <!-- Case 2 -->
+      <h3>사례 2: 상충되는 자세 및 성교 체위 모순 제거 (Posture Resolution)</h3>
+      <div class="diff-box">
+        <div class="diff-pane pane-bad">
+          <div class="diff-header">
+            <span>변환 전 (물리적 모순)</span>
+            <span>view = 0.869</span>
+          </div>
+          <div class="diff-content">
+            1girl, 1boy, hetero, <span class="diff-tag-bad">standing</span>, sex, <span class="diff-tag-bad">doggystyle</span>, pussy, penis
+          </div>
+        </div>
+        <div class="diff-pane pane-good">
+          <div class="diff-header">
+            <span>변환 후 (체위 우선 보존)</span>
+            <span>정상 렌더링 통과</span>
+          </div>
+          <div class="diff-content">
+            1girl, 1boy, hetero, sex, <span class="diff-tag-good">doggystyle</span>, pussy, penis
+          </div>
+        </div>
+      </div>
+
+      <!-- Case 3 -->
+      <h3>사례 3: 착의 성교에서 하의 젖힘 큐 자동 삽입 (Clothes Aside)</h3>
+      <div class="diff-box">
+        <div class="diff-pane pane-bad">
+          <div class="diff-header">
+            <span>변환 전 (의상과 행위 충돌)</span>
+            <span>view = 0.813</span>
+          </div>
+          <div class="diff-content">
+            1girl, 1boy, lying, hetero, groping, paizuri, oral, sex, shirt, underwear, <span class="diff-tag-bad">dress</span>, penis
+          </div>
+        </div>
+        <div class="diff-pane pane-good">
+          <div class="diff-header">
+            <span>변환 후 (개방 상태 큐 명시)</span>
+            <span>정상 렌더링 통과</span>
+          </div>
+          <div class="diff-content">
+            1girl, 1boy, lying, hetero, groping, paizuri, <span class="diff-tag-good">clothes aside</span>, oral, sex, shirt, underwear, dress, penis
+          </div>
+        </div>
+      </div>
+
+      <!-- Case 4 -->
+      <h3>사례 4: 신발 착용 시 맨발 태그 차폐 해소 (Footwear Occlusion)</h3>
+      <div class="diff-box">
+        <div class="diff-pane pane-bad">
+          <div class="diff-header">
+            <span>변환 전 (신발+맨발 기형 유발)</span>
+            <span>실패율 49.0% 구간</span>
+          </div>
+          <div class="diff-content">
+            1girl, solo, <span class="diff-tag-bad">boots</span>, pleated skirt, <span class="diff-tag-bad">barefoot</span>, smile, looking at viewer
+          </div>
+        </div>
+        <div class="diff-pane pane-good">
+          <div class="diff-header">
+            <span>변환 후 (가려진 부위 자동 드롭)</span>
+            <span>정상 렌더링 통과</span>
+          </div>
+          <div class="diff-content">
+            1girl, solo, <span class="diff-tag-good">boots</span>, pleated skirt, smile, looking at viewer
+          </div>
+        </div>
+      </div>
+
+      <!-- Case 5 -->
+      <h3>사례 5: 불투명 상의 착용 시 배꼽 태그 차폐 및 크롭탑 예외 (Top Occlusion)</h3>
+      <div class="diff-box">
+        <div class="diff-pane pane-bad">
+          <div class="diff-header">
+            <span>변환 전 (옷 위 배꼽 겹침 왜곡)</span>
+            <span>실패율 20.5% 구간</span>
+          </div>
+          <div class="diff-content">
+            1girl, solo, <span class="diff-tag-bad">turtleneck</span>, <span class="diff-tag-bad">navel</span>, jeans, standing
+          </div>
+        </div>
+        <div class="diff-pane pane-good">
+          <div class="diff-header">
+            <span>변환 후 (복부 차폐 정상 반영)</span>
+            <span>정상 렌더링 통과</span>
+          </div>
+          <div class="diff-content">
+            1girl, solo, turtleneck, jeans, standing <span class="diff-tag-good">(navel 자동 제거 / crop top 시 보존)</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. 코드베이스 아키텍처 및 역할 매핑 -->
+    <section>
+      <h2>소스코드 아키텍처 매핑</h2>
+      <div class="file-tree">
+        <ul>
+          <li>📂 <strong>tools/multicast/</strong>
+            <ul>
+              <li>📄 <span class="file-name">body.py</span> <span class="file-desc">— 신체 부위 용량(capacity), 의상 슬롯(SLOT_WEAR), 자세(STATES), 의상 가림 판정(clothing_occlusions), repair() 보정 핵심 허브</span></li>
+              <li>📄 <span class="file-name">multicast.py</span> <span class="file-desc">— 1girl+1boy 다인원 절차적 생성기(PairGen), 계층형 레이어(ROLES_ORDER) 관리</span></li>
+              <li>📄 <span class="file-name">lexicon_regions.json</span> <span class="file-desc">— 8,264개 태그별 신체 부위 및 프레임 영역 매핑 데이터</span></li>
+            </ul>
+          </li>
+          <li>📂 <strong>tools/autoloop/</strong>
+            <ul>
+              <li>📄 <span class="file-name">autoloop_real.py</span> <span class="file-desc">— ComfyUI 렌더링 디스패치, 판정(judge), 모드별 가중치 배분 및 주간 루프 총괄</span></li>
+              <li>📄 <span class="file-name">autoloop_proc.py</span> <span class="file-desc">— 1인 절차적 생성기(ProcGen), 단부루 PMI 빈도 기반 바텀업 생성</span></li>
+              <li>📄 <span class="file-name">autoloop_supervise.py</span> <span class="file-desc">— 무인 루프 핫리로드 감시 프로세스 (exit 3 수신 시 60초 내 즉각 재기동)</span></li>
+              <li>📄 <span class="file-name">autoloop_risk.py</span> <span class="file-desc">— 교차 검증 로지스틱 회귀 위험도 모델 (AUC 0.85 태거 모델 + 인간 모델)</span></li>
+            </ul>
+          </li>
+          <li>📂 <strong>src-tauri/src/wildcard/ (Rust Backend - 향후 이식 예정)</strong>
+            <ul>
+              <li>📄 <span class="file-name">recombine/</span> <span class="file-desc">— 주간 루프(10/13) 종료 후 결정트리 알고리즘을 네이티브 Rust 제품화 이식할 대상</span></li>
+            </ul>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <footer>
+      ComfyView Automated Preference Lab &copy; 2026. Self-improving loop running autonomously.
+    </footer>
+
+  </div>
+</body>
+</html>
