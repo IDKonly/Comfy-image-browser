@@ -721,10 +721,20 @@ export interface FolderPosition { path: string; index: number }
 export interface SessionSlice {
   folderPath: string | null;
   recentFolders: string[];
+  /**
+   * Folders pinned in the Open Folder dialog, newest first.
+   *
+   * Unlike `recentFolders` these are chosen, never evicted, and they are a shortcut into
+   * the tree rather than a list to open from: picking one expands the drive (or the NAS
+   * root) down to that folder and selects it, so browsing continues from there.
+   */
+  favoriteFolders: string[];
   /** Last image viewed in each folder, keyed by `folderKey`, oldest first. */
   folderPositions: Record<string, FolderPosition>;
   setFolderPath: (path: string | null) => void;
   setRecentFolders: (folders: string[]) => void;
+  /** Pin the folder, or unpin it when it is already pinned. */
+  toggleFavoriteFolder: (path: string) => void;
   rememberFolderPosition: (folder: string, position: FolderPosition) => void;
 }
 

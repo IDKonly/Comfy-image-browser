@@ -97,6 +97,28 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
       return { folder: "", images: [], initial_index: 0 };
     }
     if (cmd === "index_folder") return 0;
+
+    // Open Folder's tree. Without this the dialog has no drives to show, so neither the
+    // tree nor Favorites' jump-into-it could be exercised in a browser. A fixed two-drive
+    // shape, deep enough that revealing a favourite has parents to open.
+    if (cmd === "folder_tree") {
+      const node = (path: string, images = -1, hasChildren = true) => ({
+        path, name: path.replace(/\/+$/, "").split("/").pop() || path, images, hasChildren,
+      });
+      const path = args?.path ? String(args.path).replace(/\\/g, "/").replace(/\/+$/, "") : null;
+      if (!path) return [node("C:/"), node("E:/")];
+      const kids: Record<string, string[]> = {
+        "C:": ["Users", "Program Files"],
+        "E:": ["ComfyUI", "GEMINI workspace"],
+        "E:/ComfyUI": ["output", "models"],
+        "E:/ComfyUI/output": ["2026-10-17", "_Keep", "_Trash", "auto screening"],
+        "E:/ComfyUI/output/auto screening": ["_Keep"],
+      };
+      return (kids[path] ?? []).map(name => {
+        const child = `${path}/${name}`;
+        return node(child, kids[child] ? -1 : 1719, !!kids[child]);
+      });
+    }
     if (MOCK_N && cmd === "get_thumbnail") {
       const p = String(args?.path || "").replace(/\\/g, "/");
       return p.replace(/\/(mock_\d+\.png)$/, "/.thumbs/$1");

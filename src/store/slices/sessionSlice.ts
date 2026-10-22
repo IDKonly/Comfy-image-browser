@@ -31,6 +31,7 @@ export const positionIn = (
 export const createSessionSlice: AppSliceCreator<SessionSlice> = (set) => ({
   folderPath: null,
   recentFolders: [],
+  favoriteFolders: [],
   folderPositions: {},
 
   setFolderPath: (path) => set((state) => {
@@ -51,6 +52,15 @@ export const createSessionSlice: AppSliceCreator<SessionSlice> = (set) => ({
     };
   }),
   setRecentFolders: (recentFolders) => set({ recentFolders }),
+  // Matched through `folderKey`, because the same folder reaches here as both a Windows
+  // path and the forward-slash form the folder tree hands back.
+  toggleFavoriteFolder: (path) => set((state) => {
+    const k = folderKey(path);
+    const without = state.favoriteFolders.filter(f => folderKey(f) !== k);
+    return {
+      favoriteFolders: without.length < state.favoriteFolders.length ? without : [path, ...without],
+    };
+  }),
   rememberFolderPosition: (folder, position) => set((state) => {
     const key = folderKey(folder);
     const prev = state.folderPositions[key];

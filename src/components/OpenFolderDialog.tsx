@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { open as openNative } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, ChevronRight, Clock, Folder, FolderOpen, HardDrive, Loader2, Monitor } from "lucide-react";
+import { ChevronDown, ChevronRight, Clock, Folder, FolderOpen, HardDrive, Loader2, Monitor, Star, X } from "lucide-react";
 import { api, FolderNode, nasLocalRoot } from "../api";
 import { useAppStore } from "../store/useAppStore";
 import { ModalLayout } from "./ui";
@@ -17,6 +17,15 @@ type Children = FolderNode[] | "loading" | { error: string };
 const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const join = (dir: string, name: string) => dir.replace(/\/+$/, "") + "/" + name;
 const baseName = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() || p;
+
+/** The folder holding `p`, by name — "" for a drive root, which has none to show. */
+const parentName = (p: string) => {
+  const parts = p.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
+  return parts.length > 1 ? parts[parts.length - 2] : "";
+};
+
+/** Whether `path` is `root` itself or sits below it. */
+const under = (root: string, path: string) => norm(path) === norm(root) || norm(path).startsWith(norm(root) + "/");
 
 /** `target` and the folders between `root` and it, top down (empty when `target` isn't below `root`). */
 function chain(root: string, target: string): string[] {
@@ -46,6 +55,8 @@ interface OpenFolderDialogProps {
 export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
   const isOpen = useOpenFolder(s => s.open);
   const recentFolders = useAppStore(s => s.recentFolders);
+  const favoriteFolders = useAppStore(s => s.favoriteFolders);
+  const toggleFavoriteFolder = useAppStore(s => s.toggleFavoriteFolder);
   const recursive = useAppStore(s => s.recursive);
   const setRecursive = useAppStore(s => s.setRecursive);
 
@@ -110,6 +121,27 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
     })();
     return () => { cancelled = true; };
   }, [isOpen, reveal]);
+
+  /**
+   * Go to a pinned folder: switch to whichever source holds it, then expand down to it.
+   *
+   * A favourite is a shortcut *into* the tree, not past it — landing on the folder with
+   * its parents open is what lets browsing carry on from there, which is the whole point
+   * of pinning a folder several levels down.
+   */
+  const jumpTo = useCallback(async (path: string) => {
+    if (nasRoot && under(nasRoot, path)) {
+      setSource("nas");
+      await reveal(nasRoot, path);
+    } else {
+      const drive = (drives ?? []).find(d => under(d.path, path));
+      setSource("pc");
+      // No drive holds it — the NAS is offline, or the disk is gone. Still select it, so
+      // Open works and the footer says which folder is meant.
+      if (drive) await reveal(drive.path, path); else setSelected(path);
+    }
+    listRef.current?.focus();
+  }, [nasRoot, drives, reveal]);
 
   const roots: FolderNode[] = useMemo(() => {
     if (source === "nas" && nasRoot) return [{ path: nasRoot, name: baseName(nasRoot), images: -1, hasChildren: true }];
@@ -197,6 +229,7 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
   );
 
   const childState = (path: string) => children.get(norm(path));
+  const selectedIsFavorite = !!selected && favoriteFolders.some(f => norm(f) === norm(selected));
 
   return (
     <ModalLayout
@@ -212,6 +245,16 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
           <div className="text-[10px] font-mono text-neutral-400 truncate flex-1" title={selected ?? ""}>
             {selected ?? "Select a folder"}
           </div>
+          <button
+            onClick={() => selected && toggleFavoriteFolder(selected)}
+            disabled={!selected}
+            aria-pressed={selectedIsFavorite}
+            title={selectedIsFavorite ? "Remove from Favorites" : "Add to Favorites"}
+            aria-label={selectedIsFavorite ? "Remove from Favorites" : "Add to Favorites"}
+            className="w-8 h-8 shrink-0 flex items-center justify-center rounded-xl text-neutral-400 hover:bg-white/5 hover:text-amber-300 disabled:opacity-30 disabled:hover:bg-transparent"
+          >
+            <Star className={`w-4 h-4 ${selectedIsFavorite ? "fill-amber-400 text-amber-400" : ""}`} />
+          </button>
           <label className="flex items-center gap-2 text-[11px] text-neutral-300 select-none shrink-0">
             <input type="checkbox" checked={recursive} onChange={e => setRecursive(e.target.checked)} className="accent-blue-600" />
             Include subfolders
@@ -230,10 +273,50 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
       }
     >
       <div className="flex flex-1 min-h-0">
-        <div className="w-44 shrink-0 border-r border-white/5 p-3 flex flex-col gap-1">
+        <div className="w-44 shrink-0 min-h-0 border-r border-white/5 p-3 flex flex-col gap-1">
           {nasRoot && sourceButton("nas", "NAS", <HardDrive className="w-3.5 h-3.5 shrink-0" />, nasRoot)}
           {sourceButton("pc", "This PC", <Monitor className="w-3.5 h-3.5 shrink-0" />)}
           {sourceButton("recent", "Recent", <Clock className="w-3.5 h-3.5 shrink-0" />)}
+
+          {favoriteFolders.length > 0 && (
+            <>
+              <div className="mt-2 px-3 text-[9px] font-black uppercase tracking-wider text-neutral-600 shrink-0">
+                Favorites
+              </div>
+              <div className="min-h-0 overflow-y-auto flex flex-col gap-0.5">
+                {favoriteFolders.map(path => (
+                  <div
+                    key={norm(path)}
+                    className="group flex items-center rounded-xl text-neutral-400 hover:bg-white/5 hover:text-neutral-200"
+                  >
+                    <button
+                      onClick={() => jumpTo(path)}
+                      title={path}
+                      className="flex items-center gap-2 flex-1 min-w-0 text-left pl-3 py-1.5"
+                    >
+                      <Star className="w-3.5 h-3.5 shrink-0 fill-amber-400 text-amber-400" />
+                      {/* The parent too: a folder tree holds many `_Keep`s, and the name
+                          alone would make the pins indistinguishable. */}
+                      <span className="min-w-0">
+                        <span className="block truncate text-[11px] font-bold">{baseName(path)}</span>
+                        {parentName(path) && (
+                          <span className="block truncate text-[9px] text-neutral-600">{parentName(path)}</span>
+                        )}
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => toggleFavoriteFolder(path)}
+                      title="Remove from Favorites"
+                      aria-label={`Remove ${baseName(path)} from Favorites`}
+                      className="w-7 h-7 shrink-0 flex items-center justify-center rounded-lg text-neutral-600 hover:text-red-300 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
         <div
           ref={listRef}

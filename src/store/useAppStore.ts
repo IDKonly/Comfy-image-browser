@@ -114,6 +114,7 @@ export const useAppStore = create<AppState>()(
       partialize: (state) => ({
         folderPath: state.folderPath,
         recentFolders: state.recentFolders,
+        favoriteFolders: state.favoriteFolders,
         folderPositions: state.folderPositions,
         currentIndex: state.currentIndex,
         shortcuts: state.shortcuts,
