@@ -59,3 +59,12 @@ tools/tipo-dataset/*
 # Pre-edit backups that experiment sessions leave beside a script (x.py.bak_<label>)
 *.bak
 *.bak_*
+
+# Caches and generated matrices: rebuildable by the tools that wrote them, and far too
+# large for git (chartags_cache ~142 MB, eg2_danbooru.npz ~412 MB — past GitHub's limit).
+/chartags_cache/
+*.npz
+
+# Dated captures dropped into test/ while debugging. The named fixtures already tracked
+# there stay tracked; this only keeps new ad-hoc ones out.
+/test/2026-*.png
