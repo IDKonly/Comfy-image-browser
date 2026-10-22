@@ -1,0 +1,11811 @@
+{
+"made": "EmbeddingGemma 2 tag-name embeddings + LogisticRegression(C=1, balanced)",
+"trained on": {
+"emotion": 117,
+"act": 245,
+"scene": 292,
+"looks": 1331,
+"depiction": 198
+},
+"cv recall": {
+"act": 0.861,
+"depiction": 0.823,
+"emotion": 0.803,
+"looks": 0.792,
+"scene": 0.777
+},
+"predicted": {
+"tongue out": {
+"layer": "emotion",
+"p": 0.579
+},
+"borrowed character": {
+"layer": "scene",
+"p": 0.264
+},
+"looking at another": {
+"layer": "emotion",
+"p": 0.506
+},
+"clothed sex": {
+"layer": "act",
+"p": 0.61
+},
+"saliva": {
+"layer": "emotion",
+"p": 0.519
+},
+"dress": {
+"layer": "looks",
+"p": 0.522
+},
+"dark-skinned male": {
+"layer": "looks",
+"p": 0.324
+},
+"saliva trail": {
+"layer": "emotion",
+"p": 0.461
+},
+"sex": {
+"layer": "act",
+"p": 0.518
+},
+"simple background": {
+"layer": "scene",
+"p": 0.804
+},
+"ass ripple": {
+"layer": "depiction",
+"p": 0.314
+},
+"deep penetration": {
+"layer": "act",
+"p": 0.491
+},
+"animal ears": {
+"layer": "looks",
+"p": 0.699
+},
+"suspended congress": {
+"layer": "scene",
+"p": 0.274
+},
+"cat girl": {
+"layer": "looks",
+"p": 0.456
+},
+"interracial": {
+"layer": "act",
+"p": 0.476
+},
+"cat ears": {
+"layer": "looks",
+"p": 0.688
+},
+"dark skin": {
+"layer": "looks",
+"p": 0.341
+},
+"eye contact": {
+"layer": "emotion",
+"p": 0.576
+},
+"steaming body": {
+"layer": "depiction",
+"p": 0.388
+},
+"kemonomimi mode": {
+"layer": "looks",
+"p": 0.627
+},
+"black dress": {
+"layer": "looks",
+"p": 0.688
+},
+"nude": {
+"layer": "depiction",
+"p": 0.321
+},
+"tongue": {
+"layer": "emotion",
+"p": 0.637
+},
+"standing": {
+"layer": "scene",
+"p": 0.419
+},
+"after kiss": {
+"layer": "act",
+"p": 0.459
+},
+"from below": {
+"layer": "scene",
+"p": 0.462
+},
+"grey shirt": {
+"layer": "looks",
+"p": 0.455
+},
+"from side": {
+"layer": "scene",
+"p": 0.46
+},
+"pov": {
+"layer": "scene",
+"p": 0.426
+},
+"spread ass": {
+"layer": "depiction",
+"p": 0.322
+},
+"shirt lift": {
+"layer": "depiction",
+"p": 0.709
+},
+"groping": {
+"layer": "act",
+"p": 0.71
+},
+"sex from behind": {
+"layer": "act",
+"p": 0.765
+},
+"vaginal": {
+"layer": "act",
+"p": 0.461
+},
+"clothes lift": {
+"layer": "depiction",
+"p": 0.391
+},
+"pussy": {
+"layer": "depiction",
+"p": 0.279
+},
+"ass": {
+"layer": "depiction",
+"p": 0.301
+},
+"anus": {
+"layer": "act",
+"p": 0.378
+},
+"spread anus": {
+"layer": "act",
+"p": 0.464
+},
+"pov crotch": {
+"layer": "depiction",
+"p": 0.298
+},
+"tears": {
+"layer": "emotion",
+"p": 0.593
+},
+"top-down bottom-up": {
+"layer": "scene",
+"p": 0.51
+},
+"looking back": {
+"layer": "emotion",
+"p": 0.436
+},
+"penis": {
+"layer": "act",
+"p": 0.34
+},
+"spreading another's anus": {
+"layer": "act",
+"p": 0.853
+},
+"doggystyle": {
+"layer": "act",
+"p": 0.574
+},
+"shirt": {
+"layer": "looks",
+"p": 0.506
+},
+"pillow": {
+"layer": "scene",
+"p": 0.503
+},
+"blush": {
+"layer": "emotion",
+"p": 0.519
+},
+"grabbing another's ass": {
+"layer": "act",
+"p": 0.896
+},
+"partially unbuttoned": {
+"layer": "depiction",
+"p": 0.739
+},
+"open shirt": {
+"layer": "depiction",
+"p": 0.581
+},
+"thighs": {
+"layer": "depiction",
+"p": 0.511
+},
+"black skirt": {
+"layer": "looks",
+"p": 0.708
+},
+"open mouth": {
+"layer": "emotion",
+"p": 0.705
+},
+"pleated skirt": {
+"layer": "looks",
+"p": 0.745
+},
+"lying": {
+"layer": "emotion",
+"p": 0.44
+},
+"blue necktie": {
+"layer": "looks",
+"p": 0.741
+},
+"sidelocks": {
+"layer": "scene",
+"p": 0.339
+},
+"sleeves past wrists": {
+"layer": "depiction",
+"p": 0.413
+},
+"black thighhighs": {
+"layer": "looks",
+"p": 0.756
+},
+"jacket": {
+"layer": "looks",
+"p": 0.599
+},
+"halo": {
+"layer": "scene",
+"p": 0.389
+},
+"red eyes": {
+"layer": "emotion",
+"p": 0.536
+},
+"sound effects": {
+"layer": "scene",
+"p": 0.723
+},
+"thighhighs": {
+"layer": "looks",
+"p": 0.472
+},
+"white jacket": {
+"layer": "looks",
+"p": 0.684
+},
+"open jacket": {
+"layer": "depiction",
+"p": 0.417
+},
+"collared shirt": {
+"layer": "looks",
+"p": 0.698
+},
+"open clothes": {
+"layer": "depiction",
+"p": 0.596
+},
+"long sleeves": {
+"layer": "looks",
+"p": 0.668
+},
+"folded": {
+"layer": "scene",
+"p": 0.291
+},
+"breasts": {
+"layer": "depiction",
+"p": 0.462
+},
+"on back": {
+"layer": "depiction",
+"p": 0.3
+},
+"spreading another's pussy": {
+"layer": "act",
+"p": 0.691
+},
+"necktie": {
+"layer": "looks",
+"p": 0.583
+},
+"penis on pussy": {
+"layer": "act",
+"p": 0.581
+},
+"miniskirt": {
+"layer": "looks",
+"p": 0.461
+},
+"skirt": {
+"layer": "looks",
+"p": 0.489
+},
+"large breasts": {
+"layer": "depiction",
+"p": 0.347
+},
+"spread pussy": {
+"layer": "depiction",
+"p": 0.352
+},
+"nipples": {
+"layer": "depiction",
+"p": 0.492
+},
+"white shirt": {
+"layer": "looks",
+"p": 0.499
+},
+"head on pillow": {
+"layer": "act",
+"p": 0.352
+},
+"wings": {
+"layer": "looks",
+"p": 0.322
+},
+"nose blush": {
+"layer": "emotion",
+"p": 0.613
+},
+"cleavage": {
+"layer": "depiction",
+"p": 0.499
+},
+"sweat": {
+"layer": "emotion",
+"p": 0.337
+},
+"on bed": {
+"layer": "act",
+"p": 0.384
+},
+"reverse outfit": {
+"layer": "looks",
+"p": 0.444
+},
+"head wings": {
+"layer": "looks",
+"p": 0.341
+},
+"virtual youtuber": {
+"layer": "scene",
+"p": 0.405
+},
+"reverse bunnysuit": {
+"layer": "looks",
+"p": 0.418
+},
+"hypnosis app": {
+"layer": "scene",
+"p": 0.323
+},
+"black pantyhose": {
+"layer": "looks",
+"p": 0.53
+},
+"linea alba": {
+"layer": "scene",
+"p": 0.461
+},
+":o": {
+"layer": "emotion",
+"p": 0.578
+},
+"pantyhose": {
+"layer": "looks",
+"p": 0.34
+},
+"fake animal ears": {
+"layer": "looks",
+"p": 0.827
+},
+"rabbit ears": {
+"layer": "looks",
+"p": 0.536
+},
+"upright straddle": {
+"layer": "act",
+"p": 0.421
+},
+"mole": {
+"layer": "scene",
+"p": 0.308
+},
+":d": {
+"layer": "emotion",
+"p": 0.52
+},
+"shoulder blades": {
+"layer": "depiction",
+"p": 0.593
+},
+"looking at penis": {
+"layer": "act",
+"p": 0.361
+},
+"streaked hair": {
+"layer": "looks",
+"p": 0.481
+},
+"indoors": {
+"layer": "scene",
+"p": 0.573
+},
+"barefoot": {
+"layer": "depiction",
+"p": 0.454
+},
+"straddling": {
+"layer": "act",
+"p": 0.571
+},
+"mouse tail": {
+"layer": "looks",
+"p": 0.398
+},
+"blue eyes": {
+"layer": "looks",
+"p": 0.412
+},
+"bow": {
+"layer": "looks",
+"p": 0.393
+},
+"median furrow": {
+"layer": "depiction",
+"p": 0.288
+},
+"t-shirt": {
+"layer": "looks",
+"p": 0.577
+},
+"completely nude": {
+"layer": "depiction",
+"p": 0.456
+},
+"medium breasts": {
+"layer": "depiction",
+"p": 0.403
+},
+"night": {
+"layer": "scene",
+"p": 0.503
+},
+"imminent penetration": {
+"layer": "act",
+"p": 0.372
+},
+"erection": {
+"layer": "act",
+"p": 0.418
+},
+"smile": {
+"layer": "emotion",
+"p": 0.747
+},
+"girl on top": {
+"layer": "act",
+"p": 0.302
+},
+"braid": {
+"layer": "looks",
+"p": 0.499
+},
+"white bow": {
+"layer": "looks",
+"p": 0.757
+},
+"white dress": {
+"layer": "looks",
+"p": 0.714
+},
+"white hat": {
+"layer": "scene",
+"p": 0.348
+},
+"nurse cap": {
+"layer": "looks",
+"p": 0.509
+},
+"alternate costume": {
+"layer": "looks",
+"p": 0.702
+},
+"hug": {
+"layer": "act",
+"p": 0.422
+},
+"hat": {
+"layer": "looks",
+"p": 0.367
+},
+"deep skin": {
+"layer": "depiction",
+"p": 0.343
+},
+"closed mouth": {
+"layer": "emotion",
+"p": 0.768
+},
+"outline": {
+"layer": "scene",
+"p": 0.635
+},
+"closed eyes": {
+"layer": "emotion",
+"p": 0.573
+},
+"muscular": {
+"layer": "depiction",
+"p": 0.333
+},
+"short dress": {
+"layer": "looks",
+"p": 0.572
+},
+"testicles": {
+"layer": "depiction",
+"p": 0.311
+},
+"cum in pussy": {
+"layer": "act",
+"p": 0.366
+},
+"zettai ryouiki": {
+"layer": "scene",
+"p": 0.268
+},
+"side braid": {
+"layer": "looks",
+"p": 0.597
+},
+"lace-trimmed thighhighs": {
+"layer": "looks",
+"p": 0.824
+},
+"huge ahoge": {
+"layer": "looks",
+"p": 0.299
+},
+"white pupils": {
+"layer": "looks",
+"p": 0.419
+},
+"white thighhighs": {
+"layer": "looks",
+"p": 0.762
+},
+"white outline": {
+"layer": "scene",
+"p": 0.561
+},
+"nurse": {
+"layer": "act",
+"p": 0.284
+},
+"bright pupils": {
+"layer": "emotion",
+"p": 0.345
+},
+"cum": {
+"layer": "scene",
+"p": 0.477
+},
+"garter straps": {
+"layer": "looks",
+"p": 0.622
+},
+"lace trim": {
+"layer": "looks",
+"p": 0.716
+},
+"single braid": {
+"layer": "looks",
+"p": 0.589
+},
+"profile": {
+"layer": "scene",
+"p": 0.519
+},
+"from behind": {
+"layer": "scene",
+"p": 0.283
+},
+"pink halo": {
+"layer": "looks",
+"p": 0.632
+},
+"cowboy shot": {
+"layer": "scene",
+"p": 0.362
+},
+"green eyes": {
+"layer": "looks",
+"p": 0.392
+},
+"clipboard": {
+"layer": "scene",
+"p": 0.485
+},
+"ahoge": {
+"layer": "emotion",
+"p": 0.253
+},
+"heartbeat": {
+"layer": "emotion",
+"p": 0.323
+},
+"heart": {
+"layer": "scene",
+"p": 0.408
+},
+"hands on own cheeks": {
+"layer": "emotion",
+"p": 0.532
+},
+"heart-shaped pupils": {
+"layer": "looks",
+"p": 0.384
+},
+"barbell piercing": {
+"layer": "looks",
+"p": 0.355
+},
+"hands on own face": {
+"layer": "emotion",
+"p": 0.46
+},
+"purple eyes": {
+"layer": "looks",
+"p": 0.538
+},
+"covering face": {
+"layer": "emotion",
+"p": 0.562
+},
+"ear piercing": {
+"layer": "looks",
+"p": 0.418
+},
+"chibi": {
+"layer": "looks",
+"p": 0.35
+},
+"purple hair": {
+"layer": "looks",
+"p": 0.719
+},
+"gem hair ornament": {
+"layer": "looks",
+"p": 0.872
+},
+"long hair": {
+"layer": "looks",
+"p": 0.425
+},
+"piercing": {
+"layer": "looks",
+"p": 0.359
+},
+"reflection": {
+"layer": "scene",
+"p": 0.635
+},
+"jewel under eye": {
+"layer": "looks",
+"p": 0.411
+},
+"nail polish": {
+"layer": "looks",
+"p": 0.398
+},
+"industrial piercing": {
+"layer": "looks",
+"p": 0.442
+},
+"playboy bunny": {
+"layer": "looks",
+"p": 0.358
+},
+"veiny penis": {
+"layer": "depiction",
+"p": 0.456
+},
+"girthy penis": {
+"layer": "act",
+"p": 0.447
+},
+"cum in mouth": {
+"layer": "act",
+"p": 0.36
+},
+"penis awe": {
+"layer": "act",
+"p": 0.345
+},
+"ahegao": {
+"layer": "emotion",
+"p": 0.392
+},
+"torn pantyhose": {
+"layer": "depiction",
+"p": 0.531
+},
+"black jacket": {
+"layer": "looks",
+"p": 0.712
+},
+"large penis": {
+"layer": "act",
+"p": 0.426
+},
+"looking to the side": {
+"layer": "emotion",
+"p": 0.602
+},
+"veins": {
+"layer": "depiction",
+"p": 0.332
+},
+"skirt lift": {
+"layer": "depiction",
+"p": 0.662
+},
+"torn clothes": {
+"layer": "depiction",
+"p": 0.375
+},
+"bike shorts": {
+"layer": "looks",
+"p": 0.599
+},
+"navel": {
+"layer": "depiction",
+"p": 0.545
+},
+"tank top": {
+"layer": "looks",
+"p": 0.506
+},
+"mole under eye": {
+"layer": "emotion",
+"p": 0.344
+},
+"black-framed eyewear": {
+"layer": "looks",
+"p": 0.765
+},
+"midriff": {
+"layer": "depiction",
+"p": 0.583
+},
+"glasses": {
+"layer": "looks",
+"p": 0.407
+},
+"colored eyelashes": {
+"layer": "looks",
+"p": 0.689
+},
+"partially fingerless gloves": {
+"layer": "looks",
+"p": 0.741
+},
+"frown": {
+"layer": "emotion",
+"p": 0.826
+},
+"penis grab": {
+"layer": "act",
+"p": 0.746
+},
+"plaid jacket": {
+"layer": "looks",
+"p": 0.828
+},
+"plaid skirt": {
+"layer": "looks",
+"p": 0.797
+},
+"ascot": {
+"layer": "looks",
+"p": 0.338
+},
+"grey jacket": {
+"layer": "looks",
+"p": 0.669
+},
+"upper body": {
+"layer": "depiction",
+"p": 0.423
+},
+"split-color hair": {
+"layer": "looks",
+"p": 0.777
+},
+"multicolored hair": {
+"layer": "looks",
+"p": 0.724
+},
+"white hair": {
+"layer": "looks",
+"p": 0.629
+},
+"ribbon": {
+"layer": "looks",
+"p": 0.387
+},
+"socks": {
+"layer": "looks",
+"p": 0.468
+},
+"blue ascot": {
+"layer": "looks",
+"p": 0.74
+},
+"frilled skirt": {
+"layer": "looks",
+"p": 0.677
+},
+"gloves": {
+"layer": "looks",
+"p": 0.515
+},
+"black gloves": {
+"layer": "looks",
+"p": 0.773
+},
+"blue ribbon": {
+"layer": "looks",
+"p": 0.519
+},
+"glansjob": {
+"layer": "act",
+"p": 0.363
+},
+"grey skirt": {
+"layer": "looks",
+"p": 0.733
+},
+"plaid hat": {
+"layer": "looks",
+"p": 0.837
+},
+"sleeve cuffs": {
+"layer": "looks",
+"p": 0.625
+},
+"two-tone hair": {
+"layer": "looks",
+"p": 0.801
+},
+"plaid clothes": {
+"layer": "looks",
+"p": 0.654
+},
+"kissing penis": {
+"layer": "act",
+"p": 0.666
+},
+"grey hat": {
+"layer": "looks",
+"p": 0.585
+},
+"v-shaped eyebrows": {
+"layer": "looks",
+"p": 0.478
+},
+"buttons": {
+"layer": "scene",
+"p": 0.474
+},
+"black hair": {
+"layer": "looks",
+"p": 0.549
+},
+"skirt set": {
+"layer": "looks",
+"p": 0.754
+},
+"blue socks": {
+"layer": "looks",
+"p": 0.603
+},
+"grey background": {
+"layer": "scene",
+"p": 0.716
+},
+"absurdly long hair": {
+"layer": "looks",
+"p": 0.442
+},
+"lifting person": {
+"layer": "act",
+"p": 0.464
+},
+"small breasts": {
+"layer": "depiction",
+"p": 0.414
+},
+"bare legs": {
+"layer": "depiction",
+"p": 0.644
+},
+"cum overflow": {
+"layer": "scene",
+"p": 0.399
+},
+"japanese clothes": {
+"layer": "looks",
+"p": 0.681
+},
+"size difference": {
+"layer": "scene",
+"p": 0.561
+},
+"kimono": {
+"layer": "looks",
+"p": 0.685
+},
+"open kimono": {
+"layer": "depiction",
+"p": 0.452
+},
+"standing sex": {
+"layer": "act",
+"p": 0.756
+},
+"red kimono": {
+"layer": "looks",
+"p": 0.787
+},
+"arms around neck": {
+"layer": "act",
+"p": 0.7
+},
+"short sleeves": {
+"layer": "looks",
+"p": 0.654
+},
+"school uniform": {
+"layer": "looks",
+"p": 0.554
+},
+"furrowed brow": {
+"layer": "emotion",
+"p": 0.759
+},
+"grabbing another's breast": {
+"layer": "act",
+"p": 0.85
+},
+"blue skirt": {
+"layer": "looks",
+"p": 0.696
+},
+"desk": {
+"layer": "scene",
+"p": 0.665
+},
+"flustered": {
+"layer": "emotion",
+"p": 0.568
+},
+"holding another's wrist": {
+"layer": "act",
+"p": 0.908
+},
+"tile floor": {
+"layer": "scene",
+"p": 0.628
+},
+"out of frame": {
+"layer": "scene",
+"p": 0.54
+},
+"from above": {
+"layer": "scene",
+"p": 0.622
+},
+"school desk": {
+"layer": "scene",
+"p": 0.564
+},
+"tiles": {
+"layer": "scene",
+"p": 0.718
+},
+"sweatdrop": {
+"layer": "emotion",
+"p": 0.346
+},
+"collarbone": {
+"layer": "depiction",
+"p": 0.545
+},
+"legs": {
+"layer": "depiction",
+"p": 0.41
+},
+"button gap": {
+"layer": "depiction",
+"p": 0.316
+},
+"!?": {
+"layer": "scene",
+"p": 0.481
+},
+"classroom": {
+"layer": "scene",
+"p": 0.593
+},
+"nervous": {
+"layer": "emotion",
+"p": 0.605
+},
+"watch": {
+"layer": "scene",
+"p": 0.451
+},
+"backboob": {
+"layer": "depiction",
+"p": 0.419
+},
+"cellphone": {
+"layer": "scene",
+"p": 0.513
+},
+"bed sheet": {
+"layer": "scene",
+"p": 0.39
+},
+"thong": {
+"layer": "depiction",
+"p": 0.485
+},
+"condom": {
+"layer": "act",
+"p": 0.443
+},
+"facing away": {
+"layer": "emotion",
+"p": 0.264
+},
+"clothing aside": {
+"layer": "depiction",
+"p": 0.469
+},
+"smartphone": {
+"layer": "scene",
+"p": 0.573
+},
+"underwear": {
+"layer": "depiction",
+"p": 0.484
+},
+"condom wrapper": {
+"layer": "act",
+"p": 0.445
+},
+"thong aside": {
+"layer": "depiction",
+"p": 0.596
+},
+"panties aside": {
+"layer": "depiction",
+"p": 0.614
+},
+"purple skirt": {
+"layer": "looks",
+"p": 0.759
+},
+"sleeveless": {
+"layer": "depiction",
+"p": 0.41
+},
+"sleeveless shirt": {
+"layer": "looks",
+"p": 0.619
+},
+"id card": {
+"layer": "scene",
+"p": 0.511
+},
+"shirt tucked in": {
+"layer": "depiction",
+"p": 0.494
+},
+"panties": {
+"layer": "depiction",
+"p": 0.439
+},
+"on stomach": {
+"layer": "act",
+"p": 0.314
+},
+"twitching": {
+"layer": "emotion",
+"p": 0.545
+},
+"black panties": {
+"layer": "looks",
+"p": 0.46
+},
+"pink shirt": {
+"layer": "looks",
+"p": 0.445
+},
+"wristwatch": {
+"layer": "looks",
+"p": 0.355
+},
+"thong panties": {
+"layer": "depiction",
+"p": 0.485
+},
+"prone bone": {
+"layer": "act",
+"p": 0.695
+},
+"phone": {
+"layer": "scene",
+"p": 0.546
+},
+"face in pillow": {
+"layer": "emotion",
+"p": 0.505
+},
+"uterus": {
+"layer": "depiction",
+"p": 0.377
+},
+"one-piece swimsuit pull": {
+"layer": "depiction",
+"p": 0.565
+},
+"covered navel": {
+"layer": "depiction",
+"p": 0.619
+},
+"hand on another's hip": {
+"layer": "act",
+"p": 0.853
+},
+"official alternate costume": {
+"layer": "looks",
+"p": 0.751
+},
+"frills": {
+"layer": "looks",
+"p": 0.527
+},
+"casual one-piece swimsuit": {
+"layer": "looks",
+"p": 0.845
+},
+"headgear": {
+"layer": "looks",
+"p": 0.475
+},
+"clothes pull": {
+"layer": "depiction",
+"p": 0.616
+},
+"blue one-piece swimsuit": {
+"layer": "looks",
+"p": 0.872
+},
+"parted lips": {
+"layer": "emotion",
+"p": 0.635
+},
+"ponytail": {
+"layer": "looks",
+"p": 0.521
+},
+"swimsuit": {
+"layer": "looks",
+"p": 0.494
+},
+"torso grab": {
+"layer": "act",
+"p": 0.471
+},
+"petite": {
+"layer": "looks",
+"p": 0.29
+},
+"frilled one-piece swimsuit": {
+"layer": "looks",
+"p": 0.848
+},
+"arms up": {
+"layer": "depiction",
+"p": 0.302
+},
+"trembling": {
+"layer": "emotion",
+"p": 0.516
+},
+"pussy juice": {
+"layer": "act",
+"p": 0.354
+},
+"arms behind head": {
+"layer": "depiction",
+"p": 0.392
+},
+"cross-section": {
+"layer": "scene",
+"p": 0.526
+},
+"spread legs": {
+"layer": "depiction",
+"p": 0.422
+},
+"speed lines": {
+"layer": "scene",
+"p": 0.615
+},
+"swimsuit aside": {
+"layer": "depiction",
+"p": 0.534
+},
+"blue bow": {
+"layer": "looks",
+"p": 0.739
+},
+"motion lines": {
+"layer": "scene",
+"p": 0.669
+},
+"missionary": {
+"layer": "act",
+"p": 0.552
+},
+"one-piece swimsuit": {
+"layer": "looks",
+"p": 0.778
+},
+"hands on another's back": {
+"layer": "act",
+"p": 0.897
+},
+"x-ray": {
+"layer": "scene",
+"p": 0.67
+},
+"internal cumshot": {
+"layer": "act",
+"p": 0.376
+},
+"torogao": {
+"layer": "scene",
+"p": 0.293
+},
+"heavy breathing": {
+"layer": "emotion",
+"p": 0.559
+},
+"strap slip": {
+"layer": "depiction",
+"p": 0.615
+},
+"bra": {
+"layer": "depiction",
+"p": 0.422
+},
+"fellatio": {
+"layer": "act",
+"p": 0.644
+},
+"oral": {
+"layer": "emotion",
+"p": 0.396
+},
+"blue bra": {
+"layer": "looks",
+"p": 0.436
+},
+"white background": {
+"layer": "scene",
+"p": 0.759
+},
+"handjob": {
+"layer": "act",
+"p": 0.722
+},
+"gradient halo": {
+"layer": "scene",
+"p": 0.445
+},
+"deepthroat": {
+"layer": "act",
+"p": 0.522
+},
+"ear blush": {
+"layer": "emotion",
+"p": 0.468
+},
+"single side bun": {
+"layer": "looks",
+"p": 0.552
+},
+"hand on another's head": {
+"layer": "act",
+"p": 0.822
+},
+"multicolored halo": {
+"layer": "looks",
+"p": 0.603
+},
+"blue halo": {
+"layer": "looks",
+"p": 0.497
+},
+"spoken heart": {
+"layer": "emotion",
+"p": 0.469
+},
+"hug and suck": {
+"layer": "act",
+"p": 0.688
+},
+"cervix": {
+"layer": "depiction",
+"p": 0.311
+},
+"no panties": {
+"layer": "depiction",
+"p": 0.657
+},
+"arms behind back": {
+"layer": "depiction",
+"p": 0.391
+},
+"bracelet": {
+"layer": "looks",
+"p": 0.696
+},
+"fox tail": {
+"layer": "looks",
+"p": 0.672
+},
+"elbow gloves": {
+"layer": "looks",
+"p": 0.623
+},
+"fox ears": {
+"layer": "looks",
+"p": 0.805
+},
+"fox girl": {
+"layer": "looks",
+"p": 0.565
+},
+"jewelry": {
+"layer": "looks",
+"p": 0.603
+},
+"grabbing another's arm": {
+"layer": "act",
+"p": 0.878
+},
+"animal ear piercing": {
+"layer": "looks",
+"p": 0.565
+},
+"white gloves": {
+"layer": "looks",
+"p": 0.621
+},
+"pentagram": {
+"layer": "scene",
+"p": 0.486
+},
+"low ponytail": {
+"layer": "looks",
+"p": 0.69
+},
+"earrings": {
+"layer": "looks",
+"p": 0.717
+},
+"tail": {
+"layer": "scene",
+"p": 0.297
+},
+"animal ear fluff": {
+"layer": "looks",
+"p": 0.591
+},
+"bound": {
+"layer": "scene",
+"p": 0.42
+},
+"bound wrists": {
+"layer": "act",
+"p": 0.483
+},
+"camisole pull": {
+"layer": "depiction",
+"p": 0.537
+},
+"camisole": {
+"layer": "looks",
+"p": 0.498
+},
+"nipple slip": {
+"layer": "depiction",
+"p": 0.705
+},
+"two side up": {
+"layer": "scene",
+"p": 0.307
+},
+"grin": {
+"layer": "emotion",
+"p": 0.732
+},
+"dog tail": {
+"layer": "looks",
+"p": 0.377
+},
+"teeth": {
+"layer": "emotion",
+"p": 0.641
+},
+"bottomless": {
+"layer": "depiction",
+"p": 0.685
+},
+"white camisole": {
+"layer": "looks",
+"p": 0.601
+},
+"pink eyes": {
+"layer": "emotion",
+"p": 0.481
+},
+"symbol-shaped pupils": {
+"layer": "looks",
+"p": 0.415
+},
+"dog girl": {
+"layer": "looks",
+"p": 0.397
+},
+"blue streaks": {
+"layer": "scene",
+"p": 0.391
+},
+"crossed bangs": {
+"layer": "looks",
+"p": 0.604
+},
+"one breast out": {
+"layer": "depiction",
+"p": 0.624
+},
+"witch hat": {
+"layer": "looks",
+"p": 0.748
+},
+"huge nipples": {
+"layer": "depiction",
+"p": 0.437
+},
+"mating press": {
+"layer": "act",
+"p": 0.549
+},
+"twintails": {
+"layer": "looks",
+"p": 0.553
+},
+"skin fangs": {
+"layer": "emotion",
+"p": 0.511
+},
+"covered nipples": {
+"layer": "depiction",
+"p": 0.537
+},
+"fangs": {
+"layer": "emotion",
+"p": 0.62
+},
+"mouse ears": {
+"layer": "looks",
+"p": 0.465
+},
+"plap": {
+"layer": "scene",
+"p": 0.385
+},
+"areola slip": {
+"layer": "depiction",
+"p": 0.765
+},
+"mouse girl": {
+"layer": "looks",
+"p": 0.402
+},
+"pasties": {
+"layer": "depiction",
+"p": 0.44
+},
+"bags under eyes": {
+"layer": "emotion",
+"p": 0.477
+},
+"embarrassed": {
+"layer": "emotion",
+"p": 0.579
+},
+"ringed eyes": {
+"layer": "looks",
+"p": 0.392
+},
+"averting eyes": {
+"layer": "emotion",
+"p": 0.581
+},
+"black eyes": {
+"layer": "emotion",
+"p": 0.482
+},
+"empty eyes": {
+"layer": "emotion",
+"p": 0.567
+},
+"paizuri": {
+"layer": "act",
+"p": 0.396
+},
+"blunt bangs": {
+"layer": "looks",
+"p": 0.672
+},
+"arched back": {
+"layer": "depiction",
+"p": 0.416
+},
+"height difference": {
+"layer": "scene",
+"p": 0.442
+},
+"cheek squash": {
+"layer": "emotion",
+"p": 0.466
+},
+"rough sex": {
+"layer": "act",
+"p": 0.683
+},
+"pointy ears": {
+"layer": "looks",
+"p": 0.559
+},
+"fucked silly": {
+"layer": "act",
+"p": 0.323
+},
+"flexible": {
+"layer": "scene",
+"p": 0.426
+},
+"hand on another's shoulder": {
+"layer": "act",
+"p": 0.811
+},
+"hand on another's face": {
+"layer": "act",
+"p": 0.713
+},
+"wide-eyed": {
+"layer": "emotion",
+"p": 0.677
+},
+"sideways mouth": {
+"layer": "emotion",
+"p": 0.701
+},
+"wavy mouth": {
+"layer": "emotion",
+"p": 0.739
+},
+"hands on another's stomach": {
+"layer": "act",
+"p": 0.86
+},
+"squatting": {
+"layer": "scene",
+"p": 0.292
+},
+"extra ears": {
+"layer": "looks",
+"p": 0.454
+},
+"squatting cowgirl position": {
+"layer": "act",
+"p": 0.581
+},
+"covered eyes": {
+"layer": "emotion",
+"p": 0.541
+},
+"holding another's leg": {
+"layer": "act",
+"p": 0.905
+},
+"knees up": {
+"layer": "depiction",
+"p": 0.409
+},
+"no mouth": {
+"layer": "emotion",
+"p": 0.579
+},
+"mole on shoulder": {
+"layer": "depiction",
+"p": 0.576
+},
+"bare shoulders": {
+"layer": "depiction",
+"p": 0.684
+},
+"reverse suspended congress": {
+"layer": "act",
+"p": 0.352
+},
+"toes": {
+"layer": "depiction",
+"p": 0.398
+},
+"feet": {
+"layer": "depiction",
+"p": 0.316
+},
+"no eyes": {
+"layer": "emotion",
+"p": 0.47
+},
+"toenails": {
+"layer": "depiction",
+"p": 0.375
+},
+"puffy nipples": {
+"layer": "depiction",
+"p": 0.635
+},
+"large areolae": {
+"layer": "depiction",
+"p": 0.723
+},
+"clenched teeth": {
+"layer": "emotion",
+"p": 0.727
+},
+"finger in another's mouth": {
+"layer": "act",
+"p": 0.643
+},
+"cum on body": {
+"layer": "scene",
+"p": 0.367
+},
+"penis on face": {
+"layer": "emotion",
+"p": 0.412
+},
+"facial": {
+"layer": "emotion",
+"p": 0.658
+},
+"inverted nipples": {
+"layer": "depiction",
+"p": 0.581
+},
+"half-closed eyes": {
+"layer": "emotion",
+"p": 0.611
+},
+"penis over one eye": {
+"layer": "emotion",
+"p": 0.306
+},
+"body freckles": {
+"layer": "looks",
+"p": 0.336
+},
+"hair bow": {
+"layer": "looks",
+"p": 0.85
+},
+"kissing back": {
+"layer": "act",
+"p": 0.669
+},
+"colored inner hair": {
+"layer": "looks",
+"p": 0.725
+},
+"freckles": {
+"layer": "looks",
+"p": 0.359
+},
+"pink hair": {
+"layer": "looks",
+"p": 0.624
+},
+"blue hair": {
+"layer": "looks",
+"p": 0.651
+},
+"rose": {
+"layer": "scene",
+"p": 0.514
+},
+"armpit crease": {
+"layer": "depiction",
+"p": 0.572
+},
+"huge penis": {
+"layer": "act",
+"p": 0.427
+},
+"?": {
+"layer": "scene",
+"p": 0.514
+},
+"wet clothes": {
+"layer": "depiction",
+"p": 0.312
+},
+"white rose": {
+"layer": "scene",
+"p": 0.534
+},
+"flower": {
+"layer": "scene",
+"p": 0.637
+},
+"vest": {
+"layer": "looks",
+"p": 0.639
+},
+"white flower": {
+"layer": "scene",
+"p": 0.676
+},
+"thick thighs": {
+"layer": "depiction",
+"p": 0.41
+},
+"shadow": {
+"layer": "scene",
+"p": 0.569
+},
+"blurry": {
+"layer": "scene",
+"p": 0.579
+},
+"breath": {
+"layer": "emotion",
+"p": 0.53
+},
+"grabbing from behind": {
+"layer": "act",
+"p": 0.743
+},
+"short hair": {
+"layer": "looks",
+"p": 0.475
+},
+"no bra": {
+"layer": "depiction",
+"p": 0.622
+},
+"green hair": {
+"layer": "looks",
+"p": 0.645
+},
+"blurry background": {
+"layer": "scene",
+"p": 0.761
+},
+"grey hair": {
+"layer": "looks",
+"p": 0.583
+},
+"one eye closed": {
+"layer": "emotion",
+"p": 0.549
+},
+"hair ornament": {
+"layer": "looks",
+"p": 0.748
+},
+"brown hair": {
+"layer": "looks",
+"p": 0.53
+},
+"cowgirl position": {
+"layer": "act",
+"p": 0.703
+},
+"hairclip": {
+"layer": "looks",
+"p": 0.76
+},
+"hug from behind": {
+"layer": "act",
+"p": 0.69
+},
+"lycoris uniform": {
+"layer": "looks",
+"p": 0.693
+},
+"red dress": {
+"layer": "looks",
+"p": 0.611
+},
+"two-tone dress": {
+"layer": "looks",
+"p": 0.873
+},
+"belt": {
+"layer": "looks",
+"p": 0.418
+},
+"red belt": {
+"layer": "looks",
+"p": 0.438
+},
+"grey dress": {
+"layer": "looks",
+"p": 0.746
+},
+"pleated dress": {
+"layer": "looks",
+"p": 0.811
+},
+"red ribbon": {
+"layer": "looks",
+"p": 0.44
+},
+"one side up": {
+"layer": "scene",
+"p": 0.35
+},
+"bob cut": {
+"layer": "looks",
+"p": 0.562
+},
+"bandages": {
+"layer": "depiction",
+"p": 0.257
+},
+"bandaged arm": {
+"layer": "depiction",
+"p": 0.327
+},
+"lipstick mark on penis": {
+"layer": "depiction",
+"p": 0.296
+},
+"fishnets": {
+"layer": "looks",
+"p": 0.679
+},
+"black ribbon": {
+"layer": "looks",
+"p": 0.593
+},
+"after fellatio": {
+"layer": "act",
+"p": 0.719
+},
+"white sleeves": {
+"layer": "looks",
+"p": 0.699
+},
+"detached sleeves": {
+"layer": "depiction",
+"p": 0.531
+},
+"lipstick mark": {
+"layer": "emotion",
+"p": 0.495
+},
+"thigh gap": {
+"layer": "depiction",
+"p": 0.656
+},
+"lipstick mark on testicles": {
+"layer": "depiction",
+"p": 0.306
+},
+"orgasm": {
+"layer": "act",
+"p": 0.405
+},
+"bent back": {
+"layer": "depiction",
+"p": 0.415
+},
+"female orgasm": {
+"layer": "act",
+"p": 0.504
+},
+"female ejaculation": {
+"layer": "act",
+"p": 0.573
+},
+"stomach bulge": {
+"layer": "depiction",
+"p": 0.619
+},
+"fingernails": {
+"layer": "depiction",
+"p": 0.236
+},
+"nervous sweating": {
+"layer": "emotion",
+"p": 0.535
+},
+"full body": {
+"layer": "scene",
+"p": 0.38
+},
+"holding": {
+"layer": "act",
+"p": 0.45
+},
+"feet out of frame": {
+"layer": "scene",
+"p": 0.408
+},
+"holding pillow": {
+"layer": "act",
+"p": 0.498
+},
+"kneeling": {
+"layer": "scene",
+"p": 0.326
+},
+"nervous smile": {
+"layer": "emotion",
+"p": 0.854
+},
+"bed": {
+"layer": "scene",
+"p": 0.449
+},
+"hands up": {
+"layer": "scene",
+"p": 0.279
+},
+"neck bell": {
+"layer": "looks",
+"p": 0.269
+},
+"halterneck": {
+"layer": "looks",
+"p": 0.51
+},
+"horns": {
+"layer": "looks",
+"p": 0.362
+},
+"bodystocking": {
+"layer": "looks",
+"p": 0.376
+},
+"bell": {
+"layer": "scene",
+"p": 0.541
+},
+"backless outfit": {
+"layer": "depiction",
+"p": 0.493
+},
+"two-tone skirt": {
+"layer": "looks",
+"p": 0.852
+},
+"grey sweater": {
+"layer": "looks",
+"p": 0.659
+},
+"imminent irrumatio": {
+"layer": "scene",
+"p": 0.301
+},
+"unworn clothes": {
+"layer": "depiction",
+"p": 0.387
+},
+"breasts apart": {
+"layer": "depiction",
+"p": 0.626
+},
+"irrumatio": {
+"layer": "scene",
+"p": 0.313
+},
+"hand up": {
+"layer": "act",
+"p": 0.286
+},
+"sweater": {
+"layer": "looks",
+"p": 0.559
+},
+"precum": {
+"layer": "scene",
+"p": 0.297
+},
+"full-face blush": {
+"layer": "emotion",
+"p": 0.474
+},
+"semi-rimless eyewear": {
+"layer": "looks",
+"p": 0.776
+},
+"unworn bra": {
+"layer": "depiction",
+"p": 0.573
+},
+"unworn sweater": {
+"layer": "looks",
+"p": 0.523
+},
+"unworn panties": {
+"layer": "depiction",
+"p": 0.617
+},
+"precum drip": {
+"layer": "scene",
+"p": 0.297
+},
+"earclip": {
+"layer": "looks",
+"p": 0.675
+},
+"lying on person": {
+"layer": "act",
+"p": 0.707
+},
+"sketch": {
+"layer": "scene",
+"p": 0.656
+},
+"arm around neck": {
+"layer": "act",
+"p": 0.716
+},
+"standing leg lock": {
+"layer": "act",
+"p": 0.537
+},
+"steam": {
+"layer": "scene",
+"p": 0.507
+},
+"loving aura": {
+"layer": "emotion",
+"p": 0.344
+},
+"narrowed eyes": {
+"layer": "emotion",
+"p": 0.68
+},
+"leg lock": {
+"layer": "act",
+"p": 0.566
+},
+"wet": {
+"layer": "scene",
+"p": 0.398
+},
+"blue bikini": {
+"layer": "looks",
+"p": 0.595
+},
+"bikini": {
+"layer": "depiction",
+"p": 0.369
+},
+"rape": {
+"layer": "act",
+"p": 0.565
+},
+"moaning": {
+"layer": "act",
+"p": 0.389
+},
+"tearing up": {
+"layer": "emotion",
+"p": 0.602
+},
+"red jacket": {
+"layer": "looks",
+"p": 0.481
+},
+"bouncing breasts": {
+"layer": "depiction",
+"p": 0.399
+},
+"age difference": {
+"layer": "scene",
+"p": 0.299
+},
+"thigh strap": {
+"layer": "looks",
+"p": 0.394
+},
+"after sex": {
+"layer": "act",
+"p": 0.54
+},
+"time stop": {
+"layer": "scene",
+"p": 0.699
+},
+"...": {
+"layer": "scene",
+"p": 0.599
+},
+"drooling": {
+"layer": "emotion",
+"p": 0.626
+},
+"aqua necktie": {
+"layer": "looks",
+"p": 0.843
+},
+"huge ass": {
+"layer": "depiction",
+"p": 0.275
+},
+"instant loss": {
+"layer": "scene",
+"p": 0.464
+},
+"hugging object": {
+"layer": "act",
+"p": 0.478
+},
+"white tank top": {
+"layer": "looks",
+"p": 0.584
+},
+"spanked": {
+"layer": "act",
+"p": 0.479
+},
+"armband": {
+"layer": "looks",
+"p": 0.708
+},
+"flying sweatdrops": {
+"layer": "scene",
+"p": 0.314
+},
+"pillow hug": {
+"layer": "act",
+"p": 0.643
+},
+"naked skirt": {
+"layer": "depiction",
+"p": 0.53
+},
+"eyewear on head": {
+"layer": "looks",
+"p": 0.557
+},
+"against wall": {
+"layer": "scene",
+"p": 0.61
+},
+"choker": {
+"layer": "looks",
+"p": 0.782
+},
+"side ponytail": {
+"layer": "looks",
+"p": 0.666
+},
+"star in eye": {
+"layer": "emotion",
+"p": 0.396
+},
+"blue choker": {
+"layer": "looks",
+"p": 0.879
+},
+"lifting own clothes": {
+"layer": "depiction",
+"p": 0.524
+},
+"strangling": {
+"layer": "act",
+"p": 0.611
+},
+"blonde hair": {
+"layer": "looks",
+"p": 0.533
+},
+"from inside": {
+"layer": "scene",
+"p": 0.502
+},
+"hand on another's arm": {
+"layer": "act",
+"p": 0.828
+},
+"pajamas": {
+"layer": "looks",
+"p": 0.561
+},
+"upside-down": {
+"layer": "scene",
+"p": 0.377
+},
+"neck hold": {
+"layer": "act",
+"p": 0.627
+},
+"reverse fellatio": {
+"layer": "act",
+"p": 0.789
+},
+"hand on another's neck": {
+"layer": "act",
+"p": 0.858
+},
+"throat bulge": {
+"layer": "depiction",
+"p": 0.391
+},
+"white pantyhose": {
+"layer": "looks",
+"p": 0.529
+},
+"standing split": {
+"layer": "depiction",
+"p": 0.347
+},
+"leg lift": {
+"layer": "depiction",
+"p": 0.603
+},
+"red hat": {
+"layer": "scene",
+"p": 0.392
+},
+"standing on one leg": {
+"layer": "depiction",
+"p": 0.347
+},
+"red sailor collar": {
+"layer": "looks",
+"p": 0.903
+},
+"pinstripe shirt": {
+"layer": "looks",
+"p": 0.716
+},
+"bandaid on face": {
+"layer": "emotion",
+"p": 0.533
+},
+"hair intakes": {
+"layer": "looks",
+"p": 0.271
+},
+"split": {
+"layer": "scene",
+"p": 0.404
+},
+"red socks": {
+"layer": "looks",
+"p": 0.452
+},
+"pinstripe pattern": {
+"layer": "looks",
+"p": 0.553
+},
+"leg hold": {
+"layer": "act",
+"p": 0.525
+},
+"sailor collar": {
+"layer": "looks",
+"p": 0.826
+},
+"stomach": {
+"layer": "depiction",
+"p": 0.401
+},
+"leaning back": {
+"layer": "act",
+"p": 0.31
+},
+"covered penetration": {
+"layer": "act",
+"p": 0.389
+},
+"biting own lip": {
+"layer": "emotion",
+"p": 0.58
+},
+"leg grab": {
+"layer": "act",
+"p": 0.686
+},
+"command spell": {
+"layer": "scene",
+"p": 0.638
+},
+"clitoral hood": {
+"layer": "depiction",
+"p": 0.463
+},
+"ejaculation": {
+"layer": "act",
+"p": 0.487
+},
+"afterimage": {
+"layer": "scene",
+"p": 0.534
+},
+"purple flower": {
+"layer": "scene",
+"p": 0.593
+},
+"restrained": {
+"layer": "scene",
+"p": 0.269
+},
+"crying with eyes open": {
+"layer": "emotion",
+"p": 0.792
+},
+"aqua eyes": {
+"layer": "looks",
+"p": 0.579
+},
+"on side": {
+"layer": "scene",
+"p": 0.348
+},
+"crying": {
+"layer": "emotion",
+"p": 0.652
+},
+"cumdump": {
+"layer": "scene",
+"p": 0.354
+},
+"peeing": {
+"layer": "scene",
+"p": 0.322
+},
+"rolling eyes": {
+"layer": "emotion",
+"p": 0.738
+},
+"reverse upright straddle": {
+"layer": "act",
+"p": 0.447
+},
+"choke hold": {
+"layer": "act",
+"p": 0.551
+},
+"nipple piercing": {
+"layer": "depiction",
+"p": 0.455
+},
+"bite mark": {
+"layer": "emotion",
+"p": 0.421
+},
+"bruise": {
+"layer": "depiction",
+"p": 0.355
+},
+"injury": {
+"layer": "depiction",
+"p": 0.305
+},
+"armpits": {
+"layer": "depiction",
+"p": 0.511
+},
+"tattoo": {
+"layer": "scene",
+"p": 0.286
+},
+"bra peek": {
+"layer": "depiction",
+"p": 0.589
+},
+"bra strap": {
+"layer": "depiction",
+"p": 0.53
+},
+"sleeveless sweater": {
+"layer": "looks",
+"p": 0.692
+},
+"facing up": {
+"layer": "emotion",
+"p": 0.365
+},
+"hips in air": {
+"layer": "depiction",
+"p": 0.376
+},
+"pink bra": {
+"layer": "looks",
+"p": 0.396
+},
+"body bridge": {
+"layer": "depiction",
+"p": 0.384
+},
+"piledriver (sex)": {
+"layer": "act",
+"p": 0.81
+},
+"foot out of frame": {
+"layer": "scene",
+"p": 0.38
+},
+"striped thighhighs": {
+"layer": "looks",
+"p": 0.84
+},
+"gray hair": {
+"layer": "looks",
+"p": 0.583
+},
+"studded legwear": {
+"layer": "looks",
+"p": 0.704
+},
+"striped clothes": {
+"layer": "looks",
+"p": 0.63
+},
+"single thighhigh": {
+"layer": "looks",
+"p": 0.459
+},
+"no shoes": {
+"layer": "depiction",
+"p": 0.474
+},
+"yellow eyes": {
+"layer": "emotion",
+"p": 0.424
+},
+"striped gloves": {
+"layer": "looks",
+"p": 0.804
+},
+"soles": {
+"layer": "depiction",
+"p": 0.365
+},
+"breasts squeezed together": {
+"layer": "act",
+"p": 0.451
+},
+"speech bubble": {
+"layer": "scene",
+"p": 0.646
+},
+"pink streaks": {
+"layer": "looks",
+"p": 0.404
+},
+"all fours": {
+"layer": "act",
+"p": 0.327
+},
+"pussy cutout": {
+"layer": "depiction",
+"p": 0.489
+},
+"neck ribbon": {
+"layer": "looks",
+"p": 0.612
+},
+"cropped legs": {
+"layer": "depiction",
+"p": 0.484
+},
+"pink ribbon": {
+"layer": "looks",
+"p": 0.521
+},
+"anger vein": {
+"layer": "emotion",
+"p": 0.37
+},
+"flat chest": {
+"layer": "depiction",
+"p": 0.552
+},
+"rear naked choke": {
+"layer": "act",
+"p": 0.473
+},
+"tareme": {
+"layer": "scene",
+"p": 0.353
+},
+"headlock": {
+"layer": "act",
+"p": 0.725
+},
+"veiny arms": {
+"layer": "depiction",
+"p": 0.529
+},
+"pinafore dress": {
+"layer": "looks",
+"p": 0.854
+},
+"asphyxiation": {
+"layer": "act",
+"p": 0.388
+},
+"sleeveless dress": {
+"layer": "looks",
+"p": 0.775
+},
+"messy hair": {
+"layer": "looks",
+"p": 0.364
+},
+"hair ribbon": {
+"layer": "looks",
+"p": 0.809
+},
+"curtains": {
+"layer": "scene",
+"p": 0.448
+},
+"pants": {
+"layer": "looks",
+"p": 0.406
+},
+"frilled apron": {
+"layer": "looks",
+"p": 0.578
+},
+"hand on another's chin": {
+"layer": "act",
+"p": 0.762
+},
+"table": {
+"layer": "scene",
+"p": 0.783
+},
+"sitting": {
+"layer": "scene",
+"p": 0.44
+},
+"apron": {
+"layer": "looks",
+"p": 0.429
+},
+"holding towel": {
+"layer": "depiction",
+"p": 0.296
+},
+"white apron": {
+"layer": "looks",
+"p": 0.636
+},
+"bald": {
+"layer": "depiction",
+"p": 0.286
+},
+"towel": {
+"layer": "scene",
+"p": 0.364
+},
+"maid apron": {
+"layer": "looks",
+"p": 0.668
+},
+"maid": {
+"layer": "scene",
+"p": 0.34
+},
+"window": {
+"layer": "scene",
+"p": 0.719
+},
+"black pants": {
+"layer": "looks",
+"p": 0.648
+},
+"seiza": {
+"layer": "scene",
+"p": 0.302
+},
+"open fly": {
+"layer": "depiction",
+"p": 0.305
+},
+"comic": {
+"layer": "scene",
+"p": 0.491
+},
+"2koma": {
+"layer": "scene",
+"p": 0.478
+},
+"french kiss": {
+"layer": "act",
+"p": 0.437
+},
+"toe scrunch": {
+"layer": "depiction",
+"p": 0.486
+},
+"legs up": {
+"layer": "depiction",
+"p": 0.374
+},
+"kiss": {
+"layer": "act",
+"p": 0.357
+},
+"white-framed eyewear": {
+"layer": "looks",
+"p": 0.802
+},
+"undercut": {
+"layer": "depiction",
+"p": 0.329
+},
+"blue shirt": {
+"layer": "looks",
+"p": 0.438
+},
+"pillow grab": {
+"layer": "act",
+"p": 0.74
+},
+"grabbing another's face": {
+"layer": "act",
+"p": 0.724
+},
+"plaid shirt": {
+"layer": "looks",
+"p": 0.667
+},
+"earpiece": {
+"layer": "looks",
+"p": 0.343
+},
+"paw gloves": {
+"layer": "looks",
+"p": 0.713
+},
+"slap mark": {
+"layer": "scene",
+"p": 0.3
+},
+"anal fluid": {
+"layer": "act",
+"p": 0.494
+},
+"ass focus": {
+"layer": "scene",
+"p": 0.292
+},
+"handprint": {
+"layer": "scene",
+"p": 0.488
+},
+"detached collar": {
+"layer": "depiction",
+"p": 0.418
+},
+"skindentation": {
+"layer": "depiction",
+"p": 0.383
+},
+"black sleeves": {
+"layer": "looks",
+"p": 0.748
+},
+"collar": {
+"layer": "looks",
+"p": 0.545
+},
+"raised inner eyebrows": {
+"layer": "emotion",
+"p": 0.41
+},
+"looking ahead": {
+"layer": "emotion",
+"p": 0.563
+},
+"black collar": {
+"layer": "looks",
+"p": 0.746
+},
+"sleeves rolled up": {
+"layer": "depiction",
+"p": 0.374
+},
+"eyeliner": {
+"layer": "looks",
+"p": 0.452
+},
+"pussy peek": {
+"layer": "depiction",
+"p": 0.348
+},
+"full nelson": {
+"layer": "scene",
+"p": 0.355
+},
+"anal": {
+"layer": "act",
+"p": 0.561
+},
+"anal only": {
+"layer": "act",
+"p": 0.575
+},
+"print sweater": {
+"layer": "looks",
+"p": 0.732
+},
+"cum in ass": {
+"layer": "act",
+"p": 0.478
+},
+"makeup": {
+"layer": "emotion",
+"p": 0.362
+},
+"dudou": {
+"layer": "scene",
+"p": 0.282
+},
+"no pants": {
+"layer": "depiction",
+"p": 0.715
+},
+"coffee mug": {
+"layer": "scene",
+"p": 0.572
+},
+"cup": {
+"layer": "scene",
+"p": 0.592
+},
+"mug": {
+"layer": "scene",
+"p": 0.611
+},
+"hair bun": {
+"layer": "looks",
+"p": 0.598
+},
+"black choker": {
+"layer": "looks",
+"p": 0.885
+},
+"straddling paizuri": {
+"layer": "act",
+"p": 0.681
+},
+"aqua neckerchief": {
+"layer": "looks",
+"p": 0.83
+},
+"covering own eyes": {
+"layer": "emotion",
+"p": 0.582
+},
+"aqua nails": {
+"layer": "looks",
+"p": 0.639
+},
+"neckerchief": {
+"layer": "looks",
+"p": 0.697
+},
+"overall shorts": {
+"layer": "looks",
+"p": 0.525
+},
+"overalls": {
+"layer": "looks",
+"p": 0.613
+},
+"shiny skin": {
+"layer": "emotion",
+"p": 0.271
+},
+"bare arms": {
+"layer": "depiction",
+"p": 0.631
+},
+"cowboy hat": {
+"layer": "looks",
+"p": 0.738
+},
+"black shirt": {
+"layer": "looks",
+"p": 0.511
+},
+"arm tattoo": {
+"layer": "looks",
+"p": 0.291
+},
+"blue overalls": {
+"layer": "looks",
+"p": 0.675
+},
+"bent over": {
+"layer": "act",
+"p": 0.324
+},
+"shark tail": {
+"layer": "looks",
+"p": 0.533
+},
+"animal costume": {
+"layer": "looks",
+"p": 0.762
+},
+"hoodie": {
+"layer": "looks",
+"p": 0.558
+},
+"3d background": {
+"layer": "scene",
+"p": 0.828
+},
+"vaginal object insertion": {
+"layer": "act",
+"p": 0.723
+},
+"sex toy": {
+"layer": "act",
+"p": 0.495
+},
+"fish tail": {
+"layer": "looks",
+"p": 0.543
+},
+"hood": {
+"layer": "scene",
+"p": 0.344
+},
+"masturbation": {
+"layer": "act",
+"p": 0.451
+},
+"shark costume": {
+"layer": "looks",
+"p": 0.767
+},
+"female masturbation": {
+"layer": "act",
+"p": 0.499
+},
+"fins": {
+"layer": "looks",
+"p": 0.295
+},
+"object insertion": {
+"layer": "scene",
+"p": 0.636
+},
+"dildo": {
+"layer": "act",
+"p": 0.456
+},
+"blue hoodie": {
+"layer": "looks",
+"p": 0.609
+},
+"shark girl": {
+"layer": "looks",
+"p": 0.47
+},
+"precum string": {
+"layer": "depiction",
+"p": 0.291
+},
+"surprised": {
+"layer": "emotion",
+"p": 0.549
+},
+"dog ears": {
+"layer": "looks",
+"p": 0.518
+},
+"ofuda": {
+"layer": "scene",
+"p": 0.304
+},
+"orange hair": {
+"layer": "looks",
+"p": 0.65
+},
+"implied sex": {
+"layer": "act",
+"p": 0.688
+},
+"pelvic curtain": {
+"layer": "depiction",
+"p": 0.58
+},
+"grey halo": {
+"layer": "looks",
+"p": 0.576
+},
+":3": {
+"layer": "emotion",
+"p": 0.491
+},
+"cleft of venus": {
+"layer": "depiction",
+"p": 0.317
+},
+"one eye covered": {
+"layer": "emotion",
+"p": 0.477
+},
+"grey eyes": {
+"layer": "looks",
+"p": 0.432
+},
+"blue sweater": {
+"layer": "looks",
+"p": 0.614
+},
+"constricted pupils": {
+"layer": "emotion",
+"p": 0.401
+},
+"licking": {
+"layer": "act",
+"p": 0.463
+},
+"licking penis": {
+"layer": "act",
+"p": 0.597
+},
+"shaded face": {
+"layer": "emotion",
+"p": 0.436
+},
+"breast press": {
+"layer": "depiction",
+"p": 0.443
+},
+"arm held back": {
+"layer": "depiction",
+"p": 0.421
+},
+"pov hands": {
+"layer": "scene",
+"p": 0.363
+},
+"bokeh": {
+"layer": "scene",
+"p": 0.676
+},
+"nose": {
+"layer": "emotion",
+"p": 0.52
+},
+"goggles": {
+"layer": "looks",
+"p": 0.365
+},
+"utility pole": {
+"layer": "scene",
+"p": 0.504
+},
+"bondage": {
+"layer": "act",
+"p": 0.426
+},
+"leotard": {
+"layer": "looks",
+"p": 0.576
+},
+"torn leotard": {
+"layer": "depiction",
+"p": 0.581
+},
+"signature": {
+"layer": "scene",
+"p": 0.611
+},
+"^^^": {
+"layer": "emotion",
+"p": 0.47
+},
+"uncommon stimulation": {
+"layer": "act",
+"p": 0.378
+},
+"yellow leotard": {
+"layer": "looks",
+"p": 0.727
+},
+"tape": {
+"layer": "scene",
+"p": 0.46
+},
+"forced orgasm": {
+"layer": "act",
+"p": 0.634
+},
+"depth of field": {
+"layer": "scene",
+"p": 0.746
+},
+"thick eyebrows": {
+"layer": "emotion",
+"p": 0.428
+},
+"aroused": {
+"layer": "act",
+"p": 0.367
+},
+"bdsm": {
+"layer": "act",
+"p": 0.555
+},
+"yellow thighhighs": {
+"layer": "looks",
+"p": 0.78
+},
+"purple background": {
+"layer": "scene",
+"p": 0.663
+},
+"gradient background": {
+"layer": "scene",
+"p": 0.791
+},
+"bound arms": {
+"layer": "act",
+"p": 0.341
+},
+"hip bones": {
+"layer": "depiction",
+"p": 0.527
+},
+"fingerless gloves": {
+"layer": "looks",
+"p": 0.799
+},
+"pink background": {
+"layer": "scene",
+"p": 0.644
+},
+"womb massage": {
+"layer": "act",
+"p": 0.636
+},
+"black trim": {
+"layer": "looks",
+"p": 0.45
+},
+"hand on another's crotch": {
+"layer": "act",
+"p": 0.849
+},
+"hand on another's stomach": {
+"layer": "act",
+"p": 0.847
+},
+"tape bondage": {
+"layer": "act",
+"p": 0.5
+},
+"fingering": {
+"layer": "act",
+"p": 0.476
+},
+"dark-skinned female": {
+"layer": "looks",
+"p": 0.369
+},
+"hand on own ass": {
+"layer": "act",
+"p": 0.663
+},
+"black necktie": {
+"layer": "looks",
+"p": 0.768
+},
+"motion blur": {
+"layer": "scene",
+"p": 0.7
+},
+"fake tail": {
+"layer": "looks",
+"p": 0.496
+},
+"shoes": {
+"layer": "scene",
+"p": 0.331
+},
+"high heels": {
+"layer": "depiction",
+"p": 0.305
+},
+"white wrist cuffs": {
+"layer": "looks",
+"p": 0.874
+},
+"qr code": {
+"layer": "scene",
+"p": 0.676
+},
+"wrist cuffs": {
+"layer": "looks",
+"p": 0.524
+},
+"rabbit tail": {
+"layer": "looks",
+"p": 0.503
+},
+"white collar": {
+"layer": "looks",
+"p": 0.316
+},
+"fishnet thighhighs": {
+"layer": "looks",
+"p": 0.682
+},
+"black shoes": {
+"layer": "looks",
+"p": 0.608
+},
+"purple streaks": {
+"layer": "looks",
+"p": 0.474
+},
+"pinned": {
+"layer": "scene",
+"p": 0.271
+},
+"sharp teeth": {
+"layer": "emotion",
+"p": 0.659
+},
+"white bikini": {
+"layer": "looks",
+"p": 0.598
+},
+"demon horns": {
+"layer": "looks",
+"p": 0.701
+},
+"sheet grab": {
+"layer": "scene",
+"p": 0.347
+},
+"striped horns": {
+"layer": "looks",
+"p": 0.65
+},
+"demon girl": {
+"layer": "looks",
+"p": 0.442
+},
+"sun hat": {
+"layer": "looks",
+"p": 0.656
+},
+"leg up": {
+"layer": "depiction",
+"p": 0.418
+},
+"penis on stomach": {
+"layer": "act",
+"p": 0.422
+},
+"arm up": {
+"layer": "depiction",
+"p": 0.351
+},
+"raccoon girl": {
+"layer": "looks",
+"p": 0.494
+},
+"reach-around": {
+"layer": "scene",
+"p": 0.497
+},
+"see-through silhouette": {
+"layer": "scene",
+"p": 0.48
+},
+"naked towel": {
+"layer": "depiction",
+"p": 0.452
+},
+"red halo": {
+"layer": "looks",
+"p": 0.478
+},
+"raccoon ears": {
+"layer": "looks",
+"p": 0.743
+},
+"licking armpit": {
+"layer": "act",
+"p": 0.674
+},
+"unworn bikini top": {
+"layer": "depiction",
+"p": 0.483
+},
+"beach towel": {
+"layer": "looks",
+"p": 0.478
+},
+"clitoris": {
+"layer": "act",
+"p": 0.349
+},
+"fang": {
+"layer": "emotion",
+"p": 0.462
+},
+"remote control vibrator": {
+"layer": "act",
+"p": 0.502
+},
+"shibari": {
+"layer": "act",
+"p": 0.553
+},
+"frogtie": {
+"layer": "looks",
+"p": 0.261
+},
+"dot nose": {
+"layer": "emotion",
+"p": 0.392
+},
+"vibrator": {
+"layer": "act",
+"p": 0.432
+},
+"white panties": {
+"layer": "looks",
+"p": 0.416
+},
+"eyes out of frame": {
+"layer": "emotion",
+"p": 0.448
+},
+"head out of frame": {
+"layer": "scene",
+"p": 0.444
+},
+"long eyelashes": {
+"layer": "emotion",
+"p": 0.407
+},
+"sports bra": {
+"layer": "looks",
+"p": 0.512
+},
+"sports panties": {
+"layer": "depiction",
+"p": 0.418
+},
+"very dark skin": {
+"layer": "looks",
+"p": 0.323
+},
+"black sports bra": {
+"layer": "looks",
+"p": 0.61
+},
+"holding phone": {
+"layer": "scene",
+"p": 0.317
+},
+"hoodie lift": {
+"layer": "depiction",
+"p": 0.57
+},
+"perineum": {
+"layer": "depiction",
+"p": 0.501
+},
+"sideboob": {
+"layer": "depiction",
+"p": 0.471
+},
+"black belt": {
+"layer": "looks",
+"p": 0.258
+},
+"parted bangs": {
+"layer": "looks",
+"p": 0.605
+},
+"boots": {
+"layer": "looks",
+"p": 0.485
+},
+"brown boots": {
+"layer": "looks",
+"p": 0.595
+},
+"elf": {
+"layer": "scene",
+"p": 0.385
+},
+"black socks": {
+"layer": "looks",
+"p": 0.7
+},
+"kneehighs": {
+"layer": "depiction",
+"p": 0.312
+},
+"brown skirt": {
+"layer": "looks",
+"p": 0.704
+},
+"serafuku": {
+"layer": "looks",
+"p": 0.324
+},
+"brown sailor collar": {
+"layer": "looks",
+"p": 0.896
+},
+"hanging breasts": {
+"layer": "depiction",
+"p": 0.424
+},
+"low wings": {
+"layer": "looks",
+"p": 0.379
+},
+"tsurime": {
+"layer": "looks",
+"p": 0.284
+},
+"black wings": {
+"layer": "looks",
+"p": 0.59
+},
+"unusually open eyes": {
+"layer": "emotion",
+"p": 0.611
+},
+"feathered wings": {
+"layer": "looks",
+"p": 0.537
+},
+"blue screen of death": {
+"layer": "scene",
+"p": 0.502
+},
+"hair between eyes": {
+"layer": "emotion",
+"p": 0.432
+},
+"boy on top": {
+"layer": "scene",
+"p": 0.337
+},
+"art program in frame": {
+"layer": "scene",
+"p": 0.773
+},
+"beach": {
+"layer": "scene",
+"p": 0.574
+},
+"two-tone bikini": {
+"layer": "looks",
+"p": 0.782
+},
+"bikini bottom aside": {
+"layer": "depiction",
+"p": 0.698
+},
+"multicolored bikini": {
+"layer": "looks",
+"p": 0.792
+},
+"striped bikini": {
+"layer": "looks",
+"p": 0.732
+},
+"holding another's arm": {
+"layer": "act",
+"p": 0.877
+},
+"off shoulder": {
+"layer": "looks",
+"p": 0.446
+},
+"runny makeup": {
+"layer": "emotion",
+"p": 0.424
+},
+"fake phone screenshot": {
+"layer": "scene",
+"p": 0.492
+},
+"fake screenshot": {
+"layer": "scene",
+"p": 0.513
+},
+"cum on tongue": {
+"layer": "act",
+"p": 0.342
+},
+"uranohoshi school uniform": {
+"layer": "looks",
+"p": 0.703
+},
+"winter uniform": {
+"layer": "looks",
+"p": 0.575
+},
+"bow bra": {
+"layer": "looks",
+"p": 0.616
+},
+"necklace": {
+"layer": "looks",
+"p": 0.666
+},
+"swept bangs": {
+"layer": "looks",
+"p": 0.644
+},
+"huge breasts": {
+"layer": "depiction",
+"p": 0.351
+},
+"brown sweater": {
+"layer": "looks",
+"p": 0.62
+},
+"brown eyes": {
+"layer": "emotion",
+"p": 0.379
+},
+"dark anus": {
+"layer": "depiction",
+"p": 0.319
+},
+"dutch angle": {
+"layer": "scene",
+"p": 0.504
+},
+"meandros": {
+"layer": "scene",
+"p": 0.498
+},
+"arm around waist": {
+"layer": "act",
+"p": 0.679
+},
+"wide spread legs": {
+"layer": "depiction",
+"p": 0.502
+},
+"after vaginal": {
+"layer": "act",
+"p": 0.4
+},
+"holding own leg": {
+"layer": "act",
+"p": 0.551
+},
+"looking down": {
+"layer": "emotion",
+"p": 0.477
+},
+"cumdrip": {
+"layer": "scene",
+"p": 0.466
+},
+"diamond necklace": {
+"layer": "looks",
+"p": 0.644
+},
+"fire": {
+"layer": "scene",
+"p": 0.474
+},
+"smoking": {
+"layer": "scene",
+"p": 0.338
+},
+"jacket on shoulders": {
+"layer": "looks",
+"p": 0.398
+},
+"suit jacket": {
+"layer": "looks",
+"p": 0.716
+},
+"lighter": {
+"layer": "scene",
+"p": 0.534
+},
+"holding lighter": {
+"layer": "act",
+"p": 0.394
+},
+"cigarette": {
+"layer": "scene",
+"p": 0.368
+},
+"smoke": {
+"layer": "scene",
+"p": 0.488
+},
+"studded choker": {
+"layer": "looks",
+"p": 0.892
+},
+"green bow": {
+"layer": "looks",
+"p": 0.73
+},
+"green ribbon": {
+"layer": "looks",
+"p": 0.572
+},
+"black nails": {
+"layer": "looks",
+"p": 0.497
+},
+"panty pull": {
+"layer": "depiction",
+"p": 0.658
+},
+"ass press": {
+"layer": "act",
+"p": 0.513
+},
+"toenail polish": {
+"layer": "looks",
+"p": 0.331
+},
+"stained sheets": {
+"layer": "scene",
+"p": 0.486
+},
+"upper teeth only": {
+"layer": "emotion",
+"p": 0.576
+},
+"back": {
+"layer": "depiction",
+"p": 0.322
+},
+"crotch focus": {
+"layer": "scene",
+"p": 0.299
+},
+"panther girl": {
+"layer": "looks",
+"p": 0.535
+},
+"head grab": {
+"layer": "act",
+"p": 0.753
+},
+"close-up": {
+"layer": "scene",
+"p": 0.503
+},
+"panther tail": {
+"layer": "looks",
+"p": 0.598
+},
+"panther ears": {
+"layer": "looks",
+"p": 0.668
+},
+"chinese clothes": {
+"layer": "looks",
+"p": 0.665
+},
+"tiger ears": {
+"layer": "looks",
+"p": 0.655
+},
+"tiger tail": {
+"layer": "looks",
+"p": 0.53
+},
+"clothing cutout": {
+"layer": "depiction",
+"p": 0.479
+},
+"china dress": {
+"layer": "looks",
+"p": 0.682
+},
+"tiger girl": {
+"layer": "looks",
+"p": 0.437
+},
+"pelvic curtain lift": {
+"layer": "depiction",
+"p": 0.759
+},
+"stomach cutout": {
+"layer": "depiction",
+"p": 0.583
+},
+"navel cutout": {
+"layer": "depiction",
+"p": 0.596
+},
+"black background": {
+"layer": "scene",
+"p": 0.74
+},
+"arm support": {
+"layer": "act",
+"p": 0.313
+},
+"hand on another's waist": {
+"layer": "act",
+"p": 0.86
+},
+"used condom": {
+"layer": "act",
+"p": 0.447
+},
+"hands on another's waist": {
+"layer": "act",
+"p": 0.856
+},
+"bird": {
+"layer": "scene",
+"p": 0.483
+},
+"hood down": {
+"layer": "depiction",
+"p": 0.282
+},
+"turning head": {
+"layer": "emotion",
+"p": 0.369
+},
+"panties around one leg": {
+"layer": "depiction",
+"p": 0.64
+},
+"black bow": {
+"layer": "looks",
+"p": 0.796
+},
+"pink panties": {
+"layer": "looks",
+"p": 0.41
+},
+"penis on ass": {
+"layer": "act",
+"p": 0.561
+},
+"looking up": {
+"layer": "emotion",
+"p": 0.43
+},
+"red shirt": {
+"layer": "looks",
+"p": 0.379
+},
+"white sailor collar": {
+"layer": "looks",
+"p": 0.899
+},
+"cropped shirt": {
+"layer": "looks",
+"p": 0.524
+},
+"black neckerchief": {
+"layer": "looks",
+"p": 0.839
+},
+"leaning forward": {
+"layer": "act",
+"p": 0.386
+},
+"covered mouth": {
+"layer": "emotion",
+"p": 0.684
+},
+"off-shoulder one-piece swimsuit": {
+"layer": "looks",
+"p": 0.834
+},
+"symbol in eye": {
+"layer": "emotion",
+"p": 0.412
+},
+"clenched hand": {
+"layer": "act",
+"p": 0.32
+},
+"spasm": {
+"layer": "emotion",
+"p": 0.327
+},
+"breasts out": {
+"layer": "depiction",
+"p": 0.596
+},
+"sheep horns": {
+"layer": "looks",
+"p": 0.538
+},
+"curled horns": {
+"layer": "looks",
+"p": 0.403
+},
+"barcode": {
+"layer": "scene",
+"p": 0.615
+},
+"abs": {
+"layer": "depiction",
+"p": 0.35
+},
+"sheep girl": {
+"layer": "looks",
+"p": 0.469
+},
+"barcode tattoo": {
+"layer": "looks",
+"p": 0.38
+},
+"lotion bottle": {
+"layer": "scene",
+"p": 0.491
+},
+"white ribbon": {
+"layer": "looks",
+"p": 0.608
+},
+"mouth drool": {
+"layer": "emotion",
+"p": 0.721
+},
+"twin drills": {
+"layer": "scene",
+"p": 0.252
+},
+"tissue box": {
+"layer": "scene",
+"p": 0.572
+},
+"blue dress": {
+"layer": "looks",
+"p": 0.686
+},
+"spade tattoo": {
+"layer": "looks",
+"p": 0.412
+},
+"chain": {
+"layer": "scene",
+"p": 0.516
+},
+"tongue piercing": {
+"layer": "emotion",
+"p": 0.343
+},
+"bone print": {
+"layer": "scene",
+"p": 0.318
+},
+"chain necklace": {
+"layer": "looks",
+"p": 0.708
+},
+"fanged bangs": {
+"layer": "looks",
+"p": 0.494
+},
+"breast tattoo": {
+"layer": "depiction",
+"p": 0.413
+},
+"middle finger": {
+"layer": "act",
+"p": 0.301
+},
+"netorare": {
+"layer": "act",
+"p": 0.527
+},
+"leg tattoo": {
+"layer": "depiction",
+"p": 0.272
+},
+"off-shoulder shirt": {
+"layer": "looks",
+"p": 0.656
+},
+"spade (shape)": {
+"layer": "scene",
+"p": 0.477
+},
+"single off shoulder": {
+"layer": "looks",
+"p": 0.6
+},
+"black halo": {
+"layer": "looks",
+"p": 0.56
+},
+"mechanical halo": {
+"layer": "looks",
+"p": 0.382
+},
+"paper on head": {
+"layer": "scene",
+"p": 0.305
+},
+"purple shirt": {
+"layer": "looks",
+"p": 0.493
+},
+"skin-covered horns": {
+"layer": "looks",
+"p": 0.577
+},
+"oni": {
+"layer": "emotion",
+"p": 0.366
+},
+"frilled shirt": {
+"layer": "looks",
+"p": 0.567
+},
+"frilled shirt collar": {
+"layer": "looks",
+"p": 0.787
+},
+"imminent fellatio": {
+"layer": "act",
+"p": 0.686
+},
+"double bun": {
+"layer": "looks",
+"p": 0.52
+},
+"bowtie": {
+"layer": "looks",
+"p": 0.55
+},
+":>=": {
+"layer": "scene",
+"p": 0.348
+},
+"fake video": {
+"layer": "scene",
+"p": 0.334
+},
+"gokkun": {
+"layer": "act",
+"p": 0.46
+},
+"cum string": {
+"layer": "scene",
+"p": 0.355
+},
+"timestamp": {
+"layer": "scene",
+"p": 0.623
+},
+"lactation": {
+"layer": "depiction",
+"p": 0.255
+},
+"toned male": {
+"layer": "depiction",
+"p": 0.322
+},
+"black vest": {
+"layer": "looks",
+"p": 0.753
+},
+"grabbing another's tail": {
+"layer": "act",
+"p": 0.86
+},
+"toned": {
+"layer": "scene",
+"p": 0.395
+},
+"nun": {
+"layer": "scene",
+"p": 0.257
+},
+"heterochromia": {
+"layer": "looks",
+"p": 0.474
+},
+"v": {
+"layer": "scene",
+"p": 0.454
+},
+"recording": {
+"layer": "scene",
+"p": 0.628
+},
+"long fingernails": {
+"layer": "looks",
+"p": 0.308
+},
+"blue nails": {
+"layer": "looks",
+"p": 0.502
+},
+"yellow ribbon": {
+"layer": "looks",
+"p": 0.519
+},
+"denim": {
+"layer": "looks",
+"p": 0.644
+},
+"hand on wall": {
+"layer": "scene",
+"p": 0.486
+},
+"jeans": {
+"layer": "looks",
+"p": 0.489
+},
+"crotch": {
+"layer": "depiction",
+"p": 0.488
+},
+"sweater lift": {
+"layer": "depiction",
+"p": 0.622
+},
+"leaning to the side": {
+"layer": "act",
+"p": 0.286
+},
+"gloved handjob": {
+"layer": "act",
+"p": 0.713
+},
+"foreskin": {
+"layer": "depiction",
+"p": 0.394
+},
+"foreskin insertion": {
+"layer": "act",
+"p": 0.43
+},
+"twitching penis": {
+"layer": "act",
+"p": 0.357
+},
+"double-breasted": {
+"layer": "looks",
+"p": 0.678
+},
+"beret": {
+"layer": "looks",
+"p": 0.672
+},
+"crown": {
+"layer": "scene",
+"p": 0.296
+},
+"licking lips": {
+"layer": "emotion",
+"p": 0.594
+},
+"star (symbol)": {
+"layer": "scene",
+"p": 0.581
+},
+"side-tie bikini bottom": {
+"layer": "looks",
+"p": 0.657
+},
+"interlocked fingers": {
+"layer": "act",
+"p": 0.46
+},
+"gold bikini": {
+"layer": "looks",
+"p": 0.597
+},
+"purple nails": {
+"layer": "looks",
+"p": 0.548
+},
+"reverse cowgirl position": {
+"layer": "act",
+"p": 0.789
+},
+"holding hands": {
+"layer": "act",
+"p": 0.655
+},
+"black bra": {
+"layer": "looks",
+"p": 0.428
+},
+"striped shirt": {
+"layer": "looks",
+"p": 0.623
+},
+"hand on another's hand": {
+"layer": "act",
+"p": 0.784
+},
+"hand on own chest": {
+"layer": "act",
+"p": 0.539
+},
+";d": {
+"layer": "emotion",
+"p": 0.68
+},
+"cutoffs": {
+"layer": "scene",
+"p": 0.29
+},
+"hands on another's hips": {
+"layer": "act",
+"p": 0.88
+},
+"pink jacket": {
+"layer": "looks",
+"p": 0.652
+},
+"down jacket": {
+"layer": "looks",
+"p": 0.688
+},
+"sneakers": {
+"layer": "looks",
+"p": 0.46
+},
+"black camisole": {
+"layer": "looks",
+"p": 0.621
+},
+"anus peek": {
+"layer": "act",
+"p": 0.382
+},
+"leaning on object": {
+"layer": "scene",
+"p": 0.36
+},
+"stirrup legwear": {
+"layer": "looks",
+"p": 0.668
+},
+"half updo": {
+"layer": "looks",
+"p": 0.551
+},
+"toeless legwear": {
+"layer": "depiction",
+"p": 0.48
+},
+"thick eyelashes": {
+"layer": "emotion",
+"p": 0.422
+},
+"facing another": {
+"layer": "emotion",
+"p": 0.465
+},
+"blazer": {
+"layer": "looks",
+"p": 0.573
+},
+"blue sailor collar": {
+"layer": "looks",
+"p": 0.905
+},
+"crop top overhang": {
+"layer": "depiction",
+"p": 0.565
+},
+"crop top": {
+"layer": "looks",
+"p": 0.496
+},
+"skirt pull": {
+"layer": "depiction",
+"p": 0.666
+},
+"sliding doors": {
+"layer": "scene",
+"p": 0.618
+},
+"pixel art": {
+"layer": "scene",
+"p": 0.709
+},
+"tatami": {
+"layer": "scene",
+"p": 0.514
+},
+"hand to own mouth": {
+"layer": "emotion",
+"p": 0.411
+},
+"on floor": {
+"layer": "scene",
+"p": 0.492
+},
+"thighband pantyhose": {
+"layer": "looks",
+"p": 0.573
+},
+"two-tone sweater": {
+"layer": "looks",
+"p": 0.779
+},
+"disembodied limb": {
+"layer": "scene",
+"p": 0.3
+},
+"book": {
+"layer": "scene",
+"p": 0.517
+},
+"bookshelf": {
+"layer": "scene",
+"p": 0.59
+},
+"lanyard": {
+"layer": "looks",
+"p": 0.383
+},
+"green halo": {
+"layer": "looks",
+"p": 0.497
+},
+"library": {
+"layer": "scene",
+"p": 0.613
+},
+"on couch": {
+"layer": "scene",
+"p": 0.365
+},
+"dress pull": {
+"layer": "depiction",
+"p": 0.664
+},
+"dress lift": {
+"layer": "depiction",
+"p": 0.618
+},
+"bow panties": {
+"layer": "looks",
+"p": 0.536
+},
+"red gloves": {
+"layer": "looks",
+"p": 0.488
+},
+"couch": {
+"layer": "scene",
+"p": 0.545
+},
+"implied after sex": {
+"layer": "act",
+"p": 0.709
+},
+"building": {
+"layer": "scene",
+"p": 0.635
+},
+"stud earrings": {
+"layer": "looks",
+"p": 0.724
+},
+"cityscape": {
+"layer": "scene",
+"p": 0.718
+},
+"used tissue": {
+"layer": "depiction",
+"p": 0.322
+},
+"sky": {
+"layer": "scene",
+"p": 0.668
+},
+"blue jacket": {
+"layer": "looks",
+"p": 0.542
+},
+"arms around waist": {
+"layer": "act",
+"p": 0.594
+},
+"hat ribbon": {
+"layer": "looks",
+"p": 0.754
+},
+"yellow halo": {
+"layer": "looks",
+"p": 0.498
+},
+"black hat": {
+"layer": "scene",
+"p": 0.348
+},
+"curvy": {
+"layer": "depiction",
+"p": 0.36
+},
+"index finger raised": {
+"layer": "scene",
+"p": 0.277
+},
+"shushing": {
+"layer": "emotion",
+"p": 0.522
+},
+"black sweater": {
+"layer": "looks",
+"p": 0.69
+},
+"sweater dress": {
+"layer": "looks",
+"p": 0.759
+},
+"under covers": {
+"layer": "depiction",
+"p": 0.263
+},
+"pink nails": {
+"layer": "looks",
+"p": 0.449
+},
+"grabbing another's head": {
+"layer": "act",
+"p": 0.854
+},
+"long pointy ears": {
+"layer": "looks",
+"p": 0.637
+},
+"clenched hands": {
+"layer": "act",
+"p": 0.305
+},
+"scrunchie": {
+"layer": "looks",
+"p": 0.768
+},
+"dimples of venus": {
+"layer": "scene",
+"p": 0.276
+},
+"mole under mouth": {
+"layer": "emotion",
+"p": 0.425
+},
+"cat tail": {
+"layer": "looks",
+"p": 0.44
+},
+"nipple stimulation": {
+"layer": "act",
+"p": 0.493
+},
+"nipple tweak": {
+"layer": "depiction",
+"p": 0.509
+},
+"vertical-striped shirt": {
+"layer": "looks",
+"p": 0.708
+},
+"vertical-striped clothes": {
+"layer": "looks",
+"p": 0.722
+},
+"hand under clothes": {
+"layer": "depiction",
+"p": 0.377
+},
+"white one-piece swimsuit": {
+"layer": "looks",
+"p": 0.858
+},
+"imminent vaginal": {
+"layer": "act",
+"p": 0.499
+},
+"multicolored gloves": {
+"layer": "looks",
+"p": 0.797
+},
+"two-tone gloves": {
+"layer": "looks",
+"p": 0.819
+},
+"red hair": {
+"layer": "looks",
+"p": 0.577
+},
+"baseball cap": {
+"layer": "looks",
+"p": 0.619
+},
+"orange gloves": {
+"layer": "looks",
+"p": 0.562
+},
+"armlet": {
+"layer": "looks",
+"p": 0.627
+},
+"defloration": {
+"layer": "act",
+"p": 0.507
+},
+"blood": {
+"layer": "scene",
+"p": 0.346
+},
+"round eyewear": {
+"layer": "looks",
+"p": 0.748
+},
+"sunglasses": {
+"layer": "looks",
+"p": 0.586
+},
+"center opening": {
+"layer": "depiction",
+"p": 0.343
+},
+"dragon print": {
+"layer": "looks",
+"p": 0.471
+},
+"head back": {
+"layer": "emotion",
+"p": 0.365
+},
+"penis under another's clothes": {
+"layer": "act",
+"p": 0.62
+},
+"single earring": {
+"layer": "looks",
+"p": 0.656
+},
+"star earrings": {
+"layer": "looks",
+"p": 0.808
+},
+"hands on another's ass": {
+"layer": "act",
+"p": 0.887
+},
+"black serafuku": {
+"layer": "looks",
+"p": 0.749
+},
+"black sailor collar": {
+"layer": "looks",
+"p": 0.918
+},
+"pussy juice stain": {
+"layer": "depiction",
+"p": 0.281
+},
+"m legs": {
+"layer": "depiction",
+"p": 0.391
+},
+"toilet stall": {
+"layer": "scene",
+"p": 0.395
+},
+"microskirt": {
+"layer": "looks",
+"p": 0.514
+},
+"grey skin": {
+"layer": "looks",
+"p": 0.349
+},
+"white skin": {
+"layer": "emotion",
+"p": 0.289
+},
+"arm behind back": {
+"layer": "depiction",
+"p": 0.367
+},
+"tied shirt": {
+"layer": "looks",
+"p": 0.455
+},
+"shorts": {
+"layer": "depiction",
+"p": 0.309
+},
+"bikini top only": {
+"layer": "depiction",
+"p": 0.576
+},
+"two-tone background": {
+"layer": "scene",
+"p": 0.598
+},
+"looking at viewer": {
+"layer": "emotion",
+"p": 0.517
+},
+"short shorts": {
+"layer": "depiction",
+"p": 0.37
+},
+"orange shorts": {
+"layer": "looks",
+"p": 0.563
+},
+"colored skin": {
+"layer": "looks",
+"p": 0.316
+},
+"blue thighhighs": {
+"layer": "looks",
+"p": 0.772
+},
+"bikini under clothes": {
+"layer": "depiction",
+"p": 0.607
+},
+"camisole lift": {
+"layer": "depiction",
+"p": 0.796
+},
+"twin braids": {
+"layer": "looks",
+"p": 0.711
+},
+"naked shirt": {
+"layer": "depiction",
+"p": 0.526
+},
+"long shirt": {
+"layer": "looks",
+"p": 0.471
+},
+"white streaks": {
+"layer": "scene",
+"p": 0.382
+},
+"foreshortening": {
+"layer": "scene",
+"p": 0.582
+},
+"foot focus": {
+"layer": "scene",
+"p": 0.514
+},
+"spread toes": {
+"layer": "depiction",
+"p": 0.418
+},
+"talking": {
+"layer": "emotion",
+"p": 0.5
+},
+"hand on another's ass": {
+"layer": "act",
+"p": 0.897
+},
+"green pants": {
+"layer": "looks",
+"p": 0.628
+},
+"polka dot": {
+"layer": "looks",
+"p": 0.431
+},
+"requesting internal cumshot": {
+"layer": "act",
+"p": 0.465
+},
+"polka dot background": {
+"layer": "scene",
+"p": 0.688
+},
+"white socks": {
+"layer": "looks",
+"p": 0.574
+},
+"dragon girl": {
+"layer": "looks",
+"p": 0.545
+},
+"unzipped": {
+"layer": "depiction",
+"p": 0.483
+},
+"rape face": {
+"layer": "emotion",
+"p": 0.544
+},
+"zipper": {
+"layer": "looks",
+"p": 0.321
+},
+"dragon tail": {
+"layer": "looks",
+"p": 0.62
+},
+"puckered anus": {
+"layer": "act",
+"p": 0.418
+},
+"dragon horns": {
+"layer": "looks",
+"p": 0.697
+},
+"track jacket": {
+"layer": "looks",
+"p": 0.696
+},
+"striped arm warmers": {
+"layer": "looks",
+"p": 0.884
+},
+"black arm warmers": {
+"layer": "looks",
+"p": 0.86
+},
+"multitasking": {
+"layer": "scene",
+"p": 0.559
+},
+"arm warmers": {
+"layer": "looks",
+"p": 0.759
+},
+"emotionless sex": {
+"layer": "act",
+"p": 0.615
+},
+"hickey": {
+"layer": "act",
+"p": 0.39
+},
+"film grain": {
+"layer": "scene",
+"p": 0.68
+},
+"bite mark on shoulder": {
+"layer": "depiction",
+"p": 0.467
+},
+"lips": {
+"layer": "emotion",
+"p": 0.539
+},
+"bite mark on hand": {
+"layer": "depiction",
+"p": 0.246
+},
+"teardrop earrings": {
+"layer": "looks",
+"p": 0.86
+},
+"meme": {
+"layer": "emotion",
+"p": 0.384
+},
+"rope": {
+"layer": "scene",
+"p": 0.468
+},
+"rope around neck": {
+"layer": "looks",
+"p": 0.463
+},
+"short eyebrows": {
+"layer": "looks",
+"p": 0.413
+},
+"horse girl": {
+"layer": "looks",
+"p": 0.412
+},
+"horse ears": {
+"layer": "looks",
+"p": 0.56
+},
+"ear covers": {
+"layer": "looks",
+"p": 0.592
+},
+"straight-on": {
+"layer": "scene",
+"p": 0.382
+},
+"just the tip": {
+"layer": "scene",
+"p": 0.337
+},
+"hand on another's thigh": {
+"layer": "act",
+"p": 0.873
+},
+"uvula": {
+"layer": "emotion",
+"p": 0.581
+},
+"portrait": {
+"layer": "scene",
+"p": 0.53
+},
+"mouth focus": {
+"layer": "emotion",
+"p": 0.609
+},
+"saliva trail between teeth": {
+"layer": "emotion",
+"p": 0.583
+},
+"ribbed sweater": {
+"layer": "looks",
+"p": 0.728
+},
+"white sweater": {
+"layer": "looks",
+"p": 0.662
+},
+"sweater tucked in": {
+"layer": "depiction",
+"p": 0.45
+},
+"turtleneck": {
+"layer": "looks",
+"p": 0.634
+},
+"turtleneck sweater": {
+"layer": "looks",
+"p": 0.748
+},
+"guiding hand": {
+"layer": "act",
+"p": 0.409
+},
+"guided breast grab": {
+"layer": "act",
+"p": 0.544
+},
+"shoulder tattoo": {
+"layer": "looks",
+"p": 0.319
+},
+"panties under pantyhose": {
+"layer": "depiction",
+"p": 0.441
+},
+"teardrop": {
+"layer": "scene",
+"p": 0.388
+},
+"very sweaty": {
+"layer": "depiction",
+"p": 0.365
+},
+"dashed eyes": {
+"layer": "emotion",
+"p": 0.378
+},
+"skin fang": {
+"layer": "emotion",
+"p": 0.376
+},
+"bikini top pull": {
+"layer": "depiction",
+"p": 0.816
+},
+"thigh sex": {
+"layer": "act",
+"p": 0.697
+},
+"upturned eyes": {
+"layer": "emotion",
+"p": 0.605
+},
+"unwanted creampie": {
+"layer": "act",
+"p": 0.639
+},
+"spoken ellipsis": {
+"layer": "scene",
+"p": 0.445
+},
+"arm at side": {
+"layer": "depiction",
+"p": 0.39
+},
+"stealth sex": {
+"layer": "act",
+"p": 0.723
+},
+"scar": {
+"layer": "depiction",
+"p": 0.342
+},
+"scar across eye": {
+"layer": "emotion",
+"p": 0.365
+},
+"scar on face": {
+"layer": "emotion",
+"p": 0.459
+},
+"veil": {
+"layer": "scene",
+"p": 0.372
+},
+"sitting on lap": {
+"layer": "act",
+"p": 0.616
+},
+"lotus position": {
+"layer": "act",
+"p": 0.337
+},
+"face down": {
+"layer": "emotion",
+"p": 0.501
+},
+"cardigan": {
+"layer": "looks",
+"p": 0.716
+},
+"silhouette": {
+"layer": "scene",
+"p": 0.599
+},
+"yellow cardigan": {
+"layer": "looks",
+"p": 0.805
+},
+"cum on clothes": {
+"layer": "scene",
+"p": 0.283
+},
+"blindfold": {
+"layer": "act",
+"p": 0.292
+},
+"chain leash": {
+"layer": "looks",
+"p": 0.524
+},
+"leash": {
+"layer": "looks",
+"p": 0.31
+},
+"yukata": {
+"layer": "looks",
+"p": 0.687
+},
+"pencil skirt": {
+"layer": "looks",
+"p": 0.709
+},
+"skirt rolled up": {
+"layer": "depiction",
+"p": 0.466
+},
+"school nurse": {
+"layer": "scene",
+"p": 0.268
+},
+"cum on penis": {
+"layer": "act",
+"p": 0.409
+},
+"pink collar": {
+"layer": "looks",
+"p": 0.741
+},
+"purple hat": {
+"layer": "looks",
+"p": 0.6
+},
+"red choker": {
+"layer": "looks",
+"p": 0.856
+},
+"black kimono": {
+"layer": "looks",
+"p": 0.843
+},
+"virgin killer sweater": {
+"layer": "looks",
+"p": 0.465
+},
+"head pinned down": {
+"layer": "act",
+"p": 0.366
+},
+"ranguage": {
+"layer": "scene",
+"p": 0.408
+},
+"blue background": {
+"layer": "scene",
+"p": 0.719
+},
+"hooded jacket": {
+"layer": "looks",
+"p": 0.785
+},
+"puffy short sleeves": {
+"layer": "looks",
+"p": 0.725
+},
+"head tilt": {
+"layer": "emotion",
+"p": 0.379
+},
+"puffy sleeves": {
+"layer": "looks",
+"p": 0.7
+},
+"grabbing own breast": {
+"layer": "act",
+"p": 0.509
+},
+"sidelighting": {
+"layer": "scene",
+"p": 0.472
+},
+"light particles": {
+"layer": "scene",
+"p": 0.618
+},
+"frilled sleeves": {
+"layer": "looks",
+"p": 0.731
+},
+";o": {
+"layer": "emotion",
+"p": 0.652
+},
+"unworn eyewear": {
+"layer": "looks",
+"p": 0.649
+},
+"chromatic aberration": {
+"layer": "scene",
+"p": 0.623
+},
+"covered face": {
+"layer": "emotion",
+"p": 0.572
+},
+"spooning": {
+"layer": "act",
+"p": 0.31
+},
+"groin": {
+"layer": "depiction",
+"p": 0.61
+},
+"raised eyebrows": {
+"layer": "emotion",
+"p": 0.577
+},
+"belly": {
+"layer": "depiction",
+"p": 0.456
+},
+"mole on breast": {
+"layer": "depiction",
+"p": 0.568
+},
+"no eyewear": {
+"layer": "looks",
+"p": 0.283
+},
+"pale skin": {
+"layer": "looks",
+"p": 0.338
+},
+"bare hips": {
+"layer": "depiction",
+"p": 0.674
+},
+"hands on bed": {
+"layer": "act",
+"p": 0.609
+},
+"afterglow": {
+"layer": "scene",
+"p": 0.405
+},
+"cum on stomach": {
+"layer": "act",
+"p": 0.423
+},
+"cum on breasts": {
+"layer": "act",
+"p": 0.443
+},
+"grabbing another's stomach": {
+"layer": "act",
+"p": 0.882
+},
+"unworn skirt": {
+"layer": "looks",
+"p": 0.511
+},
+"mouth hold": {
+"layer": "act",
+"p": 0.467
+},
+"cowbell": {
+"layer": "scene",
+"p": 0.35
+},
+"unworn shirt": {
+"layer": "looks",
+"p": 0.386
+},
+"suspension": {
+"layer": "scene",
+"p": 0.449
+},
+"ear tag": {
+"layer": "looks",
+"p": 0.46
+},
+"anal fingering": {
+"layer": "act",
+"p": 0.659
+},
+"legs apart": {
+"layer": "depiction",
+"p": 0.573
+},
+"pants pull": {
+"layer": "depiction",
+"p": 0.694
+},
+"ass visible through thighs": {
+"layer": "depiction",
+"p": 0.619
+},
+"day": {
+"layer": "scene",
+"p": 0.475
+},
+"enveloped": {
+"layer": "scene",
+"p": 0.453
+},
+"fat": {
+"layer": "scene",
+"p": 0.311
+},
+"light blush": {
+"layer": "looks",
+"p": 0.352
+},
+"multicolored eyes": {
+"layer": "emotion",
+"p": 0.376
+},
+"reverse leg lock": {
+"layer": "act",
+"p": 0.558
+},
+"red thighhighs": {
+"layer": "looks",
+"p": 0.725
+},
+"spikes": {
+"layer": "scene",
+"p": 0.367
+},
+"spiked collar": {
+"layer": "looks",
+"p": 0.694
+},
+"prosthesis": {
+"layer": "depiction",
+"p": 0.408
+},
+"wolf ears": {
+"layer": "looks",
+"p": 0.737
+},
+"wolf girl": {
+"layer": "looks",
+"p": 0.526
+},
+"highleg bikini": {
+"layer": "looks",
+"p": 0.469
+},
+"antenna hair": {
+"layer": "looks",
+"p": 0.519
+},
+"shrug (clothing)": {
+"layer": "depiction",
+"p": 0.353
+},
+"wolf tail": {
+"layer": "looks",
+"p": 0.635
+},
+"highleg": {
+"layer": "depiction",
+"p": 0.371
+},
+"blue shoes": {
+"layer": "looks",
+"p": 0.601
+},
+"bandaid": {
+"layer": "emotion",
+"p": 0.295
+},
+"distorted halo": {
+"layer": "scene",
+"p": 0.356
+},
+"red nails": {
+"layer": "looks",
+"p": 0.416
+},
+"spoken anger vein": {
+"layer": "emotion",
+"p": 0.372
+},
+"red bow": {
+"layer": "looks",
+"p": 0.648
+},
+"red bowtie": {
+"layer": "looks",
+"p": 0.672
+},
+"pout": {
+"layer": "emotion",
+"p": 0.646
+},
+"request inset": {
+"layer": "scene",
+"p": 0.638
+},
+"cheating (relationship)": {
+"layer": "act",
+"p": 0.515
+},
+"stuffed toy": {
+"layer": "scene",
+"p": 0.31
+},
+"lamp": {
+"layer": "scene",
+"p": 0.686
+},
+"eyelashes": {
+"layer": "emotion",
+"p": 0.391
+},
+"after anal": {
+"layer": "act",
+"p": 0.606
+},
+"wet hair": {
+"layer": "looks",
+"p": 0.396
+},
+"cleavage cutout": {
+"layer": "depiction",
+"p": 0.611
+},
+"sandals": {
+"layer": "looks",
+"p": 0.46
+},
+"black one-piece swimsuit": {
+"layer": "looks",
+"p": 0.868
+},
+"pink cardigan": {
+"layer": "looks",
+"p": 0.799
+},
+"hatsuboshi gakuen school uniform": {
+"layer": "looks",
+"p": 0.663
+},
+"open cardigan": {
+"layer": "depiction",
+"p": 0.432
+},
+"cosplay": {
+"layer": "looks",
+"p": 0.471
+},
+"self cosplay": {
+"layer": "looks",
+"p": 0.468
+},
+"grabbing another's twintails": {
+"layer": "act",
+"p": 0.684
+},
+"blue serafuku": {
+"layer": "looks",
+"p": 0.763
+},
+"on desk": {
+"layer": "scene",
+"p": 0.562
+},
+"pink one-piece swimsuit": {
+"layer": "looks",
+"p": 0.874
+},
+"frilled thigh strap": {
+"layer": "looks",
+"p": 0.439
+},
+"hat flower": {
+"layer": "looks",
+"p": 0.373
+},
+"straw hat": {
+"layer": "looks",
+"p": 0.585
+},
+"legs together": {
+"layer": "depiction",
+"p": 0.346
+},
+"spread pussy under clothes": {
+"layer": "depiction",
+"p": 0.521
+},
+"white wings": {
+"layer": "looks",
+"p": 0.655
+},
+"cropped jacket": {
+"layer": "looks",
+"p": 0.741
+},
+"lace bra": {
+"layer": "looks",
+"p": 0.567
+},
+"lace": {
+"layer": "looks",
+"p": 0.452
+},
+"sleep molestation": {
+"layer": "act",
+"p": 0.584
+},
+"ass shake": {
+"layer": "act",
+"p": 0.328
+},
+"shaking": {
+"layer": "emotion",
+"p": 0.345
+},
+"pink skirt": {
+"layer": "looks",
+"p": 0.65
+},
+"heart of string": {
+"layer": "scene",
+"p": 0.336
+},
+"tile wall": {
+"layer": "scene",
+"p": 0.705
+},
+"hand on own knee": {
+"layer": "act",
+"p": 0.419
+},
+"brown cardigan": {
+"layer": "looks",
+"p": 0.804
+},
+"under-rim eyewear": {
+"layer": "looks",
+"p": 0.626
+},
+"toilet": {
+"layer": "scene",
+"p": 0.535
+},
+"one-piece tan": {
+"layer": "looks",
+"p": 0.485
+},
+"tan": {
+"layer": "scene",
+"p": 0.339
+},
+"tanlines": {
+"layer": "depiction",
+"p": 0.375
+},
+"string bikini": {
+"layer": "depiction",
+"p": 0.517
+},
+"tennis": {
+"layer": "scene",
+"p": 0.45
+},
+"wristband": {
+"layer": "looks",
+"p": 0.471
+},
+"wet shirt": {
+"layer": "depiction",
+"p": 0.418
+},
+"red rope": {
+"layer": "scene",
+"p": 0.35
+},
+"lion girl": {
+"layer": "looks",
+"p": 0.407
+},
+"lion ears": {
+"layer": "looks",
+"p": 0.57
+},
+"shy": {
+"layer": "emotion",
+"p": 0.562
+},
+"lion tail": {
+"layer": "looks",
+"p": 0.509
+},
+"wet panties": {
+"layer": "depiction",
+"p": 0.489
+},
+"pulling another's clothes": {
+"layer": "act",
+"p": 0.584
+},
+"blue kimono": {
+"layer": "looks",
+"p": 0.824
+},
+"gradient kimono": {
+"layer": "looks",
+"p": 0.731
+},
+"naked kimono": {
+"layer": "depiction",
+"p": 0.416
+},
+"white kimono": {
+"layer": "looks",
+"p": 0.838
+},
+"gradient clothes": {
+"layer": "looks",
+"p": 0.701
+},
+"double-parted bangs": {
+"layer": "looks",
+"p": 0.658
+},
+"red-tinted eyewear": {
+"layer": "looks",
+"p": 0.766
+},
+"tinted eyewear": {
+"layer": "looks",
+"p": 0.627
+},
+"highleg one-piece swimsuit": {
+"layer": "looks",
+"p": 0.776
+},
+"cable knit": {
+"layer": "looks",
+"p": 0.745
+},
+"skin tight": {
+"layer": "depiction",
+"p": 0.503
+},
+"yoga pants": {
+"layer": "looks",
+"p": 0.388
+},
+"!": {
+"layer": "scene",
+"p": 0.456
+},
+"brown background": {
+"layer": "scene",
+"p": 0.68
+},
+"graffiti": {
+"layer": "scene",
+"p": 0.682
+},
+"black bodysuit": {
+"layer": "looks",
+"p": 0.659
+},
+"bodysuit": {
+"layer": "looks",
+"p": 0.525
+},
+"black tail": {
+"layer": "looks",
+"p": 0.439
+},
+"yellow necktie": {
+"layer": "looks",
+"p": 0.745
+},
+"pantyhose pull": {
+"layer": "depiction",
+"p": 0.572
+},
+"mole on ass": {
+"layer": "depiction",
+"p": 0.558
+},
+"horse tail": {
+"layer": "looks",
+"p": 0.471
+},
+"dialogue box": {
+"layer": "scene",
+"p": 0.695
+},
+"green dress": {
+"layer": "looks",
+"p": 0.721
+},
+"striped leg warmers": {
+"layer": "looks",
+"p": 0.878
+},
+"pink leg warmers": {
+"layer": "looks",
+"p": 0.829
+},
+"content rating": {
+"layer": "scene",
+"p": 0.467
+},
+"leg warmers": {
+"layer": "looks",
+"p": 0.784
+},
+"pink arm warmers": {
+"layer": "looks",
+"p": 0.843
+},
+"inflation": {
+"layer": "scene",
+"p": 0.522
+},
+"cum inflation": {
+"layer": "scene",
+"p": 0.459
+},
+"denim shorts": {
+"layer": "looks",
+"p": 0.616
+},
+"bikini tan": {
+"layer": "depiction",
+"p": 0.468
+},
+"tanline peek": {
+"layer": "depiction",
+"p": 0.391
+},
+"highleg panties": {
+"layer": "depiction",
+"p": 0.475
+},
+"alternate skin color": {
+"layer": "looks",
+"p": 0.47
+},
+"shorts aside": {
+"layer": "depiction",
+"p": 0.375
+},
+"green trim": {
+"layer": "looks",
+"p": 0.435
+},
+"blue shorts": {
+"layer": "looks",
+"p": 0.546
+},
+"yellow background": {
+"layer": "scene",
+"p": 0.7
+},
+"aged up": {
+"layer": "emotion",
+"p": 0.334
+},
+"open book": {
+"layer": "scene",
+"p": 0.508
+},
+"holding book": {
+"layer": "act",
+"p": 0.344
+},
+"hood up": {
+"layer": "depiction",
+"p": 0.325
+},
+"string bra": {
+"layer": "depiction",
+"p": 0.53
+},
+"jacket partially removed": {
+"layer": "depiction",
+"p": 0.639
+},
+"frilled panties": {
+"layer": "depiction",
+"p": 0.389
+},
+"aqua ribbon": {
+"layer": "looks",
+"p": 0.721
+},
+"white bra": {
+"layer": "depiction",
+"p": 0.407
+},
+"partially undressed": {
+"layer": "depiction",
+"p": 0.723
+},
+"hands on another's thighs": {
+"layer": "act",
+"p": 0.865
+},
+"partially shaded face": {
+"layer": "emotion",
+"p": 0.452
+},
+"bra lift": {
+"layer": "depiction",
+"p": 0.713
+},
+"brown halo": {
+"layer": "looks",
+"p": 0.615
+},
+"cat cutout": {
+"layer": "looks",
+"p": 0.421
+},
+"cat lingerie": {
+"layer": "looks",
+"p": 0.591
+},
+"anal tail": {
+"layer": "act",
+"p": 0.514
+},
+"against desk": {
+"layer": "scene",
+"p": 0.588
+},
+"double penetration": {
+"layer": "act",
+"p": 0.727
+},
+"anal object insertion": {
+"layer": "act",
+"p": 0.78
+},
+"red sleeves": {
+"layer": "looks",
+"p": 0.572
+},
+"ribs": {
+"layer": "depiction",
+"p": 0.484
+},
+"gyaruo": {
+"layer": "scene",
+"p": 0.33
+},
+"imminent netorare": {
+"layer": "act",
+"p": 0.543
+},
+"sunken cheeks": {
+"layer": "emotion",
+"p": 0.521
+},
+"blanket": {
+"layer": "scene",
+"p": 0.422
+},
+"guy tired after sex (meme)": {
+"layer": "act",
+"p": 0.557
+},
+"penis measuring": {
+"layer": "act",
+"p": 0.415
+},
+"red scarf": {
+"layer": "looks",
+"p": 0.644
+},
+"pom pom (clothes)": {
+"layer": "looks",
+"p": 0.586
+},
+"scarf": {
+"layer": "looks",
+"p": 0.693
+},
+"yellow sweater": {
+"layer": "looks",
+"p": 0.587
+},
+"brown thighhighs": {
+"layer": "looks",
+"p": 0.736
+},
+"open bodysuit": {
+"layer": "depiction",
+"p": 0.603
+},
+"nosebleed": {
+"layer": "emotion",
+"p": 0.483
+},
+"spoken interrobang": {
+"layer": "scene",
+"p": 0.351
+},
+"clothes in mouth": {
+"layer": "emotion",
+"p": 0.351
+},
+"musical note": {
+"layer": "scene",
+"p": 0.478
+},
+"undressing": {
+"layer": "depiction",
+"p": 0.577
+},
+"hanging legs": {
+"layer": "depiction",
+"p": 0.389
+},
+"crotch cutout": {
+"layer": "depiction",
+"p": 0.604
+},
+"white shrug": {
+"layer": "looks",
+"p": 0.604
+},
+"eyeball": {
+"layer": "emotion",
+"p": 0.388
+},
+"ring light reflection": {
+"layer": "scene",
+"p": 0.591
+},
+"??": {
+"layer": "scene",
+"p": 0.49
+},
+"see-through clothes": {
+"layer": "looks",
+"p": 0.479
+},
+"see-through shirt": {
+"layer": "looks",
+"p": 0.425
+},
+"slit pupils": {
+"layer": "looks",
+"p": 0.288
+},
+"garter belt": {
+"layer": "looks",
+"p": 0.55
+},
+"grey gloves": {
+"layer": "looks",
+"p": 0.799
+},
+"purple horns": {
+"layer": "looks",
+"p": 0.719
+},
+"grey thighhighs": {
+"layer": "looks",
+"p": 0.814
+},
+"twisted torso": {
+"layer": "depiction",
+"p": 0.531
+},
+"sleeves past fingers": {
+"layer": "depiction",
+"p": 0.412
+},
+"cum pool": {
+"layer": "scene",
+"p": 0.489
+},
+"oppai loli": {
+"layer": "act",
+"p": 0.277
+},
+"smug": {
+"layer": "emotion",
+"p": 0.736
+},
+"carrying": {
+"layer": "act",
+"p": 0.336
+},
+"hoop earrings": {
+"layer": "looks",
+"p": 0.818
+},
+"paper": {
+"layer": "scene",
+"p": 0.565
+},
+"brown pantyhose": {
+"layer": "looks",
+"p": 0.571
+},
+"large testicles": {
+"layer": "depiction",
+"p": 0.357
+},
+"wooden floor": {
+"layer": "scene",
+"p": 0.612
+},
+"red rose": {
+"layer": "scene",
+"p": 0.532
+},
+"red flower": {
+"layer": "scene",
+"p": 0.657
+},
+"holding leash": {
+"layer": "act",
+"p": 0.36
+},
+"defeat": {
+"layer": "scene",
+"p": 0.343
+},
+"glaring": {
+"layer": "emotion",
+"p": 0.421
+},
+"puckered lips": {
+"layer": "emotion",
+"p": 0.622
+},
+"blue leotard": {
+"layer": "looks",
+"p": 0.76
+},
+"orange-tinted eyewear": {
+"layer": "looks",
+"p": 0.807
+},
+"single fingerless glove": {
+"layer": "looks",
+"p": 0.743
+},
+"red collar": {
+"layer": "looks",
+"p": 0.553
+},
+"kneepits": {
+"layer": "depiction",
+"p": 0.498
+},
+"gem": {
+"layer": "scene",
+"p": 0.468
+},
+"breast": {
+"layer": "depiction",
+"p": 0.462
+},
+"mismatched gloves": {
+"layer": "looks",
+"p": 0.568
+},
+"asymmetrical gloves": {
+"layer": "looks",
+"p": 0.733
+},
+"mixed-sex bathing": {
+"layer": "act",
+"p": 0.544
+},
+"shared bathing": {
+"layer": "act",
+"p": 0.468
+},
+"rectangular halo": {
+"layer": "looks",
+"p": 0.431
+},
+"shower (place)": {
+"layer": "scene",
+"p": 0.624
+},
+"grabbing another's ear": {
+"layer": "act",
+"p": 0.842
+},
+"hand on another's ear": {
+"layer": "act",
+"p": 0.79
+},
+"body markings": {
+"layer": "depiction",
+"p": 0.264
+},
+"multicolored jacket": {
+"layer": "looks",
+"p": 0.816
+},
+"red bikini": {
+"layer": "looks",
+"p": 0.552
+},
+"pussy juice drip through clothes": {
+"layer": "depiction",
+"p": 0.334
+},
+"cameltoe": {
+"layer": "depiction",
+"p": 0.569
+},
+"blush stickers": {
+"layer": "looks",
+"p": 0.411
+},
+"sitting on person": {
+"layer": "act",
+"p": 0.666
+},
+"clitoral stimulation": {
+"layer": "act",
+"p": 0.535
+},
+"duel monster": {
+"layer": "scene",
+"p": 0.382
+},
+"pentacle": {
+"layer": "scene",
+"p": 0.392
+},
+"phrygian helmet": {
+"layer": "looks",
+"p": 0.617
+},
+"pantyhose around one leg": {
+"layer": "depiction",
+"p": 0.463
+},
+"navel piercing": {
+"layer": "depiction",
+"p": 0.418
+},
+"sleep mask": {
+"layer": "looks",
+"p": 0.51
+},
+"bukkake": {
+"layer": "act",
+"p": 0.409
+},
+"spread anus under clothes": {
+"layer": "depiction",
+"p": 0.488
+},
+"plantar flexion": {
+"layer": "depiction",
+"p": 0.529
+},
+"arm behind head": {
+"layer": "depiction",
+"p": 0.314
+},
+"heart tattoo": {
+"layer": "looks",
+"p": 0.325
+},
+"babydoll": {
+"layer": "looks",
+"p": 0.426
+},
+"ring": {
+"layer": "scene",
+"p": 0.409
+},
+"flaccid": {
+"layer": "depiction",
+"p": 0.459
+},
+"bare back": {
+"layer": "depiction",
+"p": 0.716
+},
+"red ascot": {
+"layer": "looks",
+"p": 0.72
+},
+"frilled choker": {
+"layer": "looks",
+"p": 0.875
+},
+"pigeon pose": {
+"layer": "depiction",
+"p": 0.323
+},
+"yoga": {
+"layer": "scene",
+"p": 0.437
+},
+"red shrug": {
+"layer": "looks",
+"p": 0.418
+},
+"red necktie": {
+"layer": "looks",
+"p": 0.704
+},
+"arrow (symbol)": {
+"layer": "scene",
+"p": 0.544
+},
+"side slit": {
+"layer": "depiction",
+"p": 0.433
+},
+"manly": {
+"layer": "emotion",
+"p": 0.225
+},
+"+ +": {
+"layer": "scene",
+"p": 0.453
+},
+"bath": {
+"layer": "scene",
+"p": 0.442
+},
+"bathtub": {
+"layer": "scene",
+"p": 0.449
+},
+"bathroom": {
+"layer": "scene",
+"p": 0.566
+},
+"medium hair": {
+"layer": "looks",
+"p": 0.55
+},
+"bathing": {
+"layer": "depiction",
+"p": 0.281
+},
+"fingering from behind": {
+"layer": "act",
+"p": 0.708
+},
+"lube": {
+"layer": "act",
+"p": 0.35
+},
+"spoken character": {
+"layer": "emotion",
+"p": 0.416
+},
+"projectile cum": {
+"layer": "scene",
+"p": 0.436
+},
+"leotard aside": {
+"layer": "depiction",
+"p": 0.491
+},
+"backless leotard": {
+"layer": "looks",
+"p": 0.508
+},
+"partially visible vulva": {
+"layer": "depiction",
+"p": 0.705
+},
+"gaping": {
+"layer": "depiction",
+"p": 0.49
+},
+"black leotard": {
+"layer": "looks",
+"p": 0.74
+},
+"capelet": {
+"layer": "looks",
+"p": 0.702
+},
+"white capelet": {
+"layer": "looks",
+"p": 0.891
+},
+"red neckerchief": {
+"layer": "looks",
+"p": 0.727
+},
+"panty peek": {
+"layer": "depiction",
+"p": 0.468
+},
+"leaning on person": {
+"layer": "act",
+"p": 0.583
+},
+"smelling": {
+"layer": "emotion",
+"p": 0.375
+},
+"breast rest": {
+"layer": "depiction",
+"p": 0.468
+},
+"condom on penis": {
+"layer": "act",
+"p": 0.511
+},
+"chestnut mouth": {
+"layer": "emotion",
+"p": 0.585
+},
+"striped panties": {
+"layer": "looks",
+"p": 0.557
+},
+"in heat": {
+"layer": "scene",
+"p": 0.313
+},
+"blue panties": {
+"layer": "looks",
+"p": 0.45
+},
+"white skirt": {
+"layer": "looks",
+"p": 0.706
+},
+"backless dress": {
+"layer": "looks",
+"p": 0.511
+},
+"doorway": {
+"layer": "scene",
+"p": 0.575
+},
+"pov doorway": {
+"layer": "scene",
+"p": 0.58
+},
+"halter dress": {
+"layer": "looks",
+"p": 0.769
+},
+"blue bowtie": {
+"layer": "looks",
+"p": 0.799
+},
+"hypnosis": {
+"layer": "emotion",
+"p": 0.285
+},
+"side part": {
+"layer": "looks",
+"p": 0.37
+},
+"mind control": {
+"layer": "act",
+"p": 0.298
+},
+"looking through own legs": {
+"layer": "depiction",
+"p": 0.477
+},
+"sportswear": {
+"layer": "looks",
+"p": 0.519
+},
+"frilled thighhighs": {
+"layer": "looks",
+"p": 0.594
+},
+"torn bodysuit": {
+"layer": "depiction",
+"p": 0.634
+},
+"white bodysuit": {
+"layer": "looks",
+"p": 0.644
+},
+"white halo": {
+"layer": "looks",
+"p": 0.572
+},
+"two-tone halo": {
+"layer": "looks",
+"p": 0.696
+},
+"head-mounted display": {
+"layer": "scene",
+"p": 0.325
+},
+"colored inner animal ears": {
+"layer": "looks",
+"p": 0.883
+},
+"prostitution": {
+"layer": "act",
+"p": 0.46
+},
+"money": {
+"layer": "scene",
+"p": 0.461
+},
+"fur choker": {
+"layer": "looks",
+"p": 0.918
+},
+"beach umbrella": {
+"layer": "scene",
+"p": 0.522
+},
+"blue sky": {
+"layer": "scene",
+"p": 0.639
+},
+"umbrella": {
+"layer": "scene",
+"p": 0.545
+},
+"user interface": {
+"layer": "scene",
+"p": 0.653
+},
+"arm ribbon": {
+"layer": "looks",
+"p": 0.389
+},
+"strapless leotard": {
+"layer": "looks",
+"p": 0.687
+},
+"strapless": {
+"layer": "depiction",
+"p": 0.398
+},
+"penis focus": {
+"layer": "act",
+"p": 0.303
+},
+"lovestruck": {
+"layer": "act",
+"p": 0.283
+},
+"orange eyes": {
+"layer": "looks",
+"p": 0.43
+},
+"dark elf": {
+"layer": "looks",
+"p": 0.46
+},
+"outdoors": {
+"layer": "scene",
+"p": 0.487
+},
+"cloud": {
+"layer": "scene",
+"p": 0.672
+},
+"ocean": {
+"layer": "scene",
+"p": 0.58
+},
+"cheek bulge": {
+"layer": "emotion",
+"p": 0.41
+},
+"heart in eye": {
+"layer": "emotion",
+"p": 0.488
+},
+"pearl necklace": {
+"layer": "looks",
+"p": 0.798
+},
+"red background": {
+"layer": "scene",
+"p": 0.689
+},
+"legs over head": {
+"layer": "depiction",
+"p": 0.362
+},
+"black bikini": {
+"layer": "looks",
+"p": 0.609
+},
+"backless bikini bottom": {
+"layer": "depiction",
+"p": 0.635
+},
+"gradient hair": {
+"layer": "looks",
+"p": 0.618
+},
+"playing games": {
+"layer": "scene",
+"p": 0.363
+},
+"playing video games": {
+"layer": "scene",
+"p": 0.363
+},
+"brother and sister": {
+"layer": "act",
+"p": 0.31
+},
+"incest": {
+"layer": "act",
+"p": 0.623
+},
+"testicle sucking": {
+"layer": "act",
+"p": 0.596
+},
+"siblings": {
+"layer": "emotion",
+"p": 0.293
+},
+"demon tail": {
+"layer": "looks",
+"p": 0.657
+},
+"white sports bra": {
+"layer": "looks",
+"p": 0.598
+},
+"naughty face": {
+"layer": "emotion",
+"p": 0.672
+},
+"jingle bell": {
+"layer": "scene",
+"p": 0.543
+},
+"purple choker": {
+"layer": "looks",
+"p": 0.916
+},
+"yellow nails": {
+"layer": "looks",
+"p": 0.468
+},
+"multicolored nails": {
+"layer": "looks",
+"p": 0.576
+},
+"gift": {
+"layer": "scene",
+"p": 0.483
+},
+"length markings": {
+"layer": "scene",
+"p": 0.446
+},
+"body writing": {
+"layer": "scene",
+"p": 0.245
+},
+"blinking": {
+"layer": "emotion",
+"p": 0.438
+},
+"onsen": {
+"layer": "scene",
+"p": 0.411
+},
+"pinstripe jacket": {
+"layer": "looks",
+"p": 0.836
+},
+"striped jacket": {
+"layer": "looks",
+"p": 0.818
+},
+"twins": {
+"layer": "emotion",
+"p": 0.235
+},
+"see-through cleavage": {
+"layer": "depiction",
+"p": 0.528
+},
+"sisters": {
+"layer": "emotion",
+"p": 0.259
+},
+"vertical-striped jacket": {
+"layer": "looks",
+"p": 0.824
+},
+"train conductor": {
+"layer": "scene",
+"p": 0.392
+},
+"wince": {
+"layer": "scene",
+"p": 0.325
+},
+"heart cutout": {
+"layer": "scene",
+"p": 0.412
+},
+"plump": {
+"layer": "scene",
+"p": 0.354
+},
+"belly grab": {
+"layer": "act",
+"p": 0.729
+},
+"naked jacket": {
+"layer": "depiction",
+"p": 0.44
+},
+"two-tone jacket": {
+"layer": "looks",
+"p": 0.838
+},
+"eyepatch": {
+"layer": "looks",
+"p": 0.47
+},
+"purple bra": {
+"layer": "looks",
+"p": 0.563
+},
+"striped socks": {
+"layer": "looks",
+"p": 0.776
+},
+"front-tie top": {
+"layer": "looks",
+"p": 0.47
+},
+"saliva on penis": {
+"layer": "act",
+"p": 0.286
+},
+"purple panties": {
+"layer": "looks",
+"p": 0.536
+},
+"under table": {
+"layer": "scene",
+"p": 0.628
+},
+"computer keyboard": {
+"layer": "scene",
+"p": 0.532
+},
+"hand on another's leg": {
+"layer": "act",
+"p": 0.833
+},
+"purple halo": {
+"layer": "looks",
+"p": 0.62
+},
+"skirt around one leg": {
+"layer": "depiction",
+"p": 0.464
+},
+"border": {
+"layer": "scene",
+"p": 0.687
+},
+"white border": {
+"layer": "scene",
+"p": 0.632
+},
+"outside border": {
+"layer": "scene",
+"p": 0.565
+},
+"number tattoo": {
+"layer": "looks",
+"p": 0.288
+},
+"fellatio gesture": {
+"layer": "act",
+"p": 0.787
+},
+"shirt pull": {
+"layer": "depiction",
+"p": 0.625
+},
+"flashing": {
+"layer": "depiction",
+"p": 0.262
+},
+"battery indicator": {
+"layer": "scene",
+"p": 0.406
+},
+"spoken question mark": {
+"layer": "scene",
+"p": 0.384
+},
+"hugging own legs": {
+"layer": "act",
+"p": 0.617
+},
+"grey sailor collar": {
+"layer": "looks",
+"p": 0.908
+},
+"gym uniform": {
+"layer": "looks",
+"p": 0.508
+},
+"gym shirt": {
+"layer": "looks",
+"p": 0.554
+},
+"sleeping": {
+"layer": "emotion",
+"p": 0.351
+},
+"behind another": {
+"layer": "scene",
+"p": 0.317
+},
+"black tank top": {
+"layer": "looks",
+"p": 0.631
+},
+"procreate (software)": {
+"layer": "scene",
+"p": 0.621
+},
+"black shrug": {
+"layer": "looks",
+"p": 0.573
+},
+"yellow bowtie": {
+"layer": "looks",
+"p": 0.74
+},
+"yellow bow": {
+"layer": "looks",
+"p": 0.691
+},
+"high-waist skirt": {
+"layer": "looks",
+"p": 0.768
+},
+"choppy bangs": {
+"layer": "looks",
+"p": 0.686
+},
+"black bowtie": {
+"layer": "looks",
+"p": 0.824
+},
+"rabbit girl": {
+"layer": "looks",
+"p": 0.491
+},
+"waist apron": {
+"layer": "looks",
+"p": 0.547
+},
+"arm strap": {
+"layer": "looks",
+"p": 0.435
+},
+"caressing testicles": {
+"layer": "act",
+"p": 0.764
+},
+"bird girl": {
+"layer": "looks",
+"p": 0.458
+},
+"bird ears": {
+"layer": "looks",
+"p": 0.562
+},
+"smelling penis": {
+"layer": "act",
+"p": 0.55
+},
+"crotch rub": {
+"layer": "act",
+"p": 0.703
+},
+"folded clothes": {
+"layer": "looks",
+"p": 0.326
+},
+"purple bow": {
+"layer": "looks",
+"p": 0.838
+},
+"crescent": {
+"layer": "scene",
+"p": 0.408
+},
+"mob cap": {
+"layer": "looks",
+"p": 0.48
+},
+"greyscale": {
+"layer": "scene",
+"p": 0.562
+},
+"frilled bow": {
+"layer": "looks",
+"p": 0.751
+},
+"ribbon-trimmed sleeves": {
+"layer": "looks",
+"p": 0.825
+},
+"red skirt": {
+"layer": "looks",
+"p": 0.618
+},
+"ribbon trim": {
+"layer": "looks",
+"p": 0.576
+},
+"diagonal-striped bowtie": {
+"layer": "looks",
+"p": 0.844
+},
+"diagonal-striped bow": {
+"layer": "looks",
+"p": 0.747
+},
+"striped bowtie": {
+"layer": "looks",
+"p": 0.87
+},
+"striped bow": {
+"layer": "looks",
+"p": 0.838
+},
+"disembodied hand": {
+"layer": "scene",
+"p": 0.3
+},
+"diagonal-striped clothes": {
+"layer": "looks",
+"p": 0.74
+},
+"red streaks": {
+"layer": "scene",
+"p": 0.37
+},
+"downblouse": {
+"layer": "depiction",
+"p": 0.552
+},
+"colored extremities": {
+"layer": "looks",
+"p": 0.447
+},
+"veiny hands": {
+"layer": "depiction",
+"p": 0.361
+},
+"tiptoes": {
+"layer": "depiction",
+"p": 0.287
+},
+"excessive pussy juice": {
+"layer": "act",
+"p": 0.391
+},
+"pussy juice puddle": {
+"layer": "scene",
+"p": 0.293
+},
+"lapels": {
+"layer": "looks",
+"p": 0.522
+},
+"yellow bikini": {
+"layer": "looks",
+"p": 0.588
+},
+"light smile": {
+"layer": "emotion",
+"p": 0.664
+},
+"green shirt": {
+"layer": "looks",
+"p": 0.422
+},
+"bandaid on thigh": {
+"layer": "depiction",
+"p": 0.602
+},
+"visor cap": {
+"layer": "looks",
+"p": 0.607
+},
+"spreader bar": {
+"layer": "depiction",
+"p": 0.312
+},
+"drunk": {
+"layer": "emotion",
+"p": 0.347
+},
+"android": {
+"layer": "scene",
+"p": 0.567
+},
+"single horn": {
+"layer": "scene",
+"p": 0.312
+},
+"water": {
+"layer": "scene",
+"p": 0.662
+},
+":q": {
+"layer": "emotion",
+"p": 0.555
+},
+"egg": {
+"layer": "scene",
+"p": 0.49
+},
+"dress shirt": {
+"layer": "looks",
+"p": 0.637
+},
+"mismatched pupils": {
+"layer": "emotion",
+"p": 0.363
+},
+"urethra": {
+"layer": "depiction",
+"p": 0.369
+},
+"grenade pin": {
+"layer": "looks",
+"p": 0.367
+},
+"implied fellatio": {
+"layer": "act",
+"p": 0.731
+},
+"lingerie": {
+"layer": "looks",
+"p": 0.39
+},
+"negative space": {
+"layer": "scene",
+"p": 0.697
+},
+"green jacket": {
+"layer": "looks",
+"p": 0.638
+},
+"hanfu": {
+"layer": "looks",
+"p": 0.781
+},
+"spoken squiggle": {
+"layer": "emotion",
+"p": 0.476
+},
+"squiggle": {
+"layer": "scene",
+"p": 0.439
+},
+"musical note earrings": {
+"layer": "looks",
+"p": 0.854
+},
+"imminent paizuri": {
+"layer": "act",
+"p": 0.457
+},
+"69": {
+"layer": "act",
+"p": 0.38
+},
+"thought bubble": {
+"layer": "scene",
+"p": 0.568
+},
+"belt buckle": {
+"layer": "looks",
+"p": 0.656
+},
+"spreading own pussy": {
+"layer": "act",
+"p": 0.328
+},
+"spoken blush": {
+"layer": "emotion",
+"p": 0.689
+},
+"bag": {
+"layer": "scene",
+"p": 0.388
+},
+"dongtan dress": {
+"layer": "looks",
+"p": 0.753
+},
+"lollipop": {
+"layer": "scene",
+"p": 0.39
+},
+"candy": {
+"layer": "scene",
+"p": 0.422
+},
+"food": {
+"layer": "scene",
+"p": 0.538
+},
+"clothes around waist": {
+"layer": "looks",
+"p": 0.492
+},
+"blunt ends": {
+"layer": "looks",
+"p": 0.418
+},
+"jacket around waist": {
+"layer": "looks",
+"p": 0.534
+},
+"headphones": {
+"layer": "scene",
+"p": 0.345
+},
+"headphones around neck": {
+"layer": "looks",
+"p": 0.639
+},
+"nipple clamps": {
+"layer": "act",
+"p": 0.46
+},
+"hand on another's wrist": {
+"layer": "act",
+"p": 0.825
+},
+"stained panties": {
+"layer": "depiction",
+"p": 0.399
+},
+"pink neckerchief": {
+"layer": "looks",
+"p": 0.838
+},
+"cum on back": {
+"layer": "act",
+"p": 0.45
+},
+"cleanup fellatio": {
+"layer": "act",
+"p": 0.577
+},
+"cum on ass": {
+"layer": "act",
+"p": 0.46
+},
+"jaggy lines": {
+"layer": "scene",
+"p": 0.413
+},
+"demon wings": {
+"layer": "looks",
+"p": 0.649
+},
+"lifting another's clothes": {
+"layer": "act",
+"p": 0.644
+},
+"purple dress": {
+"layer": "looks",
+"p": 0.74
+},
+"purple gloves": {
+"layer": "looks",
+"p": 0.731
+},
+"evil grin": {
+"layer": "emotion",
+"p": 0.74
+},
+"hand on own hip": {
+"layer": "act",
+"p": 0.398
+},
+"tassel": {
+"layer": "scene",
+"p": 0.357
+},
+"pink eyeshadow": {
+"layer": "looks",
+"p": 0.616
+},
+"floral print": {
+"layer": "looks",
+"p": 0.435
+},
+"single leg pantyhose": {
+"layer": "looks",
+"p": 0.521
+},
+"kanoko (pattern)": {
+"layer": "looks",
+"p": 0.392
+},
+"pantyshot": {
+"layer": "depiction",
+"p": 0.443
+},
+"extended downblouse": {
+"layer": "depiction",
+"p": 0.637
+},
+"bad anatomy": {
+"layer": "depiction",
+"p": 0.408
+},
+"blue neckerchief": {
+"layer": "looks",
+"p": 0.794
+},
+"single sock": {
+"layer": "looks",
+"p": 0.404
+},
+"blue pantyhose": {
+"layer": "looks",
+"p": 0.57
+},
+"sideless dress": {
+"layer": "looks",
+"p": 0.571
+},
+"st. louis (azur lane) (cosplay)": {
+"layer": "looks",
+"p": 0.78
+},
+"glitter dress": {
+"layer": "looks",
+"p": 0.801
+},
+"bra pull": {
+"layer": "depiction",
+"p": 0.73
+},
+"paizuri under clothes": {
+"layer": "depiction",
+"p": 0.333
+},
+"sweatpants": {
+"layer": "looks",
+"p": 0.567
+},
+"o-ring bikini": {
+"layer": "looks",
+"p": 0.502
+},
+"o-ring": {
+"layer": "scene",
+"p": 0.37
+},
+"pointless condom": {
+"layer": "act",
+"p": 0.436
+},
+"white hoodie": {
+"layer": "looks",
+"p": 0.668
+},
+"double strap slip": {
+"layer": "depiction",
+"p": 0.579
+},
+"wedding ring": {
+"layer": "looks",
+"p": 0.428
+},
+"guided penetration": {
+"layer": "act",
+"p": 0.559
+},
+"wing collar": {
+"layer": "looks",
+"p": 0.754
+},
+"tail raised": {
+"layer": "depiction",
+"p": 0.318
+},
+"thick tail": {
+"layer": "looks",
+"p": 0.388
+},
+"medical eyepatch": {
+"layer": "looks",
+"p": 0.587
+},
+"nursing handjob": {
+"layer": "act",
+"p": 0.824
+},
+"grass": {
+"layer": "scene",
+"p": 0.601
+},
+"pink flower": {
+"layer": "scene",
+"p": 0.645
+},
+"reaching": {
+"layer": "scene",
+"p": 0.381
+},
+"sleepwear": {
+"layer": "looks",
+"p": 0.558
+},
+"cuddling handjob": {
+"layer": "act",
+"p": 0.881
+},
+"black shorts": {
+"layer": "looks",
+"p": 0.609
+},
+"finger to mouth": {
+"layer": "emotion",
+"p": 0.435
+},
+"casual": {
+"layer": "scene",
+"p": 0.271
+},
+"triangle earrings": {
+"layer": "looks",
+"p": 0.785
+},
+"purple vest": {
+"layer": "looks",
+"p": 0.789
+},
+"duct tape": {
+"layer": "scene",
+"p": 0.377
+},
+"red bra": {
+"layer": "looks",
+"p": 0.42
+},
+"polka dot shirt": {
+"layer": "looks",
+"p": 0.653
+},
+"bandaid on cheek": {
+"layer": "emotion",
+"p": 0.455
+},
+"sailor shirt": {
+"layer": "looks",
+"p": 0.809
+},
+"ice": {
+"layer": "scene",
+"p": 0.578
+},
+"detached wings": {
+"layer": "depiction",
+"p": 0.421
+},
+"star-shaped pupils": {
+"layer": "looks",
+"p": 0.422
+},
+"phimosis": {
+"layer": "act",
+"p": 0.316
+},
+"hawaiian shirt": {
+"layer": "looks",
+"p": 0.671
+},
+"mask pull": {
+"layer": "depiction",
+"p": 0.368
+},
+"surgical mask": {
+"layer": "looks",
+"p": 0.299
+},
+"mask": {
+"layer": "scene",
+"p": 0.425
+},
+"mouth mask": {
+"layer": "emotion",
+"p": 0.572
+},
+"streaming tears": {
+"layer": "emotion",
+"p": 0.477
+},
+"black sweater vest": {
+"layer": "looks",
+"p": 0.817
+},
+"sweater vest": {
+"layer": "looks",
+"p": 0.722
+},
+"tally": {
+"layer": "scene",
+"p": 0.633
+},
+"vertical-striped dress": {
+"layer": "looks",
+"p": 0.867
+},
+"dress aside": {
+"layer": "depiction",
+"p": 0.402
+},
+"striped dress": {
+"layer": "looks",
+"p": 0.821
+},
+"gagged": {
+"layer": "act",
+"p": 0.331
+},
+"gag": {
+"layer": "emotion",
+"p": 0.396
+},
+"improvised gag": {
+"layer": "emotion",
+"p": 0.304
+},
+"wrist scrunchie": {
+"layer": "looks",
+"p": 0.857
+},
+"sparkle": {
+"layer": "scene",
+"p": 0.454
+},
+"grey cardigan": {
+"layer": "looks",
+"p": 0.814
+},
+"beard": {
+"layer": "looks",
+"p": 0.292
+},
+"latex": {
+"layer": "scene",
+"p": 0.572
+},
+"latex bodysuit": {
+"layer": "looks",
+"p": 0.621
+},
+"tassel earrings": {
+"layer": "looks",
+"p": 0.876
+},
+"stiletto heels": {
+"layer": "looks",
+"p": 0.575
+},
+"puff of air": {
+"layer": "scene",
+"p": 0.477
+},
+"aqua bow": {
+"layer": "looks",
+"p": 0.597
+},
+"highleg leotard": {
+"layer": "looks",
+"p": 0.659
+},
+"aqua bowtie": {
+"layer": "looks",
+"p": 0.823
+},
+"traditional bowtie": {
+"layer": "looks",
+"p": 0.76
+},
+"low twintails": {
+"layer": "looks",
+"p": 0.64
+},
+"happy": {
+"layer": "emotion",
+"p": 0.522
+},
+"white shorts": {
+"layer": "looks",
+"p": 0.526
+},
+"grabbing another's thighs": {
+"layer": "act",
+"p": 0.87
+},
+"single bare shoulder": {
+"layer": "depiction",
+"p": 0.667
+},
+"hand on another's chest": {
+"layer": "act",
+"p": 0.849
+},
+"brown shirt": {
+"layer": "looks",
+"p": 0.467
+},
+"print shirt": {
+"layer": "looks",
+"p": 0.651
+},
+"small sweatdrop": {
+"layer": "emotion",
+"p": 0.285
+},
+"fishnet pantyhose": {
+"layer": "looks",
+"p": 0.581
+},
+"shawl": {
+"layer": "looks",
+"p": 0.658
+},
+"tentacles": {
+"layer": "scene",
+"p": 0.3
+},
+"grey panties": {
+"layer": "looks",
+"p": 0.475
+},
+"shiny clothes": {
+"layer": "looks",
+"p": 0.553
+},
+"red-framed eyewear": {
+"layer": "looks",
+"p": 0.778
+},
+"disembodied penis": {
+"layer": "act",
+"p": 0.488
+},
+"arm rest": {
+"layer": "scene",
+"p": 0.381
+},
+"drinking straw": {
+"layer": "scene",
+"p": 0.5
+},
+"blue pants": {
+"layer": "looks",
+"p": 0.599
+},
+"covering own mouth": {
+"layer": "emotion",
+"p": 0.695
+},
+"turtleneck shirt": {
+"layer": "looks",
+"p": 0.708
+},
+"carrying person": {
+"layer": "act",
+"p": 0.646
+},
+"double v": {
+"layer": "scene",
+"p": 0.3
+},
+"penis out": {
+"layer": "act",
+"p": 0.327
+},
+"pectorals": {
+"layer": "depiction",
+"p": 0.419
+},
+"undershirt": {
+"layer": "depiction",
+"p": 0.444
+},
+"shirt rolled up": {
+"layer": "depiction",
+"p": 0.406
+},
+"brown shoes": {
+"layer": "looks",
+"p": 0.595
+},
+"green skirt": {
+"layer": "looks",
+"p": 0.703
+},
+"black bag": {
+"layer": "looks",
+"p": 0.511
+},
+"oversized clothes": {
+"layer": "looks",
+"p": 0.483
+},
+"hands on another's head": {
+"layer": "act",
+"p": 0.831
+},
+"holding food": {
+"layer": "act",
+"p": 0.421
+},
+"rubbing eyes": {
+"layer": "emotion",
+"p": 0.622
+},
+"white eyelashes": {
+"layer": "looks",
+"p": 0.504
+},
+"thigh grab": {
+"layer": "act",
+"p": 0.771
+},
+"imminent rape": {
+"layer": "act",
+"p": 0.634
+},
+"bridal veil": {
+"layer": "looks",
+"p": 0.76
+},
+"tape gag": {
+"layer": "act",
+"p": 0.456
+},
+"groin tendon": {
+"layer": "depiction",
+"p": 0.683
+},
+"implied ejaculation": {
+"layer": "act",
+"p": 0.667
+},
+"spoken exclamation mark": {
+"layer": "emotion",
+"p": 0.433
+},
+"grey sports bra": {
+"layer": "looks",
+"p": 0.669
+},
+"two-sided jacket": {
+"layer": "looks",
+"p": 0.57
+},
+"unaligned breasts": {
+"layer": "depiction",
+"p": 0.648
+},
+"two-sided fabric": {
+"layer": "looks",
+"p": 0.431
+},
+"bikini top aside": {
+"layer": "depiction",
+"p": 0.729
+},
+"flat screen tv": {
+"layer": "scene",
+"p": 0.587
+},
+"television": {
+"layer": "scene",
+"p": 0.617
+},
+"high ponytail": {
+"layer": "looks",
+"p": 0.655
+},
+"demon": {
+"layer": "emotion",
+"p": 0.367
+},
+"slurping": {
+"layer": "scene",
+"p": 0.38
+},
+"expressionless": {
+"layer": "emotion",
+"p": 0.445
+},
+"grey pants": {
+"layer": "looks",
+"p": 0.589
+},
+"grabbing another's chin": {
+"layer": "act",
+"p": 0.821
+},
+"asymmetrical bangs": {
+"layer": "looks",
+"p": 0.735
+},
+"off-shoulder dress": {
+"layer": "looks",
+"p": 0.772
+},
+"pink dress": {
+"layer": "looks",
+"p": 0.655
+},
+"pantylines": {
+"layer": "depiction",
+"p": 0.348
+},
+"santa dress": {
+"layer": "looks",
+"p": 0.751
+},
+"hands on another's neck": {
+"layer": "act",
+"p": 0.863
+},
+"santa costume": {
+"layer": "looks",
+"p": 0.721
+},
+"fur trim": {
+"layer": "looks",
+"p": 0.789
+},
+"santa hat": {
+"layer": "looks",
+"p": 0.624
+},
+"crystal": {
+"layer": "scene",
+"p": 0.612
+},
+"grinding": {
+"layer": "emotion",
+"p": 0.333
+},
+"kimono partially removed": {
+"layer": "depiction",
+"p": 0.606
+},
+"mind break": {
+"layer": "scene",
+"p": 0.416
+},
+"shorts around one leg": {
+"layer": "depiction",
+"p": 0.555
+},
+"yellow shirt": {
+"layer": "looks",
+"p": 0.403
+},
+"pink shorts": {
+"layer": "looks",
+"p": 0.565
+},
+"spot color": {
+"layer": "scene",
+"p": 0.562
+},
+"mole on neck": {
+"layer": "depiction",
+"p": 0.421
+},
+"open pajamas": {
+"layer": "depiction",
+"p": 0.574
+},
+"pink pajamas": {
+"layer": "looks",
+"p": 0.61
+},
+"genderswap": {
+"layer": "looks",
+"p": 0.252
+},
+"genderswap (mtf)": {
+"layer": "looks",
+"p": 0.259
+},
+"pants around one leg": {
+"layer": "depiction",
+"p": 0.558
+},
+"back bow": {
+"layer": "looks",
+"p": 0.392
+},
+"raglan sleeves": {
+"layer": "looks",
+"p": 0.739
+},
+"pink bow": {
+"layer": "looks",
+"p": 0.76
+},
+"leggings": {
+"layer": "looks",
+"p": 0.576
+},
+"black leggings": {
+"layer": "looks",
+"p": 0.714
+},
+"teardrop facial mark": {
+"layer": "emotion",
+"p": 0.61
+},
+"blue armband": {
+"layer": "looks",
+"p": 0.729
+},
+"braided bun": {
+"layer": "looks",
+"p": 0.729
+},
+"headband": {
+"layer": "looks",
+"p": 0.698
+},
+"bell earrings": {
+"layer": "looks",
+"p": 0.806
+},
+"cow ears": {
+"layer": "looks",
+"p": 0.583
+},
+"cow horns": {
+"layer": "looks",
+"p": 0.506
+},
+"cheek press": {
+"layer": "emotion",
+"p": 0.38
+},
+"unworn pantyhose": {
+"layer": "depiction",
+"p": 0.512
+},
+"emphasis lines": {
+"layer": "scene",
+"p": 0.576
+},
+"struggling": {
+"layer": "emotion",
+"p": 0.401
+},
+"frilled leotard": {
+"layer": "looks",
+"p": 0.677
+},
+"zipper pull tab": {
+"layer": "looks",
+"p": 0.477
+},
+"harness": {
+"layer": "depiction",
+"p": 0.31
+},
+"chest harness": {
+"layer": "looks",
+"p": 0.511
+},
+"sanpaku": {
+"layer": "emotion",
+"p": 0.407
+},
+"torn shirt": {
+"layer": "depiction",
+"p": 0.399
+},
+"lying on lap": {
+"layer": "act",
+"p": 0.633
+},
+"o-ring choker": {
+"layer": "looks",
+"p": 0.802
+},
+":/": {
+"layer": "emotion",
+"p": 0.653
+},
+"knees to chest": {
+"layer": "depiction",
+"p": 0.417
+},
+"bandaid on leg": {
+"layer": "depiction",
+"p": 0.452
+},
+"track suit": {
+"layer": "looks",
+"p": 0.675
+},
+"pink track suit": {
+"layer": "looks",
+"p": 0.788
+},
+"taut clothes": {
+"layer": "depiction",
+"p": 0.442
+},
+"taut dress": {
+"layer": "looks",
+"p": 0.542
+},
+"black cardigan": {
+"layer": "looks",
+"p": 0.815
+},
+"bound legs": {
+"layer": "depiction",
+"p": 0.462
+},
+"dark nipples": {
+"layer": "depiction",
+"p": 0.48
+},
+"handcuffs": {
+"layer": "act",
+"p": 0.488
+},
+"ankle cuffs": {
+"layer": "looks",
+"p": 0.605
+},
+"anal beads": {
+"layer": "act",
+"p": 0.489
+},
+"cuffs": {
+"layer": "looks",
+"p": 0.326
+},
+"military uniform": {
+"layer": "looks",
+"p": 0.682
+},
+"unbuttoned shirt": {
+"layer": "depiction",
+"p": 0.607
+},
+"lace-trimmed panties": {
+"layer": "looks",
+"p": 0.628
+},
+"antlers": {
+"layer": "looks",
+"p": 0.426
+},
+"futon": {
+"layer": "scene",
+"p": 0.464
+},
+"handsfree paizuri": {
+"layer": "act",
+"p": 0.631
+},
+"red pupils": {
+"layer": "emotion",
+"p": 0.373
+},
+"arm under breasts": {
+"layer": "depiction",
+"p": 0.679
+},
+"potted plant": {
+"layer": "scene",
+"p": 0.659
+},
+"taking picture": {
+"layer": "scene",
+"p": 0.629
+},
+"plant": {
+"layer": "scene",
+"p": 0.644
+},
+"blurry foreground": {
+"layer": "scene",
+"p": 0.752
+},
+"public indecency": {
+"layer": "emotion",
+"p": 0.306
+},
+"nape": {
+"layer": "depiction",
+"p": 0.36
+},
+"short ponytail": {
+"layer": "looks",
+"p": 0.727
+},
+"pink kimono": {
+"layer": "looks",
+"p": 0.808
+},
+"blue cardigan": {
+"layer": "looks",
+"p": 0.831
+},
+"hand around waist": {
+"layer": "act",
+"p": 0.72
+},
+"wispy bangs": {
+"layer": "looks",
+"p": 0.656
+},
+"leash pull": {
+"layer": "depiction",
+"p": 0.343
+},
+"backlighting": {
+"layer": "scene",
+"p": 0.608
+},
+":p": {
+"layer": "emotion",
+"p": 0.553
+},
+"biting": {
+"layer": "emotion",
+"p": 0.545
+},
+"cape": {
+"layer": "looks",
+"p": 0.605
+},
+"white pajamas": {
+"layer": "looks",
+"p": 0.707
+},
+"crooked eyewear": {
+"layer": "looks",
+"p": 0.415
+},
+"naked ribbon": {
+"layer": "looks",
+"p": 0.464
+},
+"anime coloring": {
+"layer": "looks",
+"p": 0.481
+},
+"mole on thigh": {
+"layer": "depiction",
+"p": 0.633
+},
+"dolphin shorts": {
+"layer": "looks",
+"p": 0.559
+},
+"grey hoodie": {
+"layer": "looks",
+"p": 0.672
+},
+"white pants": {
+"layer": "looks",
+"p": 0.648
+},
+"two-tone pants": {
+"layer": "looks",
+"p": 0.815
+},
+"buttjob": {
+"layer": "act",
+"p": 0.623
+},
+"long sidelocks": {
+"layer": "scene",
+"p": 0.272
+},
+"frilled dress": {
+"layer": "looks",
+"p": 0.752
+},
+"white cape": {
+"layer": "looks",
+"p": 0.817
+},
+"tied to stake": {
+"layer": "act",
+"p": 0.466
+},
+"after rape": {
+"layer": "act",
+"p": 0.542
+},
+"black horns": {
+"layer": "looks",
+"p": 0.684
+},
+"single wing": {
+"layer": "scene",
+"p": 0.283
+},
+"nipple rub": {
+"layer": "act",
+"p": 0.506
+},
+"molestation": {
+"layer": "act",
+"p": 0.508
+},
+"white neckerchief": {
+"layer": "looks",
+"p": 0.815
+},
+"impregnation": {
+"layer": "act",
+"p": 0.513
+},
+"ovum": {
+"layer": "scene",
+"p": 0.435
+},
+"sperm cell": {
+"layer": "scene",
+"p": 0.541
+},
+"fertilization": {
+"layer": "scene",
+"p": 0.543
+},
+"mouth pull": {
+"layer": "emotion",
+"p": 0.412
+},
+"penis to breast": {
+"layer": "act",
+"p": 0.465
+},
+"pink hat": {
+"layer": "looks",
+"p": 0.537
+},
+"black scrunchie": {
+"layer": "looks",
+"p": 0.894
+},
+"ribbon choker": {
+"layer": "looks",
+"p": 0.891
+},
+"bikini top lift": {
+"layer": "depiction",
+"p": 0.811
+},
+"red leash": {
+"layer": "looks",
+"p": 0.359
+},
+"animal collar": {
+"layer": "looks",
+"p": 0.609
+},
+"jitome": {
+"layer": "scene",
+"p": 0.329
+},
+"print dress": {
+"layer": "looks",
+"p": 0.803
+},
+"back cutout": {
+"layer": "depiction",
+"p": 0.422
+},
+"pink camisole": {
+"layer": "looks",
+"p": 0.626
+},
+"bun cover": {
+"layer": "looks",
+"p": 0.54
+},
+"slippers": {
+"layer": "looks",
+"p": 0.417
+},
+"lace panties": {
+"layer": "looks",
+"p": 0.484
+},
+"crotchless": {
+"layer": "depiction",
+"p": 0.552
+},
+"crotchless panties": {
+"layer": "depiction",
+"p": 0.508
+},
+"jimiko": {
+"layer": "looks",
+"p": 0.246
+},
+"pink lips": {
+"layer": "emotion",
+"p": 0.476
+},
+"two tails": {
+"layer": "looks",
+"p": 0.358
+},
+"pink scrunchie": {
+"layer": "looks",
+"p": 0.862
+},
+"cum on legs": {
+"layer": "act",
+"p": 0.394
+},
+"tacet mark (wuthering waves)": {
+"layer": "looks",
+"p": 0.387
+},
+"walk-in": {
+"layer": "scene",
+"p": 0.479
+},
+"grey kimono": {
+"layer": "looks",
+"p": 0.836
+},
+"bulge": {
+"layer": "depiction",
+"p": 0.531
+},
+"lower body": {
+"layer": "depiction",
+"p": 0.455
+},
+"desk lamp": {
+"layer": "scene",
+"p": 0.635
+},
+"erection under clothes": {
+"layer": "act",
+"p": 0.387
+},
+"goggles on head": {
+"layer": "looks",
+"p": 0.463
+},
+"curled up": {
+"layer": "emotion",
+"p": 0.357
+},
+"cheerleader": {
+"layer": "scene",
+"p": 0.279
+},
+"side-tie shirt": {
+"layer": "looks",
+"p": 0.735
+},
+"buruma aside": {
+"layer": "scene",
+"p": 0.248
+},
+"latex thighhighs": {
+"layer": "looks",
+"p": 0.49
+},
+"latex gloves": {
+"layer": "act",
+"p": 0.321
+},
+"buruma": {
+"layer": "scene",
+"p": 0.271
+},
+"livestream": {
+"layer": "scene",
+"p": 0.444
+},
+"blue buruma": {
+"layer": "looks",
+"p": 0.688
+},
+"chat log": {
+"layer": "scene",
+"p": 0.467
+},
+"shorts pull": {
+"layer": "depiction",
+"p": 0.662
+},
+"magical girl": {
+"layer": "looks",
+"p": 0.423
+},
+"polka dot bow": {
+"layer": "looks",
+"p": 0.856
+},
+"lolita fashion": {
+"layer": "looks",
+"p": 0.733
+},
+"body control": {
+"layer": "scene",
+"p": 0.288
+},
+"spoken sweatdrop": {
+"layer": "emotion",
+"p": 0.529
+},
+"gothic lolita": {
+"layer": "looks",
+"p": 0.892
+},
+"yes-no pillow": {
+"layer": "scene",
+"p": 0.347
+},
+"cervical penetration": {
+"layer": "act",
+"p": 0.81
+},
+"spreading own anus": {
+"layer": "act",
+"p": 0.556
+},
+"red leotard": {
+"layer": "looks",
+"p": 0.688
+},
+"dot mouth": {
+"layer": "emotion",
+"p": 0.628
+},
+"cropped torso": {
+"layer": "depiction",
+"p": 0.502
+},
+"inseki": {
+"layer": "scene",
+"p": 0.323
+},
+"jacket lift": {
+"layer": "depiction",
+"p": 0.514
+},
+"egg vibrator": {
+"layer": "act",
+"p": 0.503
+},
+"covered clitoris": {
+"layer": "act",
+"p": 0.358
+},
+"grey headband": {
+"layer": "looks",
+"p": 0.9
+},
+"half-closed eye": {
+"layer": "emotion",
+"p": 0.56
+},
+"jirai kei": {
+"layer": "looks",
+"p": 0.721
+},
+"shoulder cutout": {
+"layer": "depiction",
+"p": 0.544
+},
+"underwear only": {
+"layer": "depiction",
+"p": 0.583
+},
+"groping motion": {
+"layer": "act",
+"p": 0.738
+},
+"holding clothes": {
+"layer": "depiction",
+"p": 0.367
+},
+"holding unworn clothes": {
+"layer": "depiction",
+"p": 0.367
+},
+"pink pupils": {
+"layer": "looks",
+"p": 0.407
+},
+"holding underwear": {
+"layer": "depiction",
+"p": 0.461
+},
+"wide sleeves": {
+"layer": "looks",
+"p": 0.607
+},
+"horizontal pupils": {
+"layer": "scene",
+"p": 0.366
+},
+"horn ribbon": {
+"layer": "looks",
+"p": 0.605
+},
+"strapless dress": {
+"layer": "looks",
+"p": 0.697
+},
+"coat": {
+"layer": "looks",
+"p": 0.43
+},
+"fake horns": {
+"layer": "looks",
+"p": 0.678
+},
+"half up half down braid": {
+"layer": "looks",
+"p": 0.632
+},
+"braided ponytail": {
+"layer": "looks",
+"p": 0.767
+},
+"holding another's legs": {
+"layer": "act",
+"p": 0.913
+},
+"glowing": {
+"layer": "scene",
+"p": 0.539
+},
+"glowing eyes": {
+"layer": "emotion",
+"p": 0.42
+},
+"biceps": {
+"layer": "depiction",
+"p": 0.37
+},
+"leotard pull": {
+"layer": "depiction",
+"p": 0.682
+},
+"green sleeves": {
+"layer": "looks",
+"p": 0.608
+},
+"red shoes": {
+"layer": "looks",
+"p": 0.505
+},
+"inverted cross": {
+"layer": "scene",
+"p": 0.397
+},
+"femdom": {
+"layer": "act",
+"p": 0.536
+},
+"cross": {
+"layer": "scene",
+"p": 0.511
+},
+"qipao": {
+"layer": "looks",
+"p": 0.682
+},
+"tissue": {
+"layer": "scene",
+"p": 0.319
+},
+"sticker": {
+"layer": "scene",
+"p": 0.616
+},
+"ear wiggle": {
+"layer": "emotion",
+"p": 0.391
+},
+"own hands together": {
+"layer": "act",
+"p": 0.395
+},
+"heart sticker": {
+"layer": "scene",
+"p": 0.461
+},
+"orange panties": {
+"layer": "looks",
+"p": 0.482
+},
+"colored condom": {
+"layer": "act",
+"p": 0.353
+},
+"thigh boots": {
+"layer": "looks",
+"p": 0.671
+},
+"dangling": {
+"layer": "depiction",
+"p": 0.264
+},
+"thighhighs under boots": {
+"layer": "looks",
+"p": 0.54
+},
+"foot dangle": {
+"layer": "act",
+"p": 0.343
+},
+"pussy grip": {
+"layer": "act",
+"p": 0.635
+},
+"green hat": {
+"layer": "looks",
+"p": 0.431
+},
+"tail grab": {
+"layer": "act",
+"p": 0.567
+},
+"animal hands": {
+"layer": "looks",
+"p": 0.298
+},
+"brown gloves": {
+"layer": "looks",
+"p": 0.675
+},
+"front-tie bikini top": {
+"layer": "looks",
+"p": 0.616
+},
+"hands on own legs": {
+"layer": "act",
+"p": 0.611
+},
+"cushion": {
+"layer": "scene",
+"p": 0.55
+},
+"pillow bite": {
+"layer": "act",
+"p": 0.395
+},
+"cone hair bun": {
+"layer": "looks",
+"p": 0.743
+},
+"top hat": {
+"layer": "looks",
+"p": 0.445
+},
+"opaque glasses": {
+"layer": "looks",
+"p": 0.433
+},
+"bath yukata": {
+"layer": "looks",
+"p": 0.617
+},
+"zzz": {
+"layer": "emotion",
+"p": 0.462
+},
+"curled fingers": {
+"layer": "emotion",
+"p": 0.262
+},
+"w arms": {
+"layer": "depiction",
+"p": 0.298
+},
+"mirror": {
+"layer": "scene",
+"p": 0.528
+},
+"pillarboxed": {
+"layer": "scene",
+"p": 0.519
+},
+"black coat": {
+"layer": "looks",
+"p": 0.752
+},
+"naked coat": {
+"layer": "depiction",
+"p": 0.418
+},
+"pelvic curtain aside": {
+"layer": "depiction",
+"p": 0.682
+},
+"gold trim": {
+"layer": "looks",
+"p": 0.428
+},
+"bite mark on breast": {
+"layer": "depiction",
+"p": 0.553
+},
+"juliet sleeves": {
+"layer": "looks",
+"p": 0.701
+},
+"layered clothes": {
+"layer": "looks",
+"p": 0.646
+},
+"annoyed": {
+"layer": "emotion",
+"p": 0.609
+},
+"sitting backwards": {
+"layer": "act",
+"p": 0.343
+},
+"sideways glance": {
+"layer": "emotion",
+"p": 0.613
+},
+"vest lift": {
+"layer": "depiction",
+"p": 0.571
+},
+"green-framed eyewear": {
+"layer": "looks",
+"p": 0.834
+},
+"bandaids on nipples": {
+"layer": "depiction",
+"p": 0.608
+},
+"partially unzipped": {
+"layer": "depiction",
+"p": 0.62
+},
+"trap": {
+"layer": "act",
+"p": 0.281
+},
+"white shoes": {
+"layer": "looks",
+"p": 0.587
+},
+"peaked cap": {
+"layer": "looks",
+"p": 0.54
+},
+"hand on another's cheek": {
+"layer": "act",
+"p": 0.662
+},
+"netorase": {
+"layer": "act",
+"p": 0.442
+},
+"long dress": {
+"layer": "looks",
+"p": 0.687
+},
+"penis on head": {
+"layer": "act",
+"p": 0.44
+},
+"standing missionary": {
+"layer": "act",
+"p": 0.703
+},
+"arm hug": {
+"layer": "act",
+"p": 0.693
+},
+"split mouth": {
+"layer": "emotion",
+"p": 0.701
+},
+"purple jacket": {
+"layer": "looks",
+"p": 0.7
+},
+"lipstick ring": {
+"layer": "looks",
+"p": 0.597
+},
+"black boots": {
+"layer": "looks",
+"p": 0.608
+},
+"head hug": {
+"layer": "act",
+"p": 0.63
+},
+"car interior": {
+"layer": "scene",
+"p": 0.538
+},
+"high heel boots": {
+"layer": "looks",
+"p": 0.65
+},
+"crotchless bodysuit": {
+"layer": "looks",
+"p": 0.501
+},
+"micro shorts": {
+"layer": "depiction",
+"p": 0.427
+},
+"aqua panties": {
+"layer": "looks",
+"p": 0.607
+},
+"black skin": {
+"layer": "looks",
+"p": 0.282
+},
+"cunnilingus": {
+"layer": "act",
+"p": 0.691
+},
+"implied cunnilingus": {
+"layer": "act",
+"p": 0.745
+},
+"grey camisole": {
+"layer": "looks",
+"p": 0.679
+},
+"underbust": {
+"layer": "depiction",
+"p": 0.468
+},
+"bedroom": {
+"layer": "scene",
+"p": 0.567
+},
+"clothes grab": {
+"layer": "depiction",
+"p": 0.303
+},
+"suspenders": {
+"layer": "looks",
+"p": 0.539
+},
+"flower knot": {
+"layer": "scene",
+"p": 0.373
+},
+"corset": {
+"layer": "looks",
+"p": 0.59
+},
+"food in mouth": {
+"layer": "emotion",
+"p": 0.56
+},
+"underboob": {
+"layer": "depiction",
+"p": 0.633
+},
+"holding condom": {
+"layer": "act",
+"p": 0.682
+},
+"bored": {
+"layer": "emotion",
+"p": 0.385
+},
+"unamused": {
+"layer": "emotion",
+"p": 0.573
+},
+"braided twintails": {
+"layer": "looks",
+"p": 0.818
+},
+"imminent anal": {
+"layer": "act",
+"p": 0.659
+},
+"foot up": {
+"layer": "depiction",
+"p": 0.286
+},
+"micro bikini": {
+"layer": "depiction",
+"p": 0.409
+},
+"frilled bikini": {
+"layer": "looks",
+"p": 0.466
+},
+"bellyjob": {
+"layer": "act",
+"p": 0.527
+},
+"loosely tucked bangs": {
+"layer": "looks",
+"p": 0.611
+},
+"long bangs": {
+"layer": "looks",
+"p": 0.572
+},
+"rabbit hood": {
+"layer": "looks",
+"p": 0.616
+},
+"waitress": {
+"layer": "scene",
+"p": 0.303
+},
+"clothes writing": {
+"layer": "looks",
+"p": 0.506
+},
+"strapless bikini": {
+"layer": "looks",
+"p": 0.612
+},
+"bandeau": {
+"layer": "looks",
+"p": 0.682
+},
+"pink bikini": {
+"layer": "looks",
+"p": 0.576
+},
+"road sign": {
+"layer": "scene",
+"p": 0.669
+},
+"on stairs": {
+"layer": "scene",
+"p": 0.506
+},
+"sign": {
+"layer": "scene",
+"p": 0.566
+},
+"alcohol carton": {
+"layer": "scene",
+"p": 0.547
+},
+"bra visible through clothes": {
+"layer": "depiction",
+"p": 0.594
+},
+"oversized shirt": {
+"layer": "looks",
+"p": 0.583
+},
+"vignetting": {
+"layer": "scene",
+"p": 0.56
+},
+"u u": {
+"layer": "emotion",
+"p": 0.304
+},
+"bruise on leg": {
+"layer": "depiction",
+"p": 0.461
+},
+"pussy juice on fingers": {
+"layer": "act",
+"p": 0.537
+},
+"eyeshadow": {
+"layer": "looks",
+"p": 0.484
+},
+"monitor": {
+"layer": "scene",
+"p": 0.572
+},
+":>": {
+"layer": "emotion",
+"p": 0.5
+},
+"brown hat": {
+"layer": "looks",
+"p": 0.548
+},
+"crotch seam": {
+"layer": "depiction",
+"p": 0.494
+},
+"wet spot": {
+"layer": "depiction",
+"p": 0.409
+},
+"star halo": {
+"layer": "scene",
+"p": 0.498
+},
+"weasel girl": {
+"layer": "looks",
+"p": 0.392
+},
+"weasel ears": {
+"layer": "looks",
+"p": 0.548
+},
+"holding another's wrists": {
+"layer": "act",
+"p": 0.918
+},
+"off-shoulder bikini": {
+"layer": "looks",
+"p": 0.643
+},
+"nipple pull": {
+"layer": "depiction",
+"p": 0.666
+},
+"large insertion": {
+"layer": "scene",
+"p": 0.402
+},
+"after ejaculation": {
+"layer": "act",
+"p": 0.513
+},
+"bun with braided base": {
+"layer": "looks",
+"p": 0.747
+},
+"sexually suggestive": {
+"layer": "act",
+"p": 0.387
+},
+"hand on own leg": {
+"layer": "act",
+"p": 0.574
+},
+"black veil": {
+"layer": "looks",
+"p": 0.505
+},
+"headpat": {
+"layer": "act",
+"p": 0.43
+},
+"triangular headpiece": {
+"layer": "looks",
+"p": 0.809
+},
+"center frills": {
+"layer": "looks",
+"p": 0.575
+},
+"belt collar": {
+"layer": "looks",
+"p": 0.677
+},
+"print bikini": {
+"layer": "looks",
+"p": 0.497
+},
+"floral print bikini": {
+"layer": "looks",
+"p": 0.721
+},
+"forehead": {
+"layer": "emotion",
+"p": 0.532
+},
+"husband and wife": {
+"layer": "act",
+"p": 0.414
+},
+"hand grab": {
+"layer": "act",
+"p": 0.655
+},
+"purple thighhighs": {
+"layer": "looks",
+"p": 0.817
+},
+"two-handed handjob": {
+"layer": "act",
+"p": 0.877
+},
+"scared": {
+"layer": "emotion",
+"p": 0.618
+},
+"torn thighhighs": {
+"layer": "depiction",
+"p": 0.583
+},
+"torn skirt": {
+"layer": "depiction",
+"p": 0.579
+},
+"feathers": {
+"layer": "looks",
+"p": 0.401
+},
+"blue flower": {
+"layer": "scene",
+"p": 0.584
+},
+"bikini bottom pull": {
+"layer": "depiction",
+"p": 0.698
+},
+"holding sex toy": {
+"layer": "act",
+"p": 0.747
+},
+"lotion": {
+"layer": "scene",
+"p": 0.273
+},
+"lubrication": {
+"layer": "scene",
+"p": 0.414
+},
+"twitching womb": {
+"layer": "act",
+"p": 0.274
+},
+"criss-cross halter": {
+"layer": "looks",
+"p": 0.651
+},
+"open shorts": {
+"layer": "depiction",
+"p": 0.728
+},
+"covered pussy": {
+"layer": "depiction",
+"p": 0.359
+},
+"snow": {
+"layer": "scene",
+"p": 0.61
+},
+"side-tie panties": {
+"layer": "looks",
+"p": 0.532
+},
+"w": {
+"layer": "scene",
+"p": 0.423
+},
+"black bridal gauntlets": {
+"layer": "looks",
+"p": 0.909
+},
+"bridal gauntlets": {
+"layer": "looks",
+"p": 0.786
+},
+"presenting": {
+"layer": "scene",
+"p": 0.601
+},
+"butt crack": {
+"layer": "depiction",
+"p": 0.548
+},
+"sweater pull": {
+"layer": "depiction",
+"p": 0.54
+},
+"pussy focus": {
+"layer": "scene",
+"p": 0.309
+},
+"grey necktie": {
+"layer": "looks",
+"p": 0.8
+},
+"between breasts": {
+"layer": "depiction",
+"p": 0.477
+},
+"necktie between breasts": {
+"layer": "depiction",
+"p": 0.478
+},
+"clothes between breasts": {
+"layer": "depiction",
+"p": 0.614
+},
+"two-tone ribbon": {
+"layer": "looks",
+"p": 0.652
+},
+"striped ribbon": {
+"layer": "looks",
+"p": 0.729
+},
+"beanie": {
+"layer": "looks",
+"p": 0.596
+},
+"the pose": {
+"layer": "scene",
+"p": 0.388
+},
+"striped skirt": {
+"layer": "looks",
+"p": 0.795
+},
+"bandaid on pussy": {
+"layer": "depiction",
+"p": 0.4
+},
+"on chair": {
+"layer": "scene",
+"p": 0.375
+},
+"used condom on penis": {
+"layer": "act",
+"p": 0.46
+},
+"layered bikini": {
+"layer": "looks",
+"p": 0.698
+},
+"looking over eyewear": {
+"layer": "looks",
+"p": 0.385
+},
+"pink-tinted eyewear": {
+"layer": "looks",
+"p": 0.824
+},
+"thigh belt": {
+"layer": "looks",
+"p": 0.522
+},
+"sound effects only": {
+"layer": "scene",
+"p": 0.714
+},
+"black rose": {
+"layer": "scene",
+"p": 0.397
+},
+"black flower": {
+"layer": "scene",
+"p": 0.538
+},
+"performance juxtaposition": {
+"layer": "scene",
+"p": 0.521
+},
+"juxtaposition": {
+"layer": "scene",
+"p": 0.646
+},
+"product placement": {
+"layer": "scene",
+"p": 0.481
+},
+"calvin klein": {
+"layer": "looks",
+"p": 0.354
+},
+"underwear writing": {
+"layer": "depiction",
+"p": 0.359
+},
+"open coat": {
+"layer": "looks",
+"p": 0.39
+},
+"feet up": {
+"layer": "depiction",
+"p": 0.305
+},
+"sangvis ferri": {
+"layer": "looks",
+"p": 0.304
+},
+"black overskirt": {
+"layer": "looks",
+"p": 0.792
+},
+"black robe": {
+"layer": "looks",
+"p": 0.767
+},
+"obi": {
+"layer": "looks",
+"p": 0.309
+},
+"robe": {
+"layer": "looks",
+"p": 0.475
+},
+"sash": {
+"layer": "looks",
+"p": 0.391
+},
+"youtou high school uniform": {
+"layer": "looks",
+"p": 0.47
+},
+"yellow dress": {
+"layer": "looks",
+"p": 0.682
+},
+"angel wings": {
+"layer": "looks",
+"p": 0.555
+},
+"soap": {
+"layer": "scene",
+"p": 0.521
+},
+"against door": {
+"layer": "scene",
+"p": 0.475
+},
+"sex toy pull": {
+"layer": "act",
+"p": 0.576
+},
+"string panties": {
+"layer": "depiction",
+"p": 0.536
+},
+"large pectorals": {
+"layer": "depiction",
+"p": 0.526
+},
+"captive bead ring": {
+"layer": "looks",
+"p": 0.448
+},
+"mark under both eyes": {
+"layer": "emotion",
+"p": 0.448
+},
+"pendant": {
+"layer": "scene",
+"p": 0.446
+},
+"leg ribbon": {
+"layer": "looks",
+"p": 0.424
+},
+"ankle ribbon": {
+"layer": "looks",
+"p": 0.701
+},
+"puffy long sleeves": {
+"layer": "looks",
+"p": 0.772
+},
+"blue pajamas": {
+"layer": "looks",
+"p": 0.626
+},
+"dreaming": {
+"layer": "emotion",
+"p": 0.404
+},
+"swallowing": {
+"layer": "emotion",
+"p": 0.407
+},
+"patchwork skin": {
+"layer": "looks",
+"p": 0.503
+},
+"competition swimsuit": {
+"layer": "looks",
+"p": 0.554
+},
+"shackles": {
+"layer": "looks",
+"p": 0.287
+},
+"cross earrings": {
+"layer": "looks",
+"p": 0.831
+},
+"nipple bar": {
+"layer": "depiction",
+"p": 0.444
+},
+"suit": {
+"layer": "looks",
+"p": 0.47
+},
+"black suit": {
+"layer": "looks",
+"p": 0.678
+},
+"formal clothes": {
+"layer": "looks",
+"p": 0.581
+},
+"negligee": {
+"layer": "looks",
+"p": 0.382
+},
+"impossible clothes": {
+"layer": "looks",
+"p": 0.511
+},
+"covered collarbone": {
+"layer": "depiction",
+"p": 0.51
+},
+"aqua-framed eyewear": {
+"layer": "looks",
+"p": 0.888
+},
+"pink thighhighs": {
+"layer": "looks",
+"p": 0.74
+},
+"condom box": {
+"layer": "act",
+"p": 0.372
+},
+"licking tip": {
+"layer": "act",
+"p": 0.438
+},
+"architecture": {
+"layer": "scene",
+"p": 0.692
+},
+"east asian architecture": {
+"layer": "scene",
+"p": 0.536
+},
+"high heel sandals": {
+"layer": "looks",
+"p": 0.535
+},
+"brooch": {
+"layer": "looks",
+"p": 0.733
+},
+"black border": {
+"layer": "scene",
+"p": 0.607
+},
+"thighlet": {
+"layer": "depiction",
+"p": 0.504
+},
+"aqua one-piece swimsuit": {
+"layer": "looks",
+"p": 0.886
+},
+"blue wings": {
+"layer": "looks",
+"p": 0.591
+},
+"side braids": {
+"layer": "looks",
+"p": 0.653
+},
+"corruption": {
+"layer": "scene",
+"p": 0.421
+},
+"captured": {
+"layer": "scene",
+"p": 0.381
+},
+"heart facial mark": {
+"layer": "emotion",
+"p": 0.587
+},
+"mark under eye": {
+"layer": "emotion",
+"p": 0.394
+},
+"facial mark": {
+"layer": "emotion",
+"p": 0.655
+},
+"sagging breasts": {
+"layer": "depiction",
+"p": 0.718
+},
+"revealing clothes": {
+"layer": "depiction",
+"p": 0.523
+},
+"tongue grab": {
+"layer": "act",
+"p": 0.626
+},
+"holding bra": {
+"layer": "depiction",
+"p": 0.469
+},
+"red sweater": {
+"layer": "looks",
+"p": 0.562
+},
+"pointy breasts": {
+"layer": "depiction",
+"p": 0.359
+},
+"dark background": {
+"layer": "scene",
+"p": 0.741
+},
+"ovaries": {
+"layer": "depiction",
+"p": 0.289
+},
+"fallopian tubes": {
+"layer": "depiction",
+"p": 0.282
+},
+"hands on own ass": {
+"layer": "act",
+"p": 0.637
+},
+"fallen angel": {
+"layer": "emotion",
+"p": 0.27
+},
+"tomboy": {
+"layer": "looks",
+"p": 0.381
+},
+"cum on self": {
+"layer": "scene",
+"p": 0.43
+},
+"reclining": {
+"layer": "scene",
+"p": 0.356
+},
+"mole on forehead": {
+"layer": "emotion",
+"p": 0.363
+},
+"grabbing own ass": {
+"layer": "act",
+"p": 0.718
+},
+"dark persona": {
+"layer": "emotion",
+"p": 0.329
+},
+"key earrings": {
+"layer": "looks",
+"p": 0.789
+},
+"white babydoll": {
+"layer": "looks",
+"p": 0.726
+},
+"black hoodie": {
+"layer": "looks",
+"p": 0.69
+},
+"penis over eyes": {
+"layer": "emotion",
+"p": 0.334
+},
+"condom left inside": {
+"layer": "act",
+"p": 0.426
+},
+"blue hat": {
+"layer": "looks",
+"p": 0.347
+},
+"weapon": {
+"layer": "scene",
+"p": 0.441
+},
+"upskirt": {
+"layer": "depiction",
+"p": 0.542
+},
+"red horns": {
+"layer": "looks",
+"p": 0.409
+},
+"horn grab": {
+"layer": "act",
+"p": 0.348
+},
+"multicolored horns": {
+"layer": "looks",
+"p": 0.756
+},
+"aqua trim": {
+"layer": "looks",
+"p": 0.391
+},
+"microphone": {
+"layer": "scene",
+"p": 0.532
+},
+"licking testicle": {
+"layer": "act",
+"p": 0.635
+},
+"cooperative fellatio": {
+"layer": "act",
+"p": 0.898
+},
+"teamwork (sexual)": {
+"layer": "act",
+"p": 0.78
+},
+"angry": {
+"layer": "emotion",
+"p": 0.608
+},
+"skinny": {
+"layer": "depiction",
+"p": 0.376
+},
+"purple coat": {
+"layer": "looks",
+"p": 0.761
+},
+"mature eyes": {
+"layer": "emotion",
+"p": 0.361
+},
+"mother and son": {
+"layer": "act",
+"p": 0.314
+},
+"panty straps": {
+"layer": "depiction",
+"p": 0.489
+},
+"wrinkled skin": {
+"layer": "emotion",
+"p": 0.36
+},
+"too many": {
+"layer": "scene",
+"p": 0.415
+},
+"loose socks": {
+"layer": "depiction",
+"p": 0.454
+},
+"hip vent": {
+"layer": "depiction",
+"p": 0.622
+},
+"male masturbation": {
+"layer": "act",
+"p": 0.536
+},
+"holding card": {
+"layer": "scene",
+"p": 0.324
+},
+"card": {
+"layer": "scene",
+"p": 0.618
+},
+"uno (game)": {
+"layer": "scene",
+"p": 0.541
+},
+"short twintails": {
+"layer": "looks",
+"p": 0.752
+},
+"cum on pussy": {
+"layer": "act",
+"p": 0.368
+},
+"humiliation": {
+"layer": "emotion",
+"p": 0.384
+},
+"controller": {
+"layer": "scene",
+"p": 0.578
+},
+"bottle": {
+"layer": "scene",
+"p": 0.63
+},
+"holding controller": {
+"layer": "act",
+"p": 0.441
+},
+"alcohol": {
+"layer": "scene",
+"p": 0.403
+},
+"thong bikini": {
+"layer": "depiction",
+"p": 0.492
+},
+"neck tattoo": {
+"layer": "looks",
+"p": 0.361
+},
+"bikini bottom only": {
+"layer": "depiction",
+"p": 0.57
+},
+"hand on own stomach": {
+"layer": "act",
+"p": 0.498
+},
+"lap pillow": {
+"layer": "scene",
+"p": 0.342
+},
+"green bowtie": {
+"layer": "looks",
+"p": 0.801
+},
+"crotchless pantyhose": {
+"layer": "depiction",
+"p": 0.443
+},
+"breast sucking": {
+"layer": "act",
+"p": 0.594
+},
+"microdress": {
+"layer": "looks",
+"p": 0.463
+},
+"beads": {
+"layer": "scene",
+"p": 0.456
+},
+"penis shadow": {
+"layer": "act",
+"p": 0.263
+},
+"bad end": {
+"layer": "emotion",
+"p": 0.305
+},
+"loose bowtie": {
+"layer": "looks",
+"p": 0.398
+},
+"half up braid": {
+"layer": "looks",
+"p": 0.634
+},
+"aqua halo": {
+"layer": "looks",
+"p": 0.504
+},
+"uneven eyes": {
+"layer": "emotion",
+"p": 0.583
+},
+"no shirt": {
+"layer": "depiction",
+"p": 0.584
+},
+"black fur": {
+"layer": "looks",
+"p": 0.611
+},
+"orange ribbon": {
+"layer": "looks",
+"p": 0.571
+},
+"white boots": {
+"layer": "looks",
+"p": 0.587
+},
+"red fur": {
+"layer": "looks",
+"p": 0.58
+},
+"see-through body": {
+"layer": "depiction",
+"p": 0.44
+},
+"upside-down kiss": {
+"layer": "act",
+"p": 0.558
+},
+"bandaged leg": {
+"layer": "depiction",
+"p": 0.437
+},
+"mole on collarbone": {
+"layer": "depiction",
+"p": 0.538
+},
+"cardigan partially removed": {
+"layer": "depiction",
+"p": 0.657
+},
+"hand in another's mouth": {
+"layer": "act",
+"p": 0.808
+},
+"brown coat": {
+"layer": "looks",
+"p": 0.652
+},
+"unworn coat": {
+"layer": "looks",
+"p": 0.477
+},
+"ankle grab": {
+"layer": "act",
+"p": 0.615
+},
+"zipper top": {
+"layer": "looks",
+"p": 0.517
+},
+"finger under clothes": {
+"layer": "depiction",
+"p": 0.464
+},
+"hitachi magic wand": {
+"layer": "scene",
+"p": 0.494
+},
+"borrowed design": {
+"layer": "scene",
+"p": 0.394
+},
+"prosthetic arm": {
+"layer": "depiction",
+"p": 0.289
+},
+"against table": {
+"layer": "scene",
+"p": 0.686
+},
+"third eye": {
+"layer": "emotion",
+"p": 0.423
+},
+"hat bow": {
+"layer": "looks",
+"p": 0.759
+},
+"red eyeshadow": {
+"layer": "looks",
+"p": 0.585
+},
+"front slit": {
+"layer": "depiction",
+"p": 0.524
+},
+"hime cut": {
+"layer": "looks",
+"p": 0.611
+},
+"wrestling outfit": {
+"layer": "looks",
+"p": 0.629
+},
+"worried": {
+"layer": "emotion",
+"p": 0.551
+},
+"tail pull": {
+"layer": "depiction",
+"p": 0.367
+},
+"plaid dress": {
+"layer": "looks",
+"p": 0.836
+},
+"jack-o' challenge": {
+"layer": "scene",
+"p": 0.361
+},
+"lace-trimmed bra": {
+"layer": "looks",
+"p": 0.702
+},
+"pain": {
+"layer": "emotion",
+"p": 0.369
+},
+"panicking": {
+"layer": "emotion",
+"p": 0.489
+},
+"enmaided": {
+"layer": "scene",
+"p": 0.287
+},
+"colored tips": {
+"layer": "looks",
+"p": 0.417
+},
+"sports bra peek": {
+"layer": "depiction",
+"p": 0.611
+},
+"licking another's neck": {
+"layer": "act",
+"p": 0.787
+},
+"gold bracelet": {
+"layer": "looks",
+"p": 0.736
+},
+"twincest": {
+"layer": "act",
+"p": 0.614
+},
+"face-to-face": {
+"layer": "emotion",
+"p": 0.472
+},
+"spoken sound effect": {
+"layer": "scene",
+"p": 0.693
+},
+"turtleneck dress": {
+"layer": "looks",
+"p": 0.807
+},
+"half gloves": {
+"layer": "looks",
+"p": 0.467
+},
+"fur-trimmed gloves": {
+"layer": "looks",
+"p": 0.885
+},
+"asymmetrical legwear": {
+"layer": "looks",
+"p": 0.652
+},
+"mismatched legwear": {
+"layer": "looks",
+"p": 0.533
+},
+"long braid": {
+"layer": "looks",
+"p": 0.621
+},
+"ooarai school uniform": {
+"layer": "looks",
+"p": 0.646
+},
+"ffm threesome": {
+"layer": "act",
+"p": 0.733
+},
+"group sex": {
+"layer": "act",
+"p": 0.701
+},
+"threesome": {
+"layer": "act",
+"p": 0.729
+},
+"cross halo": {
+"layer": "looks",
+"p": 0.397
+},
+"extra penises": {
+"layer": "act",
+"p": 0.459
+},
+"white garter straps": {
+"layer": "looks",
+"p": 0.852
+},
+"white choker": {
+"layer": "looks",
+"p": 0.901
+},
+"spanking": {
+"layer": "act",
+"p": 0.601
+},
+"wooden wall": {
+"layer": "scene",
+"p": 0.725
+},
+"unworn socks": {
+"layer": "looks",
+"p": 0.444
+},
+"aqua bra": {
+"layer": "looks",
+"p": 0.626
+},
+"long tongue": {
+"layer": "emotion",
+"p": 0.515
+},
+"forked tongue": {
+"layer": "emotion",
+"p": 0.532
+},
+"sleeveless kimono": {
+"layer": "looks",
+"p": 0.748
+},
+"prehensile tongue": {
+"layer": "emotion",
+"p": 0.396
+},
+"blue scrunchie": {
+"layer": "looks",
+"p": 0.899
+},
+"green shorts": {
+"layer": "looks",
+"p": 0.594
+},
+"pussy press": {
+"layer": "act",
+"p": 0.508
+},
+"polka dot scrunchie": {
+"layer": "looks",
+"p": 0.9
+},
+"bat wings": {
+"layer": "looks",
+"p": 0.51
+},
+"masochism": {
+"layer": "act",
+"p": 0.487
+},
+"orange nails": {
+"layer": "looks",
+"p": 0.501
+},
+"hip focus": {
+"layer": "depiction",
+"p": 0.344
+},
+"mutual orgasm": {
+"layer": "act",
+"p": 0.774
+},
+"projectile lactation": {
+"layer": "act",
+"p": 0.35
+},
+"single glove": {
+"layer": "looks",
+"p": 0.414
+},
+":t": {
+"layer": "emotion",
+"p": 0.587
+},
+"handbag": {
+"layer": "looks",
+"p": 0.569
+},
+"mini crown": {
+"layer": "looks",
+"p": 0.468
+},
+"incoming call": {
+"layer": "scene",
+"p": 0.437
+},
+"sweaty clothes": {
+"layer": "depiction",
+"p": 0.395
+},
+"black eyeliner": {
+"layer": "looks",
+"p": 0.523
+},
+"grey bra": {
+"layer": "looks",
+"p": 0.519
+},
+"outstretched arms": {
+"layer": "act",
+"p": 0.308
+},
+"crossed ankles": {
+"layer": "depiction",
+"p": 0.303
+},
+"sexual harassment": {
+"layer": "act",
+"p": 0.567
+},
+"foreskin pull": {
+"layer": "depiction",
+"p": 0.565
+},
+"pull out": {
+"layer": "depiction",
+"p": 0.489
+},
+"official style": {
+"layer": "scene",
+"p": 0.399
+},
+"+++": {
+"layer": "scene",
+"p": 0.39
+},
+"chocolate": {
+"layer": "scene",
+"p": 0.415
+},
+"box of chocolates": {
+"layer": "scene",
+"p": 0.379
+},
+"heart-shaped chocolate": {
+"layer": "scene",
+"p": 0.374
+},
+"heart-shaped food": {
+"layer": "scene",
+"p": 0.41
+},
+"valentine": {
+"layer": "scene",
+"p": 0.324
+},
+"box": {
+"layer": "scene",
+"p": 0.623
+},
+"black babydoll": {
+"layer": "looks",
+"p": 0.741
+},
+"feet only": {
+"layer": "depiction",
+"p": 0.412
+},
+"multi-strapped bikini bottom": {
+"layer": "looks",
+"p": 0.696
+},
+"pussy juice trail": {
+"layer": "act",
+"p": 0.298
+},
+"aqua jacket": {
+"layer": "looks",
+"p": 0.801
+},
+"jewel butt plug": {
+"layer": "act",
+"p": 0.448
+},
+"butt plug": {
+"layer": "act",
+"p": 0.539
+},
+"subtitled": {
+"layer": "scene",
+"p": 0.571
+},
+"red buruma": {
+"layer": "looks",
+"p": 0.671
+},
+"aged down": {
+"layer": "emotion",
+"p": 0.357
+},
+"heart necklace": {
+"layer": "looks",
+"p": 0.768
+},
+"crown braid": {
+"layer": "looks",
+"p": 0.72
+},
+"off-shoulder sweater": {
+"layer": "looks",
+"p": 0.71
+},
+"dated": {
+"layer": "scene",
+"p": 0.307
+},
+"white serafuku": {
+"layer": "looks",
+"p": 0.822
+},
+"green sailor collar": {
+"layer": "looks",
+"p": 0.914
+},
+"shoe soles": {
+"layer": "scene",
+"p": 0.388
+},
+"navel fingering": {
+"layer": "act",
+"p": 0.471
+},
+"ryona": {
+"layer": "act",
+"p": 0.426
+},
+"police": {
+"layer": "scene",
+"p": 0.451
+},
+"single sidelock": {
+"layer": "scene",
+"p": 0.326
+},
+"purple wings": {
+"layer": "looks",
+"p": 0.737
+},
+"bruise on neck": {
+"layer": "depiction",
+"p": 0.36
+},
+"strangulation mark": {
+"layer": "act",
+"p": 0.339
+},
+"!!": {
+"layer": "scene",
+"p": 0.428
+},
+"no eyebrows": {
+"layer": "emotion",
+"p": 0.422
+},
+"criss-cross straps": {
+"layer": "looks",
+"p": 0.56
+},
+"lower teeth only": {
+"layer": "emotion",
+"p": 0.604
+},
+"sports bra lift": {
+"layer": "depiction",
+"p": 0.759
+},
+"cabinet": {
+"layer": "scene",
+"p": 0.577
+},
+"alternate eye color": {
+"layer": "looks",
+"p": 0.594
+},
+"bangle": {
+"layer": "looks",
+"p": 0.721
+},
+"animal print": {
+"layer": "looks",
+"p": 0.726
+},
+"leopard print": {
+"layer": "looks",
+"p": 0.754
+},
+"sweaty armpits": {
+"layer": "depiction",
+"p": 0.532
+},
+"orange bikini": {
+"layer": "looks",
+"p": 0.614
+},
+"change in common sense": {
+"layer": "scene",
+"p": 0.353
+},
+"sway back": {
+"layer": "scene",
+"p": 0.334
+},
+"panties around one ankle": {
+"layer": "depiction",
+"p": 0.581
+},
+"drugged": {
+"layer": "emotion",
+"p": 0.317
+},
+"syringe": {
+"layer": "scene",
+"p": 0.452
+},
+"cum on chest": {
+"layer": "act",
+"p": 0.376
+},
+"heart earrings": {
+"layer": "looks",
+"p": 0.798
+},
+"frilled wrist cuffs": {
+"layer": "looks",
+"p": 0.756
+},
+"finger sucking": {
+"layer": "act",
+"p": 0.413
+},
+"asymmetrical horns": {
+"layer": "looks",
+"p": 0.504
+},
+"star necklace": {
+"layer": "looks",
+"p": 0.768
+},
+"uneven legwear": {
+"layer": "depiction",
+"p": 0.501
+},
+"black apron": {
+"layer": "looks",
+"p": 0.748
+},
+"naked apron": {
+"layer": "depiction",
+"p": 0.461
+},
+"blue gloves": {
+"layer": "looks",
+"p": 0.515
+},
+"letterboxed": {
+"layer": "scene",
+"p": 0.65
+},
+"spaghetti strap": {
+"layer": "looks",
+"p": 0.528
+},
+"lipstick": {
+"layer": "emotion",
+"p": 0.38
+},
+"leggings pull": {
+"layer": "depiction",
+"p": 0.696
+},
+"coif": {
+"layer": "looks",
+"p": 0.432
+},
+"white robe": {
+"layer": "looks",
+"p": 0.724
+},
+"fingering through clothes": {
+"layer": "act",
+"p": 0.361
+},
+"through clothes": {
+"layer": "depiction",
+"p": 0.306
+},
+"bikini bottom around leg": {
+"layer": "depiction",
+"p": 0.697
+},
+"fur-trimmed jacket": {
+"layer": "looks",
+"p": 0.893
+},
+"tie clip": {
+"layer": "looks",
+"p": 0.66
+},
+"torn shorts": {
+"layer": "depiction",
+"p": 0.586
+},
+"popsicle": {
+"layer": "scene",
+"p": 0.453
+},
+"green sweater": {
+"layer": "looks",
+"p": 0.638
+},
+"white nightgown": {
+"layer": "looks",
+"p": 0.811
+},
+"nightgown": {
+"layer": "looks",
+"p": 0.669
+},
+"sepia": {
+"layer": "scene",
+"p": 0.466
+},
+"scar on arm": {
+"layer": "depiction",
+"p": 0.49
+},
+"neck grab": {
+"layer": "act",
+"p": 0.706
+},
+"bandaid on arm": {
+"layer": "depiction",
+"p": 0.408
+},
+"knees together feet apart": {
+"layer": "depiction",
+"p": 0.341
+},
+"tail wagging": {
+"layer": "act",
+"p": 0.267
+},
+"diagonal-striped necktie": {
+"layer": "looks",
+"p": 0.83
+},
+"green necktie": {
+"layer": "looks",
+"p": 0.761
+},
+"striped necktie": {
+"layer": "looks",
+"p": 0.827
+},
+"grey bodysuit": {
+"layer": "looks",
+"p": 0.704
+},
+"o-ring belt": {
+"layer": "looks",
+"p": 0.493
+},
+"profanity": {
+"layer": "emotion",
+"p": 0.376
+},
+"green nails": {
+"layer": "looks",
+"p": 0.516
+},
+"pee": {
+"layer": "scene",
+"p": 0.34
+},
+"bladder": {
+"layer": "depiction",
+"p": 0.416
+},
+"arm over head": {
+"layer": "act",
+"p": 0.366
+},
+"hands on another's shoulder": {
+"layer": "act",
+"p": 0.831
+},
+"air jordan": {
+"layer": "looks",
+"p": 0.447
+},
+"fox mask": {
+"layer": "looks",
+"p": 0.615
+},
+"mask on head": {
+"layer": "looks",
+"p": 0.28
+},
+"sleepy": {
+"layer": "emotion",
+"p": 0.512
+},
+"footjob": {
+"layer": "act",
+"p": 0.532
+},
+"cum on feet": {
+"layer": "scene",
+"p": 0.376
+},
+"glass table": {
+"layer": "scene",
+"p": 0.735
+},
+"stomping": {
+"layer": "emotion",
+"p": 0.264
+},
+"stepped on": {
+"layer": "scene",
+"p": 0.272
+},
+"crotch stomping": {
+"layer": "act",
+"p": 0.539
+},
+"picture frame": {
+"layer": "scene",
+"p": 0.715
+},
+"purple collar": {
+"layer": "looks",
+"p": 0.783
+},
+"excessive cum": {
+"layer": "scene",
+"p": 0.321
+},
+"cum on legwear": {
+"layer": "depiction",
+"p": 0.269
+},
+"raised eyebrow": {
+"layer": "emotion",
+"p": 0.645
+},
+"white leotard": {
+"layer": "looks",
+"p": 0.752
+},
+"grey pantyhose": {
+"layer": "looks",
+"p": 0.623
+},
+"ceiling": {
+"layer": "scene",
+"p": 0.724
+},
+"handheld game console": {
+"layer": "scene",
+"p": 0.467
+},
+"holding handheld game console": {
+"layer": "act",
+"p": 0.437
+},
+"3:": {
+"layer": "scene",
+"p": 0.504
+},
+"open bra": {
+"layer": "depiction",
+"p": 0.678
+},
+"cow print thighhighs": {
+"layer": "looks",
+"p": 0.867
+},
+"print thighhighs": {
+"layer": "looks",
+"p": 0.682
+},
+"cow print": {
+"layer": "looks",
+"p": 0.664
+},
+"print gloves": {
+"layer": "looks",
+"p": 0.53
+},
+"cow print gloves": {
+"layer": "looks",
+"p": 0.894
+},
+"selfie": {
+"layer": "scene",
+"p": 0.403
+},
+"contrapposto": {
+"layer": "scene",
+"p": 0.36
+},
+"chest jewel": {
+"layer": "looks",
+"p": 0.479
+},
+"zoom layer": {
+"layer": "scene",
+"p": 0.764
+},
+"track uniform": {
+"layer": "looks",
+"p": 0.472
+},
+"blue tail": {
+"layer": "looks",
+"p": 0.567
+},
+"adapted costume": {
+"layer": "looks",
+"p": 0.73
+},
+"v legs": {
+"layer": "depiction",
+"p": 0.472
+},
+"o-ring thigh strap": {
+"layer": "looks",
+"p": 0.466
+},
+"center-flap bangs": {
+"layer": "looks",
+"p": 0.657
+},
+"dark": {
+"layer": "scene",
+"p": 0.499
+},
+"hand on own face": {
+"layer": "emotion",
+"p": 0.468
+},
+"red panties": {
+"layer": "looks",
+"p": 0.411
+},
+"headset": {
+"layer": "scene",
+"p": 0.333
+},
+"mole under each eye": {
+"layer": "emotion",
+"p": 0.398
+},
+"undressing another": {
+"layer": "act",
+"p": 0.451
+},
+"public use": {
+"layer": "scene",
+"p": 0.538
+},
+"seductive smile": {
+"layer": "emotion",
+"p": 0.634
+},
+"on table": {
+"layer": "scene",
+"p": 0.651
+},
+"bent over furniture": {
+"layer": "act",
+"p": 0.302
+},
+"ruler": {
+"layer": "scene",
+"p": 0.638
+},
+"arms at sides": {
+"layer": "depiction",
+"p": 0.464
+},
+"brown belt": {
+"layer": "looks",
+"p": 0.77
+},
+"^ ^": {
+"layer": "scene",
+"p": 0.359
+},
+"c:": {
+"layer": "scene",
+"p": 0.477
+},
+"bucket hat": {
+"layer": "looks",
+"p": 0.745
+},
+"taut shirt": {
+"layer": "looks",
+"p": 0.411
+},
+"heart ahoge": {
+"layer": "looks",
+"p": 0.337
+},
+"vertical-striped skirt": {
+"layer": "looks",
+"p": 0.793
+},
+"can": {
+"layer": "scene",
+"p": 0.555
+},
+"shoulder bag": {
+"layer": "looks",
+"p": 0.624
+},
+"long skirt": {
+"layer": "looks",
+"p": 0.656
+},
+"grimace": {
+"layer": "emotion",
+"p": 0.669
+},
+"grey serafuku": {
+"layer": "looks",
+"p": 0.818
+},
+"smirk": {
+"layer": "emotion",
+"p": 0.799
+},
+"black fundoshi": {
+"layer": "looks",
+"p": 0.606
+},
+"fundoshi": {
+"layer": "depiction",
+"p": 0.393
+},
+"forehead jewel": {
+"layer": "looks",
+"p": 0.502
+},
+"angry sex": {
+"layer": "act",
+"p": 0.645
+},
+"grey capelet": {
+"layer": "looks",
+"p": 0.899
+},
+"shibari over clothes": {
+"layer": "act",
+"p": 0.349
+},
+"pink pantyhose": {
+"layer": "looks",
+"p": 0.534
+},
+"mustache": {
+"layer": "emotion",
+"p": 0.395
+},
+"backpack": {
+"layer": "scene",
+"p": 0.395
+},
+"randoseru": {
+"layer": "looks",
+"p": 0.533
+},
+"dry humping": {
+"layer": "act",
+"p": 0.672
+},
+"squeans": {
+"layer": "scene",
+"p": 0.346
+},
+"humping": {
+"layer": "act",
+"p": 0.684
+},
+"holding can": {
+"layer": "scene",
+"p": 0.402
+},
+"sunflower": {
+"layer": "scene",
+"p": 0.606
+},
+"grey shorts": {
+"layer": "looks",
+"p": 0.595
+},
+"cat print": {
+"layer": "scene",
+"p": 0.389
+},
+"torn pants": {
+"layer": "depiction",
+"p": 0.497
+},
+"cloudy sky": {
+"layer": "scene",
+"p": 0.658
+},
+"two-tone eyes": {
+"layer": "looks",
+"p": 0.569
+},
+"brown jacket": {
+"layer": "looks",
+"p": 0.653
+},
+"pink choker": {
+"layer": "looks",
+"p": 0.897
+},
+"cum on hands": {
+"layer": "act",
+"p": 0.518
+},
+"cupping hands": {
+"layer": "act",
+"p": 0.394
+},
+"unworn shoes": {
+"layer": "looks",
+"p": 0.392
+},
+"sake": {
+"layer": "scene",
+"p": 0.464
+},
+"sake bottle": {
+"layer": "scene",
+"p": 0.496
+},
+"bouncing ass": {
+"layer": "act",
+"p": 0.306
+},
+"male underwear": {
+"layer": "looks",
+"p": 0.394
+},
+"drill ponytail": {
+"layer": "looks",
+"p": 0.618
+},
+"parent and child": {
+"layer": "scene",
+"p": 0.452
+},
+"stuffed cat": {
+"layer": "looks",
+"p": 0.355
+},
+"father and daughter": {
+"layer": "act",
+"p": 0.279
+},
+"father and child": {
+"layer": "scene",
+"p": 0.329
+},
+"licking ear": {
+"layer": "act",
+"p": 0.558
+},
+"stuffed animal": {
+"layer": "looks",
+"p": 0.304
+},
+"vampire": {
+"layer": "emotion",
+"p": 0.302
+},
+"moon": {
+"layer": "scene",
+"p": 0.554
+},
+"full moon": {
+"layer": "scene",
+"p": 0.483
+},
+"paint splatter": {
+"layer": "scene",
+"p": 0.69
+},
+"bound ankles": {
+"layer": "depiction",
+"p": 0.336
+},
+"bar (place)": {
+"layer": "scene",
+"p": 0.548
+},
+"cowlick": {
+"layer": "looks",
+"p": 0.497
+},
+"sword": {
+"layer": "scene",
+"p": 0.449
+},
+"white garter belt": {
+"layer": "looks",
+"p": 0.807
+},
+"squirrel tail": {
+"layer": "looks",
+"p": 0.482
+},
+"squirrel girl": {
+"layer": "looks",
+"p": 0.439
+},
+"squirrel ears": {
+"layer": "looks",
+"p": 0.704
+},
+"naked sweater": {
+"layer": "depiction",
+"p": 0.503
+},
+"yellow jacket": {
+"layer": "scene",
+"p": 0.398
+},
+"hair over one eye": {
+"layer": "emotion",
+"p": 0.401
+},
+"side drill": {
+"layer": "scene",
+"p": 0.407
+},
+"drill hair": {
+"layer": "looks",
+"p": 0.373
+},
+"bangs pinned back": {
+"layer": "looks",
+"p": 0.654
+},
+"very long hair": {
+"layer": "looks",
+"p": 0.438
+},
+"green cardigan": {
+"layer": "looks",
+"p": 0.825
+},
+"grey coat": {
+"layer": "looks",
+"p": 0.725
+},
+"animal ear headwear": {
+"layer": "looks",
+"p": 0.913
+},
+"low twin braids": {
+"layer": "looks",
+"p": 0.727
+},
+"triangle": {
+"layer": "scene",
+"p": 0.65
+},
+"triangle facial mark": {
+"layer": "emotion",
+"p": 0.574
+},
+"forehead mark": {
+"layer": "emotion",
+"p": 0.449
+},
+"kabedon": {
+"layer": "act",
+"p": 0.63
+},
+"implied cheating (relationship)": {
+"layer": "act",
+"p": 0.664
+},
+"implied netorare": {
+"layer": "act",
+"p": 0.589
+},
+"shouji": {
+"layer": "scene",
+"p": 0.305
+},
+"head on chest": {
+"layer": "act",
+"p": 0.474
+},
+"tube top": {
+"layer": "looks",
+"p": 0.586
+},
+"perpendicular paizuri": {
+"layer": "act",
+"p": 0.506
+},
+"cum in clothes": {
+"layer": "scene",
+"p": 0.28
+},
+"cow girl": {
+"layer": "looks",
+"p": 0.374
+},
+"single bare foot": {
+"layer": "depiction",
+"p": 0.523
+},
+"floral print sleeves": {
+"layer": "looks",
+"p": 0.745
+},
+"heart pasties": {
+"layer": "looks",
+"p": 0.402
+},
+"gym shorts": {
+"layer": "looks",
+"p": 0.483
+},
+"high-waist pantyhose": {
+"layer": "looks",
+"p": 0.677
+},
+"holding legs": {
+"layer": "act",
+"p": 0.585
+},
+"tiara": {
+"layer": "looks",
+"p": 0.706
+},
+"floral print kimono": {
+"layer": "looks",
+"p": 0.816
+},
+"kimono pull": {
+"layer": "depiction",
+"p": 0.497
+},
+"blue sash": {
+"layer": "looks",
+"p": 0.698
+},
+"print kimono": {
+"layer": "looks",
+"p": 0.674
+},
+"idol clothes": {
+"layer": "looks",
+"p": 0.752
+},
+"head down": {
+"layer": "emotion",
+"p": 0.382
+},
+"dog tags": {
+"layer": "looks",
+"p": 0.421
+},
+"blue male underwear": {
+"layer": "looks",
+"p": 0.542
+},
+"bed frame": {
+"layer": "scene",
+"p": 0.58
+},
+"sunlight": {
+"layer": "scene",
+"p": 0.578
+},
+"cuffed": {
+"layer": "act",
+"p": 0.385
+},
+"cat choker": {
+"layer": "looks",
+"p": 0.857
+},
+"tight clothes": {
+"layer": "depiction",
+"p": 0.397
+},
+"business suit": {
+"layer": "looks",
+"p": 0.629
+},
+"invisible penis": {
+"layer": "act",
+"p": 0.438
+},
+"black capelet": {
+"layer": "looks",
+"p": 0.887
+},
+"snot": {
+"layer": "emotion",
+"p": 0.452
+},
+"sleeve zipper": {
+"layer": "looks",
+"p": 0.614
+},
+"flinch": {
+"layer": "emotion",
+"p": 0.286
+},
+"forced exposure": {
+"layer": "scene",
+"p": 0.285
+},
+"yellow neckerchief": {
+"layer": "looks",
+"p": 0.721
+},
+"assisted exposure": {
+"layer": "scene",
+"p": 0.307
+},
+"green panties": {
+"layer": "looks",
+"p": 0.487
+},
+"water bottle": {
+"layer": "scene",
+"p": 0.606
+},
+"plastic bottle": {
+"layer": "scene",
+"p": 0.641
+},
+"thigh focus": {
+"layer": "depiction",
+"p": 0.364
+},
+"nipple rings": {
+"layer": "depiction",
+"p": 0.428
+},
+"piggyback": {
+"layer": "act",
+"p": 0.606
+},
+"locker": {
+"layer": "scene",
+"p": 0.41
+},
+"thank you": {
+"layer": "scene",
+"p": 0.448
+},
+"scissorhold": {
+"layer": "act",
+"p": 0.45
+},
+"holding syringe": {
+"layer": "act",
+"p": 0.408
+},
+"open dress": {
+"layer": "depiction",
+"p": 0.535
+},
+"fur-trimmed collar": {
+"layer": "looks",
+"p": 0.89
+},
+"yellow-framed eyewear": {
+"layer": "looks",
+"p": 0.801
+},
+"diamond cutout": {
+"layer": "scene",
+"p": 0.366
+},
+"single elbow glove": {
+"layer": "looks",
+"p": 0.571
+},
+"knee up": {
+"layer": "depiction",
+"p": 0.343
+},
+"wide mouth": {
+"layer": "emotion",
+"p": 0.505
+},
+"locker room": {
+"layer": "scene",
+"p": 0.304
+},
+"cow print bikini": {
+"layer": "looks",
+"p": 0.777
+},
+"over-rim eyewear": {
+"layer": "looks",
+"p": 0.759
+},
+"hair flaps": {
+"layer": "looks",
+"p": 0.442
+},
+"sticker on face": {
+"layer": "emotion",
+"p": 0.52
+},
+"eyepatch bikini": {
+"layer": "looks",
+"p": 0.477
+},
+"mole on pussy": {
+"layer": "depiction",
+"p": 0.516
+},
+"skull ring": {
+"layer": "looks",
+"p": 0.757
+},
+"wariza": {
+"layer": "scene",
+"p": 0.373
+},
+"artist self-insert": {
+"layer": "scene",
+"p": 0.648
+},
+"blue camisole": {
+"layer": "looks",
+"p": 0.657
+},
+"lactation through clothes": {
+"layer": "depiction",
+"p": 0.398
+},
+"finger claws": {
+"layer": "looks",
+"p": 0.319
+},
+"fang out": {
+"layer": "emotion",
+"p": 0.613
+},
+"teasing": {
+"layer": "emotion",
+"p": 0.485
+},
+"bit gag": {
+"layer": "emotion",
+"p": 0.396
+},
+"scraped knee": {
+"layer": "depiction",
+"p": 0.504
+},
+"slave": {
+"layer": "act",
+"p": 0.325
+},
+"cardboard box": {
+"layer": "scene",
+"p": 0.629
+},
+"metal collar": {
+"layer": "looks",
+"p": 0.543
+},
+"scratched paint": {
+"layer": "scene",
+"p": 0.508
+},
+"tankini": {
+"layer": "looks",
+"p": 0.598
+},
+"cropped hoodie": {
+"layer": "looks",
+"p": 0.674
+},
+"pulling own clothes": {
+"layer": "depiction",
+"p": 0.599
+},
+"pink pants": {
+"layer": "looks",
+"p": 0.587
+},
+"purple ribbon": {
+"layer": "looks",
+"p": 0.692
+},
+"eating": {
+"layer": "emotion",
+"p": 0.394
+},
+"midriff peek": {
+"layer": "depiction",
+"p": 0.606
+},
+"indian style": {
+"layer": "looks",
+"p": 0.42
+},
+"shoulder blush": {
+"layer": "looks",
+"p": 0.317
+},
+"scowl": {
+"layer": "emotion",
+"p": 0.661
+},
+"white leg warmers": {
+"layer": "looks",
+"p": 0.846
+},
+"school bag": {
+"layer": "looks",
+"p": 0.446
+},
+"single detached sleeve": {
+"layer": "depiction",
+"p": 0.5
+},
+"fuuka academy school uniform": {
+"layer": "looks",
+"p": 0.718
+},
+"open vest": {
+"layer": "depiction",
+"p": 0.478
+},
+"orange vest": {
+"layer": "looks",
+"p": 0.631
+},
+"holster": {
+"layer": "looks",
+"p": 0.376
+},
+"shoulder holster": {
+"layer": "looks",
+"p": 0.401
+},
+"track and field": {
+"layer": "scene",
+"p": 0.558
+},
+"butterfly-shaped pupils": {
+"layer": "looks",
+"p": 0.506
+},
+"chuunibyou": {
+"layer": "looks",
+"p": 0.324
+},
+"stairs": {
+"layer": "scene",
+"p": 0.595
+},
+"uwabaki": {
+"layer": "scene",
+"p": 0.242
+},
+"pill": {
+"layer": "scene",
+"p": 0.352
+},
+"wrist wrap": {
+"layer": "looks",
+"p": 0.476
+},
+"pinstripe skirt": {
+"layer": "looks",
+"p": 0.815
+},
+"pearl earrings": {
+"layer": "looks",
+"p": 0.829
+},
+"face in crotch": {
+"layer": "depiction",
+"p": 0.324
+},
+"hooded vest": {
+"layer": "looks",
+"p": 0.839
+},
+"black garter straps": {
+"layer": "looks",
+"p": 0.848
+},
+"star sticker": {
+"layer": "scene",
+"p": 0.553
+},
+"pom pom (cheerleading)": {
+"layer": "looks",
+"p": 0.425
+},
+"hand on own thigh": {
+"layer": "act",
+"p": 0.582
+},
+"forked eyebrows": {
+"layer": "looks",
+"p": 0.419
+},
+"white corset": {
+"layer": "looks",
+"p": 0.794
+},
+"brown horns": {
+"layer": "looks",
+"p": 0.612
+},
+"cock ring": {
+"layer": "act",
+"p": 0.394
+},
+"reverse footjob": {
+"layer": "act",
+"p": 0.684
+},
+"two-footed footjob": {
+"layer": "act",
+"p": 0.683
+},
+"braided bangs": {
+"layer": "looks",
+"p": 0.758
+},
+"2000s (style)": {
+"layer": "looks",
+"p": 0.537
+},
+"angel": {
+"layer": "scene",
+"p": 0.316
+},
+"heart choker": {
+"layer": "looks",
+"p": 0.88
+},
+"premature ejaculation": {
+"layer": "act",
+"p": 0.52
+},
+"crossed arms": {
+"layer": "act",
+"p": 0.234
+},
+"aran sweater": {
+"layer": "looks",
+"p": 0.686
+},
+"hands on own thighs": {
+"layer": "act",
+"p": 0.487
+},
+"red vest": {
+"layer": "looks",
+"p": 0.598
+},
+"sleeveless jacket": {
+"layer": "looks",
+"p": 0.755
+},
+"sleeping with eyes open": {
+"layer": "emotion",
+"p": 0.562
+},
+"partially submerged": {
+"layer": "scene",
+"p": 0.359
+},
+"power bottom": {
+"layer": "depiction",
+"p": 0.336
+},
+"ceiling light": {
+"layer": "scene",
+"p": 0.731
+},
+"wallpaper (object)": {
+"layer": "scene",
+"p": 0.832
+},
+"gradient-tinted eyewear": {
+"layer": "looks",
+"p": 0.77
+},
+"purple-tinted eyewear": {
+"layer": "looks",
+"p": 0.855
+},
+"projectile cumdrip": {
+"layer": "scene",
+"p": 0.578
+},
+"blue-framed eyewear": {
+"layer": "looks",
+"p": 0.811
+},
+"no pupils": {
+"layer": "scene",
+"p": 0.323
+},
+"pushing": {
+"layer": "scene",
+"p": 0.351
+},
+"pushing away": {
+"layer": "act",
+"p": 0.371
+},
+"implied rape": {
+"layer": "act",
+"p": 0.724
+},
+"pink gloves": {
+"layer": "looks",
+"p": 0.67
+},
+"pushing face": {
+"layer": "emotion",
+"p": 0.594
+},
+"facejob": {
+"layer": "act",
+"p": 0.416
+},
+"short necktie": {
+"layer": "looks",
+"p": 0.666
+},
+"covering another's mouth": {
+"layer": "act",
+"p": 0.451
+},
+"exhibitionism": {
+"layer": "act",
+"p": 0.596
+},
+"mother and child": {
+"layer": "scene",
+"p": 0.317
+},
+"pink belt": {
+"layer": "looks",
+"p": 0.679
+},
+"heart collar": {
+"layer": "looks",
+"p": 0.681
+},
+"basketball uniform": {
+"layer": "looks",
+"p": 0.619
+},
+"blister pack": {
+"layer": "scene",
+"p": 0.345
+},
+"aqua skirt": {
+"layer": "looks",
+"p": 0.817
+},
+"yes": {
+"layer": "scene",
+"p": 0.469
+},
+"knee blush": {
+"layer": "depiction",
+"p": 0.359
+},
+"perky breasts": {
+"layer": "depiction",
+"p": 0.419
+},
+"untied bikini": {
+"layer": "depiction",
+"p": 0.649
+},
+"blue-tinted eyewear": {
+"layer": "looks",
+"p": 0.82
+},
+"vertical-striped thighhighs": {
+"layer": "looks",
+"p": 0.825
+},
+"static": {
+"layer": "scene",
+"p": 0.558
+},
+"gold chain": {
+"layer": "looks",
+"p": 0.443
+},
+"unconventional maid": {
+"layer": "looks",
+"p": 0.323
+},
+"maid bikini": {
+"layer": "looks",
+"p": 0.474
+},
+"massage": {
+"layer": "act",
+"p": 0.337
+},
+"see-through dress": {
+"layer": "looks",
+"p": 0.613
+},
+"good boy (phrase)": {
+"layer": "emotion",
+"p": 0.327
+},
+"caressing cheek": {
+"layer": "emotion",
+"p": 0.523
+},
+"striped sweater": {
+"layer": "looks",
+"p": 0.727
+},
+"torn sweater": {
+"layer": "depiction",
+"p": 0.437
+},
+"cum in nose": {
+"layer": "emotion",
+"p": 0.291
+},
+"cum bubble": {
+"layer": "scene",
+"p": 0.473
+},
+"ankle socks": {
+"layer": "looks",
+"p": 0.754
+},
+"loose necktie": {
+"layer": "looks",
+"p": 0.501
+},
+"haori": {
+"layer": "looks",
+"p": 0.768
+},
+"long earlobes": {
+"layer": "looks",
+"p": 0.557
+},
+"audio jack": {
+"layer": "scene",
+"p": 0.549
+},
+"asymmetrical sidelocks": {
+"layer": "scene",
+"p": 0.252
+},
+"unworn headwear": {
+"layer": "looks",
+"p": 0.676
+},
+"pince-nez": {
+"layer": "looks",
+"p": 0.29
+},
+"t-back": {
+"layer": "depiction",
+"p": 0.281
+},
+"beamed sixteenth notes": {
+"layer": "scene",
+"p": 0.371
+},
+"belly rub": {
+"layer": "act",
+"p": 0.616
+},
+"eighth note": {
+"layer": "scene",
+"p": 0.459
+},
+"kimono lift": {
+"layer": "depiction",
+"p": 0.54
+},
+"purple sailor collar": {
+"layer": "looks",
+"p": 0.933
+},
+"lotion play": {
+"layer": "act",
+"p": 0.479
+},
+"green coat": {
+"layer": "looks",
+"p": 0.656
+},
+"military hat": {
+"layer": "looks",
+"p": 0.724
+},
+"unworn jacket": {
+"layer": "looks",
+"p": 0.583
+},
+"short bangs": {
+"layer": "looks",
+"p": 0.644
+},
+"artistic error": {
+"layer": "scene",
+"p": 0.566
+},
+"low-tied sidelocks": {
+"layer": "looks",
+"p": 0.292
+},
+"gas mask": {
+"layer": "scene",
+"p": 0.299
+},
+"thong leotard": {
+"layer": "looks",
+"p": 0.477
+},
+"pendant choker": {
+"layer": "looks",
+"p": 0.854
+},
+"naked robe": {
+"layer": "depiction",
+"p": 0.385
+},
+"throat grab": {
+"layer": "act",
+"p": 0.777
+},
+"smell": {
+"layer": "scene",
+"p": 0.364
+},
+"no heterochromia": {
+"layer": "looks",
+"p": 0.458
+},
+"parasol": {
+"layer": "scene",
+"p": 0.506
+},
+"side-tie leotard": {
+"layer": "looks",
+"p": 0.723
+},
+"gold dress": {
+"layer": "looks",
+"p": 0.71
+},
+"nonstop nut november": {
+"layer": "act",
+"p": 0.307
+},
+"police uniform": {
+"layer": "looks",
+"p": 0.644
+},
+"police hat": {
+"layer": "looks",
+"p": 0.652
+},
+"policewoman": {
+"layer": "looks",
+"p": 0.277
+},
+"grabbing another's shoulder": {
+"layer": "act",
+"p": 0.881
+},
+"sand": {
+"layer": "scene",
+"p": 0.628
+},
+"kanzashi": {
+"layer": "looks",
+"p": 0.674
+},
+"unbuttoned": {
+"layer": "depiction",
+"p": 0.71
+},
+"tarot": {
+"layer": "scene",
+"p": 0.432
+},
+"pouch": {
+"layer": "scene",
+"p": 0.322
+},
+"tarot card": {
+"layer": "scene",
+"p": 0.462
+},
+"licking finger": {
+"layer": "act",
+"p": 0.555
+},
+"ribbed thighhighs": {
+"layer": "looks",
+"p": 0.769
+},
+"bulge to ass": {
+"layer": "depiction",
+"p": 0.459
+},
+"wizard hat": {
+"layer": "looks",
+"p": 0.645
+},
+"orange halo": {
+"layer": "looks",
+"p": 0.528
+},
+"horned headwear": {
+"layer": "looks",
+"p": 0.822
+},
+"sundress": {
+"layer": "looks",
+"p": 0.542
+},
+"sideways": {
+"layer": "scene",
+"p": 0.387
+},
+"green sweater vest": {
+"layer": "looks",
+"p": 0.83
+},
+"sideless shirt": {
+"layer": "looks",
+"p": 0.516
+},
+"gyaru": {
+"layer": "looks",
+"p": 0.455
+},
+"diamond (shape)": {
+"layer": "scene",
+"p": 0.604
+},
+"dark penis": {
+"layer": "depiction",
+"p": 0.269
+},
+"fur-trimmed sleeves": {
+"layer": "looks",
+"p": 0.868
+},
+"sleeveless turtleneck": {
+"layer": "looks",
+"p": 0.742
+},
+"draph": {
+"layer": "scene",
+"p": 0.447
+},
+"transparent background": {
+"layer": "scene",
+"p": 0.698
+},
+"pale color": {
+"layer": "scene",
+"p": 0.447
+},
+"pink sweater": {
+"layer": "looks",
+"p": 0.638
+},
+"exhausted": {
+"layer": "emotion",
+"p": 0.498
+},
+"white eyes": {
+"layer": "emotion",
+"p": 0.469
+},
+"cat ear legwear": {
+"layer": "looks",
+"p": 0.824
+},
+"front-to-back": {
+"layer": "scene",
+"p": 0.458
+},
+"frottage": {
+"layer": "scene",
+"p": 0.417
+},
+"striped kimono": {
+"layer": "looks",
+"p": 0.861
+},
+"bouncing": {
+"layer": "scene",
+"p": 0.49
+},
+"cum in footwear": {
+"layer": "scene",
+"p": 0.347
+},
+"yellow sleeves": {
+"layer": "looks",
+"p": 0.554
+},
+"pumps": {
+"layer": "scene",
+"p": 0.478
+},
+"orange choker": {
+"layer": "looks",
+"p": 0.879
+},
+"orange skirt": {
+"layer": "looks",
+"p": 0.68
+},
+"wedgie": {
+"layer": "depiction",
+"p": 0.467
+},
+"whisker markings": {
+"layer": "looks",
+"p": 0.553
+},
+"tree": {
+"layer": "scene",
+"p": 0.677
+},
+"on ground": {
+"layer": "scene",
+"p": 0.524
+},
+"mary janes": {
+"layer": "looks",
+"p": 0.74
+},
+"star facial mark": {
+"layer": "emotion",
+"p": 0.561
+},
+"aegyo sal": {
+"layer": "emotion",
+"p": 0.499
+},
+"tail wrap": {
+"layer": "looks",
+"p": 0.476
+},
+"purple shoes": {
+"layer": "looks",
+"p": 0.712
+},
+"hand in another's clothes": {
+"layer": "act",
+"p": 0.736
+},
+"hand in clothes": {
+"layer": "depiction",
+"p": 0.289
+},
+"hand in another's panties": {
+"layer": "act",
+"p": 0.772
+},
+"round table": {
+"layer": "scene",
+"p": 0.718
+},
+"black mask": {
+"layer": "emotion",
+"p": 0.333
+},
+"clitoris clamp": {
+"layer": "act",
+"p": 0.52
+},
+"leotard under clothes": {
+"layer": "depiction",
+"p": 0.495
+},
+"blue eyeshadow": {
+"layer": "looks",
+"p": 0.634
+},
+"black garter belt": {
+"layer": "looks",
+"p": 0.778
+},
+"covering privates": {
+"layer": "scene",
+"p": 0.279
+},
+"mounting": {
+"layer": "scene",
+"p": 0.532
+},
+"39": {
+"layer": "scene",
+"p": 0.406
+},
+"pet play": {
+"layer": "act",
+"p": 0.385
+},
+"red visor": {
+"layer": "looks",
+"p": 0.609
+},
+"high side ponytail": {
+"layer": "looks",
+"p": 0.677
+},
+"watching television": {
+"layer": "emotion",
+"p": 0.373
+},
+"purple bowtie": {
+"layer": "looks",
+"p": 0.856
+},
+"tweaking own nipple": {
+"layer": "depiction",
+"p": 0.553
+},
+"purple scrunchie": {
+"layer": "looks",
+"p": 0.907
+},
+"stirrup footwear": {
+"layer": "looks",
+"p": 0.641
+},
+"hands on another's face": {
+"layer": "act",
+"p": 0.716
+},
+"print pajamas": {
+"layer": "looks",
+"p": 0.782
+},
+"gradient tail": {
+"layer": "scene",
+"p": 0.341
+},
+"criss-cross back-straps": {
+"layer": "looks",
+"p": 0.519
+},
+"narration": {
+"layer": "scene",
+"p": 0.583
+},
+"kogal": {
+"layer": "scene",
+"p": 0.381
+},
+"amesuku gyaru": {
+"layer": "looks",
+"p": 0.384
+},
+"aqua bikini": {
+"layer": "looks",
+"p": 0.629
+},
+"sharp tail": {
+"layer": "looks",
+"p": 0.405
+},
+"mismatched footwear": {
+"layer": "looks",
+"p": 0.484
+},
+"asymmetrical footwear": {
+"layer": "looks",
+"p": 0.668
+},
+"red armband": {
+"layer": "looks",
+"p": 0.507
+},
+"blue sleeves": {
+"layer": "looks",
+"p": 0.633
+},
+"white sweater vest": {
+"layer": "looks",
+"p": 0.807
+},
+"legs back": {
+"layer": "depiction",
+"p": 0.623
+},
+"rectangular eyewear": {
+"layer": "looks",
+"p": 0.753
+},
+"bead bracelet": {
+"layer": "looks",
+"p": 0.687
+},
+"looking at phone": {
+"layer": "emotion",
+"p": 0.403
+},
+"grey hood": {
+"layer": "looks",
+"p": 0.553
+},
+"lace-up boots": {
+"layer": "looks",
+"p": 0.816
+},
+"licking nipple": {
+"layer": "act",
+"p": 0.556
+},
+"buruma pull": {
+"layer": "depiction",
+"p": 0.405
+},
+"black buruma": {
+"layer": "looks",
+"p": 0.702
+},
+"sucking male nipple": {
+"layer": "act",
+"p": 0.577
+},
+"ferret girl": {
+"layer": "looks",
+"p": 0.525
+},
+"upshirt": {
+"layer": "depiction",
+"p": 0.376
+},
+"waking up": {
+"layer": "emotion",
+"p": 0.522
+},
+"wooden table": {
+"layer": "scene",
+"p": 0.759
+},
+"side ahoge": {
+"layer": "looks",
+"p": 0.233
+},
+"chest belt": {
+"layer": "looks",
+"p": 0.474
+},
+"flower-shaped pupils": {
+"layer": "looks",
+"p": 0.403
+},
+"virgin destroyer sweater": {
+"layer": "looks",
+"p": 0.644
+},
+"holding pom poms": {
+"layer": "act",
+"p": 0.257
+},
+"sharp fingernails": {
+"layer": "looks",
+"p": 0.272
+},
+"star (sky)": {
+"layer": "scene",
+"p": 0.688
+},
+"yellow gloves": {
+"layer": "looks",
+"p": 0.434
+},
+"orange jacket": {
+"layer": "looks",
+"p": 0.565
+},
+"reflection focus": {
+"layer": "scene",
+"p": 0.731
+},
+"single inverted nipple": {
+"layer": "depiction",
+"p": 0.633
+},
+"flashlight": {
+"layer": "scene",
+"p": 0.607
+}
+}
+}

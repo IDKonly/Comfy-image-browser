@@ -1,0 +1,276 @@
+# tags written much more often beside 1boy than in one-girl prompts, not obviously male:
+# lift  tag  (component; pair prompts / solo prompts) -> role given
+ 1184.7  stomach bulge  (exposure; 514 / 0) -> girl
+  911.0  uterus  (exposure; 395 / 0) -> girl
+  871.9  finger in another's mouth  (expression; 378 / 0) -> girl
+  278.4  hanging legs  (exposure; 120 / 0) -> girl
+  171.2  moaning  (expression; 520 / 6) -> girl
+  137.3  fucked silly  (expression; 178 / 2) -> girl
+  125.4  wet hair  (character; 108 / 1) -> girl
+   92.0  throat bulge  (exposure; 39 / 0) -> girl
+   89.7  sweater blush  (expression; 38 / 0) -> girl
+   89.7  buruma aside  (exposure; 38 / 0) -> girl
+   73.2  ahegao  (expression; 317 / 9) -> girl
+   68.1  torogao  (expression; 147 / 4) -> girl
+   66.7  shorts aside  (exposure; 28 / 0) -> girl
+   66.7  huge nipples  (exposure; 28 / 0) -> girl
+   52.9  artoria caster (fate)  (character; 22 / 0) -> girl
+   50.6  lillie (pokemon)  (character; 21 / 0) -> girl
+   48.3  scared  (expression; 20 / 0) -> girl
+   45.3  orgasm  (expression; 334 / 16) -> girl
+   43.7  sweater happy  (expression; 18 / 0) -> girl
+   43.7  onozuka komachi  (character; 18 / 0) -> girl
+   43.1  unworn clothes  (clothing; 392 / 20) -> girl
+   41.7  bouncing breasts  (character; 253 / 13) -> girl
+   41.7  veins  (exposure; 814 / 44) -> girl
+   41.4  eimi (battlesuit) (blue archive)  (character; 17 / 0) -> girl
+   40.6  very dark skin  (character; 52 / 2) -> girl
+   39.1  sweater open mouth  (expression; 16 / 0) -> girl
+   39.1  goldenglow (arknights)  (character; 16 / 0) -> girl
+   39.1  cheek bulge  (exposure; 16 / 0) -> girl
+   38.9  trembling  (expression; 1149 / 67) -> girl
+   36.8  v legs  (exposure; 15 / 0) -> girl
+   36.8  sweater crying  (expression; 15 / 0) -> girl
+   36.8  stark (sousou no frieren)  (character; 31 / 1) -> girl
+   36.8  neo asari  (character; 15 / 0) -> girl
+   36.8  lipstick ring  (accessory; 15 / 0) -> girl
+   36.8  gojou wakana  (character; 15 / 0) -> girl
+   36.0  female orgasm  (expression; 265 / 16) -> girl
+   34.5  kurokami fubuki  (character; 14 / 0) -> girl
+   34.5  blurry halo  (character; 14 / 0) -> girl
+   32.2  pelvic curtain aside  (exposure; 13 / 0) -> girl
+   32.2  mutual orgasm  (expression; 13 / 0) -> girl
+   32.2  gradient kimono  (clothing; 13 / 0) -> girl
+   32.2  andrew graves  (character; 13 / 0) -> girl
+   29.9  veiny hands  (exposure; 12 / 0) -> girl
+   29.9  sweater orgasm  (expression; 12 / 0) -> girl
+   29.9  sweater grin  (expression; 12 / 0) -> girl
+   29.9  shiragiku (fatal frame)  (character; 12 / 0) -> girl
+   29.9  mine (blue archive)  (character; 12 / 0) -> girl
+   29.9  deformed anus  (exposure; 12 / 0) -> girl
+   29.9  babydoll pull  (exposure; 12 / 0) -> girl
+   28.4  twitching  (expression; 369 / 29) -> girl
+   27.6  sky striker ace - roze  (character; 11 / 0) -> girl
+   27.6  pulling another's clothes  (clothing; 11 / 0) -> girl
+   27.6  mature eyes  (character; 11 / 0) -> girl
+   27.6  distorted halo  (character; 47 / 3) -> girl
+   27.6  blue wings  (character; 11 / 0) -> girl
+   27.6  admiral (kancolle)  (character; 11 / 0) -> girl
+   26.5  aqua one-piece swimsuit  (clothing; 22 / 1) -> girl
+   26.2  wise (zenless zone zero)  (character; 90 / 7) -> girl
+   26.0  leotard aside  (exposure; 78 / 6) -> girl
+   25.3  strangulation mark  (character; 10 / 0) -> girl
+   25.3  pushing face  (expression; 10 / 0) -> girl
+   25.3  noelle (genshin impact)  (character; 10 / 0) -> girl
+   25.3  nipple pull  (exposure; 10 / 0) -> girl
+   25.3  mdr (girls' frontline)  (character; 10 / 0) -> girl
+   25.3  imadake dabuchi tabemi  (character; 10 / 0) -> girl
+   25.3  commander (girls' frontline)  (character; 10 / 0) -> girl
+   25.3  bulge to ass  (exposure; 10 / 0) -> girl
+   25.3  bikini bottom around leg  (exposure; 10 / 0) -> girl
+   25.1  clothing aside  (exposure; 589 / 53) -> girl
+   25.0  asutora-chan  (character; 75 / 6) -> girl
+   23.0  unaligned breasts  (character; 39 / 3) -> girl
+   23.0  toutetsu yuuma  (character; 9 / 0) -> girl
+   23.0  sweater evil grin  (expression; 9 / 0) -> girl
+   23.0  sitting between legs  (exposure; 9 / 0) -> girl
+   23.0  phrygian helmet  (accessory; 9 / 0) -> girl
+   23.0  midoriya izuku  (character; 9 / 0) -> girl
+   23.0  koma ion  (character; 9 / 0) -> girl
+   23.0  hoshino aquamarine  (character; 9 / 0) -> girl
+   23.0  blair (black survival)  (character; 9 / 0) -> girl
+   22.5  rolling eyes  (expression; 586 / 59) -> girl
+   21.9  saki (the atko)  (character; 18 / 1) -> girl
+   21.9  komeiji koishi  (character; 18 / 1) -> girl
+   21.2  bulge  (exposure; 45 / 4) -> girl
+   20.7  lipstick mark  (character; 26 / 2) -> girl
+   20.7  yamamura sadako  (character; 8 / 0) -> girl
+   20.7  vertical anus  (exposure; 8 / 0) -> girl
+   20.7  suzuki hana  (character; 8 / 0) -> girl
+   20.7  surtr (liberte echec) (arknights)  (character; 8 / 0) -> girl
+   20.7  shameimaru aya  (character; 8 / 0) -> girl
+   20.7  sensei (blue archive the animation)  (character; 8 / 0) -> girl
+   20.7  sebastian sallow  (character; 8 / 0) -> girl
+   20.7  rudeus greyrat  (character; 8 / 0) -> girl
+   20.7  protagonist (hogwarts legacy)  (character; 8 / 0) -> girl
+   20.7  kuwayama chiyuki  (character; 8 / 0) -> girl
+   20.7  hilichurl (genshin impact)  (character; 8 / 0) -> girl
+   20.7  hataya misuzu  (character; 35 / 3) -> girl
+   20.7  gareth (fate)  (character; 8 / 0) -> girl
+   20.7  crotchless bodysuit  (clothing; 8 / 0) -> girl
+   20.7  covering another's mouth  (expression; 8 / 0) -> girl
+   20.7  covered clitoris  (exposure; 8 / 0) -> girl
+   20.7  amamiya ren  (character; 8 / 0) -> girl
+   20.7  alva (girls' frontline 2)  (character; 8 / 0) -> girl
+   20.7  alice margatroid  (character; 8 / 0) -> girl
+   20.2  head back  (exposure; 78 / 8) -> girl
+   20.1  breast  (character; 34 / 3) -> girl
+   20.1  swimsuit aside  (exposure; 95 / 10) -> girl
+   19.6  seed (zenless zone zero)  (character; 16 / 1) -> girl
+   19.6  nishikigi chisato  (character; 16 / 1) -> girl
+   19.3  unworn bra  (clothing; 360 / 42) -> girl
+   18.5  panties aside  (exposure; 240 / 29) -> girl
+   18.4  wrestling outfit  (clothing; 7 / 0) -> girl
+   18.4  skull ring  (accessory; 7 / 0) -> girl
+   18.4  shigure (azur lane)  (character; 7 / 0) -> girl
+   18.4  osaki tenka  (character; 7 / 0) -> girl
+   18.4  m4a1 (girls' frontline)  (character; 7 / 0) -> girl
+   18.4  kuro (neural cloud)  (character; 7 / 0) -> girl
+   18.4  hoshikawa sara (1st costume)  (character; 23 / 2) -> girl
+   18.4  hanekenomichi-chan  (character; 7 / 0) -> girl
+   18.4  fubuki kai ni (kancolle)  (character; 7 / 0) -> girl
+   18.4  fubuki (kancolle)  (character; 7 / 0) -> girl
+   18.4  forked eyebrows  (character; 7 / 0) -> girl
+   18.4  finger claws  (character; 7 / 0) -> girl
+   18.4  captive bead ring  (accessory; 7 / 0) -> girl
+   18.4  arima kana  (character; 7 / 0) -> girl
+   18.4  architect (girls' frontline)  (character; 7 / 0) -> girl
+   17.3  hoshino ruby  (character; 14 / 1) -> girl
+   16.1  yuksi (yuksi)  (character; 6 / 0) -> girl
+   16.1  unworn pantyhose  (clothing; 6 / 0) -> girl
+   16.1  triangular anus  (exposure; 6 / 0) -> girl
+   16.1  team galactic grunt  (character; 6 / 0) -> girl
+   16.1  tamaki kotatsu  (character; 6 / 0) -> girl
+   16.1  tail pull  (exposure; 6 / 0) -> girl
+   16.1  shigure (retrofit) (azur lane)  (character; 6 / 0) -> girl
+   16.1  red visor  (accessory; 6 / 0) -> girl
+   16.1  over-rim eyewear  (accessory; 6 / 0) -> girl
+   16.1  melusine (fate)  (character; 6 / 0) -> girl
+   16.1  master artoria  (character; 6 / 0) -> girl
+   16.1  malyna (malberrybush)  (character; 6 / 0) -> girl
+   16.1  makaino ririmu  (character; 6 / 0) -> girl
+   16.1  lux (league of legends)  (character; 6 / 0) -> girl
+   16.1  lifting another's clothes  (clothing; 6 / 0) -> girl
+   16.1  horn ribbon  (accessory; 6 / 0) -> girl
+   16.1  himmel (sousou no frieren)  (character; 6 / 0) -> girl
+   16.1  hakos baelz (steel rose)  (character; 6 / 0) -> girl
+   16.1  celia claire  (character; 6 / 0) -> girl
+   16.1  artoria caster (swimsuit berserker) (second ascension) (fate)  (character; 6 / 0) -> girl
+   16.1  aoi (blue archive)  (character; 13 / 1) -> girl
+   15.3  vest lift  (exposure; 19 / 2) -> girl
+   15.3  leotard pull  (exposure; 19 / 2) -> girl
+   15.2  unworn panties  (clothing; 382 / 57) -> girl
+   15.0  bra lift  (exposure; 77 / 11) -> girl
+   15.0  sky striker ace - raye  (character; 12 / 1) -> girl
+   15.0  pantyhose around one leg  (exposure; 12 / 1) -> girl
+   15.0  mint fantome (minto 2.0)  (character; 12 / 1) -> girl
+   14.7  looking at another  (expression; 464 / 72) -> girl
+   14.6  shirakami fubuki (1st costume)  (character; 18 / 2) -> girl
+   14.6  eye contact  (expression; 18 / 2) -> girl
+   14.3  streaming tears  (expression; 30 / 4) -> girl
+   13.8  zipper top  (clothing; 5 / 0) -> girl
+   13.8  yukinoshita yukino  (character; 5 / 0) -> girl
+   13.8  youtou high school uniform  (clothing; 11 / 1) -> girl
+   13.8  worried  (expression; 5 / 0) -> girl
+   13.8  sweater empty eyes  (character; 5 / 0) -> girl
+   13.8  sports bra lift  (exposure; 5 / 0) -> girl
+   13.8  shirakami fubuki (new year)  (character; 5 / 0) -> girl
+   13.8  serie (sousou no frieren)  (character; 11 / 1) -> girl
+   13.8  sarashina ruka  (character; 5 / 0) -> girl
+   13.8  sakura miko (casual)  (character; 5 / 0) -> girl
+   13.8  runny makeup  (accessory; 23 / 3) -> girl
+   13.8  prehensile tongue  (expression; 5 / 0) -> girl
+   13.8  piper wheel  (character; 5 / 0) -> girl
+   13.8  orange choker  (accessory; 5 / 0) -> girl
+   13.8  no heterochromia  (exposure; 5 / 0) -> girl
+   13.8  nanase suzuna (2nd costume)  (character; 5 / 0) -> girl
+   13.8  nanami chiaki  (character; 5 / 0) -> girl
+   13.8  matsukai mao (1st costume)  (character; 5 / 0) -> girl
+   13.8  matsukai mao  (character; 5 / 0) -> girl
+   13.8  master (vocaloid)  (character; 5 / 0) -> girl
+   13.8  lightened skin  (character; 5 / 0) -> girl
+   13.8  licking ear  (character; 5 / 0) -> girl
+   13.8  lewis (girls' frontline)  (character; 5 / 0) -> girl
+   13.8  lewis (girls' frontline 2)  (character; 5 / 0) -> girl
+   13.8  leona heidern  (character; 5 / 0) -> girl
+   13.8  kuramochi meruto (school uniform)  (character; 5 / 0) -> girl
+   13.8  kuramochi meruto  (character; 5 / 0) -> girl
+   13.8  kimono lift  (exposure; 11 / 1) -> girl
+   13.8  hand around waist  (character; 5 / 0) -> girl
+   13.8  grey capelet  (clothing; 5 / 0) -> girl
+   13.8  crow (nikke)  (character; 5 / 0) -> girl
+   13.8  cock ring  (accessory; 5 / 0) -> girl
+   13.8  buena vista (umamusume)  (character; 5 / 0) -> girl
+   13.8  bruise on leg  (exposure; 5 / 0) -> girl
+   13.8  basketball uniform  (clothing; 5 / 0) -> girl
+   13.8  baobhan sith (swimsuit pretender) (second ascension) (fate)  (character; 5 / 0) -> girl
+   13.2  thick tail  (character; 22 / 3) -> girl
+   12.7  sakuragi mano  (character; 21 / 3) -> girl
+   12.7  an-94 (girls' frontline)  (character; 10 / 1) -> girl
+   12.5  slap mark  (character; 59 / 10) -> girl
+   12.5  doodle sensei (blue archive)  (character; 151 / 27) -> girl
+   12.5  commander (nikke)  (character; 37 / 6) -> girl
+   12.3  full-face blush  (expression; 517 / 96) -> girl
+   12.3  hoshikawa sara  (character; 31 / 5) -> girl
+   12.1  dark skin  (character; 900 / 170) -> girl
+   11.6  drooling  (expression; 447 / 88) -> girl
+   11.5  virtuosa (arknights)  (character; 9 / 1) -> girl
+   11.5  varesa (genshin impact)  (character; 9 / 1) -> girl
+   11.5  purple collar  (clothing; 9 / 1) -> girl
+   11.5  print gloves  (clothing; 14 / 2) -> girl
+   11.5  meltryllis (fate)  (character; 9 / 1) -> girl
+   11.5  maomao (kusuriya no hitorigoto)  (character; 14 / 2) -> girl
+   11.5  lycoris uniform  (clothing; 19 / 3) -> girl
+   11.5  long tongue  (expression; 9 / 1) -> girl
+   11.5  firefly (spring missive) (honkai: star rail)  (character; 9 / 1) -> girl
+   11.5  cupping hands  (exposure; 9 / 1) -> girl
+   11.5  cow print gloves  (clothing; 14 / 2) -> girl
+   11.5  covering own face  (expression; 14 / 2) -> girl
+   11.4  dashed eyes  (character; 187 / 37) -> girl
+   11.1  cow horns  (character; 28 / 5) -> girl
+   11.0  chain leash  (accessory; 23 / 4) -> girl
+   10.9  cow ears  (character; 37 / 7) -> girl
+   10.7  gawr gura (1st costume)  (character; 13 / 2) -> girl
+   10.7  cow girl  (character; 13 / 2) -> girl
+   10.4  bikini bottom aside  (exposure; 89 / 19) -> girl
+   10.4  suzuhara lulu  (character; 8 / 1) -> girl
+   10.4  sleeveless kimono  (clothing; 8 / 1) -> girl
+   10.4  scathach (fate)  (character; 8 / 1) -> girl
+   10.4  saki (blue archive)  (character; 8 / 1) -> girl
+   10.4  irys (casualrys) (hololive)  (character; 8 / 1) -> girl
+   10.1  breasts out  (exposure; 201 / 45) -> girl
+   10.0  third eye  (character; 12 / 2) -> girl
+   10.0  kaya (blue archive)  (character; 12 / 2) -> girl
+    9.8  cow print thighhighs  (clothing; 16 / 3) -> girl
+    9.7  skirt around one leg  (exposure; 20 / 4) -> girl
+    9.6  inverted nipples  (exposure; 91 / 21) -> girl
+    9.6  green sleeves  (clothing; 24 / 5) -> girl
+    9.2  diamond necklace  (accessory; 19 / 4) -> girl
+    9.2  yuuki mikan  (character; 7 / 1) -> girl
+    9.2  vertical-striped thighhighs  (clothing; 11 / 2) -> girl
+    9.2  unworn coat  (clothing; 7 / 1) -> girl
+    9.2  ring piercing  (accessory; 11 / 2) -> girl
+    9.2  morino rinze  (character; 11 / 2) -> girl
+    9.2  marciana (nikke)  (character; 7 / 1) -> girl
+    9.2  kanzarin (vtuber)  (character; 7 / 1) -> girl
+    9.2  hanami ume  (character; 11 / 2) -> girl
+    9.2  forked tongue  (expression; 7 / 1) -> girl
+    8.9  unworn bikini top  (clothing; 30 / 7) -> girl
+    8.8  miyako (swimsuit) (blue archive)  (character; 22 / 5) -> girl
+    8.7  crotchless panties  (clothing; 18 / 4) -> girl
+    8.4  deep skin  (character; 65 / 17) -> girl
+    8.4  raccoon girl  (character; 10 / 2) -> girl
+    8.4  pyonta  (character; 10 / 2) -> girl
+    8.4  naked shoes  (clothing; 10 / 2) -> girl
+    8.4  michinoku komaro  (character; 10 / 2) -> girl
+    8.4  leash pull  (exposure; 10 / 2) -> girl
+    8.4  grey bodysuit  (clothing; 10 / 2) -> girl
+    8.4  nipples  (exposure; 6666 / 1827) -> girl
+    8.3  tearing up  (expression; 361 / 99) -> girl
+    8.3  iori (blue archive)  (character; 17 / 4) -> girl
+    8.3  gilberta (arknights)  (character; 17 / 4) -> girl
+    8.3  angelina (arknights)  (character; 17 / 4) -> girl
+    8.2  wide spread legs  (exposure; 88 / 24) -> girl
+    8.2  cervix  (exposure; 152 / 42) -> girl
+    8.2  completely nude  (exposure; 3435 / 968) -> girl
+    8.1  spade tattoo  (character; 6 / 1) -> girl
+    8.1  no eyebrows  (exposure; 6 / 1) -> girl
+    8.1  mouth pull  (exposure; 27 / 7) -> girl
+    8.1  mita (miside)  (character; 6 / 1) -> girl
+    8.1  lyria (granblue fantasy)  (character; 6 / 1) -> girl
+    8.1  kalina (girls' frontline)  (character; 6 / 1) -> girl
+    8.1  ilulu (maidragon)  (character; 6 / 1) -> girl
+    8.1  hyacine (honkai: star rail)  (character; 6 / 1) -> girl
+    8.1  hachimiya meguru  (character; 13 / 3) -> girl
+    8.1  gentildonna (umamusume)  (character; 6 / 1) -> girl
+    8.1  backless bikini bottom  (clothing; 6 / 1) -> girl

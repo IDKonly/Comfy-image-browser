@@ -1,0 +1,46 @@
+﻿### agy delegation
+binary  : C:\Users\kill9\AppData\Local\agy\bin\agy.exe
+model   : (default)
+adddir  : 
+prompt  : 5555 chars via arg
+--- PROMPT ---
+You are reviewing the direction of an anime-image prompt generator (Danbooru tags -> a diffusion model, ComfyUI). Answer in Korean, concisely (max ~600 words), as a numbered list of recommendations with a one-line reason each. Do not edit any files.
+
+## System
+- A self-improving "week1" loop renders ~235 pictures/hour (seeded, deterministic per seed). A tagger judges each picture (failure = extra girl / split multi-view). It tests prompt-edit rules with e-processes (anytime-valid sequential tests, same-seed paired arms: keep vs edited) and adopts rules that reduce failure. A second channel: the user sorts tagger-passed pictures into _Keep/_Trash on a phone; batches of ~145 pictures every 6h; that channel tests rules on human judgement (slow: a rule needs ~100+ paired blocks).
+- Generators: solo procedural (1girl) and pair (1girl+1boy), built as a decision tree: character block -> framing -> back view (+ "looking back" if face tags) -> bare/dressed decision -> wardrobe (one garment per slot, max 4 slots) -> body budget (genitals/mouths/hands per person, one posture etc.) -> act -> depiction -> emotion -> rest. A function `fits()` refuses a tag that breaks a state/capacity; `repair(names)` fixes an existing prompt.
+- Week1 ends 2026-10-13 15:48 (about 40 hours from now). The real goal: lower failure in production, which is a Rust "recombiner" in the desktop app; the decision tree has NOT been ported there yet.
+
+## What changed in the last 30 hours (written by another agent with the user)
+In body.py:
+1. STATES additions: running/walking/jumping = posture dynamic; bent over, leaning = their own posture values; eyes closed, sleeping; many mouth-open tags (parted lips, teeth, grin, licking...); environment indoor/outdoor (cap 1); hair_length short/long (cap per person).
+2. capacity "posture" changed from people to 1 (one posture for the whole 2-person scene). Library check: 95.8% of pair library lines have <=1 posture, but the common 2-posture combos are "bent over + standing" (166) and "leaning + standing" (70), which are compatible and now refused.
+3. FRAME_OUT: covering face / facepalm hide face+mouth; head out of frame now allows mouth (user request).
+4. repair() grew from "insert looking back, then budget" into ~15 rules, many as 50% coin flips using the global `random` (unseeded):
+   - back view + front exposure (nipples, navel...): 50% drop exposure (+looking back), 50% drop back view
+   - floor sex positions drop "standing"
+   - closed mouth + parted lips: 50/50 drop one (the loop had ALREADY adopted a tested rule for this pair)
+   - sleeveless + long sleeves w/o outerwear: 50% drop sleeves
+   - cropped legs: drop feet tags, 50% rewrite to cowboy shot; cropped torso: drop lower-body tags if face, 50% rewrite to close-up/lower body (the loop had ALREADY adopted "drop cropped legs" and "drop cropped torso" from tests)
+   - upper framing + feet: 50% drop feet, 50% drop framing; lower body + face: same; from below + looking up: 50% rewrite to looking down / drop from below; feet out of frame + feet: 50/50; head out of frame + upper face tags: 50/50
+   - drop "comic" (68% split-view failure)
+   - sex act + clothing: insert "unworn clothes" / "lifted skirt" / "panties aside" / "clothes aside" / "open clothes"
+   - clothing occlusion: opaque top hides chest/torso exposure tags (navel, nipples, bra) unless an opening cue (crop top, cleavage, open shirt, lift...) exists; pants/skirt hide groin tags; shoes/socks hide barefoot.
+   Evidence cited for these: sex+jacket/coat 46.3% vs 19.7% (n 95); sitting+standing 40.9% (n 22); shoes+barefoot 49.0% (n 49) vs 18.9%; opaque top+navel/nipples 20.5% vs 14.4% (n 415); 2-person simple background 32.0% vs 16.1%. Several rules (sleeves, from below, mouth 50/50) had no cited numbers.
+5. In the running loop, repair() is used ONLY as one bundled custom action "body budget" inside the slow human channel test (members chosen by `repair(x) != x`, which is now random). fits()/STATES/capacity changes affect generation directly.
+6. A report page claims big before/after gains, but: "app settings" mode, which body.py does not touch at all, "improved" 75% in the same comparison; before-windows included forced test renders that were later relabelled; after-windows are n=50-100.
+
+## My own clean measurement (explore+monitor renders only, failure rate by window)
+- pair: my tree (before these changes) 18.5% (n 173) -> after all changes 11.2% (n 107), z ~1.7
+- solo procedural: 13.3% (n 270) -> 11.8% (n 153), n.s.
+- control "monitor: app settings" (untouched by body.py): 0.9% (n 112) -> 5.7% (n 193)
+- status: production failure (last 300) 6.3%; pair (last 300) 16.7%; human-thrown-out rate of tagger-passed pictures 7.6% in the last read batch.
+
+## Questions
+1. With ~40 hours left in week1, what should the loop spend its renders on? (e.g. split repair() into separately tested named rules with same-seed paired arms on the tagger channel; or keep generating; or a dedicated A/B of old vs new generator)
+2. Should the 50% coin flips stay? Alternatives: deterministic choice seeded by the prompt, or choose by a principle (keep the tag the decision tree decided earlier, e.g. framing beats a detail).
+3. Which of the new rules look risky to you (could lower diversity or hide real content), and which look safe to ship?
+4. Order of work for porting the tree to the Rust recombiner: now (mid-week1, changes the production baseline) or after 10-13?
+5. Anything structurally wrong with treating these as post-hoc repairs instead of generation-time decisions?
+
+--- RESPONSE ---

@@ -1,0 +1,129 @@
+[
+{
+"mode": "first",
+"T": 0.7,
+"fit": "mean",
+"prior power": 0.5,
+"fidelity": 0.7251,
+"tags judged": 599,
+"novelty": 0.3939,
+"mean tags": 31.6
+},
+{
+"mode": "first",
+"T": 0.7,
+"fit": "mean",
+"prior power": 0.75,
+"fidelity": 0.8477,
+"tags judged": 521,
+"novelty": 0.2624,
+"mean tags": 31.6
+},
+{
+"mode": "first",
+"T": 0.7,
+"fit": "mean",
+"prior power": 1.0,
+"fidelity": 0.895,
+"tags judged": 445,
+"novelty": 0.1642,
+"mean tags": 31.3
+},
+{
+"mode": "first",
+"T": 0.7,
+"fit": "veto",
+"prior power": 0.5,
+"fidelity": 0.7565,
+"tags judged": 527,
+"novelty": 0.4162,
+"mean tags": 31.6
+},
+{
+"mode": "first",
+"T": 0.7,
+"fit": "veto",
+"prior power": 0.75,
+"fidelity": 0.8758,
+"tags judged": 431,
+"novelty": 0.2355,
+"mean tags": 31.6
+},
+{
+"mode": "first",
+"T": 0.7,
+"fit": "veto",
+"prior power": 1.0,
+"fidelity": 0.9059,
+"tags judged": 388,
+"novelty": 0.1191,
+"mean tags": 31.7
+},
+{
+"mode": "first",
+"T": 1.0,
+"fit": "mean",
+"prior power": 0.5,
+"fidelity": 0.7262,
+"tags judged": 602,
+"novelty": 0.3912,
+"mean tags": 31.6
+},
+{
+"mode": "first",
+"T": 1.0,
+"fit": "mean",
+"prior power": 0.75,
+"fidelity": 0.8482,
+"tags judged": 501,
+"novelty": 0.26,
+"mean tags": 31.5
+},
+{
+"mode": "first",
+"T": 1.0,
+"fit": "mean",
+"prior power": 1.0,
+"fidelity": 0.8959,
+"tags judged": 441,
+"novelty": 0.1621,
+"mean tags": 31.7
+},
+{
+"mode": "first",
+"T": 1.0,
+"fit": "veto",
+"prior power": 0.5,
+"fidelity": 0.7637,
+"tags judged": 515,
+"novelty": 0.4055,
+"mean tags": 31.7
+},
+{
+"mode": "first",
+"T": 1.0,
+"fit": "veto",
+"prior power": 0.75,
+"fidelity": 0.8788,
+"tags judged": 414,
+"novelty": 0.2267,
+"mean tags": 31.0
+},
+{
+"mode": "first",
+"T": 1.0,
+"fit": "veto",
+"prior power": 1.0,
+"fidelity": 0.9013,
+"tags judged": 379,
+"novelty": 0.1185,
+"mean tags": 31.4
+},
+{
+"mode": "library half vs half",
+"T": null,
+"fidelity": 0.9838,
+"tags judged": 393,
+"novelty": 0.0573
+}
+]

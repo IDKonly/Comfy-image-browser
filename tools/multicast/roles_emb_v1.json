@@ -1,0 +1,3457 @@
+{
+"made": "EmbeddingGemma 2 tag-name embeddings + LogisticRegression(C=1, balanced)",
+"trained on": {
+"girl": 1439,
+"scene": 292,
+"act": 245,
+"male": 61
+},
+"cv recall": {
+"act": 0.845,
+"girl": 0.81,
+"male": 0.869,
+"scene": 0.832
+},
+"predicted": {
+"moaning": {
+"role": "act",
+"p": 0.532,
+"all": {
+"act": 0.532,
+"girl": 0.093,
+"male": 0.164,
+"scene": 0.212
+}
+},
+"dashed eyes": {
+"role": "girl",
+"p": 0.536,
+"all": {
+"act": 0.047,
+"girl": 0.536,
+"male": 0.034,
+"scene": 0.383
+}
+},
+"veins": {
+"role": "scene",
+"p": 0.372,
+"all": {
+"act": 0.109,
+"girl": 0.351,
+"male": 0.168,
+"scene": 0.372
+}
+},
+"completely nude": {
+"role": "scene",
+"p": 0.299,
+"all": {
+"act": 0.176,
+"girl": 0.278,
+"male": 0.247,
+"scene": 0.299
+}
+},
+"stomach bulge": {
+"role": "male",
+"p": 0.538,
+"all": {
+"act": 0.093,
+"girl": 0.231,
+"male": 0.538,
+"scene": 0.138
+}
+},
+"nipples": {
+"role": "male",
+"p": 0.334,
+"all": {
+"act": 0.208,
+"girl": 0.32,
+"male": 0.334,
+"scene": 0.138
+}
+},
+"trembling": {
+"role": "scene",
+"p": 0.422,
+"all": {
+"act": 0.313,
+"girl": 0.164,
+"male": 0.101,
+"scene": 0.422
+}
+},
+"twitching womb": {
+"role": "act",
+"p": 0.476,
+"all": {
+"act": 0.476,
+"girl": 0.202,
+"male": 0.116,
+"scene": 0.206
+}
+},
+"covered clitoris": {
+"role": "act",
+"p": 0.415,
+"all": {
+"act": 0.415,
+"girl": 0.146,
+"male": 0.351,
+"scene": 0.088
+}
+},
+"bouncing breasts": {
+"role": "act",
+"p": 0.353,
+"all": {
+"act": 0.353,
+"girl": 0.279,
+"male": 0.193,
+"scene": 0.175
+}
+},
+"breasts out": {
+"role": "girl",
+"p": 0.353,
+"all": {
+"act": 0.239,
+"girl": 0.353,
+"male": 0.282,
+"scene": 0.126
+}
+},
+"uterus": {
+"role": "act",
+"p": 0.31,
+"all": {
+"act": 0.31,
+"girl": 0.235,
+"male": 0.197,
+"scene": 0.258
+}
+},
+"rolling eyes": {
+"role": "girl",
+"p": 0.411,
+"all": {
+"act": 0.143,
+"girl": 0.411,
+"male": 0.065,
+"scene": 0.381
+}
+},
+"unworn panties": {
+"role": "girl",
+"p": 0.635,
+"all": {
+"act": 0.17,
+"girl": 0.635,
+"male": 0.114,
+"scene": 0.081
+}
+},
+"unworn clothes": {
+"role": "girl",
+"p": 0.603,
+"all": {
+"act": 0.125,
+"girl": 0.603,
+"male": 0.069,
+"scene": 0.204
+}
+},
+"full-face blush": {
+"role": "girl",
+"p": 0.742,
+"all": {
+"act": 0.062,
+"girl": 0.742,
+"male": 0.024,
+"scene": 0.172
+}
+},
+"twitching": {
+"role": "act",
+"p": 0.328,
+"all": {
+"act": 0.328,
+"girl": 0.269,
+"male": 0.135,
+"scene": 0.268
+}
+},
+"unworn bra": {
+"role": "girl",
+"p": 0.778,
+"all": {
+"act": 0.078,
+"girl": 0.778,
+"male": 0.063,
+"scene": 0.082
+}
+},
+"tearing up": {
+"role": "scene",
+"p": 0.389,
+"all": {
+"act": 0.225,
+"girl": 0.273,
+"male": 0.113,
+"scene": 0.389
+}
+},
+"glansjob": {
+"role": "act",
+"p": 0.397,
+"all": {
+"act": 0.397,
+"girl": 0.146,
+"male": 0.151,
+"scene": 0.306
+}
+},
+"sleep molestation": {
+"role": "act",
+"p": 0.713,
+"all": {
+"act": 0.713,
+"girl": 0.103,
+"male": 0.098,
+"scene": 0.085
+}
+},
+"panties aside": {
+"role": "girl",
+"p": 0.526,
+"all": {
+"act": 0.218,
+"girl": 0.526,
+"male": 0.139,
+"scene": 0.117
+}
+},
+"toe scrunch": {
+"role": "girl",
+"p": 0.558,
+"all": {
+"act": 0.178,
+"girl": 0.558,
+"male": 0.096,
+"scene": 0.167
+}
+},
+"looking at another": {
+"role": "scene",
+"p": 0.398,
+"all": {
+"act": 0.25,
+"girl": 0.17,
+"male": 0.182,
+"scene": 0.398
+}
+},
+"head-mounted display": {
+"role": "scene",
+"p": 0.404,
+"all": {
+"act": 0.224,
+"girl": 0.34,
+"male": 0.033,
+"scene": 0.404
+}
+},
+"dark skin": {
+"role": "girl",
+"p": 0.513,
+"all": {
+"act": 0.059,
+"girl": 0.513,
+"male": 0.198,
+"scene": 0.23
+}
+},
+"clothing aside": {
+"role": "girl",
+"p": 0.636,
+"all": {
+"act": 0.107,
+"girl": 0.636,
+"male": 0.064,
+"scene": 0.193
+}
+},
+"tarot": {
+"role": "scene",
+"p": 0.49,
+"all": {
+"act": 0.109,
+"girl": 0.313,
+"male": 0.089,
+"scene": 0.49
+}
+},
+"mouth pull": {
+"role": "act",
+"p": 0.548,
+"all": {
+"act": 0.548,
+"girl": 0.176,
+"male": 0.088,
+"scene": 0.188
+}
+},
+"lactation": {
+"role": "act",
+"p": 0.347,
+"all": {
+"act": 0.347,
+"girl": 0.26,
+"male": 0.145,
+"scene": 0.247
+}
+},
+"finger claws": {
+"role": "girl",
+"p": 0.519,
+"all": {
+"act": 0.223,
+"girl": 0.519,
+"male": 0.115,
+"scene": 0.143
+}
+},
+"shaking": {
+"role": "scene",
+"p": 0.513,
+"all": {
+"act": 0.265,
+"girl": 0.164,
+"male": 0.058,
+"scene": 0.513
+}
+},
+"buttjob": {
+"role": "act",
+"p": 0.658,
+"all": {
+"act": 0.658,
+"girl": 0.069,
+"male": 0.096,
+"scene": 0.177
+}
+},
+"humping": {
+"role": "act",
+"p": 0.714,
+"all": {
+"act": 0.714,
+"girl": 0.055,
+"male": 0.116,
+"scene": 0.115
+}
+},
+"cow horns": {
+"role": "girl",
+"p": 0.496,
+"all": {
+"act": 0.072,
+"girl": 0.496,
+"male": 0.145,
+"scene": 0.287
+}
+},
+"femdom": {
+"role": "act",
+"p": 0.547,
+"all": {
+"act": 0.547,
+"girl": 0.134,
+"male": 0.175,
+"scene": 0.145
+}
+},
+"cow ears": {
+"role": "girl",
+"p": 0.702,
+"all": {
+"act": 0.067,
+"girl": 0.702,
+"male": 0.101,
+"scene": 0.13
+}
+},
+"cock ring": {
+"role": "male",
+"p": 0.758,
+"all": {
+"act": 0.112,
+"girl": 0.076,
+"male": 0.758,
+"scene": 0.054
+}
+},
+"dry humping": {
+"role": "act",
+"p": 0.719,
+"all": {
+"act": 0.719,
+"girl": 0.066,
+"male": 0.111,
+"scene": 0.103
+}
+},
+"ahegao": {
+"role": "act",
+"p": 0.426,
+"all": {
+"act": 0.426,
+"girl": 0.176,
+"male": 0.148,
+"scene": 0.251
+}
+},
+"anime coloring": {
+"role": "scene",
+"p": 0.497,
+"all": {
+"act": 0.045,
+"girl": 0.422,
+"male": 0.035,
+"scene": 0.497
+}
+},
+"prostitution": {
+"role": "act",
+"p": 0.535,
+"all": {
+"act": 0.535,
+"girl": 0.15,
+"male": 0.141,
+"scene": 0.174
+}
+},
+"unwanted creampie": {
+"role": "act",
+"p": 0.638,
+"all": {
+"act": 0.638,
+"girl": 0.04,
+"male": 0.165,
+"scene": 0.157
+}
+},
+"streaming tears": {
+"role": "scene",
+"p": 0.58,
+"all": {
+"act": 0.136,
+"girl": 0.253,
+"male": 0.031,
+"scene": 0.58
+}
+},
+"inverted nipples": {
+"role": "girl",
+"p": 0.34,
+"all": {
+"act": 0.256,
+"girl": 0.34,
+"male": 0.296,
+"scene": 0.108
+}
+},
+"unaligned breasts": {
+"role": "girl",
+"p": 0.456,
+"all": {
+"act": 0.177,
+"girl": 0.456,
+"male": 0.271,
+"scene": 0.097
+}
+},
+"fucked silly": {
+"role": "act",
+"p": 0.416,
+"all": {
+"act": 0.416,
+"girl": 0.131,
+"male": 0.199,
+"scene": 0.254
+}
+},
+"cumdump": {
+"role": "scene",
+"p": 0.424,
+"all": {
+"act": 0.346,
+"girl": 0.071,
+"male": 0.159,
+"scene": 0.424
+}
+},
+"bruise": {
+"role": "girl",
+"p": 0.477,
+"all": {
+"act": 0.185,
+"girl": 0.477,
+"male": 0.14,
+"scene": 0.198
+}
+},
+"reach-around": {
+"role": "scene",
+"p": 0.542,
+"all": {
+"act": 0.258,
+"girl": 0.158,
+"male": 0.042,
+"scene": 0.542
+}
+},
+"hanging legs": {
+"role": "girl",
+"p": 0.364,
+"all": {
+"act": 0.197,
+"girl": 0.364,
+"male": 0.093,
+"scene": 0.346
+}
+},
+"foot dangle": {
+"role": "act",
+"p": 0.449,
+"all": {
+"act": 0.449,
+"girl": 0.266,
+"male": 0.091,
+"scene": 0.195
+}
+},
+"dangling": {
+"role": "scene",
+"p": 0.375,
+"all": {
+"act": 0.192,
+"girl": 0.313,
+"male": 0.119,
+"scene": 0.375
+}
+},
+"tennis": {
+"role": "scene",
+"p": 0.475,
+"all": {
+"act": 0.123,
+"girl": 0.261,
+"male": 0.141,
+"scene": 0.475
+}
+},
+"leotard aside": {
+"role": "girl",
+"p": 0.759,
+"all": {
+"act": 0.107,
+"girl": 0.759,
+"male": 0.045,
+"scene": 0.09
+}
+},
+"leotard pull": {
+"role": "girl",
+"p": 0.557,
+"all": {
+"act": 0.303,
+"girl": 0.557,
+"male": 0.051,
+"scene": 0.09
+}
+},
+"bra lift": {
+"role": "girl",
+"p": 0.586,
+"all": {
+"act": 0.174,
+"girl": 0.586,
+"male": 0.141,
+"scene": 0.098
+}
+},
+"female orgasm": {
+"role": "act",
+"p": 0.66,
+"all": {
+"act": 0.66,
+"girl": 0.06,
+"male": 0.168,
+"scene": 0.112
+}
+},
+"orgasm": {
+"role": "act",
+"p": 0.569,
+"all": {
+"act": 0.569,
+"girl": 0.065,
+"male": 0.189,
+"scene": 0.177
+}
+},
+"behind another": {
+"role": "scene",
+"p": 0.424,
+"all": {
+"act": 0.292,
+"girl": 0.159,
+"male": 0.125,
+"scene": 0.424
+}
+},
+"kabedon": {
+"role": "act",
+"p": 0.626,
+"all": {
+"act": 0.626,
+"girl": 0.132,
+"male": 0.157,
+"scene": 0.086
+}
+},
+"profanity": {
+"role": "scene",
+"p": 0.357,
+"all": {
+"act": 0.301,
+"girl": 0.166,
+"male": 0.176,
+"scene": 0.357
+}
+},
+"facing another": {
+"role": "act",
+"p": 0.427,
+"all": {
+"act": 0.427,
+"girl": 0.19,
+"male": 0.124,
+"scene": 0.259
+}
+},
+"heart of string": {
+"role": "scene",
+"p": 0.461,
+"all": {
+"act": 0.161,
+"girl": 0.266,
+"male": 0.112,
+"scene": 0.461
+}
+},
+"third eye": {
+"role": "scene",
+"p": 0.463,
+"all": {
+"act": 0.176,
+"girl": 0.251,
+"male": 0.11,
+"scene": 0.463
+}
+},
+"testicle sucking": {
+"role": "male",
+"p": 0.743,
+"all": {
+"act": 0.184,
+"girl": 0.025,
+"male": 0.743,
+"scene": 0.047
+}
+},
+"slap mark": {
+"role": "scene",
+"p": 0.394,
+"all": {
+"act": 0.299,
+"girl": 0.224,
+"male": 0.084,
+"scene": 0.394
+}
+},
+"multitasking": {
+"role": "scene",
+"p": 0.65,
+"all": {
+"act": 0.144,
+"girl": 0.161,
+"male": 0.044,
+"scene": 0.65
+}
+},
+"wince": {
+"role": "scene",
+"p": 0.453,
+"all": {
+"act": 0.208,
+"girl": 0.228,
+"male": 0.111,
+"scene": 0.453
+}
+},
+"twincest": {
+"role": "act",
+"p": 0.51,
+"all": {
+"act": 0.51,
+"girl": 0.086,
+"male": 0.31,
+"scene": 0.095
+}
+},
+"drooling": {
+"role": "scene",
+"p": 0.417,
+"all": {
+"act": 0.209,
+"girl": 0.234,
+"male": 0.14,
+"scene": 0.417
+}
+},
+"bukkake": {
+"role": "act",
+"p": 0.463,
+"all": {
+"act": 0.463,
+"girl": 0.108,
+"male": 0.135,
+"scene": 0.294
+}
+},
+"zzz": {
+"role": "scene",
+"p": 0.46,
+"all": {
+"act": 0.21,
+"girl": 0.251,
+"male": 0.079,
+"scene": 0.46
+}
+},
+"torogao": {
+"role": "scene",
+"p": 0.391,
+"all": {
+"act": 0.153,
+"girl": 0.297,
+"male": 0.159,
+"scene": 0.391
+}
+},
+"finger sucking": {
+"role": "act",
+"p": 0.525,
+"all": {
+"act": 0.525,
+"girl": 0.124,
+"male": 0.184,
+"scene": 0.166
+}
+},
+"cow print thighhighs": {
+"role": "girl",
+"p": 0.925,
+"all": {
+"act": 0.023,
+"girl": 0.925,
+"male": 0.015,
+"scene": 0.037
+}
+},
+"cow print gloves": {
+"role": "girl",
+"p": 0.9,
+"all": {
+"act": 0.025,
+"girl": 0.9,
+"male": 0.014,
+"scene": 0.061
+}
+},
+"tally": {
+"role": "scene",
+"p": 0.702,
+"all": {
+"act": 0.101,
+"girl": 0.149,
+"male": 0.048,
+"scene": 0.702
+}
+},
+"print gloves": {
+"role": "girl",
+"p": 0.592,
+"all": {
+"act": 0.115,
+"girl": 0.592,
+"male": 0.023,
+"scene": 0.269
+}
+},
+"bikini bottom aside": {
+"role": "girl",
+"p": 0.625,
+"all": {
+"act": 0.126,
+"girl": 0.625,
+"male": 0.085,
+"scene": 0.164
+}
+},
+"captured": {
+"role": "scene",
+"p": 0.486,
+"all": {
+"act": 0.261,
+"girl": 0.191,
+"male": 0.062,
+"scene": 0.486
+}
+},
+"netorare": {
+"role": "act",
+"p": 0.609,
+"all": {
+"act": 0.609,
+"girl": 0.124,
+"male": 0.115,
+"scene": 0.153
+}
+},
+"impregnation": {
+"role": "act",
+"p": 0.536,
+"all": {
+"act": 0.536,
+"girl": 0.103,
+"male": 0.149,
+"scene": 0.212
+}
+},
+"fertilization": {
+"role": "scene",
+"p": 0.563,
+"all": {
+"act": 0.245,
+"girl": 0.095,
+"male": 0.098,
+"scene": 0.563
+}
+},
+"ovum": {
+"role": "scene",
+"p": 0.505,
+"all": {
+"act": 0.205,
+"girl": 0.177,
+"male": 0.113,
+"scene": 0.505
+}
+},
+"scared": {
+"role": "scene",
+"p": 0.38,
+"all": {
+"act": 0.182,
+"girl": 0.286,
+"male": 0.152,
+"scene": 0.38
+}
+},
+"precum drip": {
+"role": "male",
+"p": 0.642,
+"all": {
+"act": 0.077,
+"girl": 0.089,
+"male": 0.642,
+"scene": 0.192
+}
+},
+"throat bulge": {
+"role": "male",
+"p": 0.46,
+"all": {
+"act": 0.141,
+"girl": 0.213,
+"male": 0.46,
+"scene": 0.186
+}
+},
+"leash pull": {
+"role": "girl",
+"p": 0.376,
+"all": {
+"act": 0.324,
+"girl": 0.376,
+"male": 0.06,
+"scene": 0.24
+}
+},
+"wet hair": {
+"role": "girl",
+"p": 0.588,
+"all": {
+"act": 0.077,
+"girl": 0.588,
+"male": 0.056,
+"scene": 0.28
+}
+},
+"drugged": {
+"role": "act",
+"p": 0.357,
+"all": {
+"act": 0.357,
+"girl": 0.149,
+"male": 0.145,
+"scene": 0.349
+}
+},
+"blister pack": {
+"role": "scene",
+"p": 0.426,
+"all": {
+"act": 0.187,
+"girl": 0.299,
+"male": 0.089,
+"scene": 0.426
+}
+},
+"groping motion": {
+"role": "act",
+"p": 0.825,
+"all": {
+"act": 0.825,
+"girl": 0.072,
+"male": 0.052,
+"scene": 0.05
+}
+},
+"reverse leg lock": {
+"role": "act",
+"p": 0.721,
+"all": {
+"act": 0.721,
+"girl": 0.15,
+"male": 0.027,
+"scene": 0.102
+}
+},
+"red visor": {
+"role": "girl",
+"p": 0.704,
+"all": {
+"act": 0.053,
+"girl": 0.704,
+"male": 0.026,
+"scene": 0.216
+}
+},
+"forked eyebrows": {
+"role": "girl",
+"p": 0.744,
+"all": {
+"act": 0.041,
+"girl": 0.744,
+"male": 0.091,
+"scene": 0.124
+}
+},
+"thick tail": {
+"role": "girl",
+"p": 0.498,
+"all": {
+"act": 0.134,
+"girl": 0.498,
+"male": 0.143,
+"scene": 0.225
+}
+},
+"over-rim eyewear": {
+"role": "girl",
+"p": 0.781,
+"all": {
+"act": 0.035,
+"girl": 0.781,
+"male": 0.041,
+"scene": 0.143
+}
+},
+"fallen angel": {
+"role": "girl",
+"p": 0.35,
+"all": {
+"act": 0.203,
+"girl": 0.35,
+"male": 0.099,
+"scene": 0.348
+}
+},
+"cervix": {
+"role": "act",
+"p": 0.383,
+"all": {
+"act": 0.383,
+"girl": 0.239,
+"male": 0.124,
+"scene": 0.254
+}
+},
+"very dark skin": {
+"role": "girl",
+"p": 0.512,
+"all": {
+"act": 0.059,
+"girl": 0.512,
+"male": 0.217,
+"scene": 0.212
+}
+},
+"cheating (relationship)": {
+"role": "act",
+"p": 0.57,
+"all": {
+"act": 0.57,
+"girl": 0.072,
+"male": 0.19,
+"scene": 0.167
+}
+},
+"sanpaku": {
+"role": "girl",
+"p": 0.538,
+"all": {
+"act": 0.161,
+"girl": 0.538,
+"male": 0.15,
+"scene": 0.151
+}
+},
+"duct tape": {
+"role": "scene",
+"p": 0.442,
+"all": {
+"act": 0.156,
+"girl": 0.335,
+"male": 0.066,
+"scene": 0.442
+}
+},
+"ranguage": {
+"role": "scene",
+"p": 0.579,
+"all": {
+"act": 0.189,
+"girl": 0.172,
+"male": 0.059,
+"scene": 0.579
+}
+},
+"audio jack": {
+"role": "scene",
+"p": 0.612,
+"all": {
+"act": 0.134,
+"girl": 0.211,
+"male": 0.042,
+"scene": 0.612
+}
+},
+"long earlobes": {
+"role": "girl",
+"p": 0.735,
+"all": {
+"act": 0.06,
+"girl": 0.735,
+"male": 0.124,
+"scene": 0.081
+}
+},
+"swimsuit aside": {
+"role": "girl",
+"p": 0.708,
+"all": {
+"act": 0.098,
+"girl": 0.708,
+"male": 0.082,
+"scene": 0.112
+}
+},
+"aqua one-piece swimsuit": {
+"role": "girl",
+"p": 0.91,
+"all": {
+"act": 0.023,
+"girl": 0.91,
+"male": 0.014,
+"scene": 0.053
+}
+},
+"juxtaposition": {
+"role": "scene",
+"p": 0.703,
+"all": {
+"act": 0.135,
+"girl": 0.11,
+"male": 0.052,
+"scene": 0.703
+}
+},
+"performance juxtaposition": {
+"role": "scene",
+"p": 0.599,
+"all": {
+"act": 0.196,
+"girl": 0.171,
+"male": 0.034,
+"scene": 0.599
+}
+},
+"television": {
+"role": "scene",
+"p": 0.66,
+"all": {
+"act": 0.101,
+"girl": 0.162,
+"male": 0.077,
+"scene": 0.66
+}
+},
+"2koma": {
+"role": "scene",
+"p": 0.582,
+"all": {
+"act": 0.177,
+"girl": 0.216,
+"male": 0.025,
+"scene": 0.582
+}
+},
+"procreate (software)": {
+"role": "scene",
+"p": 0.675,
+"all": {
+"act": 0.079,
+"girl": 0.194,
+"male": 0.052,
+"scene": 0.675
+}
+},
+"diamond necklace": {
+"role": "girl",
+"p": 0.656,
+"all": {
+"act": 0.056,
+"girl": 0.656,
+"male": 0.045,
+"scene": 0.244
+}
+},
+"school nurse": {
+"role": "scene",
+"p": 0.322,
+"all": {
+"act": 0.3,
+"girl": 0.278,
+"male": 0.1,
+"scene": 0.322
+}
+},
+"instant loss": {
+"role": "scene",
+"p": 0.565,
+"all": {
+"act": 0.197,
+"girl": 0.191,
+"male": 0.048,
+"scene": 0.565
+}
+},
+"mixed-sex bathing": {
+"role": "act",
+"p": 0.51,
+"all": {
+"act": 0.51,
+"girl": 0.121,
+"male": 0.284,
+"scene": 0.085
+}
+},
+"shared bathing": {
+"role": "act",
+"p": 0.502,
+"all": {
+"act": 0.502,
+"girl": 0.152,
+"male": 0.152,
+"scene": 0.194
+}
+},
+"headlock": {
+"role": "act",
+"p": 0.785,
+"all": {
+"act": 0.785,
+"girl": 0.1,
+"male": 0.036,
+"scene": 0.08
+}
+},
+"head back": {
+"role": "scene",
+"p": 0.389,
+"all": {
+"act": 0.269,
+"girl": 0.258,
+"male": 0.084,
+"scene": 0.389
+}
+},
+"official style": {
+"role": "scene",
+"p": 0.449,
+"all": {
+"act": 0.081,
+"girl": 0.424,
+"male": 0.046,
+"scene": 0.449
+}
+},
+"too many": {
+"role": "scene",
+"p": 0.561,
+"all": {
+"act": 0.143,
+"girl": 0.213,
+"male": 0.082,
+"scene": 0.561
+}
+},
+"flat screen tv": {
+"role": "scene",
+"p": 0.626,
+"all": {
+"act": 0.078,
+"girl": 0.232,
+"male": 0.064,
+"scene": 0.626
+}
+},
+"runny makeup": {
+"role": "girl",
+"p": 0.583,
+"all": {
+"act": 0.051,
+"girl": 0.583,
+"male": 0.049,
+"scene": 0.318
+}
+},
+"frottage": {
+"role": "scene",
+"p": 0.517,
+"all": {
+"act": 0.222,
+"girl": 0.2,
+"male": 0.062,
+"scene": 0.517
+}
+},
+"deep skin": {
+"role": "girl",
+"p": 0.461,
+"all": {
+"act": 0.14,
+"girl": 0.461,
+"male": 0.177,
+"scene": 0.221
+}
+},
+"eye contact": {
+"role": "girl",
+"p": 0.336,
+"all": {
+"act": 0.289,
+"girl": 0.336,
+"male": 0.138,
+"scene": 0.237
+}
+},
+"defeat": {
+"role": "scene",
+"p": 0.492,
+"all": {
+"act": 0.227,
+"girl": 0.174,
+"male": 0.107,
+"scene": 0.492
+}
+},
+"siblings": {
+"role": "act",
+"p": 0.314,
+"all": {
+"act": 0.314,
+"girl": 0.251,
+"male": 0.151,
+"scene": 0.284
+}
+},
+"teamwork (sexual)": {
+"role": "act",
+"p": 0.78,
+"all": {
+"act": 0.78,
+"girl": 0.038,
+"male": 0.105,
+"scene": 0.078
+}
+},
+"nipple rub": {
+"role": "act",
+"p": 0.574,
+"all": {
+"act": 0.574,
+"girl": 0.141,
+"male": 0.221,
+"scene": 0.064
+}
+},
+"shoulder holster": {
+"role": "girl",
+"p": 0.531,
+"all": {
+"act": 0.265,
+"girl": 0.531,
+"male": 0.069,
+"scene": 0.135
+}
+},
+"teardrop": {
+"role": "scene",
+"p": 0.549,
+"all": {
+"act": 0.067,
+"girl": 0.338,
+"male": 0.046,
+"scene": 0.549
+}
+},
+"fingering from behind": {
+"role": "act",
+"p": 0.778,
+"all": {
+"act": 0.778,
+"girl": 0.064,
+"male": 0.078,
+"scene": 0.08
+}
+},
+"2000s (style)": {
+"role": "girl",
+"p": 0.632,
+"all": {
+"act": 0.051,
+"girl": 0.632,
+"male": 0.03,
+"scene": 0.287
+}
+},
+"interlocked fingers": {
+"role": "act",
+"p": 0.511,
+"all": {
+"act": 0.511,
+"girl": 0.242,
+"male": 0.077,
+"scene": 0.17
+}
+},
+"plantar flexion": {
+"role": "act",
+"p": 0.307,
+"all": {
+"act": 0.307,
+"girl": 0.304,
+"male": 0.162,
+"scene": 0.227
+}
+},
+"green sleeves": {
+"role": "girl",
+"p": 0.723,
+"all": {
+"act": 0.085,
+"girl": 0.723,
+"male": 0.037,
+"scene": 0.155
+}
+},
+"lovestruck": {
+"role": "act",
+"p": 0.34,
+"all": {
+"act": 0.34,
+"girl": 0.247,
+"male": 0.078,
+"scene": 0.335
+}
+},
+"inseki": {
+"role": "scene",
+"p": 0.385,
+"all": {
+"act": 0.205,
+"girl": 0.305,
+"male": 0.104,
+"scene": 0.385
+}
+},
+"father and daughter": {
+"role": "act",
+"p": 0.285,
+"all": {
+"act": 0.285,
+"girl": 0.214,
+"male": 0.226,
+"scene": 0.275
+}
+},
+"licking ear": {
+"role": "act",
+"p": 0.702,
+"all": {
+"act": 0.702,
+"girl": 0.107,
+"male": 0.107,
+"scene": 0.083
+}
+},
+"parent and child": {
+"role": "scene",
+"p": 0.512,
+"all": {
+"act": 0.262,
+"girl": 0.117,
+"male": 0.109,
+"scene": 0.512
+}
+},
+"father and child": {
+"role": "male",
+"p": 0.343,
+"all": {
+"act": 0.219,
+"girl": 0.128,
+"male": 0.343,
+"scene": 0.309
+}
+},
+"face-to-face": {
+"role": "scene",
+"p": 0.497,
+"all": {
+"act": 0.287,
+"girl": 0.162,
+"male": 0.054,
+"scene": 0.497
+}
+},
+"manly": {
+"role": "male",
+"p": 0.707,
+"all": {
+"act": 0.084,
+"girl": 0.12,
+"male": 0.707,
+"scene": 0.089
+}
+},
+"chain leash": {
+"role": "girl",
+"p": 0.569,
+"all": {
+"act": 0.157,
+"girl": 0.569,
+"male": 0.04,
+"scene": 0.234
+}
+},
+"mounting": {
+"role": "scene",
+"p": 0.618,
+"all": {
+"act": 0.154,
+"girl": 0.179,
+"male": 0.05,
+"scene": 0.618
+}
+},
+"lycoris uniform": {
+"role": "girl",
+"p": 0.71,
+"all": {
+"act": 0.091,
+"girl": 0.71,
+"male": 0.013,
+"scene": 0.187
+}
+},
+"blue screen of death": {
+"role": "scene",
+"p": 0.624,
+"all": {
+"act": 0.08,
+"girl": 0.245,
+"male": 0.051,
+"scene": 0.624
+}
+},
+"huge nipples": {
+"role": "male",
+"p": 0.316,
+"all": {
+"act": 0.28,
+"girl": 0.244,
+"male": 0.316,
+"scene": 0.159
+}
+},
+"genderswap (mtf)": {
+"role": "girl",
+"p": 0.355,
+"all": {
+"act": 0.205,
+"girl": 0.355,
+"male": 0.244,
+"scene": 0.196
+}
+},
+"genderswap": {
+"role": "girl",
+"p": 0.331,
+"all": {
+"act": 0.198,
+"girl": 0.331,
+"male": 0.246,
+"scene": 0.225
+}
+},
+"wide spread legs": {
+"role": "act",
+"p": 0.389,
+"all": {
+"act": 0.389,
+"girl": 0.291,
+"male": 0.147,
+"scene": 0.173
+}
+},
+"molestation": {
+"role": "act",
+"p": 0.629,
+"all": {
+"act": 0.629,
+"girl": 0.119,
+"male": 0.144,
+"scene": 0.108
+}
+},
+"sexual harassment": {
+"role": "act",
+"p": 0.649,
+"all": {
+"act": 0.649,
+"girl": 0.136,
+"male": 0.102,
+"scene": 0.113
+}
+},
+"afterglow": {
+"role": "scene",
+"p": 0.559,
+"all": {
+"act": 0.146,
+"girl": 0.259,
+"male": 0.036,
+"scene": 0.559
+}
+},
+"buruma aside": {
+"role": "girl",
+"p": 0.362,
+"all": {
+"act": 0.24,
+"girl": 0.362,
+"male": 0.067,
+"scene": 0.331
+}
+},
+"asphyxiation": {
+"role": "act",
+"p": 0.547,
+"all": {
+"act": 0.547,
+"girl": 0.125,
+"male": 0.088,
+"scene": 0.239
+}
+},
+"spreader bar": {
+"role": "girl",
+"p": 0.346,
+"all": {
+"act": 0.291,
+"girl": 0.346,
+"male": 0.083,
+"scene": 0.28
+}
+},
+"netorase": {
+"role": "act",
+"p": 0.532,
+"all": {
+"act": 0.532,
+"girl": 0.153,
+"male": 0.112,
+"scene": 0.203
+}
+},
+"shorts aside": {
+"role": "girl",
+"p": 0.508,
+"all": {
+"act": 0.094,
+"girl": 0.508,
+"male": 0.079,
+"scene": 0.319
+}
+},
+"inflation": {
+"role": "scene",
+"p": 0.609,
+"all": {
+"act": 0.178,
+"girl": 0.159,
+"male": 0.054,
+"scene": 0.609
+}
+},
+"distorted halo": {
+"role": "scene",
+"p": 0.487,
+"all": {
+"act": 0.088,
+"girl": 0.393,
+"male": 0.031,
+"scene": 0.487
+}
+},
+"cupping hands": {
+"role": "act",
+"p": 0.482,
+"all": {
+"act": 0.482,
+"girl": 0.128,
+"male": 0.078,
+"scene": 0.312
+}
+},
+"head pinned down": {
+"role": "act",
+"p": 0.476,
+"all": {
+"act": 0.476,
+"girl": 0.262,
+"male": 0.09,
+"scene": 0.172
+}
+},
+"pinned": {
+"role": "girl",
+"p": 0.342,
+"all": {
+"act": 0.264,
+"girl": 0.342,
+"male": 0.061,
+"scene": 0.332
+}
+},
+"toilet stall": {
+"role": "scene",
+"p": 0.429,
+"all": {
+"act": 0.248,
+"girl": 0.2,
+"male": 0.122,
+"scene": 0.429
+}
+},
+"skirt around one leg": {
+"role": "girl",
+"p": 0.834,
+"all": {
+"act": 0.04,
+"girl": 0.834,
+"male": 0.042,
+"scene": 0.084
+}
+},
+"pussy grip": {
+"role": "act",
+"p": 0.68,
+"all": {
+"act": 0.68,
+"girl": 0.075,
+"male": 0.162,
+"scene": 0.084
+}
+},
+"bulge": {
+"role": "male",
+"p": 0.614,
+"all": {
+"act": 0.074,
+"girl": 0.182,
+"male": 0.614,
+"scene": 0.13
+}
+},
+"paper on head": {
+"role": "scene",
+"p": 0.422,
+"all": {
+"act": 0.195,
+"girl": 0.304,
+"male": 0.079,
+"scene": 0.422
+}
+},
+"incest": {
+"role": "act",
+"p": 0.583,
+"all": {
+"act": 0.583,
+"girl": 0.079,
+"male": 0.215,
+"scene": 0.123
+}
+},
+"lubrication": {
+"role": "scene",
+"p": 0.458,
+"all": {
+"act": 0.281,
+"girl": 0.179,
+"male": 0.081,
+"scene": 0.458
+}
+},
+"lotion play": {
+"role": "act",
+"p": 0.577,
+"all": {
+"act": 0.577,
+"girl": 0.145,
+"male": 0.129,
+"scene": 0.149
+}
+},
+"vest lift": {
+"role": "girl",
+"p": 0.568,
+"all": {
+"act": 0.211,
+"girl": 0.568,
+"male": 0.06,
+"scene": 0.161
+}
+},
+"waitress": {
+"role": "act",
+"p": 0.345,
+"all": {
+"act": 0.345,
+"girl": 0.247,
+"male": 0.076,
+"scene": 0.332
+}
+},
+"crotch": {
+"role": "male",
+"p": 0.351,
+"all": {
+"act": 0.212,
+"girl": 0.271,
+"male": 0.351,
+"scene": 0.166
+}
+},
+"happy": {
+"role": "scene",
+"p": 0.543,
+"all": {
+"act": 0.129,
+"girl": 0.235,
+"male": 0.094,
+"scene": 0.543
+}
+},
+"anal fluid": {
+"role": "act",
+"p": 0.518,
+"all": {
+"act": 0.518,
+"girl": 0.07,
+"male": 0.224,
+"scene": 0.188
+}
+},
+"egg": {
+"role": "scene",
+"p": 0.554,
+"all": {
+"act": 0.144,
+"girl": 0.204,
+"male": 0.099,
+"scene": 0.554
+}
+},
+"in heat": {
+"role": "scene",
+"p": 0.404,
+"all": {
+"act": 0.271,
+"girl": 0.213,
+"male": 0.111,
+"scene": 0.404
+}
+},
+"projectile lactation": {
+"role": "act",
+"p": 0.455,
+"all": {
+"act": 0.455,
+"girl": 0.19,
+"male": 0.092,
+"scene": 0.264
+}
+},
+"bulge to ass": {
+"role": "male",
+"p": 0.552,
+"all": {
+"act": 0.187,
+"girl": 0.135,
+"male": 0.552,
+"scene": 0.126
+}
+},
+"sperm cell": {
+"role": "scene",
+"p": 0.401,
+"all": {
+"act": 0.154,
+"girl": 0.05,
+"male": 0.396,
+"scene": 0.401
+}
+},
+"ovaries": {
+"role": "girl",
+"p": 0.297,
+"all": {
+"act": 0.24,
+"girl": 0.297,
+"male": 0.233,
+"scene": 0.23
+}
+},
+"fallopian tubes": {
+"role": "male",
+"p": 0.288,
+"all": {
+"act": 0.272,
+"girl": 0.238,
+"male": 0.288,
+"scene": 0.202
+}
+},
+"dark persona": {
+"role": "girl",
+"p": 0.392,
+"all": {
+"act": 0.163,
+"girl": 0.392,
+"male": 0.143,
+"scene": 0.302
+}
+},
+"nipple rings": {
+"role": "girl",
+"p": 0.546,
+"all": {
+"act": 0.152,
+"girl": 0.546,
+"male": 0.22,
+"scene": 0.082
+}
+},
+"rear naked choke": {
+"role": "act",
+"p": 0.674,
+"all": {
+"act": 0.674,
+"girl": 0.155,
+"male": 0.071,
+"scene": 0.1
+}
+},
+"no heterochromia": {
+"role": "girl",
+"p": 0.67,
+"all": {
+"act": 0.034,
+"girl": 0.67,
+"male": 0.108,
+"scene": 0.188
+}
+},
+"skull ring": {
+"role": "girl",
+"p": 0.698,
+"all": {
+"act": 0.047,
+"girl": 0.698,
+"male": 0.052,
+"scene": 0.203
+}
+},
+"flaccid": {
+"role": "male",
+"p": 0.296,
+"all": {
+"act": 0.288,
+"girl": 0.184,
+"male": 0.296,
+"scene": 0.233
+}
+},
+"piggyback": {
+"role": "act",
+"p": 0.65,
+"all": {
+"act": 0.65,
+"girl": 0.13,
+"male": 0.063,
+"scene": 0.157
+}
+},
+"sepia": {
+"role": "scene",
+"p": 0.556,
+"all": {
+"act": 0.055,
+"girl": 0.348,
+"male": 0.041,
+"scene": 0.556
+}
+},
+"sangvis ferri": {
+"role": "girl",
+"p": 0.442,
+"all": {
+"act": 0.16,
+"girl": 0.442,
+"male": 0.099,
+"scene": 0.299
+}
+},
+"tail pull": {
+"role": "girl",
+"p": 0.359,
+"all": {
+"act": 0.32,
+"girl": 0.359,
+"male": 0.063,
+"scene": 0.258
+}
+},
+"pushing face": {
+"role": "act",
+"p": 0.348,
+"all": {
+"act": 0.348,
+"girl": 0.276,
+"male": 0.132,
+"scene": 0.245
+}
+},
+"pushing away": {
+"role": "act",
+"p": 0.508,
+"all": {
+"act": 0.508,
+"girl": 0.135,
+"male": 0.109,
+"scene": 0.247
+}
+},
+"cheek press": {
+"role": "girl",
+"p": 0.453,
+"all": {
+"act": 0.328,
+"girl": 0.453,
+"male": 0.06,
+"scene": 0.159
+}
+},
+"pushing": {
+"role": "scene",
+"p": 0.423,
+"all": {
+"act": 0.368,
+"girl": 0.153,
+"male": 0.055,
+"scene": 0.423
+}
+},
+"cheek squash": {
+"role": "girl",
+"p": 0.536,
+"all": {
+"act": 0.15,
+"girl": 0.536,
+"male": 0.103,
+"scene": 0.211
+}
+},
+"mother and child": {
+"role": "scene",
+"p": 0.371,
+"all": {
+"act": 0.302,
+"girl": 0.213,
+"male": 0.113,
+"scene": 0.371
+}
+},
+"mother and son": {
+"role": "act",
+"p": 0.31,
+"all": {
+"act": 0.31,
+"girl": 0.18,
+"male": 0.233,
+"scene": 0.278
+}
+},
+"power bottom": {
+"role": "scene",
+"p": 0.47,
+"all": {
+"act": 0.118,
+"girl": 0.343,
+"male": 0.069,
+"scene": 0.47
+}
+},
+"enveloped": {
+"role": "scene",
+"p": 0.501,
+"all": {
+"act": 0.224,
+"girl": 0.219,
+"male": 0.056,
+"scene": 0.501
+}
+},
+"crotchless panties": {
+"role": "girl",
+"p": 0.593,
+"all": {
+"act": 0.202,
+"girl": 0.593,
+"male": 0.132,
+"scene": 0.073
+}
+},
+"gyaruo": {
+"role": "scene",
+"p": 0.407,
+"all": {
+"act": 0.155,
+"girl": 0.31,
+"male": 0.128,
+"scene": 0.407
+}
+},
+"mind break": {
+"role": "scene",
+"p": 0.548,
+"all": {
+"act": 0.225,
+"girl": 0.18,
+"male": 0.046,
+"scene": 0.548
+}
+},
+"flinch": {
+"role": "act",
+"p": 0.39,
+"all": {
+"act": 0.39,
+"girl": 0.205,
+"male": 0.066,
+"scene": 0.339
+}
+},
+"unworn bikini top": {
+"role": "girl",
+"p": 0.853,
+"all": {
+"act": 0.041,
+"girl": 0.853,
+"male": 0.038,
+"scene": 0.069
+}
+},
+"sports bra lift": {
+"role": "girl",
+"p": 0.594,
+"all": {
+"act": 0.179,
+"girl": 0.594,
+"male": 0.114,
+"scene": 0.114
+}
+},
+"spasm": {
+"role": "scene",
+"p": 0.342,
+"all": {
+"act": 0.287,
+"girl": 0.163,
+"male": 0.208,
+"scene": 0.342
+}
+},
+"trap": {
+"role": "male",
+"p": 0.271,
+"all": {
+"act": 0.256,
+"girl": 0.266,
+"male": 0.271,
+"scene": 0.206
+}
+},
+"gradient kimono": {
+"role": "girl",
+"p": 0.815,
+"all": {
+"act": 0.03,
+"girl": 0.815,
+"male": 0.008,
+"scene": 0.147
+}
+},
+"assisted exposure": {
+"role": "scene",
+"p": 0.41,
+"all": {
+"act": 0.286,
+"girl": 0.248,
+"male": 0.056,
+"scene": 0.41
+}
+},
+"forced exposure": {
+"role": "scene",
+"p": 0.417,
+"all": {
+"act": 0.273,
+"girl": 0.238,
+"male": 0.072,
+"scene": 0.417
+}
+},
+"meandros": {
+"role": "scene",
+"p": 0.575,
+"all": {
+"act": 0.119,
+"girl": 0.252,
+"male": 0.054,
+"scene": 0.575
+}
+},
+"phrygian helmet": {
+"role": "girl",
+"p": 0.605,
+"all": {
+"act": 0.093,
+"girl": 0.605,
+"male": 0.092,
+"scene": 0.21
+}
+},
+"toilet": {
+"role": "scene",
+"p": 0.592,
+"all": {
+"act": 0.123,
+"girl": 0.159,
+"male": 0.126,
+"scene": 0.592
+}
+},
+"defloration": {
+"role": "act",
+"p": 0.54,
+"all": {
+"act": 0.54,
+"girl": 0.075,
+"male": 0.246,
+"scene": 0.139
+}
+},
+"cow girl": {
+"role": "girl",
+"p": 0.502,
+"all": {
+"act": 0.185,
+"girl": 0.502,
+"male": 0.118,
+"scene": 0.196
+}
+},
+"bad end": {
+"role": "scene",
+"p": 0.432,
+"all": {
+"act": 0.263,
+"girl": 0.23,
+"male": 0.075,
+"scene": 0.432
+}
+},
+"lipstick mark": {
+"role": "girl",
+"p": 0.452,
+"all": {
+"act": 0.147,
+"girl": 0.452,
+"male": 0.126,
+"scene": 0.275
+}
+},
+"lipstick ring": {
+"role": "girl",
+"p": 0.696,
+"all": {
+"act": 0.088,
+"girl": 0.696,
+"male": 0.051,
+"scene": 0.165
+}
+},
+"wrestling outfit": {
+"role": "girl",
+"p": 0.758,
+"all": {
+"act": 0.084,
+"girl": 0.758,
+"male": 0.088,
+"scene": 0.07
+}
+},
+"veiny hands": {
+"role": "girl",
+"p": 0.354,
+"all": {
+"act": 0.199,
+"girl": 0.354,
+"male": 0.28,
+"scene": 0.167
+}
+},
+"crotchless bodysuit": {
+"role": "girl",
+"p": 0.747,
+"all": {
+"act": 0.127,
+"girl": 0.747,
+"male": 0.082,
+"scene": 0.045
+}
+},
+"breast sucking": {
+"role": "act",
+"p": 0.634,
+"all": {
+"act": 0.634,
+"girl": 0.082,
+"male": 0.185,
+"scene": 0.099
+}
+},
+"rope around neck": {
+"role": "girl",
+"p": 0.597,
+"all": {
+"act": 0.146,
+"girl": 0.597,
+"male": 0.093,
+"scene": 0.164
+}
+},
+"basketball uniform": {
+"role": "girl",
+"p": 0.625,
+"all": {
+"act": 0.059,
+"girl": 0.625,
+"male": 0.065,
+"scene": 0.25
+}
+},
+"biceps": {
+"role": "male",
+"p": 0.52,
+"all": {
+"act": 0.129,
+"girl": 0.188,
+"male": 0.52,
+"scene": 0.163
+}
+},
+"breast": {
+"role": "male",
+"p": 0.351,
+"all": {
+"act": 0.228,
+"girl": 0.295,
+"male": 0.351,
+"scene": 0.125
+}
+},
+"single inverted nipple": {
+"role": "girl",
+"p": 0.416,
+"all": {
+"act": 0.207,
+"girl": 0.416,
+"male": 0.294,
+"scene": 0.082
+}
+},
+"command spell": {
+"role": "scene",
+"p": 0.713,
+"all": {
+"act": 0.119,
+"girl": 0.138,
+"male": 0.03,
+"scene": 0.713
+}
+},
+"bladder": {
+"role": "male",
+"p": 0.359,
+"all": {
+"act": 0.122,
+"girl": 0.217,
+"male": 0.359,
+"scene": 0.301
+}
+},
+"brother and sister": {
+"role": "act",
+"p": 0.335,
+"all": {
+"act": 0.335,
+"girl": 0.229,
+"male": 0.159,
+"scene": 0.278
+}
+},
+"kanoko (pattern)": {
+"role": "girl",
+"p": 0.449,
+"all": {
+"act": 0.116,
+"girl": 0.449,
+"male": 0.033,
+"scene": 0.402
+}
+},
+"scratched paint": {
+"role": "scene",
+"p": 0.6,
+"all": {
+"act": 0.063,
+"girl": 0.289,
+"male": 0.048,
+"scene": 0.6
+}
+},
+"caressing cheek": {
+"role": "act",
+"p": 0.539,
+"all": {
+"act": 0.539,
+"girl": 0.229,
+"male": 0.102,
+"scene": 0.13
+}
+},
+"demon": {
+"role": "scene",
+"p": 0.374,
+"all": {
+"act": 0.166,
+"girl": 0.34,
+"male": 0.12,
+"scene": 0.374
+}
+},
+"slurping": {
+"role": "scene",
+"p": 0.557,
+"all": {
+"act": 0.24,
+"girl": 0.143,
+"male": 0.06,
+"scene": 0.557
+}
+},
+"purple collar": {
+"role": "girl",
+"p": 0.784,
+"all": {
+"act": 0.058,
+"girl": 0.784,
+"male": 0.041,
+"scene": 0.117
+}
+},
+"facing up": {
+"role": "scene",
+"p": 0.431,
+"all": {
+"act": 0.217,
+"girl": 0.265,
+"male": 0.087,
+"scene": 0.431
+}
+},
+"front-to-back": {
+"role": "scene",
+"p": 0.576,
+"all": {
+"act": 0.187,
+"girl": 0.21,
+"male": 0.027,
+"scene": 0.576
+}
+},
+"pelvic curtain aside": {
+"role": "act",
+"p": 0.373,
+"all": {
+"act": 0.373,
+"girl": 0.334,
+"male": 0.163,
+"scene": 0.13
+}
+},
+"cheek bulge": {
+"role": "girl",
+"p": 0.442,
+"all": {
+"act": 0.076,
+"girl": 0.442,
+"male": 0.352,
+"scene": 0.13
+}
+},
+"bruise on neck": {
+"role": "girl",
+"p": 0.51,
+"all": {
+"act": 0.174,
+"girl": 0.51,
+"male": 0.161,
+"scene": 0.155
+}
+},
+"strangulation mark": {
+"role": "act",
+"p": 0.401,
+"all": {
+"act": 0.401,
+"girl": 0.23,
+"male": 0.173,
+"scene": 0.195
+}
+},
+"tied to stake": {
+"role": "act",
+"p": 0.527,
+"all": {
+"act": 0.527,
+"girl": 0.204,
+"male": 0.089,
+"scene": 0.181
+}
+},
+"kimono lift": {
+"role": "girl",
+"p": 0.704,
+"all": {
+"act": 0.178,
+"girl": 0.704,
+"male": 0.027,
+"scene": 0.091
+}
+},
+"smelling": {
+"role": "scene",
+"p": 0.524,
+"all": {
+"act": 0.13,
+"girl": 0.22,
+"male": 0.126,
+"scene": 0.524
+}
+},
+"phimosis": {
+"role": "male",
+"p": 0.864,
+"all": {
+"act": 0.061,
+"girl": 0.034,
+"male": 0.864,
+"scene": 0.041
+}
+},
+"pussy press": {
+"role": "act",
+"p": 0.617,
+"all": {
+"act": 0.617,
+"girl": 0.096,
+"male": 0.129,
+"scene": 0.158
+}
+},
+"spanking": {
+"role": "act",
+"p": 0.676,
+"all": {
+"act": 0.676,
+"girl": 0.136,
+"male": 0.094,
+"scene": 0.094
+}
+},
+"pantyhose around one leg": {
+"role": "girl",
+"p": 0.685,
+"all": {
+"act": 0.164,
+"girl": 0.685,
+"male": 0.082,
+"scene": 0.069
+}
+},
+"undressing another": {
+"role": "act",
+"p": 0.587,
+"all": {
+"act": 0.587,
+"girl": 0.148,
+"male": 0.174,
+"scene": 0.091
+}
+},
+"v legs": {
+"role": "girl",
+"p": 0.565,
+"all": {
+"act": 0.129,
+"girl": 0.565,
+"male": 0.082,
+"scene": 0.223
+}
+},
+"bad anatomy": {
+"role": "girl",
+"p": 0.347,
+"all": {
+"act": 0.137,
+"girl": 0.347,
+"male": 0.279,
+"scene": 0.237
+}
+},
+"slave": {
+"role": "act",
+"p": 0.37,
+"all": {
+"act": 0.37,
+"girl": 0.19,
+"male": 0.172,
+"scene": 0.268
+}
+},
+"scraped knee": {
+"role": "girl",
+"p": 0.457,
+"all": {
+"act": 0.146,
+"girl": 0.457,
+"male": 0.148,
+"scene": 0.25
+}
+},
+"watching television": {
+"role": "scene",
+"p": 0.491,
+"all": {
+"act": 0.173,
+"girl": 0.201,
+"male": 0.134,
+"scene": 0.491
+}
+},
+"zipper top": {
+"role": "girl",
+"p": 0.795,
+"all": {
+"act": 0.048,
+"girl": 0.795,
+"male": 0.036,
+"scene": 0.121
+}
+},
+"sound effects only": {
+"role": "scene",
+"p": 0.807,
+"all": {
+"act": 0.053,
+"girl": 0.119,
+"male": 0.021,
+"scene": 0.807
+}
+},
+"swallowing": {
+"role": "scene",
+"p": 0.361,
+"all": {
+"act": 0.33,
+"girl": 0.126,
+"male": 0.183,
+"scene": 0.361
+}
+},
+"crotch stomping": {
+"role": "act",
+"p": 0.556,
+"all": {
+"act": 0.556,
+"girl": 0.163,
+"male": 0.188,
+"scene": 0.093
+}
+},
+"stomping": {
+"role": "girl",
+"p": 0.315,
+"all": {
+"act": 0.29,
+"girl": 0.315,
+"male": 0.081,
+"scene": 0.314
+}
+},
+"uncommon stimulation": {
+"role": "act",
+"p": 0.555,
+"all": {
+"act": 0.555,
+"girl": 0.134,
+"male": 0.12,
+"scene": 0.191
+}
+},
+"womb massage": {
+"role": "act",
+"p": 0.767,
+"all": {
+"act": 0.767,
+"girl": 0.065,
+"male": 0.085,
+"scene": 0.083
+}
+},
+"tankini": {
+"role": "girl",
+"p": 0.809,
+"all": {
+"act": 0.03,
+"girl": 0.809,
+"male": 0.06,
+"scene": 0.101
+}
+},
+"no eyebrows": {
+"role": "girl",
+"p": 0.667,
+"all": {
+"act": 0.033,
+"girl": 0.667,
+"male": 0.116,
+"scene": 0.184
+}
+},
+"alcohol carton": {
+"role": "scene",
+"p": 0.589,
+"all": {
+"act": 0.122,
+"girl": 0.241,
+"male": 0.048,
+"scene": 0.589
+}
+},
+"headpat": {
+"role": "act",
+"p": 0.517,
+"all": {
+"act": 0.517,
+"girl": 0.206,
+"male": 0.082,
+"scene": 0.194
+}
+},
+"39": {
+"role": "scene",
+"p": 0.489,
+"all": {
+"act": 0.177,
+"girl": 0.262,
+"male": 0.072,
+"scene": 0.489
+}
+},
+"nipple pull": {
+"role": "act",
+"p": 0.515,
+"all": {
+"act": 0.515,
+"girl": 0.216,
+"male": 0.19,
+"scene": 0.079
+}
+},
+"mutual orgasm": {
+"role": "act",
+"p": 0.849,
+"all": {
+"act": 0.849,
+"girl": 0.02,
+"male": 0.077,
+"scene": 0.054
+}
+},
+"precum string": {
+"role": "male",
+"p": 0.656,
+"all": {
+"act": 0.104,
+"girl": 0.074,
+"male": 0.656,
+"scene": 0.166
+}
+},
+"massage": {
+"role": "act",
+"p": 0.423,
+"all": {
+"act": 0.423,
+"girl": 0.124,
+"male": 0.157,
+"scene": 0.296
+}
+},
+"captive bead ring": {
+"role": "girl",
+"p": 0.526,
+"all": {
+"act": 0.162,
+"girl": 0.526,
+"male": 0.178,
+"scene": 0.134
+}
+},
+"static": {
+"role": "scene",
+"p": 0.651,
+"all": {
+"act": 0.104,
+"girl": 0.208,
+"male": 0.037,
+"scene": 0.651
+}
+},
+"mature eyes": {
+"role": "girl",
+"p": 0.608,
+"all": {
+"act": 0.074,
+"girl": 0.608,
+"male": 0.096,
+"scene": 0.222
+}
+},
+"??": {
+"role": "scene",
+"p": 0.658,
+"all": {
+"act": 0.107,
+"girl": 0.148,
+"male": 0.087,
+"scene": 0.658
+}
+},
+"unworn coat": {
+"role": "girl",
+"p": 0.716,
+"all": {
+"act": 0.055,
+"girl": 0.716,
+"male": 0.044,
+"scene": 0.184
+}
+},
+"draph": {
+"role": "scene",
+"p": 0.536,
+"all": {
+"act": 0.167,
+"girl": 0.231,
+"male": 0.066,
+"scene": 0.536
+}
+},
+"orange choker": {
+"role": "girl",
+"p": 0.862,
+"all": {
+"act": 0.035,
+"girl": 0.862,
+"male": 0.015,
+"scene": 0.089
+}
+},
+"dudou": {
+"role": "girl",
+"p": 0.337,
+"all": {
+"act": 0.204,
+"girl": 0.337,
+"male": 0.127,
+"scene": 0.332
+}
+},
+"blue wings": {
+"role": "girl",
+"p": 0.674,
+"all": {
+"act": 0.084,
+"girl": 0.674,
+"male": 0.053,
+"scene": 0.188
+}
+},
+"bellyjob": {
+"role": "act",
+"p": 0.535,
+"all": {
+"act": 0.535,
+"girl": 0.085,
+"male": 0.193,
+"scene": 0.188
+}
+},
+"youtou high school uniform": {
+"role": "girl",
+"p": 0.584,
+"all": {
+"act": 0.118,
+"girl": 0.584,
+"male": 0.079,
+"scene": 0.219
+}
+},
+"soap": {
+"role": "scene",
+"p": 0.554,
+"all": {
+"act": 0.136,
+"girl": 0.235,
+"male": 0.075,
+"scene": 0.554
+}
+},
+"hand around waist": {
+"role": "act",
+"p": 0.756,
+"all": {
+"act": 0.756,
+"girl": 0.125,
+"male": 0.066,
+"scene": 0.053
+}
+},
+"forked tongue": {
+"role": "act",
+"p": 0.281,
+"all": {
+"act": 0.281,
+"girl": 0.26,
+"male": 0.232,
+"scene": 0.227
+}
+},
+"prehensile tongue": {
+"role": "act",
+"p": 0.587,
+"all": {
+"act": 0.587,
+"girl": 0.119,
+"male": 0.149,
+"scene": 0.145
+}
+},
+"long tongue": {
+"role": "male",
+"p": 0.294,
+"all": {
+"act": 0.191,
+"girl": 0.249,
+"male": 0.294,
+"scene": 0.266
+}
+},
+"sleeveless kimono": {
+"role": "girl",
+"p": 0.93,
+"all": {
+"act": 0.022,
+"girl": 0.93,
+"male": 0.009,
+"scene": 0.04
+}
+},
+"u u": {
+"role": "scene",
+"p": 0.397,
+"all": {
+"act": 0.184,
+"girl": 0.24,
+"male": 0.179,
+"scene": 0.397
+}
+},
+"walk-in": {
+"role": "scene",
+"p": 0.543,
+"all": {
+"act": 0.183,
+"girl": 0.222,
+"male": 0.052,
+"scene": 0.543
+}
+},
+"ruler": {
+"role": "scene",
+"p": 0.666,
+"all": {
+"act": 0.07,
+"girl": 0.189,
+"male": 0.076,
+"scene": 0.666
+}
+},
+"unworn pantyhose": {
+"role": "girl",
+"p": 0.704,
+"all": {
+"act": 0.145,
+"girl": 0.704,
+"male": 0.079,
+"scene": 0.072
+}
+},
+"timestamp": {
+"role": "scene",
+"p": 0.716,
+"all": {
+"act": 0.133,
+"girl": 0.117,
+"male": 0.034,
+"scene": 0.716
+}
+},
+"gokkun": {
+"role": "act",
+"p": 0.46,
+"all": {
+"act": 0.46,
+"girl": 0.128,
+"male": 0.199,
+"scene": 0.213
+}
+},
+"incoming call": {
+"role": "scene",
+"p": 0.534,
+"all": {
+"act": 0.227,
+"girl": 0.197,
+"male": 0.042,
+"scene": 0.534
+}
+},
+"evil grin": {
+"role": "girl",
+"p": 0.444,
+"all": {
+"act": 0.144,
+"girl": 0.444,
+"male": 0.096,
+"scene": 0.316
+}
+},
+"ear wiggle": {
+"role": "girl",
+"p": 0.446,
+"all": {
+"act": 0.248,
+"girl": 0.446,
+"male": 0.108,
+"scene": 0.198
+}
+},
+"pale color": {
+"role": "scene",
+"p": 0.53,
+"all": {
+"act": 0.042,
+"girl": 0.388,
+"male": 0.041,
+"scene": 0.53
+}
+},
+"red fur": {
+"role": "girl",
+"p": 0.643,
+"all": {
+"act": 0.072,
+"girl": 0.643,
+"male": 0.079,
+"scene": 0.206
+}
+},
+"raccoon girl": {
+"role": "girl",
+"p": 0.629,
+"all": {
+"act": 0.159,
+"girl": 0.629,
+"male": 0.06,
+"scene": 0.152
+}
+},
+"nonstop nut november": {
+"role": "act",
+"p": 0.39,
+"all": {
+"act": 0.39,
+"girl": 0.139,
+"male": 0.22,
+"scene": 0.251
+}
+},
+"content rating": {
+"role": "scene",
+"p": 0.567,
+"all": {
+"act": 0.242,
+"girl": 0.119,
+"male": 0.073,
+"scene": 0.567
+}
+},
+"black fur": {
+"role": "girl",
+"p": 0.678,
+"all": {
+"act": 0.046,
+"girl": 0.678,
+"male": 0.084,
+"scene": 0.191
+}
+},
+"facejob": {
+"role": "act",
+"p": 0.509,
+"all": {
+"act": 0.509,
+"girl": 0.089,
+"male": 0.161,
+"scene": 0.241
+}
+},
+"feet only": {
+"role": "girl",
+"p": 0.415,
+"all": {
+"act": 0.169,
+"girl": 0.415,
+"male": 0.117,
+"scene": 0.299
+}
+},
+"spade tattoo": {
+"role": "girl",
+"p": 0.436,
+"all": {
+"act": 0.163,
+"girl": 0.436,
+"male": 0.154,
+"scene": 0.248
+}
+},
+"spade (shape)": {
+"role": "scene",
+"p": 0.524,
+"all": {
+"act": 0.133,
+"girl": 0.264,
+"male": 0.078,
+"scene": 0.524
+}
+},
+"sunken cheeks": {
+"role": "girl",
+"p": 0.539,
+"all": {
+"act": 0.103,
+"girl": 0.539,
+"male": 0.17,
+"scene": 0.189
+}
+},
+"guy tired after sex (meme)": {
+"role": "act",
+"p": 0.473,
+"all": {
+"act": 0.473,
+"girl": 0.061,
+"male": 0.364,
+"scene": 0.101
+}
+},
+"chuunibyou": {
+"role": "girl",
+"p": 0.372,
+"all": {
+"act": 0.277,
+"girl": 0.372,
+"male": 0.036,
+"scene": 0.316
+}
+},
+"pain": {
+"role": "scene",
+"p": 0.353,
+"all": {
+"act": 0.222,
+"girl": 0.221,
+"male": 0.204,
+"scene": 0.353
+}
+},
+"panicking": {
+"role": "scene",
+"p": 0.479,
+"all": {
+"act": 0.185,
+"girl": 0.25,
+"male": 0.085,
+"scene": 0.479
+}
+},
+"ryona": {
+"role": "act",
+"p": 0.597,
+"all": {
+"act": 0.597,
+"girl": 0.217,
+"male": 0.034,
+"scene": 0.152
+}
+},
+"road sign": {
+"role": "scene",
+"p": 0.724,
+"all": {
+"act": 0.079,
+"girl": 0.14,
+"male": 0.057,
+"scene": 0.724
+}
+},
+"grey capelet": {
+"role": "girl",
+"p": 0.933,
+"all": {
+"act": 0.017,
+"girl": 0.933,
+"male": 0.01,
+"scene": 0.04
+}
+},
+"flashlight": {
+"role": "scene",
+"p": 0.657,
+"all": {
+"act": 0.093,
+"girl": 0.192,
+"male": 0.058,
+"scene": 0.657
+}
+},
+"bikini bottom around leg": {
+"role": "girl",
+"p": 0.849,
+"all": {
+"act": 0.042,
+"girl": 0.849,
+"male": 0.056,
+"scene": 0.053
+}
+},
+"worried": {
+"role": "scene",
+"p": 0.4,
+"all": {
+"act": 0.162,
+"girl": 0.269,
+"male": 0.169,
+"scene": 0.4
+}
+},
+"narration": {
+"role": "scene",
+"p": 0.686,
+"all": {
+"act": 0.13,
+"girl": 0.109,
+"male": 0.075,
+"scene": 0.686
+}
+},
+"subtitled": {
+"role": "scene",
+"p": 0.676,
+"all": {
+"act": 0.16,
+"girl": 0.132,
+"male": 0.033,
+"scene": 0.676
+}
+},
+"nipple clamps": {
+"role": "act",
+"p": 0.54,
+"all": {
+"act": 0.54,
+"girl": 0.238,
+"male": 0.163,
+"scene": 0.058
+}
+},
+"clitoris clamp": {
+"role": "act",
+"p": 0.594,
+"all": {
+"act": 0.594,
+"girl": 0.143,
+"male": 0.2,
+"scene": 0.063
+}
+},
+"change in common sense": {
+"role": "scene",
+"p": 0.468,
+"all": {
+"act": 0.229,
+"girl": 0.18,
+"male": 0.123,
+"scene": 0.468
+}
+},
+"hitachi magic wand": {
+"role": "scene",
+"p": 0.56,
+"all": {
+"act": 0.124,
+"girl": 0.251,
+"male": 0.065,
+"scene": 0.56
+}
+},
+"corruption": {
+"role": "scene",
+"p": 0.544,
+"all": {
+"act": 0.226,
+"girl": 0.18,
+"male": 0.049,
+"scene": 0.544
+}
+},
+"backless bikini bottom": {
+"role": "girl",
+"p": 0.809,
+"all": {
+"act": 0.065,
+"girl": 0.809,
+"male": 0.069,
+"scene": 0.057
+}
+},
+"vertical-striped thighhighs": {
+"role": "girl",
+"p": 0.907,
+"all": {
+"act": 0.037,
+"girl": 0.907,
+"male": 0.019,
+"scene": 0.036
+}
+},
+"beamed sixteenth notes": {
+"role": "scene",
+"p": 0.475,
+"all": {
+"act": 0.2,
+"girl": 0.291,
+"male": 0.034,
+"scene": 0.475
+}
+},
+"belly rub": {
+"role": "act",
+"p": 0.699,
+"all": {
+"act": 0.699,
+"girl": 0.11,
+"male": 0.112,
+"scene": 0.08
+}
+},
+"tissue": {
+"role": "scene",
+"p": 0.439,
+"all": {
+"act": 0.164,
+"girl": 0.248,
+"male": 0.149,
+"scene": 0.439
+}
+},
+"pull out": {
+"role": "scene",
+"p": 0.522,
+"all": {
+"act": 0.149,
+"girl": 0.285,
+"male": 0.045,
+"scene": 0.522
+}
+},
+"horn ribbon": {
+"role": "girl",
+"p": 0.706,
+"all": {
+"act": 0.088,
+"girl": 0.706,
+"male": 0.033,
+"scene": 0.173
+}
+},
+"grey bodysuit": {
+"role": "girl",
+"p": 0.852,
+"all": {
+"act": 0.045,
+"girl": 0.852,
+"male": 0.039,
+"scene": 0.064
+}
+},
+"scissorhold": {
+"role": "act",
+"p": 0.598,
+"all": {
+"act": 0.598,
+"girl": 0.189,
+"male": 0.031,
+"scene": 0.182
+}
+},
+"bruise on leg": {
+"role": "girl",
+"p": 0.481,
+"all": {
+"act": 0.171,
+"girl": 0.481,
+"male": 0.166,
+"scene": 0.181
+}
+},
+"pillow bite": {
+"role": "act",
+"p": 0.562,
+"all": {
+"act": 0.562,
+"girl": 0.198,
+"male": 0.074,
+"scene": 0.166
+}
+}
+}
+}

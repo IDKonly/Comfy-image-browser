@@ -1,0 +1,6424 @@
+[
+{
+"tag": "anvil position",
+"lines": 14,
+"current": "girl",
+"ceiling": 0.655442001934988,
+"roles": {
+"girl": {
+"sim": 0.4799,
+"noise": 0.0543
+},
+"male": {
+"sim": 0.4766,
+"noise": 0.0347
+},
+"act": {
+"sim": 0.4771,
+"noise": 0.0193
+},
+"depiction": {
+"sim": 0.4663,
+"noise": 0.0053
+},
+"emotion": {
+"sim": 0.489,
+"noise": 0.0051
+},
+"scene": {
+"sim": 0.4788,
+"noise": 0.0337
+}
+},
+"user": "act",
+"guess": "girl",
+"best": "emotion",
+"gap": 0.0119,
+"noise": 0.0254,
+"verdict": "no difference"
+},
+{
+"tag": "testicle sucking",
+"lines": 15,
+"current": "act",
+"ceiling": 0.8232216701215358,
+"roles": {
+"girl": {
+"sim": 0.6062,
+"noise": 0.0036
+},
+"male": {
+"sim": 0.613,
+"noise": 0.0062
+},
+"act": {
+"sim": 0.6234,
+"noise": 0.0002
+},
+"depiction": {
+"sim": 0.6058,
+"noise": 0.0087
+},
+"emotion": {
+"sim": 0.6088,
+"noise": 0.0155
+},
+"scene": {
+"sim": 0.5937,
+"noise": 0.0009
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0058,
+"verdict": "same"
+},
+{
+"tag": "flaccid",
+"lines": 14,
+"current": "depiction",
+"ceiling": 0.7295546579972543,
+"roles": {
+"girl": {
+"sim": 0.5349,
+"noise": 0.0176
+},
+"male": {
+"sim": 0.5632,
+"noise": 0.0032
+},
+"act": {
+"sim": 0.5586,
+"noise": 0.0322
+},
+"depiction": {
+"sim": 0.5508,
+"noise": 0.0139
+},
+"emotion": {
+"sim": 0.5569,
+"noise": 0.0055
+},
+"scene": {
+"sim": 0.5622,
+"noise": 0.0304
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "male",
+"gap": 0.0124,
+"noise": 0.0171,
+"verdict": "no difference"
+},
+{
+"tag": "waguri kaoruko",
+"lines": 14,
+"current": "girl",
+"ceiling": 0.7178866302620843,
+"roles": {
+"girl": {
+"sim": 0.6189,
+"noise": 0.014
+},
+"male": {
+"sim": 0.6138,
+"noise": 0.0104
+},
+"act": {
+"sim": 0.6286,
+"noise": 0.0198
+},
+"depiction": {
+"sim": 0.6127,
+"noise": 0.0073
+},
+"emotion": {
+"sim": 0.6257,
+"noise": 0.0043
+},
+"scene": {
+"sim": 0.6238,
+"noise": 0.0139
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0097,
+"noise": 0.0116,
+"verdict": "no difference"
+},
+{
+"tag": "precum string",
+"lines": 15,
+"current": "girl",
+"ceiling": 0.8496905933757896,
+"roles": {
+"girl": {
+"sim": 0.5592,
+"noise": 0.0387
+},
+"male": {
+"sim": 0.5644,
+"noise": 0.0179
+},
+"act": {
+"sim": 0.5662,
+"noise": 0.0073
+},
+"depiction": {
+"sim": 0.5641,
+"noise": 0.0095
+},
+"emotion": {
+"sim": 0.5617,
+"noise": 0.0012
+},
+"scene": {
+"sim": 0.5468,
+"noise": 0.0111
+}
+},
+"user": "depiction",
+"guess": "girl",
+"best": "act",
+"gap": 0.0021,
+"noise": 0.0143,
+"verdict": "no difference"
+},
+{
+"tag": "finger sucking",
+"lines": 14,
+"current": "act",
+"ceiling": 0.8759286698835498,
+"roles": {
+"girl": {
+"sim": 0.5723,
+"noise": 0.0043
+},
+"male": {
+"sim": 0.5959,
+"noise": 0.0026
+},
+"act": {
+"sim": 0.596,
+"noise": 0.0234
+},
+"depiction": {
+"sim": 0.6001,
+"noise": 0.009
+},
+"emotion": {
+"sim": 0.6048,
+"noise": 0.0303
+},
+"scene": {
+"sim": 0.599,
+"noise": 0.0008
+}
+},
+"user": "act",
+"guess": "act",
+"best": "emotion",
+"gap": 0.0088,
+"noise": 0.0117,
+"verdict": "no difference"
+},
+{
+"tag": "blurry halo",
+"lines": 14,
+"current": "girl",
+"ceiling": 0.8431457720924728,
+"roles": {
+"girl": {
+"sim": 0.546,
+"noise": 0.0328
+},
+"male": {
+"sim": 0.5382,
+"noise": 0.024
+},
+"act": {
+"sim": 0.555,
+"noise": 0.0142
+},
+"depiction": {
+"sim": 0.5291,
+"noise": 0.0202
+},
+"emotion": {
+"sim": 0.5431,
+"noise": 0.036
+},
+"scene": {
+"sim": 0.5253,
+"noise": 0.0033
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.009,
+"noise": 0.0218,
+"verdict": "no difference"
+},
+{
+"tag": "maomao (kusuriya no hitorigoto)",
+"lines": 14,
+"current": "girl",
+"ceiling": 0.8314754554855127,
+"roles": {
+"girl": {
+"sim": 0.568,
+"noise": 0.0066
+},
+"male": {
+"sim": 0.5824,
+"noise": 0.0157
+},
+"act": {
+"sim": 0.5971,
+"noise": 0.0236
+},
+"depiction": {
+"sim": 0.5733,
+"noise": 0.0255
+},
+"emotion": {
+"sim": 0.5831,
+"noise": 0.0064
+},
+"scene": {
+"sim": 0.5589,
+"noise": 0.0122
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0291,
+"noise": 0.015,
+"verdict": "no difference"
+},
+{
+"tag": "hoshino ruby",
+"lines": 14,
+"current": "girl",
+"ceiling": 0.7524715216933731,
+"roles": {
+"girl": {
+"sim": 0.4372,
+"noise": 0.0006
+},
+"male": {
+"sim": 0.4256,
+"noise": 0.0311
+},
+"act": {
+"sim": 0.4324,
+"noise": 0.017
+},
+"depiction": {
+"sim": 0.4443,
+"noise": 0.0199
+},
+"emotion": {
+"sim": 0.4221,
+"noise": 0.0195
+},
+"scene": {
+"sim": 0.4459,
+"noise": 0.0026
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "scene",
+"gap": 0.0087,
+"noise": 0.0151,
+"verdict": "no difference"
+},
+{
+"tag": "fallen angel",
+"lines": 13,
+"current": "girl",
+"ceiling": 0.9065451532995952,
+"roles": {
+"girl": {
+"sim": 0.4751,
+"noise": 0.0499
+},
+"male": {
+"sim": 0.4691,
+"noise": 0.0176
+},
+"act": {
+"sim": 0.4939,
+"noise": 0.0167
+},
+"depiction": {
+"sim": 0.4673,
+"noise": 0.0134
+},
+"emotion": {
+"sim": 0.4721,
+"noise": 0.0164
+},
+"scene": {
+"sim": 0.45,
+"noise": 0.0015
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0188,
+"noise": 0.0192,
+"verdict": "no difference"
+},
+{
+"tag": "parent and child",
+"lines": 13,
+"current": "scene",
+"ceiling": 0.8788533645420746,
+"roles": {
+"girl": {
+"sim": 0.4175,
+"noise": 0.0093
+},
+"male": {
+"sim": 0.4193,
+"noise": 0.0093
+},
+"act": {
+"sim": 0.453,
+"noise": 0.0005
+},
+"depiction": {
+"sim": 0.4296,
+"noise": 0.0003
+},
+"emotion": {
+"sim": 0.3971,
+"noise": 0.0035
+},
+"scene": {
+"sim": 0.4072,
+"noise": 0.0373
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "act",
+"gap": 0.0458,
+"noise": 0.01,
+"verdict": "better: act"
+},
+{
+"tag": "alcohol carton",
+"lines": 13,
+"current": "scene",
+"ceiling": 0.7596507938870721,
+"roles": {
+"girl": {
+"sim": 0.4301,
+"noise": 0.0059
+},
+"male": {
+"sim": 0.4391,
+"noise": 0.0465
+},
+"act": {
+"sim": 0.4529,
+"noise": 0.001
+},
+"depiction": {
+"sim": 0.4394,
+"noise": 0.0186
+},
+"emotion": {
+"sim": 0.423,
+"noise": 0.0302
+},
+"scene": {
+"sim": 0.4138,
+"noise": 0.0341
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "act",
+"gap": 0.0391,
+"noise": 0.0227,
+"verdict": "no difference"
+},
+{
+"tag": "pornography production",
+"lines": 14,
+"current": "girl",
+"ceiling": 0.7046798427236363,
+"roles": {
+"girl": {
+"sim": 0.5487,
+"noise": 0.0049
+},
+"male": {
+"sim": 0.5384,
+"noise": 0.009
+},
+"act": {
+"sim": 0.5558,
+"noise": 0.021
+},
+"depiction": {
+"sim": 0.5641,
+"noise": 0.0063
+},
+"emotion": {
+"sim": 0.5566,
+"noise": 0.019
+},
+"scene": {
+"sim": 0.5319,
+"noise": 0.0295
+}
+},
+"user": "act",
+"guess": "girl",
+"best": "depiction",
+"gap": 0.0083,
+"noise": 0.015,
+"verdict": "no difference"
+},
+{
+"tag": "fingering from behind",
+"lines": 13,
+"current": "act",
+"ceiling": 0.7067622236155222,
+"roles": {
+"girl": {
+"sim": 0.5049,
+"noise": 0.0293
+},
+"male": {
+"sim": 0.4904,
+"noise": 0.0012
+},
+"act": {
+"sim": 0.4975,
+"noise": 0.0137
+},
+"depiction": {
+"sim": 0.5002,
+"noise": 0.0005
+},
+"emotion": {
+"sim": 0.5029,
+"noise": 0.0087
+},
+"scene": {
+"sim": 0.4779,
+"noise": 0.0042
+}
+},
+"user": "act",
+"guess": "act",
+"best": "girl",
+"gap": 0.0074,
+"noise": 0.0096,
+"verdict": "no difference"
+},
+{
+"tag": "face-to-face",
+"lines": 13,
+"current": "emotion",
+"ceiling": 0.6860773862614342,
+"roles": {
+"girl": {
+"sim": 0.4524,
+"noise": 0.0187
+},
+"male": {
+"sim": 0.4818,
+"noise": 0.006
+},
+"act": {
+"sim": 0.4806,
+"noise": 0.0138
+},
+"depiction": {
+"sim": 0.4731,
+"noise": 0.0215
+},
+"emotion": {
+"sim": 0.4967,
+"noise": 0.0366
+},
+"scene": {
+"sim": 0.4597,
+"noise": 0.0154
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "emotion",
+"gap": 0.0,
+"noise": 0.0187,
+"verdict": "same"
+},
+{
+"tag": "undressing another",
+"lines": 13,
+"current": "act",
+"ceiling": 0.771895646151578,
+"roles": {
+"girl": {
+"sim": 0.5401,
+"noise": 0.0389
+},
+"male": {
+"sim": 0.5162,
+"noise": 0.0372
+},
+"act": {
+"sim": 0.5364,
+"noise": 0.011
+},
+"depiction": {
+"sim": 0.5419,
+"noise": 0.0293
+},
+"emotion": {
+"sim": 0.5392,
+"noise": 0.0283
+},
+"scene": {
+"sim": 0.5508,
+"noise": 0.0445
+}
+},
+"user": "act",
+"guess": "act",
+"best": "scene",
+"gap": 0.0144,
+"noise": 0.0315,
+"verdict": "no difference"
+},
+{
+"tag": "prostitution",
+"lines": 13,
+"current": "act",
+"ceiling": 0.5463780806921228,
+"roles": {
+"girl": {
+"sim": 0.5039,
+"noise": 0.009
+},
+"male": {
+"sim": 0.515,
+"noise": 0.0304
+},
+"act": {
+"sim": 0.5137,
+"noise": 0.0039
+},
+"depiction": {
+"sim": 0.5022,
+"noise": 0.004
+},
+"emotion": {
+"sim": 0.5253,
+"noise": 0.0294
+},
+"scene": {
+"sim": 0.5029,
+"noise": 0.0307
+}
+},
+"user": "act",
+"guess": "act",
+"best": "emotion",
+"gap": 0.0116,
+"noise": 0.0179,
+"verdict": "no difference"
+},
+{
+"tag": "ranguage",
+"lines": 13,
+"current": "scene",
+"ceiling": 0.8924382644167139,
+"roles": {
+"girl": {
+"sim": 0.4482,
+"noise": 0.0034
+},
+"male": {
+"sim": 0.445,
+"noise": 0.025
+},
+"act": {
+"sim": 0.4865,
+"noise": 0.0139
+},
+"depiction": {
+"sim": 0.4831,
+"noise": 0.0056
+},
+"emotion": {
+"sim": 0.4698,
+"noise": 0.008
+},
+"scene": {
+"sim": 0.4618,
+"noise": 0.0117
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "act",
+"gap": 0.0247,
+"noise": 0.0113,
+"verdict": "no difference"
+},
+{
+"tag": "pussy press",
+"lines": 12,
+"current": "act",
+"ceiling": 0.7111607861790145,
+"roles": {
+"girl": {
+"sim": 0.5544,
+"noise": 0.0198
+},
+"male": {
+"sim": 0.5442,
+"noise": 0.0155
+},
+"act": {
+"sim": 0.5619,
+"noise": 0.018
+},
+"depiction": {
+"sim": 0.5521,
+"noise": 0.0185
+},
+"emotion": {
+"sim": 0.555,
+"noise": 0.0202
+},
+"scene": {
+"sim": 0.5338,
+"noise": 0.0056
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0163,
+"verdict": "same"
+},
+{
+"tag": "cow girl",
+"lines": 13,
+"current": "girl",
+"ceiling": 0.9757422256431824,
+"roles": {
+"girl": {
+"sim": 0.5631,
+"noise": 0.0328
+},
+"male": {
+"sim": 0.5649,
+"noise": 0.0092
+},
+"act": {
+"sim": 0.5598,
+"noise": 0.0072
+},
+"depiction": {
+"sim": 0.5525,
+"noise": 0.018
+},
+"emotion": {
+"sim": 0.5629,
+"noise": 0.0218
+},
+"scene": {
+"sim": 0.5527,
+"noise": 0.002
+}
+},
+"user": "act",
+"guess": "girl",
+"best": "male",
+"gap": 0.0051,
+"noise": 0.0152,
+"verdict": "no difference"
+},
+{
+"tag": "cheek squash",
+"lines": 13,
+"current": "emotion",
+"ceiling": 0.8475412343830642,
+"roles": {
+"girl": {
+"sim": 0.4367,
+"noise": 0.0022
+},
+"male": {
+"sim": 0.4111,
+"noise": 0.0154
+},
+"act": {
+"sim": 0.4748,
+"noise": 0.0218
+},
+"depiction": {
+"sim": 0.4224,
+"noise": 0.0193
+},
+"emotion": {
+"sim": 0.4188,
+"noise": 0.0076
+},
+"scene": {
+"sim": 0.4225,
+"noise": 0.0157
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "act",
+"gap": 0.056,
+"noise": 0.0137,
+"verdict": "better: act"
+},
+{
+"tag": "mother and son",
+"lines": 12,
+"current": "girl",
+"ceiling": 0.8046464459921545,
+"roles": {
+"girl": {
+"sim": 0.4237,
+"noise": 0.0037
+},
+"male": {
+"sim": 0.4304,
+"noise": 0.0067
+},
+"act": {
+"sim": 0.4275,
+"noise": 0.0002
+},
+"depiction": {
+"sim": 0.4249,
+"noise": 0.0052
+},
+"emotion": {
+"sim": 0.4309,
+"noise": 0.0117
+},
+"scene": {
+"sim": 0.4027,
+"noise": 0.0397
+}
+},
+"user": "scene",
+"guess": "girl",
+"best": "emotion",
+"gap": 0.0282,
+"noise": 0.0112,
+"verdict": "no difference"
+},
+{
+"tag": "procreate (software)",
+"lines": 12,
+"current": "scene",
+"ceiling": 0.7580701699939878,
+"roles": {
+"girl": {
+"sim": 0.5079,
+"noise": 0.0068
+},
+"male": {
+"sim": 0.5129,
+"noise": 0.0387
+},
+"act": {
+"sim": 0.5168,
+"noise": 0.0299
+},
+"depiction": {
+"sim": 0.5246,
+"noise": 0.0231
+},
+"emotion": {
+"sim": 0.5142,
+"noise": 0.005
+},
+"scene": {
+"sim": 0.5065,
+"noise": 0.0038
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "depiction",
+"gap": 0.0181,
+"noise": 0.0179,
+"verdict": "no difference"
+},
+{
+"tag": "inflation",
+"lines": 12,
+"current": "scene",
+"ceiling": 0.749098456025971,
+"roles": {
+"girl": {
+"sim": 0.5877,
+"noise": 0.0064
+},
+"male": {
+"sim": 0.5943,
+"noise": 0.0151
+},
+"act": {
+"sim": 0.5913,
+"noise": 0.0077
+},
+"depiction": {
+"sim": 0.5974,
+"noise": 0.0082
+},
+"emotion": {
+"sim": 0.5717,
+"noise": 0.0022
+},
+"scene": {
+"sim": 0.5845,
+"noise": 0.0236
+}
+},
+"user": "depiction",
+"guess": "scene",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0105,
+"verdict": "same"
+},
+{
+"tag": "gokkun",
+"lines": 12,
+"current": "act",
+"ceiling": 0.7766963551371979,
+"roles": {
+"girl": {
+"sim": 0.5118,
+"noise": 0.0468
+},
+"male": {
+"sim": 0.5337,
+"noise": 0.0109
+},
+"act": {
+"sim": 0.5253,
+"noise": 0.0092
+},
+"depiction": {
+"sim": 0.535,
+"noise": 0.0081
+},
+"emotion": {
+"sim": 0.4995,
+"noise": 0.0173
+},
+"scene": {
+"sim": 0.5099,
+"noise": 0.0057
+}
+},
+"user": "act",
+"guess": "act",
+"best": "depiction",
+"gap": 0.0097,
+"noise": 0.0163,
+"verdict": "no difference"
+},
+{
+"tag": "third eye",
+"lines": 12,
+"current": "girl",
+"ceiling": 0.9941706867668801,
+"roles": {
+"girl": {
+"sim": 0.3926,
+"noise": 0.0176
+},
+"male": {
+"sim": 0.3604,
+"noise": 0.0309
+},
+"act": {
+"sim": 0.3773,
+"noise": 0.0033
+},
+"depiction": {
+"sim": 0.3844,
+"noise": 0.0034
+},
+"emotion": {
+"sim": 0.3678,
+"noise": 0.0057
+},
+"scene": {
+"sim": 0.3679,
+"noise": 0.028
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "girl",
+"gap": 0.0,
+"noise": 0.0148,
+"verdict": "same"
+},
+{
+"tag": "sangvis ferri",
+"lines": 11,
+"current": "girl",
+"ceiling": 0.5962433401829138,
+"roles": {
+"girl": {
+"sim": 0.5374,
+"noise": 0.0107
+},
+"male": {
+"sim": 0.5404,
+"noise": 0.0149
+},
+"act": {
+"sim": 0.5469,
+"noise": 0.0241
+},
+"depiction": {
+"sim": 0.5262,
+"noise": 0.0148
+},
+"emotion": {
+"sim": 0.5316,
+"noise": 0.0115
+},
+"scene": {
+"sim": 0.551,
+"noise": 0.0329
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "scene",
+"gap": 0.0136,
+"noise": 0.0182,
+"verdict": "no difference"
+},
+{
+"tag": "tsukumo matoi (null)",
+"lines": 11,
+"current": "girl",
+"ceiling": 0.9074090279493771,
+"roles": {
+"girl": {
+"sim": 0.4461,
+"noise": 0.0023
+},
+"male": {
+"sim": 0.4315,
+"noise": 0.018
+},
+"act": {
+"sim": 0.4522,
+"noise": 0.0398
+},
+"depiction": {
+"sim": 0.4488,
+"noise": 0.0053
+},
+"emotion": {
+"sim": 0.4481,
+"noise": 0.0007
+},
+"scene": {
+"sim": 0.4308,
+"noise": 0.0082
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0061,
+"noise": 0.0124,
+"verdict": "no difference"
+},
+{
+"tag": "nipple clamps",
+"lines": 11,
+"current": "act",
+"ceiling": 0.8105949748912233,
+"roles": {
+"girl": {
+"sim": 0.4067,
+"noise": 0.0383
+},
+"male": {
+"sim": 0.4351,
+"noise": 0.0293
+},
+"act": {
+"sim": 0.4318,
+"noise": 0.035
+},
+"depiction": {
+"sim": 0.4211,
+"noise": 0.0015
+},
+"emotion": {
+"sim": 0.416,
+"noise": 0.0189
+},
+"scene": {
+"sim": 0.43,
+"noise": 0.0011
+}
+},
+"user": "girl",
+"guess": "act",
+"best": "male",
+"gap": 0.0284,
+"noise": 0.0207,
+"verdict": "no difference"
+},
+{
+"tag": "ovaries",
+"lines": 11,
+"current": "girl",
+"ceiling": 0.8066516661877243,
+"roles": {
+"girl": {
+"sim": 0.5568,
+"noise": 0.012
+},
+"male": {
+"sim": 0.5573,
+"noise": 0.0064
+},
+"act": {
+"sim": 0.5591,
+"noise": 0.0095
+},
+"depiction": {
+"sim": 0.5607,
+"noise": 0.0027
+},
+"emotion": {
+"sim": 0.5604,
+"noise": 0.0068
+},
+"scene": {
+"sim": 0.5593,
+"noise": 0.0092
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "depiction",
+"gap": 0.0039,
+"noise": 0.0078,
+"verdict": "no difference"
+},
+{
+"tag": "inseki",
+"lines": 11,
+"current": "girl",
+"ceiling": 0.8334935635092587,
+"roles": {
+"girl": {
+"sim": 0.4144,
+"noise": 0.0042
+},
+"male": {
+"sim": 0.3914,
+"noise": 0.0139
+},
+"act": {
+"sim": 0.4082,
+"noise": 0.002
+},
+"depiction": {
+"sim": 0.3992,
+"noise": 0.0049
+},
+"emotion": {
+"sim": 0.4103,
+"noise": 0.0016
+},
+"scene": {
+"sim": 0.4034,
+"noise": 0.0094
+}
+},
+"user": "scene",
+"guess": "girl",
+"best": "girl",
+"gap": 0.011,
+"noise": 0.006,
+"verdict": "no difference"
+},
+{
+"tag": "mind break",
+"lines": 11,
+"current": "scene",
+"ceiling": 0.8420121170526863,
+"roles": {
+"girl": {
+"sim": 0.5839,
+"noise": 0.0046
+},
+"male": {
+"sim": 0.5819,
+"noise": 0.0053
+},
+"act": {
+"sim": 0.5869,
+"noise": 0.0054
+},
+"depiction": {
+"sim": 0.5862,
+"noise": 0.0023
+},
+"emotion": {
+"sim": 0.5967,
+"noise": 0.0074
+},
+"scene": {
+"sim": 0.5693,
+"noise": 0.0123
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "emotion",
+"gap": 0.0274,
+"noise": 0.0062,
+"verdict": "better: emotion"
+},
+{
+"tag": "blue wings",
+"lines": 11,
+"current": "girl",
+"ceiling": 0.8517088031108015,
+"roles": {
+"girl": {
+"sim": 0.5271,
+"noise": 0.0124
+},
+"male": {
+"sim": 0.54,
+"noise": 0.0384
+},
+"act": {
+"sim": 0.5645,
+"noise": 0.0081
+},
+"depiction": {
+"sim": 0.5388,
+"noise": 0.0255
+},
+"emotion": {
+"sim": 0.5532,
+"noise": 0.0051
+},
+"scene": {
+"sim": 0.5434,
+"noise": 0.0127
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0374,
+"noise": 0.017,
+"verdict": "no difference"
+},
+{
+"tag": "waitress",
+"lines": 11,
+"current": "girl",
+"ceiling": 0.4240732659187316,
+"roles": {
+"girl": {
+"sim": 0.5743,
+"noise": 0.003
+},
+"male": {
+"sim": 0.5824,
+"noise": 0.0243
+},
+"act": {
+"sim": 0.5869,
+"noise": 0.0057
+},
+"depiction": {
+"sim": 0.5915,
+"noise": 0.0127
+},
+"emotion": {
+"sim": 0.5804,
+"noise": 0.0108
+},
+"scene": {
+"sim": 0.5925,
+"noise": 0.0064
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "scene",
+"gap": 0.0182,
+"noise": 0.0105,
+"verdict": "no difference"
+},
+{
+"tag": "sound effects only",
+"lines": 10,
+"current": "scene",
+"ceiling": 0.7967695839796999,
+"roles": {
+"girl": {
+"sim": 0.4751,
+"noise": 0.029
+},
+"male": {
+"sim": 0.4698,
+"noise": 0.0045
+},
+"act": {
+"sim": 0.4665,
+"noise": 0.0255
+},
+"depiction": {
+"sim": 0.4733,
+"noise": 0.0174
+},
+"emotion": {
+"sim": 0.4836,
+"noise": 0.0203
+},
+"scene": {
+"sim": 0.483,
+"noise": 0.024
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "emotion",
+"gap": 0.0006,
+"noise": 0.0201,
+"verdict": "no difference"
+},
+{
+"tag": "assisted exposure",
+"lines": 11,
+"current": "girl",
+"ceiling": 0.8931542207138913,
+"roles": {
+"girl": {
+"sim": 0.4265,
+"noise": 0.0081
+},
+"male": {
+"sim": 0.422,
+"noise": 0.002
+},
+"act": {
+"sim": 0.4362,
+"noise": 0.0089
+},
+"depiction": {
+"sim": 0.4378,
+"noise": 0.0369
+},
+"emotion": {
+"sim": 0.4466,
+"noise": 0.0031
+},
+"scene": {
+"sim": 0.4262,
+"noise": 0.0112
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "emotion",
+"gap": 0.0201,
+"noise": 0.0117,
+"verdict": "no difference"
+},
+{
+"tag": "strangulation mark",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.929549896987914,
+"roles": {
+"girl": {
+"sim": 0.4335,
+"noise": 0.0085
+},
+"male": {
+"sim": 0.4102,
+"noise": 0.0398
+},
+"act": {
+"sim": 0.4506,
+"noise": 0.0425
+},
+"depiction": {
+"sim": 0.4429,
+"noise": 0.0107
+},
+"emotion": {
+"sim": 0.42,
+"noise": 0.0023
+},
+"scene": {
+"sim": 0.4088,
+"noise": 0.0062
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0171,
+"noise": 0.0183,
+"verdict": "no difference"
+},
+{
+"tag": "spreader bar",
+"lines": 11,
+"current": "girl",
+"ceiling": 0.8894327767171138,
+"roles": {
+"girl": {
+"sim": 0.5418,
+"noise": 0.0121
+},
+"male": {
+"sim": 0.564,
+"noise": 0.0332
+},
+"act": {
+"sim": 0.5658,
+"noise": 0.0037
+},
+"depiction": {
+"sim": 0.5663,
+"noise": 0.009
+},
+"emotion": {
+"sim": 0.5541,
+"noise": 0.0073
+},
+"scene": {
+"sim": 0.5468,
+"noise": 0.0176
+}
+},
+"user": "depiction",
+"guess": "girl",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0138,
+"verdict": "same"
+},
+{
+"tag": "pushing away",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.9078333690568074,
+"roles": {
+"girl": {
+"sim": 0.3697,
+"noise": 0.0062
+},
+"male": {
+"sim": 0.3748,
+"noise": 0.0125
+},
+"act": {
+"sim": 0.4252,
+"noise": 0.0322
+},
+"depiction": {
+"sim": 0.3907,
+"noise": 0.0149
+},
+"emotion": {
+"sim": 0.3772,
+"noise": 0.0199
+},
+"scene": {
+"sim": 0.3773,
+"noise": 0.0014
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0555,
+"noise": 0.0145,
+"verdict": "better: act"
+},
+{
+"tag": "pushing",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.9313858320632337,
+"roles": {
+"girl": {
+"sim": 0.4054,
+"noise": 0.0116
+},
+"male": {
+"sim": 0.364,
+"noise": 0.0012
+},
+"act": {
+"sim": 0.4426,
+"noise": 0.0064
+},
+"depiction": {
+"sim": 0.3889,
+"noise": 0.0041
+},
+"emotion": {
+"sim": 0.3717,
+"noise": 0.0144
+},
+"scene": {
+"sim": 0.3711,
+"noise": 0.008
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0372,
+"noise": 0.0076,
+"verdict": "better: act"
+},
+{
+"tag": "profanity",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.7945895357909561,
+"roles": {
+"girl": {
+"sim": 0.5815,
+"noise": 0.0005
+},
+"male": {
+"sim": 0.587,
+"noise": 0.0202
+},
+"act": {
+"sim": 0.6049,
+"noise": 0.0237
+},
+"depiction": {
+"sim": 0.5871,
+"noise": 0.0076
+},
+"emotion": {
+"sim": 0.5903,
+"noise": 0.0299
+},
+"scene": {
+"sim": 0.5858,
+"noise": 0.0127
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0234,
+"noise": 0.0158,
+"verdict": "no difference"
+},
+{
+"tag": "power bottom",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.867483890260327,
+"roles": {
+"girl": {
+"sim": 0.472,
+"noise": 0.0087
+},
+"male": {
+"sim": 0.453,
+"noise": 0.0045
+},
+"act": {
+"sim": 0.4943,
+"noise": 0.0081
+},
+"depiction": {
+"sim": 0.4851,
+"noise": 0.0361
+},
+"emotion": {
+"sim": 0.4886,
+"noise": 0.0077
+},
+"scene": {
+"sim": 0.498,
+"noise": 0.0273
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "scene",
+"gap": 0.026,
+"noise": 0.0154,
+"verdict": "no difference"
+},
+{
+"tag": "hitachi magic wand",
+"lines": 10,
+"current": "scene",
+"ceiling": 0.6361669643971176,
+"roles": {
+"girl": {
+"sim": 0.4613,
+"noise": 0.0151
+},
+"male": {
+"sim": 0.461,
+"noise": 0.0095
+},
+"act": {
+"sim": 0.4818,
+"noise": 0.0068
+},
+"depiction": {
+"sim": 0.4735,
+"noise": 0.0145
+},
+"emotion": {
+"sim": 0.4701,
+"noise": 0.0148
+},
+"scene": {
+"sim": 0.4408,
+"noise": 0.0473
+}
+},
+"user": "girl",
+"guess": "scene",
+"best": "act",
+"gap": 0.0205,
+"noise": 0.018,
+"verdict": "no difference"
+},
+{
+"tag": "massage",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.39255417782167396,
+"roles": {
+"girl": {
+"sim": 0.5482,
+"noise": 0.0005
+},
+"male": {
+"sim": 0.5673,
+"noise": 0.0162
+},
+"act": {
+"sim": 0.5643,
+"noise": 0.0354
+},
+"depiction": {
+"sim": 0.5508,
+"noise": 0.0008
+},
+"emotion": {
+"sim": 0.5616,
+"noise": 0.0223
+},
+"scene": {
+"sim": 0.5446,
+"noise": 0.0212
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "male",
+"gap": 0.0191,
+"noise": 0.0161,
+"verdict": "no difference"
+},
+{
+"tag": "enveloped",
+"lines": 10,
+"current": "scene",
+"ceiling": 0.8947539756329697,
+"roles": {
+"girl": {
+"sim": 0.502,
+"noise": 0.0167
+},
+"male": {
+"sim": 0.4887,
+"noise": 0.0178
+},
+"act": {
+"sim": 0.4937,
+"noise": 0.0424
+},
+"depiction": {
+"sim": 0.4772,
+"noise": 0.0103
+},
+"emotion": {
+"sim": 0.4775,
+"noise": 0.0084
+},
+"scene": {
+"sim": 0.4736,
+"noise": 0.0089
+}
+},
+"user": "depiction",
+"guess": "scene",
+"best": "girl",
+"gap": 0.0248,
+"noise": 0.0174,
+"verdict": "no difference"
+},
+{
+"tag": "bad end",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.9314649823604151,
+"roles": {
+"girl": {
+"sim": 0.3345,
+"noise": 0.0036
+},
+"male": {
+"sim": 0.3154,
+"noise": 0.0202
+},
+"act": {
+"sim": 0.3435,
+"noise": 0.0188
+},
+"depiction": {
+"sim": 0.3399,
+"noise": 0.0131
+},
+"emotion": {
+"sim": 0.3291,
+"noise": 0.0491
+},
+"scene": {
+"sim": 0.3004,
+"noise": 0.0071
+}
+},
+"user": "scene",
+"guess": "girl",
+"best": "act",
+"gap": 0.0431,
+"noise": 0.0186,
+"verdict": "no difference"
+},
+{
+"tag": "cervix punching",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.7511078372270182,
+"roles": {
+"girl": {
+"sim": 0.5849,
+"noise": 0.0312
+},
+"male": {
+"sim": 0.5645,
+"noise": 0.0118
+},
+"act": {
+"sim": 0.5932,
+"noise": 0.0151
+},
+"depiction": {
+"sim": 0.5695,
+"noise": 0.0338
+},
+"emotion": {
+"sim": 0.5583,
+"noise": 0.0167
+},
+"scene": {
+"sim": 0.5537,
+"noise": 0.0088
+}
+},
+"user": "act",
+"guess": "girl",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0196,
+"verdict": "same"
+},
+{
+"tag": "bruise on neck",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.904726331817577,
+"roles": {
+"girl": {
+"sim": 0.4071,
+"noise": 0.0265
+},
+"male": {
+"sim": 0.4171,
+"noise": 0.0022
+},
+"act": {
+"sim": 0.4503,
+"noise": 0.032
+},
+"depiction": {
+"sim": 0.421,
+"noise": 0.0106
+},
+"emotion": {
+"sim": 0.4302,
+"noise": 0.0025
+},
+"scene": {
+"sim": 0.4205,
+"noise": 0.0111
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0432,
+"noise": 0.0142,
+"verdict": "better: act"
+},
+{
+"tag": "raccoon girl",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.6189757589082092,
+"roles": {
+"girl": {
+"sim": 0.4814,
+"noise": 0.0375
+},
+"male": {
+"sim": 0.5032,
+"noise": 0.0473
+},
+"act": {
+"sim": 0.5056,
+"noise": 0.0153
+},
+"depiction": {
+"sim": 0.5098,
+"noise": 0.0057
+},
+"emotion": {
+"sim": 0.5057,
+"noise": 0.0219
+},
+"scene": {
+"sim": 0.495,
+"noise": 0.0162
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "depiction",
+"gap": 0.0284,
+"noise": 0.024,
+"verdict": "no difference"
+},
+{
+"tag": "adoptive parent and adoptive child",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.9041096249209325,
+"roles": {
+"girl": {
+"sim": 0.4182,
+"noise": 0.0103
+},
+"male": {
+"sim": 0.4043,
+"noise": 0.0088
+},
+"act": {
+"sim": 0.4285,
+"noise": 0.0161
+},
+"depiction": {
+"sim": 0.4145,
+"noise": 0.0143
+},
+"emotion": {
+"sim": 0.4092,
+"noise": 0.0188
+},
+"scene": {
+"sim": 0.4159,
+"noise": 0.0206
+}
+},
+"user": "scene",
+"guess": "girl",
+"best": "act",
+"gap": 0.0126,
+"noise": 0.0148,
+"verdict": "no difference"
+},
+{
+"tag": "dudou",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.8947660562530382,
+"roles": {
+"girl": {
+"sim": 0.4298,
+"noise": 0.0048
+},
+"male": {
+"sim": 0.4206,
+"noise": 0.0072
+},
+"act": {
+"sim": 0.4457,
+"noise": 0.0066
+},
+"depiction": {
+"sim": 0.4424,
+"noise": 0.0319
+},
+"emotion": {
+"sim": 0.4271,
+"noise": 0.0352
+},
+"scene": {
+"sim": 0.4339,
+"noise": 0.0118
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0159,
+"noise": 0.0162,
+"verdict": "no difference"
+},
+{
+"tag": "kanoko (pattern)",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.8668572634789485,
+"roles": {
+"girl": {
+"sim": 0.3999,
+"noise": 0.0331
+},
+"male": {
+"sim": 0.3908,
+"noise": 0.0076
+},
+"act": {
+"sim": 0.4006,
+"noise": 0.0117
+},
+"depiction": {
+"sim": 0.4166,
+"noise": 0.01
+},
+"emotion": {
+"sim": 0.4055,
+"noise": 0.0356
+},
+"scene": {
+"sim": 0.3986,
+"noise": 0.0154
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "depiction",
+"gap": 0.0167,
+"noise": 0.0189,
+"verdict": "no difference"
+},
+{
+"tag": "forced exposure",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.7320302555339762,
+"roles": {
+"girl": {
+"sim": 0.4235,
+"noise": 0.0116
+},
+"male": {
+"sim": 0.3991,
+"noise": 0.0161
+},
+"act": {
+"sim": 0.4344,
+"noise": 0.0348
+},
+"depiction": {
+"sim": 0.417,
+"noise": 0.0292
+},
+"emotion": {
+"sim": 0.4017,
+"noise": 0.0137
+},
+"scene": {
+"sim": 0.3997,
+"noise": 0.0058
+}
+},
+"user": "act",
+"guess": "girl",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0185,
+"verdict": "same"
+},
+{
+"tag": "dark skin",
+"lines": 873,
+"current": "girl",
+"ceiling": 0.990015868525355,
+"roles": {
+"girl": {
+"sim": 0.8057,
+"noise": 0.0083
+},
+"male": {
+"sim": 0.7783,
+"noise": 0.0157
+},
+"act": {
+"sim": 0.7875,
+"noise": 0.0266
+},
+"depiction": {
+"sim": 0.7936,
+"noise": 0.0156
+},
+"emotion": {
+"sim": 0.778,
+"noise": 0.0027
+},
+"scene": {
+"sim": 0.7905,
+"noise": 0.0173
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "girl",
+"gap": 0.0,
+"noise": 0.0144,
+"verdict": "same"
+},
+{
+"tag": "dark persona",
+"lines": 10,
+"current": "girl",
+"ceiling": 0.73455144097698,
+"roles": {
+"girl": {
+"sim": 0.5495,
+"noise": 0.0095
+},
+"male": {
+"sim": 0.542,
+"noise": 0.0258
+},
+"act": {
+"sim": 0.5756,
+"noise": 0.0173
+},
+"depiction": {
+"sim": 0.544,
+"noise": 0.0009
+},
+"emotion": {
+"sim": 0.5311,
+"noise": 0.0196
+},
+"scene": {
+"sim": 0.5363,
+"noise": 0.0168
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0261,
+"noise": 0.015,
+"verdict": "no difference"
+},
+{
+"tag": "bouncing breasts",
+"lines": 252,
+"current": "depiction",
+"ceiling": 0.9674304084040556,
+"roles": {
+"girl": {
+"sim": 0.7722,
+"noise": 0.0587
+},
+"male": {
+"sim": 0.7692,
+"noise": 0.0101
+},
+"act": {
+"sim": 0.7817,
+"noise": 0.0195
+},
+"depiction": {
+"sim": 0.7801,
+"noise": 0.0048
+},
+"emotion": {
+"sim": 0.7709,
+"noise": 0.031
+},
+"scene": {
+"sim": 0.7788,
+"noise": 0.0186
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0016,
+"noise": 0.0238,
+"verdict": "no difference"
+},
+{
+"tag": "glansjob",
+"lines": 131,
+"current": "act",
+"ceiling": 0.9514741936436095,
+"roles": {
+"girl": {
+"sim": 0.646,
+"noise": 0.0155
+},
+"male": {
+"sim": 0.6676,
+"noise": 0.0158
+},
+"act": {
+"sim": 0.6671,
+"noise": 0.0004
+},
+"depiction": {
+"sim": 0.6689,
+"noise": 0.0044
+},
+"emotion": {
+"sim": 0.6378,
+"noise": 0.0174
+},
+"scene": {
+"sim": 0.6508,
+"noise": 0.0189
+}
+},
+"user": "act",
+"guess": "act",
+"best": "depiction",
+"gap": 0.0018,
+"noise": 0.0121,
+"verdict": "no difference"
+},
+{
+"tag": "unworn panties",
+"lines": 383,
+"current": "depiction",
+"ceiling": 0.9951173572185908,
+"roles": {
+"girl": {
+"sim": 0.5498,
+"noise": 0.012
+},
+"male": {
+"sim": 0.5336,
+"noise": 0.0137
+},
+"act": {
+"sim": 0.5324,
+"noise": 0.0063
+},
+"depiction": {
+"sim": 0.5425,
+"noise": 0.0288
+},
+"emotion": {
+"sim": 0.5601,
+"noise": 0.0061
+},
+"scene": {
+"sim": 0.5169,
+"noise": 0.0351
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "emotion",
+"gap": 0.0176,
+"noise": 0.017,
+"verdict": "no difference"
+},
+{
+"tag": "doodle sensei (blue archive)",
+"lines": 149,
+"current": "male",
+"ceiling": 0.9311198610179757,
+"roles": {
+"girl": {
+"sim": 0.6685,
+"noise": 0.0077
+},
+"male": {
+"sim": 0.6608,
+"noise": 0.0029
+},
+"act": {
+"sim": 0.6648,
+"noise": 0.0237
+},
+"depiction": {
+"sim": 0.6473,
+"noise": 0.007
+},
+"emotion": {
+"sim": 0.6607,
+"noise": 0.0314
+},
+"scene": {
+"sim": 0.6589,
+"noise": 0.0132
+}
+},
+"user": "male",
+"guess": "male",
+"best": "girl",
+"gap": 0.0077,
+"noise": 0.0143,
+"verdict": "no difference"
+},
+{
+"tag": "dashed eyes",
+"lines": 177,
+"current": "depiction",
+"ceiling": 0.970917689836923,
+"roles": {
+"girl": {
+"sim": 0.6609,
+"noise": 0.0002
+},
+"male": {
+"sim": 0.6369,
+"noise": 0.0182
+},
+"act": {
+"sim": 0.6355,
+"noise": 0.0375
+},
+"depiction": {
+"sim": 0.6547,
+"noise": 0.0035
+},
+"emotion": {
+"sim": 0.6393,
+"noise": 0.042
+},
+"scene": {
+"sim": 0.6417,
+"noise": 0.0112
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "girl",
+"gap": 0.0062,
+"noise": 0.0188,
+"verdict": "no difference"
+},
+{
+"tag": "unworn clothes",
+"lines": 396,
+"current": "depiction",
+"ceiling": 0.9974213593015746,
+"roles": {
+"girl": {
+"sim": 0.515,
+"noise": 0.029
+},
+"male": {
+"sim": 0.5088,
+"noise": 0.016
+},
+"act": {
+"sim": 0.5134,
+"noise": 0.0187
+},
+"depiction": {
+"sim": 0.5099,
+"noise": 0.0246
+},
+"emotion": {
+"sim": 0.4975,
+"noise": 0.0046
+},
+"scene": {
+"sim": 0.4982,
+"noise": 0.0209
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "girl",
+"gap": 0.0051,
+"noise": 0.019,
+"verdict": "no difference"
+},
+{
+"tag": "unworn bra",
+"lines": 360,
+"current": "depiction",
+"ceiling": 0.9966539334514773,
+"roles": {
+"girl": {
+"sim": 0.5314,
+"noise": 0.0165
+},
+"male": {
+"sim": 0.52,
+"noise": 0.0031
+},
+"act": {
+"sim": 0.5455,
+"noise": 0.0166
+},
+"depiction": {
+"sim": 0.5345,
+"noise": 0.0284
+},
+"emotion": {
+"sim": 0.5195,
+"noise": 0.0113
+},
+"scene": {
+"sim": 0.5123,
+"noise": 0.0012
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.011,
+"noise": 0.0128,
+"verdict": "no difference"
+},
+{
+"tag": "pussyjob",
+"lines": 102,
+"current": "act",
+"ceiling": 0.933363630216766,
+"roles": {
+"girl": {
+"sim": 0.6923,
+"noise": 0.0003
+},
+"male": {
+"sim": 0.6956,
+"noise": 0.0399
+},
+"act": {
+"sim": 0.69,
+"noise": 0.0397
+},
+"depiction": {
+"sim": 0.696,
+"noise": 0.022
+},
+"emotion": {
+"sim": 0.6743,
+"noise": 0.0272
+},
+"scene": {
+"sim": 0.6891,
+"noise": 0.0084
+}
+},
+"user": "act",
+"guess": "act",
+"best": "depiction",
+"gap": 0.006,
+"noise": 0.0229,
+"verdict": "no difference"
+},
+{
+"tag": "sleep molestation",
+"lines": 94,
+"current": "act",
+"ceiling": 0.9517730553183735,
+"roles": {
+"girl": {
+"sim": 0.6477,
+"noise": 0.031
+},
+"male": {
+"sim": 0.6293,
+"noise": 0.0267
+},
+"act": {
+"sim": 0.6386,
+"noise": 0.0156
+},
+"depiction": {
+"sim": 0.6268,
+"noise": 0.0121
+},
+"emotion": {
+"sim": 0.6437,
+"noise": 0.0026
+},
+"scene": {
+"sim": 0.6291,
+"noise": 0.006
+}
+},
+"user": "act",
+"guess": "act",
+"best": "girl",
+"gap": 0.0091,
+"noise": 0.0157,
+"verdict": "no difference"
+},
+{
+"tag": "wet hair",
+"lines": 112,
+"current": "depiction",
+"ceiling": 0.9925488274282078,
+"roles": {
+"girl": {
+"sim": 0.5541,
+"noise": 0.003
+},
+"male": {
+"sim": 0.5324,
+"noise": 0.0241
+},
+"act": {
+"sim": 0.5612,
+"noise": 0.0171
+},
+"depiction": {
+"sim": 0.5206,
+"noise": 0.0355
+},
+"emotion": {
+"sim": 0.5454,
+"noise": 0.0303
+},
+"scene": {
+"sim": 0.5379,
+"noise": 0.0025
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0406,
+"noise": 0.0188,
+"verdict": "no difference"
+},
+{
+"tag": "asutora-chan",
+"lines": 73,
+"current": "girl",
+"ceiling": 0.9485483150257309,
+"roles": {
+"girl": {
+"sim": 0.5559,
+"noise": 0.0027
+},
+"male": {
+"sim": 0.5413,
+"noise": 0.0137
+},
+"act": {
+"sim": 0.5601,
+"noise": 0.0025
+},
+"depiction": {
+"sim": 0.552,
+"noise": 0.0735
+},
+"emotion": {
+"sim": 0.5261,
+"noise": 0.0162
+},
+"scene": {
+"sim": 0.5507,
+"noise": 0.017
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0042,
+"noise": 0.0209,
+"verdict": "no difference"
+},
+{
+"tag": "ovum",
+"lines": 76,
+"current": "depiction",
+"ceiling": 0.9226216227475961,
+"roles": {
+"girl": {
+"sim": 0.6504,
+"noise": 0.0175
+},
+"male": {
+"sim": 0.623,
+"noise": 0.0051
+},
+"act": {
+"sim": 0.6569,
+"noise": 0.0122
+},
+"depiction": {
+"sim": 0.6744,
+"noise": 0.003
+},
+"emotion": {
+"sim": 0.6305,
+"noise": 0.0112
+},
+"scene": {
+"sim": 0.6498,
+"noise": 0.0276
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0128,
+"verdict": "same"
+},
+{
+"tag": "fertilization",
+"lines": 76,
+"current": "depiction",
+"ceiling": 0.9362276193484445,
+"roles": {
+"girl": {
+"sim": 0.6326,
+"noise": 0.0153
+},
+"male": {
+"sim": 0.6524,
+"noise": 0.0008
+},
+"act": {
+"sim": 0.6653,
+"noise": 0.0141
+},
+"depiction": {
+"sim": 0.6489,
+"noise": 0.0494
+},
+"emotion": {
+"sim": 0.6227,
+"noise": 0.0283
+},
+"scene": {
+"sim": 0.6308,
+"noise": 0.0122
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0164,
+"noise": 0.02,
+"verdict": "no difference"
+},
+{
+"tag": "impregnation",
+"lines": 75,
+"current": "depiction",
+"ceiling": 0.9421140263025434,
+"roles": {
+"girl": {
+"sim": 0.6386,
+"noise": 0.0028
+},
+"male": {
+"sim": 0.632,
+"noise": 0.0086
+},
+"act": {
+"sim": 0.6512,
+"noise": 0.0175
+},
+"depiction": {
+"sim": 0.6592,
+"noise": 0.0036
+},
+"emotion": {
+"sim": 0.6494,
+"noise": 0.0201
+},
+"scene": {
+"sim": 0.622,
+"noise": 0.0112
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0106,
+"verdict": "same"
+},
+{
+"tag": "precum drip",
+"lines": 92,
+"current": "depiction",
+"ceiling": 0.990003898035097,
+"roles": {
+"girl": {
+"sim": 0.5069,
+"noise": 0.0021
+},
+"male": {
+"sim": 0.4969,
+"noise": 0.0021
+},
+"act": {
+"sim": 0.5448,
+"noise": 0.0092
+},
+"depiction": {
+"sim": 0.5151,
+"noise": 0.0117
+},
+"emotion": {
+"sim": 0.5176,
+"noise": 0.0047
+},
+"scene": {
+"sim": 0.5066,
+"noise": 0.0399
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0297,
+"noise": 0.0116,
+"verdict": "no difference"
+},
+{
+"tag": "netorare",
+"lines": 70,
+"current": "scene",
+"ceiling": 0.8733446870485588,
+"roles": {
+"girl": {
+"sim": 0.7243,
+"noise": 0.0221
+},
+"male": {
+"sim": 0.7135,
+"noise": 0.01
+},
+"act": {
+"sim": 0.7277,
+"noise": 0.0069
+},
+"depiction": {
+"sim": 0.7323,
+"noise": 0.0227
+},
+"emotion": {
+"sim": 0.7264,
+"noise": 0.0325
+},
+"scene": {
+"sim": 0.7169,
+"noise": 0.0124
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "depiction",
+"gap": 0.0154,
+"noise": 0.0178,
+"verdict": "no difference"
+},
+{
+"tag": "femdom",
+"lines": 57,
+"current": "depiction",
+"ceiling": 0.8923509473434348,
+"roles": {
+"girl": {
+"sim": 0.6889,
+"noise": 0.0151
+},
+"male": {
+"sim": 0.6799,
+"noise": 0.0135
+},
+"act": {
+"sim": 0.6985,
+"noise": 0.0044
+},
+"depiction": {
+"sim": 0.6947,
+"noise": 0.0289
+},
+"emotion": {
+"sim": 0.6799,
+"noise": 0.0171
+},
+"scene": {
+"sim": 0.6883,
+"noise": 0.0107
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0038,
+"noise": 0.015,
+"verdict": "no difference"
+},
+{
+"tag": "head pinned down",
+"lines": 61,
+"current": "act",
+"ceiling": 0.9212617868638119,
+"roles": {
+"girl": {
+"sim": 0.5588,
+"noise": 0.0257
+},
+"male": {
+"sim": 0.5529,
+"noise": 0.0049
+},
+"act": {
+"sim": 0.5791,
+"noise": 0.0038
+},
+"depiction": {
+"sim": 0.5669,
+"noise": 0.0286
+},
+"emotion": {
+"sim": 0.5704,
+"noise": 0.0195
+},
+"scene": {
+"sim": 0.5675,
+"noise": 0.0251
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0179,
+"verdict": "same"
+},
+{
+"tag": "lactation",
+"lines": 56,
+"current": "depiction",
+"ceiling": 0.8119156442351733,
+"roles": {
+"girl": {
+"sim": 0.6735,
+"noise": 0.007
+},
+"male": {
+"sim": 0.673,
+"noise": 0.0199
+},
+"act": {
+"sim": 0.6837,
+"noise": 0.0049
+},
+"depiction": {
+"sim": 0.6784,
+"noise": 0.0206
+},
+"emotion": {
+"sim": 0.6827,
+"noise": 0.0272
+},
+"scene": {
+"sim": 0.6645,
+"noise": 0.0103
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0053,
+"noise": 0.015,
+"verdict": "no difference"
+},
+{
+"tag": "slap mark",
+"lines": 57,
+"current": "depiction",
+"ceiling": 0.8937754409590853,
+"roles": {
+"girl": {
+"sim": 0.6145,
+"noise": 0.0058
+},
+"male": {
+"sim": 0.6293,
+"noise": 0.0036
+},
+"act": {
+"sim": 0.6028,
+"noise": 0.0159
+},
+"depiction": {
+"sim": 0.6259,
+"noise": 0.003
+},
+"emotion": {
+"sim": 0.6123,
+"noise": 0.0287
+},
+"scene": {
+"sim": 0.6109,
+"noise": 0.0111
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "male",
+"gap": 0.0034,
+"noise": 0.0113,
+"verdict": "no difference"
+},
+{
+"tag": "rear naked choke",
+"lines": 61,
+"current": "act",
+"ceiling": 0.9462890126501772,
+"roles": {
+"girl": {
+"sim": 0.5946,
+"noise": 0.012
+},
+"male": {
+"sim": 0.5867,
+"noise": 0.008
+},
+"act": {
+"sim": 0.6149,
+"noise": 0.0182
+},
+"depiction": {
+"sim": 0.6026,
+"noise": 0.0218
+},
+"emotion": {
+"sim": 0.6087,
+"noise": 0.0156
+},
+"scene": {
+"sim": 0.5833,
+"noise": 0.0259
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0169,
+"verdict": "same"
+},
+{
+"tag": "pinned",
+"lines": 54,
+"current": "depiction",
+"ceiling": 0.8597877216559597,
+"roles": {
+"girl": {
+"sim": 0.6228,
+"noise": 0.0204
+},
+"male": {
+"sim": 0.6193,
+"noise": 0.0024
+},
+"act": {
+"sim": 0.624,
+"noise": 0.0178
+},
+"depiction": {
+"sim": 0.6171,
+"noise": 0.0095
+},
+"emotion": {
+"sim": 0.6191,
+"noise": 0.0026
+},
+"scene": {
+"sim": 0.6332,
+"noise": 0.0015
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "scene",
+"gap": 0.0161,
+"noise": 0.009,
+"verdict": "no difference"
+},
+{
+"tag": "asphyxiation",
+"lines": 53,
+"current": "depiction",
+"ceiling": 0.8550983650303975,
+"roles": {
+"girl": {
+"sim": 0.6311,
+"noise": 0.0312
+},
+"male": {
+"sim": 0.6324,
+"noise": 0.0108
+},
+"act": {
+"sim": 0.6663,
+"noise": 0.004
+},
+"depiction": {
+"sim": 0.6322,
+"noise": 0.0228
+},
+"emotion": {
+"sim": 0.6304,
+"noise": 0.003
+},
+"scene": {
+"sim": 0.6268,
+"noise": 0.0049
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0341,
+"noise": 0.0128,
+"verdict": "no difference"
+},
+{
+"tag": "uncommon stimulation",
+"lines": 50,
+"current": "act",
+"ceiling": 0.8953779233641557,
+"roles": {
+"girl": {
+"sim": 0.6425,
+"noise": 0.0023
+},
+"male": {
+"sim": 0.6407,
+"noise": 0.0098
+},
+"act": {
+"sim": 0.6449,
+"noise": 0.0029
+},
+"depiction": {
+"sim": 0.6584,
+"noise": 0.0182
+},
+"emotion": {
+"sim": 0.6397,
+"noise": 0.0046
+},
+"scene": {
+"sim": 0.638,
+"noise": 0.0158
+}
+},
+"user": "act",
+"guess": "act",
+"best": "depiction",
+"gap": 0.0135,
+"noise": 0.0089,
+"verdict": "no difference"
+},
+{
+"tag": "very dark skin",
+"lines": 52,
+"current": "girl",
+"ceiling": 0.8835727755877552,
+"roles": {
+"girl": {
+"sim": 0.6971,
+"noise": 0.0189
+},
+"male": {
+"sim": 0.6925,
+"noise": 0.0059
+},
+"act": {
+"sim": 0.7049,
+"noise": 0.0077
+},
+"depiction": {
+"sim": 0.7005,
+"noise": 0.0112
+},
+"emotion": {
+"sim": 0.7004,
+"noise": 0.0384
+},
+"scene": {
+"sim": 0.6948,
+"noise": 0.0032
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0078,
+"noise": 0.0142,
+"verdict": "no difference"
+},
+{
+"tag": "reach-around",
+"lines": 47,
+"current": "act",
+"ceiling": 0.8808003940034337,
+"roles": {
+"girl": {
+"sim": 0.5689,
+"noise": 0.0082
+},
+"male": {
+"sim": 0.5576,
+"noise": 0.0298
+},
+"act": {
+"sim": 0.5802,
+"noise": 0.0233
+},
+"depiction": {
+"sim": 0.5658,
+"noise": 0.0129
+},
+"emotion": {
+"sim": 0.5427,
+"noise": 0.0049
+},
+"scene": {
+"sim": 0.5529,
+"noise": 0.0172
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.016,
+"verdict": "same"
+},
+{
+"tag": "distorted halo",
+"lines": 47,
+"current": "girl",
+"ceiling": 0.8903136888554156,
+"roles": {
+"girl": {
+"sim": 0.6715,
+"noise": 0.0011
+},
+"male": {
+"sim": 0.6832,
+"noise": 0.0084
+},
+"act": {
+"sim": 0.6748,
+"noise": 0.0224
+},
+"depiction": {
+"sim": 0.6722,
+"noise": 0.0087
+},
+"emotion": {
+"sim": 0.6785,
+"noise": 0.0166
+},
+"scene": {
+"sim": 0.6822,
+"noise": 0.0146
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "male",
+"gap": 0.0117,
+"noise": 0.012,
+"verdict": "no difference"
+},
+{
+"tag": "teardrop",
+"lines": 56,
+"current": "emotion",
+"ceiling": 0.9803778080070981,
+"roles": {
+"girl": {
+"sim": 0.5361,
+"noise": 0.0329
+},
+"male": {
+"sim": 0.5311,
+"noise": 0.0106
+},
+"act": {
+"sim": 0.5384,
+"noise": 0.0171
+},
+"depiction": {
+"sim": 0.5832,
+"noise": 0.0484
+},
+"emotion": {
+"sim": 0.5471,
+"noise": 0.0111
+},
+"scene": {
+"sim": 0.5528,
+"noise": 0.0108
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "depiction",
+"gap": 0.0361,
+"noise": 0.0218,
+"verdict": "no difference"
+},
+{
+"tag": "duct tape",
+"lines": 44,
+"current": "depiction",
+"ceiling": 0.9706702106397325,
+"roles": {
+"girl": {
+"sim": 0.1452,
+"noise": 0.0054
+},
+"male": {
+"sim": 0.1605,
+"noise": 0.0206
+},
+"act": {
+"sim": 0.1784,
+"noise": 0.0231
+},
+"depiction": {
+"sim": 0.148,
+"noise": 0.0051
+},
+"emotion": {
+"sim": 0.1805,
+"noise": 0.0296
+},
+"scene": {
+"sim": 0.1541,
+"noise": 0.0168
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "emotion",
+"gap": 0.0325,
+"noise": 0.0168,
+"verdict": "no difference"
+},
+{
+"tag": "incest",
+"lines": 47,
+"current": "scene",
+"ceiling": 0.8162957211500614,
+"roles": {
+"girl": {
+"sim": 0.6109,
+"noise": 0.0074
+},
+"male": {
+"sim": 0.6115,
+"noise": 0.0331
+},
+"act": {
+"sim": 0.6192,
+"noise": 0.0181
+},
+"depiction": {
+"sim": 0.6002,
+"noise": 0.0118
+},
+"emotion": {
+"sim": 0.6073,
+"noise": 0.0108
+},
+"scene": {
+"sim": 0.5997,
+"noise": 0.0088
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "act",
+"gap": 0.0195,
+"noise": 0.015,
+"verdict": "no difference"
+},
+{
+"tag": "womb massage",
+"lines": 46,
+"current": "girl",
+"ceiling": 0.8608667436115361,
+"roles": {
+"girl": {
+"sim": 0.6323,
+"noise": 0.0005
+},
+"male": {
+"sim": 0.625,
+"noise": 0.0241
+},
+"act": {
+"sim": 0.6224,
+"noise": 0.0129
+},
+"depiction": {
+"sim": 0.6311,
+"noise": 0.0111
+},
+"emotion": {
+"sim": 0.6338,
+"noise": 0.0202
+},
+"scene": {
+"sim": 0.6409,
+"noise": 0.0079
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "scene",
+"gap": 0.0086,
+"noise": 0.0128,
+"verdict": "no difference"
+},
+{
+"tag": "shared bathing",
+"lines": 41,
+"current": "act",
+"ceiling": 0.8299940816997862,
+"roles": {
+"girl": {
+"sim": 0.6131,
+"noise": 0.011
+},
+"male": {
+"sim": 0.6154,
+"noise": 0.0033
+},
+"act": {
+"sim": 0.6337,
+"noise": 0.0049
+},
+"depiction": {
+"sim": 0.6215,
+"noise": 0.0002
+},
+"emotion": {
+"sim": 0.6075,
+"noise": 0.0055
+},
+"scene": {
+"sim": 0.6061,
+"noise": 0.002
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0045,
+"verdict": "same"
+},
+{
+"tag": "siblings",
+"lines": 45,
+"current": "scene",
+"ceiling": 0.792043017879853,
+"roles": {
+"girl": {
+"sim": 0.617,
+"noise": 0.012
+},
+"male": {
+"sim": 0.6222,
+"noise": 0.0003
+},
+"act": {
+"sim": 0.6042,
+"noise": 0.0175
+},
+"depiction": {
+"sim": 0.612,
+"noise": 0.0163
+},
+"emotion": {
+"sim": 0.6265,
+"noise": 0.0065
+},
+"scene": {
+"sim": 0.6193,
+"noise": 0.0352
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "emotion",
+"gap": 0.0072,
+"noise": 0.0146,
+"verdict": "no difference"
+},
+{
+"tag": "interlocked fingers",
+"lines": 43,
+"current": "act",
+"ceiling": 0.8246926604911851,
+"roles": {
+"girl": {
+"sim": 0.6825,
+"noise": 0.0128
+},
+"male": {
+"sim": 0.6664,
+"noise": 0.0353
+},
+"act": {
+"sim": 0.6695,
+"noise": 0.015
+},
+"depiction": {
+"sim": 0.6772,
+"noise": 0.0159
+},
+"emotion": {
+"sim": 0.6553,
+"noise": 0.0045
+},
+"scene": {
+"sim": 0.6503,
+"noise": 0.0012
+}
+},
+"user": "act",
+"guess": "act",
+"best": "girl",
+"gap": 0.013,
+"noise": 0.0141,
+"verdict": "no difference"
+},
+{
+"tag": "dangling",
+"lines": 40,
+"current": "depiction",
+"ceiling": 0.8689206415161163,
+"roles": {
+"girl": {
+"sim": 0.4322,
+"noise": 0.0349
+},
+"male": {
+"sim": 0.4469,
+"noise": 0.0211
+},
+"act": {
+"sim": 0.4498,
+"noise": 0.002
+},
+"depiction": {
+"sim": 0.4431,
+"noise": 0.0234
+},
+"emotion": {
+"sim": 0.4387,
+"noise": 0.0101
+},
+"scene": {
+"sim": 0.4384,
+"noise": 0.0089
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0067,
+"noise": 0.0167,
+"verdict": "no difference"
+},
+{
+"tag": "mixed-sex bathing",
+"lines": 41,
+"current": "act",
+"ceiling": 0.8766162218295231,
+"roles": {
+"girl": {
+"sim": 0.6069,
+"noise": 0.0245
+},
+"male": {
+"sim": 0.6164,
+"noise": 0.0145
+},
+"act": {
+"sim": 0.6255,
+"noise": 0.0216
+},
+"depiction": {
+"sim": 0.6248,
+"noise": 0.0126
+},
+"emotion": {
+"sim": 0.6137,
+"noise": 0.0115
+},
+"scene": {
+"sim": 0.6113,
+"noise": 0.0011
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0143,
+"verdict": "same"
+},
+{
+"tag": "nipple rub",
+"lines": 40,
+"current": "act",
+"ceiling": 0.8762819964228947,
+"roles": {
+"girl": {
+"sim": 0.6232,
+"noise": 0.0027
+},
+"male": {
+"sim": 0.624,
+"noise": 0.0178
+},
+"act": {
+"sim": 0.6094,
+"noise": 0.0032
+},
+"depiction": {
+"sim": 0.6158,
+"noise": 0.0143
+},
+"emotion": {
+"sim": 0.6014,
+"noise": 0.0087
+},
+"scene": {
+"sim": 0.6151,
+"noise": 0.0269
+}
+},
+"user": "act",
+"guess": "act",
+"best": "male",
+"gap": 0.0146,
+"noise": 0.0123,
+"verdict": "no difference"
+},
+{
+"tag": "plantar flexion",
+"lines": 41,
+"current": "depiction",
+"ceiling": 0.8912768932438986,
+"roles": {
+"girl": {
+"sim": 0.5569,
+"noise": 0.0047
+},
+"male": {
+"sim": 0.5656,
+"noise": 0.0185
+},
+"act": {
+"sim": 0.5521,
+"noise": 0.0109
+},
+"depiction": {
+"sim": 0.5728,
+"noise": 0.0221
+},
+"emotion": {
+"sim": 0.5636,
+"noise": 0.0012
+},
+"scene": {
+"sim": 0.5681,
+"noise": 0.0117
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0115,
+"verdict": "same"
+},
+{
+"tag": "multitasking",
+"lines": 40,
+"current": "act",
+"ceiling": 0.8488776050466437,
+"roles": {
+"girl": {
+"sim": 0.5773,
+"noise": 0.0045
+},
+"male": {
+"sim": 0.5692,
+"noise": 0.0163
+},
+"act": {
+"sim": 0.585,
+"noise": 0.0229
+},
+"depiction": {
+"sim": 0.5789,
+"noise": 0.0025
+},
+"emotion": {
+"sim": 0.5678,
+"noise": 0.0431
+},
+"scene": {
+"sim": 0.5502,
+"noise": 0.034
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0206,
+"verdict": "same"
+},
+{
+"tag": "manly",
+"lines": 39,
+"current": "male",
+"ceiling": 0.8302001602470978,
+"roles": {
+"girl": {
+"sim": 0.5761,
+"noise": 0.0011
+},
+"male": {
+"sim": 0.5787,
+"noise": 0.0212
+},
+"act": {
+"sim": 0.5813,
+"noise": 0.0171
+},
+"depiction": {
+"sim": 0.5678,
+"noise": 0.0119
+},
+"emotion": {
+"sim": 0.5706,
+"noise": 0.0023
+},
+"scene": {
+"sim": 0.5727,
+"noise": 0.0018
+}
+},
+"user": "male",
+"guess": "male",
+"best": "act",
+"gap": 0.0026,
+"noise": 0.0092,
+"verdict": "no difference"
+},
+{
+"tag": "buttjob",
+"lines": 40,
+"current": "act",
+"ceiling": 0.9169627395282636,
+"roles": {
+"girl": {
+"sim": 0.6014,
+"noise": 0.0072
+},
+"male": {
+"sim": 0.5931,
+"noise": 0.0048
+},
+"act": {
+"sim": 0.6005,
+"noise": 0.0076
+},
+"depiction": {
+"sim": 0.6155,
+"noise": 0.0235
+},
+"emotion": {
+"sim": 0.5917,
+"noise": 0.0151
+},
+"scene": {
+"sim": 0.5876,
+"noise": 0.0204
+}
+},
+"user": "act",
+"guess": "act",
+"best": "depiction",
+"gap": 0.015,
+"noise": 0.0131,
+"verdict": "no difference"
+},
+{
+"tag": "living fleshlight",
+"lines": 35,
+"current": "act",
+"ceiling": 0.8144569257027859,
+"roles": {
+"girl": {
+"sim": 0.563,
+"noise": 0.0418
+},
+"male": {
+"sim": 0.5867,
+"noise": 0.0283
+},
+"act": {
+"sim": 0.5792,
+"noise": 0.0218
+},
+"depiction": {
+"sim": 0.5721,
+"noise": 0.0164
+},
+"emotion": {
+"sim": 0.5614,
+"noise": 0.0241
+},
+"scene": {
+"sim": 0.5637,
+"noise": 0.0037
+}
+},
+"user": "act",
+"guess": "act",
+"best": "male",
+"gap": 0.0075,
+"noise": 0.0227,
+"verdict": "no difference"
+},
+{
+"tag": "unaligned breasts",
+"lines": 39,
+"current": "depiction",
+"ceiling": 0.8932190339832109,
+"roles": {
+"girl": {
+"sim": 0.7325,
+"noise": 0.0308
+},
+"male": {
+"sim": 0.7317,
+"noise": 0.0115
+},
+"act": {
+"sim": 0.7327,
+"noise": 0.0131
+},
+"depiction": {
+"sim": 0.7376,
+"noise": 0.001
+},
+"emotion": {
+"sim": 0.7266,
+"noise": 0.0047
+},
+"scene": {
+"sim": 0.7345,
+"noise": 0.0094
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0118,
+"verdict": "same"
+},
+{
+"tag": "mob x character",
+"lines": 34,
+"current": "scene",
+"ceiling": 0.8832029399679842,
+"roles": {
+"girl": {
+"sim": 0.6157,
+"noise": 0.0183
+},
+"male": {
+"sim": 0.6092,
+"noise": 0.0032
+},
+"act": {
+"sim": 0.5982,
+"noise": 0.0087
+},
+"depiction": {
+"sim": 0.6041,
+"noise": 0.0085
+},
+"emotion": {
+"sim": 0.5972,
+"noise": 0.0012
+},
+"scene": {
+"sim": 0.6059,
+"noise": 0.0148
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "girl",
+"gap": 0.0098,
+"noise": 0.0091,
+"verdict": "no difference"
+},
+{
+"tag": "cow ears",
+"lines": 37,
+"current": "depiction",
+"ceiling": 0.9239143648665971,
+"roles": {
+"girl": {
+"sim": 0.606,
+"noise": 0.0244
+},
+"male": {
+"sim": 0.5904,
+"noise": 0.0034
+},
+"act": {
+"sim": 0.5958,
+"noise": 0.0081
+},
+"depiction": {
+"sim": 0.607,
+"noise": 0.0205
+},
+"emotion": {
+"sim": 0.5977,
+"noise": 0.0039
+},
+"scene": {
+"sim": 0.5965,
+"noise": 0.0231
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0139,
+"verdict": "same"
+},
+{
+"tag": "spasm",
+"lines": 35,
+"current": "depiction",
+"ceiling": 0.8280571075362088,
+"roles": {
+"girl": {
+"sim": 0.7288,
+"noise": 0.0105
+},
+"male": {
+"sim": 0.718,
+"noise": 0.0165
+},
+"act": {
+"sim": 0.7241,
+"noise": 0.0103
+},
+"depiction": {
+"sim": 0.7329,
+"noise": 0.0136
+},
+"emotion": {
+"sim": 0.7249,
+"noise": 0.004
+},
+"scene": {
+"sim": 0.7082,
+"noise": 0.0304
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0142,
+"verdict": "same"
+},
+{
+"tag": "anime coloring",
+"lines": 34,
+"current": "depiction",
+"ceiling": 0.8963058874624672,
+"roles": {
+"girl": {
+"sim": 0.6813,
+"noise": 0.0174
+},
+"male": {
+"sim": 0.69,
+"noise": 0.0138
+},
+"act": {
+"sim": 0.6712,
+"noise": 0.0103
+},
+"depiction": {
+"sim": 0.6745,
+"noise": 0.0184
+},
+"emotion": {
+"sim": 0.6754,
+"noise": 0.0083
+},
+"scene": {
+"sim": 0.6609,
+"noise": 0.0251
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "male",
+"gap": 0.0155,
+"noise": 0.0156,
+"verdict": "no difference"
+},
+{
+"tag": "afterglow",
+"lines": 33,
+"current": "depiction",
+"ceiling": 0.8688723633537367,
+"roles": {
+"girl": {
+"sim": 0.6785,
+"noise": 0.0306
+},
+"male": {
+"sim": 0.6662,
+"noise": 0.0176
+},
+"act": {
+"sim": 0.6708,
+"noise": 0.0008
+},
+"depiction": {
+"sim": 0.6748,
+"noise": 0.0071
+},
+"emotion": {
+"sim": 0.6599,
+"noise": 0.0079
+},
+"scene": {
+"sim": 0.6746,
+"noise": 0.0089
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "girl",
+"gap": 0.0037,
+"noise": 0.0122,
+"verdict": "no difference"
+},
+{
+"tag": "lubrication",
+"lines": 33,
+"current": "depiction",
+"ceiling": 0.9183530034486416,
+"roles": {
+"girl": {
+"sim": 0.4258,
+"noise": 0.0257
+},
+"male": {
+"sim": 0.4363,
+"noise": 0.0106
+},
+"act": {
+"sim": 0.4539,
+"noise": 0.034
+},
+"depiction": {
+"sim": 0.4424,
+"noise": 0.024
+},
+"emotion": {
+"sim": 0.4297,
+"noise": 0.0263
+},
+"scene": {
+"sim": 0.4405,
+"noise": 0.0208
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0115,
+"noise": 0.0236,
+"verdict": "no difference"
+},
+{
+"tag": "breast",
+"lines": 34,
+"current": "girl",
+"ceiling": 0.9848609632304642,
+"roles": {
+"girl": {
+"sim": 0.5324,
+"noise": 0.0214
+},
+"male": {
+"sim": 0.5353,
+"noise": 0.0475
+},
+"act": {
+"sim": 0.5359,
+"noise": 0.007
+},
+"depiction": {
+"sim": 0.545,
+"noise": 0.0215
+},
+"emotion": {
+"sim": 0.5256,
+"noise": 0.0078
+},
+"scene": {
+"sim": 0.532,
+"noise": 0.008
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "depiction",
+"gap": 0.0126,
+"noise": 0.0189,
+"verdict": "no difference"
+},
+{
+"tag": "sperm cell",
+"lines": 32,
+"current": "depiction",
+"ceiling": 0.9051591422954176,
+"roles": {
+"girl": {
+"sim": 0.628,
+"noise": 0.0051
+},
+"male": {
+"sim": 0.6374,
+"noise": 0.0063
+},
+"act": {
+"sim": 0.6255,
+"noise": 0.0113
+},
+"depiction": {
+"sim": 0.6525,
+"noise": 0.0157
+},
+"emotion": {
+"sim": 0.6257,
+"noise": 0.0027
+},
+"scene": {
+"sim": 0.6141,
+"noise": 0.0208
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0103,
+"verdict": "same"
+},
+{
+"tag": "defeat",
+"lines": 32,
+"current": "depiction",
+"ceiling": 0.8210865807701819,
+"roles": {
+"girl": {
+"sim": 0.5678,
+"noise": 0.0014
+},
+"male": {
+"sim": 0.5817,
+"noise": 0.0105
+},
+"act": {
+"sim": 0.5717,
+"noise": 0.0045
+},
+"depiction": {
+"sim": 0.5652,
+"noise": 0.0187
+},
+"emotion": {
+"sim": 0.5731,
+"noise": 0.0201
+},
+"scene": {
+"sim": 0.5616,
+"noise": 0.0097
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "male",
+"gap": 0.0165,
+"noise": 0.0108,
+"verdict": "no difference"
+},
+{
+"tag": "brother and sister",
+"lines": 32,
+"current": "scene",
+"ceiling": 0.8322996767255485,
+"roles": {
+"girl": {
+"sim": 0.5724,
+"noise": 0.0131
+},
+"male": {
+"sim": 0.5584,
+"noise": 0.0055
+},
+"act": {
+"sim": 0.5595,
+"noise": 0.0069
+},
+"depiction": {
+"sim": 0.5526,
+"noise": 0.0116
+},
+"emotion": {
+"sim": 0.5656,
+"noise": 0.0108
+},
+"scene": {
+"sim": 0.5447,
+"noise": 0.0372
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "girl",
+"gap": 0.0277,
+"noise": 0.0142,
+"verdict": "no difference"
+},
+{
+"tag": "unworn bikini top",
+"lines": 30,
+"current": "depiction",
+"ceiling": 0.9643365155264721,
+"roles": {
+"girl": {
+"sim": 0.3936,
+"noise": 0.0066
+},
+"male": {
+"sim": 0.4006,
+"noise": 0.0104
+},
+"act": {
+"sim": 0.3934,
+"noise": 0.0343
+},
+"depiction": {
+"sim": 0.3789,
+"noise": 0.0059
+},
+"emotion": {
+"sim": 0.3826,
+"noise": 0.0449
+},
+"scene": {
+"sim": 0.4072,
+"noise": 0.0432
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "scene",
+"gap": 0.0283,
+"noise": 0.0242,
+"verdict": "no difference"
+},
+{
+"tag": "cheek press",
+"lines": 32,
+"current": "act",
+"ceiling": 0.8103109039749359,
+"roles": {
+"girl": {
+"sim": 0.502,
+"noise": 0.0014
+},
+"male": {
+"sim": 0.5242,
+"noise": 0.0204
+},
+"act": {
+"sim": 0.5542,
+"noise": 0.0479
+},
+"depiction": {
+"sim": 0.5453,
+"noise": 0.0001
+},
+"emotion": {
+"sim": 0.5264,
+"noise": 0.0134
+},
+"scene": {
+"sim": 0.5505,
+"noise": 0.0266
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0183,
+"verdict": "same"
+},
+{
+"tag": "bruise",
+"lines": 31,
+"current": "act",
+"ceiling": 0.8217887449085569,
+"roles": {
+"girl": {
+"sim": 0.5696,
+"noise": 0.0005
+},
+"male": {
+"sim": 0.5759,
+"noise": 0.0208
+},
+"act": {
+"sim": 0.5827,
+"noise": 0.0378
+},
+"depiction": {
+"sim": 0.58,
+"noise": 0.015
+},
+"emotion": {
+"sim": 0.5801,
+"noise": 0.0265
+},
+"scene": {
+"sim": 0.5567,
+"noise": 0.027
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0213,
+"verdict": "same"
+},
+{
+"tag": "groping motion",
+"lines": 31,
+"current": "act",
+"ceiling": 0.9757899312363861,
+"roles": {
+"girl": {
+"sim": 0.3984,
+"noise": 0.0406
+},
+"male": {
+"sim": 0.446,
+"noise": 0.0066
+},
+"act": {
+"sim": 0.4699,
+"noise": 0.0314
+},
+"depiction": {
+"sim": 0.4065,
+"noise": 0.0023
+},
+"emotion": {
+"sim": 0.4479,
+"noise": 0.0228
+},
+"scene": {
+"sim": 0.418,
+"noise": 0.0036
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0179,
+"verdict": "same"
+},
+{
+"tag": "paper on head",
+"lines": 29,
+"current": "depiction",
+"ceiling": 0.8224566722956183,
+"roles": {
+"girl": {
+"sim": 0.5572,
+"noise": 0.0069
+},
+"male": {
+"sim": 0.5501,
+"noise": 0.0009
+},
+"act": {
+"sim": 0.5405,
+"noise": 0.0109
+},
+"depiction": {
+"sim": 0.5584,
+"noise": 0.0154
+},
+"emotion": {
+"sim": 0.5394,
+"noise": 0.0105
+},
+"scene": {
+"sim": 0.5556,
+"noise": 0.0145
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0099,
+"verdict": "same"
+},
+{
+"tag": "gyaruo",
+"lines": 28,
+"current": "emotion",
+"ceiling": 0.950052710047726,
+"roles": {
+"girl": {
+"sim": 0.5199,
+"noise": 0.0141
+},
+"male": {
+"sim": 0.5329,
+"noise": 0.0085
+},
+"act": {
+"sim": 0.5382,
+"noise": 0.0264
+},
+"depiction": {
+"sim": 0.5405,
+"noise": 0.0071
+},
+"emotion": {
+"sim": 0.5336,
+"noise": 0.0209
+},
+"scene": {
+"sim": 0.5338,
+"noise": 0.0162
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "depiction",
+"gap": 0.0069,
+"noise": 0.0155,
+"verdict": "no difference"
+},
+{
+"tag": "ugly bastard",
+"lines": 28,
+"current": "scene",
+"ceiling": 0.7638290248944717,
+"roles": {
+"girl": {
+"sim": 0.6231,
+"noise": 0.0094
+},
+"male": {
+"sim": 0.6248,
+"noise": 0.0257
+},
+"act": {
+"sim": 0.6131,
+"noise": 0.0045
+},
+"depiction": {
+"sim": 0.6373,
+"noise": 0.035
+},
+"emotion": {
+"sim": 0.6251,
+"noise": 0.0354
+},
+"scene": {
+"sim": 0.6216,
+"noise": 0.0055
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "depiction",
+"gap": 0.0157,
+"noise": 0.0192,
+"verdict": "no difference"
+},
+{
+"tag": "facing another",
+"lines": 26,
+"current": "depiction",
+"ceiling": 0.9337273461840261,
+"roles": {
+"girl": {
+"sim": 0.4321,
+"noise": 0.0532
+},
+"male": {
+"sim": 0.4627,
+"noise": 0.0086
+},
+"act": {
+"sim": 0.4899,
+"noise": 0.0187
+},
+"depiction": {
+"sim": 0.4459,
+"noise": 0.0283
+},
+"emotion": {
+"sim": 0.4253,
+"noise": 0.0113
+},
+"scene": {
+"sim": 0.4404,
+"noise": 0.028
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.044,
+"noise": 0.0247,
+"verdict": "no difference"
+},
+{
+"tag": "zzz",
+"lines": 28,
+"current": "emotion",
+"ceiling": 0.8534005211095693,
+"roles": {
+"girl": {
+"sim": 0.5395,
+"noise": 0.0157
+},
+"male": {
+"sim": 0.5297,
+"noise": 0.0311
+},
+"act": {
+"sim": 0.5425,
+"noise": 0.0193
+},
+"depiction": {
+"sim": 0.5376,
+"noise": 0.0142
+},
+"emotion": {
+"sim": 0.5293,
+"noise": 0.0165
+},
+"scene": {
+"sim": 0.5416,
+"noise": 0.0109
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "act",
+"gap": 0.0132,
+"noise": 0.0179,
+"verdict": "no difference"
+},
+{
+"tag": "genderswap",
+"lines": 26,
+"current": "depiction",
+"ceiling": 0.9130894358694129,
+"roles": {
+"girl": {
+"sim": 0.5662,
+"noise": 0.0155
+},
+"male": {
+"sim": 0.5912,
+"noise": 0.009
+},
+"act": {
+"sim": 0.5957,
+"noise": 0.0196
+},
+"depiction": {
+"sim": 0.5923,
+"noise": 0.0583
+},
+"emotion": {
+"sim": 0.5708,
+"noise": 0.0213
+},
+"scene": {
+"sim": 0.5768,
+"noise": 0.0228
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0034,
+"noise": 0.0244,
+"verdict": "no difference"
+},
+{
+"tag": "cow horns",
+"lines": 28,
+"current": "girl",
+"ceiling": 0.9070030663597585,
+"roles": {
+"girl": {
+"sim": 0.5788,
+"noise": 0.0173
+},
+"male": {
+"sim": 0.5886,
+"noise": 0.0137
+},
+"act": {
+"sim": 0.607,
+"noise": 0.0248
+},
+"depiction": {
+"sim": 0.6121,
+"noise": 0.0042
+},
+"emotion": {
+"sim": 0.5982,
+"noise": 0.0175
+},
+"scene": {
+"sim": 0.5852,
+"noise": 0.0019
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "depiction",
+"gap": 0.0333,
+"noise": 0.0132,
+"verdict": "no difference"
+},
+{
+"tag": "lipstick mark",
+"lines": 26,
+"current": "depiction",
+"ceiling": 0.782620483990027,
+"roles": {
+"girl": {
+"sim": 0.6791,
+"noise": 0.006
+},
+"male": {
+"sim": 0.6775,
+"noise": 0.0046
+},
+"act": {
+"sim": 0.6903,
+"noise": 0.0168
+},
+"depiction": {
+"sim": 0.6852,
+"noise": 0.0081
+},
+"emotion": {
+"sim": 0.6845,
+"noise": 0.0039
+},
+"scene": {
+"sim": 0.6742,
+"noise": 0.0069
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0051,
+"noise": 0.0077,
+"verdict": "no difference"
+},
+{
+"tag": "wince",
+"lines": 24,
+"current": "emotion",
+"ceiling": 0.7967354956003239,
+"roles": {
+"girl": {
+"sim": 0.6302,
+"noise": 0.0068
+},
+"male": {
+"sim": 0.6217,
+"noise": 0.012
+},
+"act": {
+"sim": 0.6118,
+"noise": 0.0186
+},
+"depiction": {
+"sim": 0.6165,
+"noise": 0.0125
+},
+"emotion": {
+"sim": 0.5855,
+"noise": 0.0018
+},
+"scene": {
+"sim": 0.6018,
+"noise": 0.0169
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "girl",
+"gap": 0.0447,
+"noise": 0.0114,
+"verdict": "better: girl"
+},
+{
+"tag": "behind another",
+"lines": 24,
+"current": "depiction",
+"ceiling": 0.7957741535401074,
+"roles": {
+"girl": {
+"sim": 0.5292,
+"noise": 0.0055
+},
+"male": {
+"sim": 0.5405,
+"noise": 0.0058
+},
+"act": {
+"sim": 0.5465,
+"noise": 0.0089
+},
+"depiction": {
+"sim": 0.559,
+"noise": 0.005
+},
+"emotion": {
+"sim": 0.55,
+"noise": 0.0185
+},
+"scene": {
+"sim": 0.5532,
+"noise": 0.0061
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0083,
+"verdict": "same"
+},
+{
+"tag": "green sleeves",
+"lines": 24,
+"current": "depiction",
+"ceiling": 0.8116901236333297,
+"roles": {
+"girl": {
+"sim": 0.4425,
+"noise": 0.0034
+},
+"male": {
+"sim": 0.4144,
+"noise": 0.0025
+},
+"act": {
+"sim": 0.4237,
+"noise": 0.0014
+},
+"depiction": {
+"sim": 0.447,
+"noise": 0.01
+},
+"emotion": {
+"sim": 0.4426,
+"noise": 0.026
+},
+"scene": {
+"sim": 0.4262,
+"noise": 0.0293
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0121,
+"verdict": "same"
+},
+{
+"tag": "television",
+"lines": 25,
+"current": "depiction",
+"ceiling": 0.858518177242238,
+"roles": {
+"girl": {
+"sim": 0.6112,
+"noise": 0.0262
+},
+"male": {
+"sim": 0.6012,
+"noise": 0.0077
+},
+"act": {
+"sim": 0.6157,
+"noise": 0.0078
+},
+"depiction": {
+"sim": 0.62,
+"noise": 0.0206
+},
+"emotion": {
+"sim": 0.6204,
+"noise": 0.0009
+},
+"scene": {
+"sim": 0.6122,
+"noise": 0.0328
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "emotion",
+"gap": 0.0004,
+"noise": 0.016,
+"verdict": "no difference"
+},
+{
+"tag": "projectile lactation",
+"lines": 23,
+"current": "depiction",
+"ceiling": 0.8412338731981115,
+"roles": {
+"girl": {
+"sim": 0.553,
+"noise": 0.01
+},
+"male": {
+"sim": 0.543,
+"noise": 0.0104
+},
+"act": {
+"sim": 0.5803,
+"noise": 0.0006
+},
+"depiction": {
+"sim": 0.5674,
+"noise": 0.0165
+},
+"emotion": {
+"sim": 0.5533,
+"noise": 0.0461
+},
+"scene": {
+"sim": 0.5372,
+"noise": 0.019
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0129,
+"noise": 0.0171,
+"verdict": "no difference"
+},
+{
+"tag": "in heat",
+"lines": 23,
+"current": "depiction",
+"ceiling": 0.8505339222719117,
+"roles": {
+"girl": {
+"sim": 0.6532,
+"noise": 0.0029
+},
+"male": {
+"sim": 0.6763,
+"noise": 0.003
+},
+"act": {
+"sim": 0.6837,
+"noise": 0.0128
+},
+"depiction": {
+"sim": 0.6632,
+"noise": 0.0152
+},
+"emotion": {
+"sim": 0.6673,
+"noise": 0.0385
+},
+"scene": {
+"sim": 0.6568,
+"noise": 0.0049
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0205,
+"noise": 0.0129,
+"verdict": "no difference"
+},
+{
+"tag": "??",
+"lines": 23,
+"current": "emotion",
+"ceiling": 0.7934044238625472,
+"roles": {
+"girl": {
+"sim": 0.5916,
+"noise": 0.0015
+},
+"male": {
+"sim": 0.5921,
+"noise": 0.0084
+},
+"act": {
+"sim": 0.6131,
+"noise": 0.0396
+},
+"depiction": {
+"sim": 0.601,
+"noise": 0.0128
+},
+"emotion": {
+"sim": 0.5923,
+"noise": 0.0188
+},
+"scene": {
+"sim": 0.6018,
+"noise": 0.0029
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "act",
+"gap": 0.0208,
+"noise": 0.014,
+"verdict": "no difference"
+},
+{
+"tag": "genderswap (mtf)",
+"lines": 23,
+"current": "depiction",
+"ceiling": 0.8140361489313028,
+"roles": {
+"girl": {
+"sim": 0.5649,
+"noise": 0.0122
+},
+"male": {
+"sim": 0.5499,
+"noise": 0.01
+},
+"act": {
+"sim": 0.5751,
+"noise": 0.0507
+},
+"depiction": {
+"sim": 0.5621,
+"noise": 0.0113
+},
+"emotion": {
+"sim": 0.56,
+"noise": 0.0135
+},
+"scene": {
+"sim": 0.561,
+"noise": 0.015
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.013,
+"noise": 0.0188,
+"verdict": "no difference"
+},
+{
+"tag": "aqua one-piece swimsuit",
+"lines": 22,
+"current": "depiction",
+"ceiling": 0.9757052204911058,
+"roles": {
+"girl": {
+"sim": 0.3224,
+"noise": 0.0232
+},
+"male": {
+"sim": 0.3231,
+"noise": 0.0042
+},
+"act": {
+"sim": 0.3483,
+"noise": 0.0072
+},
+"depiction": {
+"sim": 0.3444,
+"noise": 0.0065
+},
+"emotion": {
+"sim": 0.3197,
+"noise": 0.0188
+},
+"scene": {
+"sim": 0.3398,
+"noise": 0.0258
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0039,
+"noise": 0.0143,
+"verdict": "no difference"
+},
+{
+"tag": "runny makeup",
+"lines": 23,
+"current": "depiction",
+"ceiling": 0.7918577186470819,
+"roles": {
+"girl": {
+"sim": 0.5462,
+"noise": 0.0018
+},
+"male": {
+"sim": 0.5443,
+"noise": 0.0099
+},
+"act": {
+"sim": 0.5447,
+"noise": 0.0011
+},
+"depiction": {
+"sim": 0.541,
+"noise": 0.0215
+},
+"emotion": {
+"sim": 0.5606,
+"noise": 0.0027
+},
+"scene": {
+"sim": 0.5391,
+"noise": 0.0225
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "emotion",
+"gap": 0.0196,
+"noise": 0.0099,
+"verdict": "no difference"
+},
+{
+"tag": "defloration",
+"lines": 22,
+"current": "act",
+"ceiling": 0.9209667118480891,
+"roles": {
+"girl": {
+"sim": 0.5845,
+"noise": 0.0026
+},
+"male": {
+"sim": 0.5851,
+"noise": 0.0316
+},
+"act": {
+"sim": 0.6059,
+"noise": 0.0286
+},
+"depiction": {
+"sim": 0.6055,
+"noise": 0.0145
+},
+"emotion": {
+"sim": 0.5933,
+"noise": 0.0207
+},
+"scene": {
+"sim": 0.6032,
+"noise": 0.0155
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0189,
+"verdict": "same"
+},
+{
+"tag": "chain leash",
+"lines": 23,
+"current": "depiction",
+"ceiling": 0.8463259012513425,
+"roles": {
+"girl": {
+"sim": 0.4911,
+"noise": 0.0163
+},
+"male": {
+"sim": 0.4977,
+"noise": 0.0127
+},
+"act": {
+"sim": 0.5126,
+"noise": 0.0168
+},
+"depiction": {
+"sim": 0.5159,
+"noise": 0.0127
+},
+"emotion": {
+"sim": 0.5074,
+"noise": 0.0178
+},
+"scene": {
+"sim": 0.5012,
+"noise": 0.0073
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0139,
+"verdict": "same"
+},
+{
+"tag": "foot dangle",
+"lines": 22,
+"current": "depiction",
+"ceiling": 0.7816232354897084,
+"roles": {
+"girl": {
+"sim": 0.3677,
+"noise": 0.0096
+},
+"male": {
+"sim": 0.3721,
+"noise": 0.0021
+},
+"act": {
+"sim": 0.3702,
+"noise": 0.0232
+},
+"depiction": {
+"sim": 0.361,
+"noise": 0.0358
+},
+"emotion": {
+"sim": 0.3649,
+"noise": 0.0306
+},
+"scene": {
+"sim": 0.3507,
+"noise": 0.0053
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "male",
+"gap": 0.0111,
+"noise": 0.0178,
+"verdict": "no difference"
+},
+{
+"tag": "smelling",
+"lines": 21,
+"current": "act",
+"ceiling": 0.9227793445935961,
+"roles": {
+"girl": {
+"sim": 0.6115,
+"noise": 0.0046
+},
+"male": {
+"sim": 0.6148,
+"noise": 0.0073
+},
+"act": {
+"sim": 0.6233,
+"noise": 0.0237
+},
+"depiction": {
+"sim": 0.6119,
+"noise": 0.0005
+},
+"emotion": {
+"sim": 0.6287,
+"noise": 0.0234
+},
+"scene": {
+"sim": 0.6119,
+"noise": 0.0097
+}
+},
+"user": "act",
+"guess": "act",
+"best": "emotion",
+"gap": 0.0054,
+"noise": 0.0115,
+"verdict": "no difference"
+},
+{
+"tag": "headlock",
+"lines": 22,
+"current": "act",
+"ceiling": 0.8825763570785379,
+"roles": {
+"girl": {
+"sim": 0.5253,
+"noise": 0.0129
+},
+"male": {
+"sim": 0.5237,
+"noise": 0.0034
+},
+"act": {
+"sim": 0.5288,
+"noise": 0.0211
+},
+"depiction": {
+"sim": 0.5313,
+"noise": 0.0004
+},
+"emotion": {
+"sim": 0.5253,
+"noise": 0.0072
+},
+"scene": {
+"sim": 0.5314,
+"noise": 0.0193
+}
+},
+"user": "act",
+"guess": "act",
+"best": "scene",
+"gap": 0.0026,
+"noise": 0.0107,
+"verdict": "no difference"
+},
+{
+"tag": "crotch",
+"lines": 22,
+"current": "depiction",
+"ceiling": 0.8872611459647263,
+"roles": {
+"girl": {
+"sim": 0.6083,
+"noise": 0.0041
+},
+"male": {
+"sim": 0.5905,
+"noise": 0.0093
+},
+"act": {
+"sim": 0.6272,
+"noise": 0.0077
+},
+"depiction": {
+"sim": 0.6025,
+"noise": 0.0055
+},
+"emotion": {
+"sim": 0.6136,
+"noise": 0.0276
+},
+"scene": {
+"sim": 0.5958,
+"noise": 0.0025
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0247,
+"noise": 0.0094,
+"verdict": "no difference"
+},
+{
+"tag": "breast sucking",
+"lines": 21,
+"current": "act",
+"ceiling": 0.7173606095353319,
+"roles": {
+"girl": {
+"sim": 0.6681,
+"noise": 0.01
+},
+"male": {
+"sim": 0.6716,
+"noise": 0.0019
+},
+"act": {
+"sim": 0.6727,
+"noise": 0.0029
+},
+"depiction": {
+"sim": 0.6571,
+"noise": 0.0271
+},
+"emotion": {
+"sim": 0.6557,
+"noise": 0.0107
+},
+"scene": {
+"sim": 0.6364,
+"noise": 0.0115
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0107,
+"verdict": "same"
+},
+{
+"tag": "thick tail",
+"lines": 22,
+"current": "depiction",
+"ceiling": 0.9869102978840707,
+"roles": {
+"girl": {
+"sim": 0.3215,
+"noise": 0.0127
+},
+"male": {
+"sim": 0.3106,
+"noise": 0.0134
+},
+"act": {
+"sim": 0.3302,
+"noise": 0.0135
+},
+"depiction": {
+"sim": 0.3308,
+"noise": 0.003
+},
+"emotion": {
+"sim": 0.3117,
+"noise": 0.0184
+},
+"scene": {
+"sim": 0.3123,
+"noise": 0.0086
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0116,
+"verdict": "same"
+},
+{
+"tag": "heart of string",
+"lines": 20,
+"current": "depiction",
+"ceiling": 0.9644840947245803,
+"roles": {
+"girl": {
+"sim": 0.4373,
+"noise": 0.0052
+},
+"male": {
+"sim": 0.4295,
+"noise": 0.0069
+},
+"act": {
+"sim": 0.4538,
+"noise": 0.0
+},
+"depiction": {
+"sim": 0.4462,
+"noise": 0.0072
+},
+"emotion": {
+"sim": 0.4563,
+"noise": 0.0019
+},
+"scene": {
+"sim": 0.4237,
+"noise": 0.0056
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "emotion",
+"gap": 0.0101,
+"noise": 0.0045,
+"verdict": "no difference"
+},
+{
+"tag": "ohogao",
+"lines": 20,
+"current": "emotion",
+"ceiling": 0.8663249032799365,
+"roles": {
+"girl": {
+"sim": 0.5244,
+"noise": 0.0216
+},
+"male": {
+"sim": 0.5224,
+"noise": 0.0178
+},
+"act": {
+"sim": 0.5164,
+"noise": 0.0454
+},
+"depiction": {
+"sim": 0.5239,
+"noise": 0.0028
+},
+"emotion": {
+"sim": 0.5161,
+"noise": 0.0032
+},
+"scene": {
+"sim": 0.5091,
+"noise": 0.0325
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "girl",
+"gap": 0.0083,
+"noise": 0.0206,
+"verdict": "no difference"
+},
+{
+"tag": "head-mounted display",
+"lines": 19,
+"current": "depiction",
+"ceiling": 0.9348145635086642,
+"roles": {
+"girl": {
+"sim": 0.4253,
+"noise": 0.0043
+},
+"male": {
+"sim": 0.4085,
+"noise": 0.0053
+},
+"act": {
+"sim": 0.4056,
+"noise": 0.007
+},
+"depiction": {
+"sim": 0.4227,
+"noise": 0.0041
+},
+"emotion": {
+"sim": 0.418,
+"noise": 0.0194
+},
+"scene": {
+"sim": 0.4259,
+"noise": 0.0056
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "scene",
+"gap": 0.0032,
+"noise": 0.0076,
+"verdict": "no difference"
+},
+{
+"tag": "lovestruck",
+"lines": 19,
+"current": "emotion",
+"ceiling": 0.938111151676669,
+"roles": {
+"girl": {
+"sim": 0.4796,
+"noise": 0.0293
+},
+"male": {
+"sim": 0.4748,
+"noise": 0.0308
+},
+"act": {
+"sim": 0.5143,
+"noise": 0.0143
+},
+"depiction": {
+"sim": 0.4969,
+"noise": 0.0285
+},
+"emotion": {
+"sim": 0.497,
+"noise": 0.0075
+},
+"scene": {
+"sim": 0.4935,
+"noise": 0.0132
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "act",
+"gap": 0.0173,
+"noise": 0.0206,
+"verdict": "no difference"
+},
+{
+"tag": "lycoris uniform",
+"lines": 19,
+"current": "girl",
+"ceiling": 0.6978566813355337,
+"roles": {
+"girl": {
+"sim": 0.5381,
+"noise": 0.0179
+},
+"male": {
+"sim": 0.537,
+"noise": 0.0054
+},
+"act": {
+"sim": 0.5434,
+"noise": 0.0268
+},
+"depiction": {
+"sim": 0.5516,
+"noise": 0.004
+},
+"emotion": {
+"sim": 0.5341,
+"noise": 0.0006
+},
+"scene": {
+"sim": 0.5166,
+"noise": 0.0107
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "depiction",
+"gap": 0.0135,
+"noise": 0.0109,
+"verdict": "no difference"
+},
+{
+"tag": "tally",
+"lines": 20,
+"current": "depiction",
+"ceiling": 0.7990337639517473,
+"roles": {
+"girl": {
+"sim": 0.6151,
+"noise": 0.0137
+},
+"male": {
+"sim": 0.5979,
+"noise": 0.0317
+},
+"act": {
+"sim": 0.6106,
+"noise": 0.0272
+},
+"depiction": {
+"sim": 0.6045,
+"noise": 0.0043
+},
+"emotion": {
+"sim": 0.6144,
+"noise": 0.0088
+},
+"scene": {
+"sim": 0.6035,
+"noise": 0.0003
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "girl",
+"gap": 0.0106,
+"noise": 0.0143,
+"verdict": "no difference"
+},
+{
+"tag": "francoise (eurasia)",
+"lines": 19,
+"current": "girl",
+"ceiling": 0.7785372533652009,
+"roles": {
+"girl": {
+"sim": 0.5169,
+"noise": 0.0136
+},
+"male": {
+"sim": 0.5243,
+"noise": 0.0212
+},
+"act": {
+"sim": 0.5322,
+"noise": 0.0327
+},
+"depiction": {
+"sim": 0.4996,
+"noise": 0.0078
+},
+"emotion": {
+"sim": 0.5182,
+"noise": 0.003
+},
+"scene": {
+"sim": 0.4986,
+"noise": 0.003
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0153,
+"noise": 0.0136,
+"verdict": "no difference"
+},
+{
+"tag": "facing up",
+"lines": 19,
+"current": "girl",
+"ceiling": 0.9575159096729011,
+"roles": {
+"girl": {
+"sim": 0.4231,
+"noise": 0.0397
+},
+"male": {
+"sim": 0.3824,
+"noise": 0.0387
+},
+"act": {
+"sim": 0.4631,
+"noise": 0.0097
+},
+"depiction": {
+"sim": 0.4403,
+"noise": 0.0106
+},
+"emotion": {
+"sim": 0.4135,
+"noise": 0.0049
+},
+"scene": {
+"sim": 0.4131,
+"noise": 0.0082
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.04,
+"noise": 0.0186,
+"verdict": "no difference"
+},
+{
+"tag": "diamond necklace",
+"lines": 19,
+"current": "depiction",
+"ceiling": 0.9852007484908685,
+"roles": {
+"girl": {
+"sim": 0.215,
+"noise": 0.021
+},
+"male": {
+"sim": 0.184,
+"noise": 0.0236
+},
+"act": {
+"sim": 0.2548,
+"noise": 0.0251
+},
+"depiction": {
+"sim": 0.2373,
+"noise": 0.0401
+},
+"emotion": {
+"sim": 0.1956,
+"noise": 0.0113
+},
+"scene": {
+"sim": 0.17,
+"noise": 0.009
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0175,
+"noise": 0.0217,
+"verdict": "no difference"
+},
+{
+"tag": "command spell",
+"lines": 19,
+"current": "depiction",
+"ceiling": 0.8015345288147894,
+"roles": {
+"girl": {
+"sim": 0.5688,
+"noise": 0.0319
+},
+"male": {
+"sim": 0.544,
+"noise": 0.0269
+},
+"act": {
+"sim": 0.5813,
+"noise": 0.0036
+},
+"depiction": {
+"sim": 0.5632,
+"noise": 0.0178
+},
+"emotion": {
+"sim": 0.5783,
+"noise": 0.0034
+},
+"scene": {
+"sim": 0.5665,
+"noise": 0.0137
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0181,
+"noise": 0.0162,
+"verdict": "no difference"
+},
+{
+"tag": "han yoil",
+"lines": 18,
+"current": "girl",
+"ceiling": 0.9827984536772206,
+"roles": {
+"girl": {
+"sim": 0.4807,
+"noise": 0.0166
+},
+"male": {
+"sim": 0.4866,
+"noise": 0.019
+},
+"act": {
+"sim": 0.4898,
+"noise": 0.034
+},
+"depiction": {
+"sim": 0.4909,
+"noise": 0.0397
+},
+"emotion": {
+"sim": 0.492,
+"noise": 0.0166
+},
+"scene": {
+"sim": 0.4745,
+"noise": 0.0025
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "emotion",
+"gap": 0.0113,
+"noise": 0.0214,
+"verdict": "no difference"
+},
+{
+"tag": "bukkake",
+"lines": 18,
+"current": "act",
+"ceiling": 0.9203985290878222,
+"roles": {
+"girl": {
+"sim": 0.6257,
+"noise": 0.0074
+},
+"male": {
+"sim": 0.6161,
+"noise": 0.0087
+},
+"act": {
+"sim": 0.6294,
+"noise": 0.009
+},
+"depiction": {
+"sim": 0.6119,
+"noise": 0.0218
+},
+"emotion": {
+"sim": 0.6137,
+"noise": 0.0119
+},
+"scene": {
+"sim": 0.617,
+"noise": 0.0099
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0114,
+"verdict": "same"
+},
+{
+"tag": "drugged",
+"lines": 18,
+"current": "depiction",
+"ceiling": 0.839010247203321,
+"roles": {
+"girl": {
+"sim": 0.6016,
+"noise": 0.0195
+},
+"male": {
+"sim": 0.5941,
+"noise": 0.0114
+},
+"act": {
+"sim": 0.5997,
+"noise": 0.0295
+},
+"depiction": {
+"sim": 0.5869,
+"noise": 0.03
+},
+"emotion": {
+"sim": 0.5876,
+"noise": 0.0178
+},
+"scene": {
+"sim": 0.5795,
+"noise": 0.0151
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "girl",
+"gap": 0.0147,
+"noise": 0.0206,
+"verdict": "no difference"
+},
+{
+"tag": "captured",
+"lines": 18,
+"current": "depiction",
+"ceiling": 0.8903560343733801,
+"roles": {
+"girl": {
+"sim": 0.5388,
+"noise": 0.0227
+},
+"male": {
+"sim": 0.535,
+"noise": 0.0171
+},
+"act": {
+"sim": 0.5499,
+"noise": 0.0262
+},
+"depiction": {
+"sim": 0.5213,
+"noise": 0.0179
+},
+"emotion": {
+"sim": 0.5241,
+"noise": 0.0226
+},
+"scene": {
+"sim": 0.5254,
+"noise": 0.0023
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0286,
+"noise": 0.0181,
+"verdict": "no difference"
+},
+{
+"tag": "bad anatomy",
+"lines": 18,
+"current": "depiction",
+"ceiling": 0.6880198223418323,
+"roles": {
+"girl": {
+"sim": 0.6547,
+"noise": 0.0142
+},
+"male": {
+"sim": 0.6511,
+"noise": 0.0079
+},
+"act": {
+"sim": 0.659,
+"noise": 0.0098
+},
+"depiction": {
+"sim": 0.638,
+"noise": 0.0227
+},
+"emotion": {
+"sim": 0.6518,
+"noise": 0.0165
+},
+"scene": {
+"sim": 0.6654,
+"noise": 0.0104
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "scene",
+"gap": 0.0274,
+"noise": 0.0136,
+"verdict": "no difference"
+},
+{
+"tag": "saki (the atko)",
+"lines": 18,
+"current": "girl",
+"ceiling": 0.8984701116453927,
+"roles": {
+"girl": {
+"sim": 0.5944,
+"noise": 0.0073
+},
+"male": {
+"sim": 0.5706,
+"noise": 0.007
+},
+"act": {
+"sim": 0.579,
+"noise": 0.0171
+},
+"depiction": {
+"sim": 0.5731,
+"noise": 0.0085
+},
+"emotion": {
+"sim": 0.5808,
+"noise": 0.0206
+},
+"scene": {
+"sim": 0.5704,
+"noise": 0.0087
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "girl",
+"gap": 0.0,
+"noise": 0.0115,
+"verdict": "same"
+},
+{
+"tag": "anal fluid",
+"lines": 18,
+"current": "depiction",
+"ceiling": 0.6289950343791898,
+"roles": {
+"girl": {
+"sim": 0.5121,
+"noise": 0.0203
+},
+"male": {
+"sim": 0.5205,
+"noise": 0.0008
+},
+"act": {
+"sim": 0.5307,
+"noise": 0.0128
+},
+"depiction": {
+"sim": 0.5152,
+"noise": 0.0092
+},
+"emotion": {
+"sim": 0.5357,
+"noise": 0.022
+},
+"scene": {
+"sim": 0.5076,
+"noise": 0.0223
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "emotion",
+"gap": 0.0205,
+"noise": 0.0146,
+"verdict": "no difference"
+},
+{
+"tag": "sepia",
+"lines": 17,
+"current": "scene",
+"ceiling": 0.5907514801513308,
+"roles": {
+"girl": {
+"sim": 0.4859,
+"noise": 0.0035
+},
+"male": {
+"sim": 0.504,
+"noise": 0.061
+},
+"act": {
+"sim": 0.4929,
+"noise": 0.0298
+},
+"depiction": {
+"sim": 0.4801,
+"noise": 0.0065
+},
+"emotion": {
+"sim": 0.4818,
+"noise": 0.0193
+},
+"scene": {
+"sim": 0.4679,
+"noise": 0.0258
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "male",
+"gap": 0.0361,
+"noise": 0.0243,
+"verdict": "no difference"
+},
+{
+"tag": "toilet stall",
+"lines": 17,
+"current": "depiction",
+"ceiling": 0.705901485792585,
+"roles": {
+"girl": {
+"sim": 0.5425,
+"noise": 0.0215
+},
+"male": {
+"sim": 0.529,
+"noise": 0.0025
+},
+"act": {
+"sim": 0.549,
+"noise": 0.0431
+},
+"depiction": {
+"sim": 0.5636,
+"noise": 0.0171
+},
+"emotion": {
+"sim": 0.5472,
+"noise": 0.0095
+},
+"scene": {
+"sim": 0.5469,
+"noise": 0.0031
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0161,
+"verdict": "same"
+},
+{
+"tag": "eimi (battlesuit) (blue archive)",
+"lines": 17,
+"current": "girl",
+"ceiling": 0.9767715124810256,
+"roles": {
+"girl": {
+"sim": 0.4077,
+"noise": 0.0244
+},
+"male": {
+"sim": 0.3993,
+"noise": 0.0155
+},
+"act": {
+"sim": 0.4347,
+"noise": 0.0181
+},
+"depiction": {
+"sim": 0.4173,
+"noise": 0.0352
+},
+"emotion": {
+"sim": 0.4128,
+"noise": 0.0358
+},
+"scene": {
+"sim": 0.3773,
+"noise": 0.0015
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.027,
+"noise": 0.0218,
+"verdict": "no difference"
+},
+{
+"tag": "crotchless panties",
+"lines": 18,
+"current": "depiction",
+"ceiling": 0.9134410342249271,
+"roles": {
+"girl": {
+"sim": 0.57,
+"noise": 0.0214
+},
+"male": {
+"sim": 0.5672,
+"noise": 0.0048
+},
+"act": {
+"sim": 0.5829,
+"noise": 0.0283
+},
+"depiction": {
+"sim": 0.5623,
+"noise": 0.0144
+},
+"emotion": {
+"sim": 0.5631,
+"noise": 0.0074
+},
+"scene": {
+"sim": 0.5599,
+"noise": 0.0238
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0206,
+"noise": 0.0167,
+"verdict": "no difference"
+},
+{
+"tag": "blue screen of death",
+"lines": 17,
+"current": "depiction",
+"ceiling": 0.939773373700794,
+"roles": {
+"girl": {
+"sim": 0.4485,
+"noise": 0.0049
+},
+"male": {
+"sim": 0.4431,
+"noise": 0.0161
+},
+"act": {
+"sim": 0.451,
+"noise": 0.0012
+},
+"depiction": {
+"sim": 0.4791,
+"noise": 0.0126
+},
+"emotion": {
+"sim": 0.4731,
+"noise": 0.0166
+},
+"scene": {
+"sim": 0.4465,
+"noise": 0.019
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "depiction",
+"gap": 0.0,
+"noise": 0.0117,
+"verdict": "same"
+},
+{
+"tag": "molestation",
+"lines": 17,
+"current": "act",
+"ceiling": 0.707510314113107,
+"roles": {
+"girl": {
+"sim": 0.5749,
+"noise": 0.0311
+},
+"male": {
+"sim": 0.5832,
+"noise": 0.0326
+},
+"act": {
+"sim": 0.5839,
+"noise": 0.0007
+},
+"depiction": {
+"sim": 0.5822,
+"noise": 0.0165
+},
+"emotion": {
+"sim": 0.5701,
+"noise": 0.0208
+},
+"scene": {
+"sim": 0.5691,
+"noise": 0.0155
+}
+},
+"user": "act",
+"guess": "act",
+"best": "act",
+"gap": 0.0,
+"noise": 0.0195,
+"verdict": "same"
+},
+{
+"tag": "gilberta (arknights)",
+"lines": 17,
+"current": "girl",
+"ceiling": 0.9470097512658482,
+"roles": {
+"girl": {
+"sim": 0.4601,
+"noise": 0.0191
+},
+"male": {
+"sim": 0.4639,
+"noise": 0.0202
+},
+"act": {
+"sim": 0.4709,
+"noise": 0.0295
+},
+"depiction": {
+"sim": 0.464,
+"noise": 0.0254
+},
+"emotion": {
+"sim": 0.4494,
+"noise": 0.0074
+},
+"scene": {
+"sim": 0.4432,
+"noise": 0.0144
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.0108,
+"noise": 0.0193,
+"verdict": "no difference"
+},
+{
+"tag": "headpat",
+"lines": 16,
+"current": "act",
+"ceiling": 0.6873053758694104,
+"roles": {
+"girl": {
+"sim": 0.5802,
+"noise": 0.0187
+},
+"male": {
+"sim": 0.5772,
+"noise": 0.0064
+},
+"act": {
+"sim": 0.5843,
+"noise": 0.0006
+},
+"depiction": {
+"sim": 0.5927,
+"noise": 0.0338
+},
+"emotion": {
+"sim": 0.5789,
+"noise": 0.0401
+},
+"scene": {
+"sim": 0.5828,
+"noise": 0.0232
+}
+},
+"user": "act",
+"guess": "act",
+"best": "depiction",
+"gap": 0.0084,
+"noise": 0.0205,
+"verdict": "no difference"
+},
+{
+"tag": "twitching womb",
+"lines": 16,
+"current": "depiction",
+"ceiling": 0.8206326878510761,
+"roles": {
+"girl": {
+"sim": 0.6697,
+"noise": 0.0048
+},
+"male": {
+"sim": 0.6639,
+"noise": 0.0069
+},
+"act": {
+"sim": 0.6811,
+"noise": 0.0037
+},
+"depiction": {
+"sim": 0.6738,
+"noise": 0.0019
+},
+"emotion": {
+"sim": 0.6662,
+"noise": 0.0061
+},
+"scene": {
+"sim": 0.6595,
+"noise": 0.0152
+}
+},
+"user": "depiction",
+"guess": "depiction",
+"best": "act",
+"gap": 0.0073,
+"noise": 0.0064,
+"verdict": "no difference"
+},
+{
+"tag": "tennis",
+"lines": 16,
+"current": "scene",
+"ceiling": 0.929804538862199,
+"roles": {
+"girl": {
+"sim": 0.4504,
+"noise": 0.011
+},
+"male": {
+"sim": 0.4672,
+"noise": 0.0006
+},
+"act": {
+"sim": 0.4716,
+"noise": 0.0236
+},
+"depiction": {
+"sim": 0.4616,
+"noise": 0.0056
+},
+"emotion": {
+"sim": 0.4666,
+"noise": 0.0034
+},
+"scene": {
+"sim": 0.4586,
+"noise": 0.018
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "act",
+"gap": 0.013,
+"noise": 0.0104,
+"verdict": "no difference"
+},
+{
+"tag": "cheating (relationship)",
+"lines": 16,
+"current": "act",
+"ceiling": 0.7405327279652194,
+"roles": {
+"girl": {
+"sim": 0.6369,
+"noise": 0.0073
+},
+"male": {
+"sim": 0.6325,
+"noise": 0.0035
+},
+"act": {
+"sim": 0.6314,
+"noise": 0.027
+},
+"depiction": {
+"sim": 0.6355,
+"noise": 0.008
+},
+"emotion": {
+"sim": 0.6242,
+"noise": 0.0158
+},
+"scene": {
+"sim": 0.6281,
+"noise": 0.0162
+}
+},
+"user": "act",
+"guess": "act",
+"best": "girl",
+"gap": 0.0055,
+"noise": 0.013,
+"verdict": "no difference"
+},
+{
+"tag": "seed (zenless zone zero)",
+"lines": 16,
+"current": "girl",
+"ceiling": 0.7681554880060213,
+"roles": {
+"girl": {
+"sim": 0.5519,
+"noise": 0.0092
+},
+"male": {
+"sim": 0.5486,
+"noise": 0.0232
+},
+"act": {
+"sim": 0.5669,
+"noise": 0.0189
+},
+"depiction": {
+"sim": 0.5519,
+"noise": 0.0159
+},
+"emotion": {
+"sim": 0.5461,
+"noise": 0.0134
+},
+"scene": {
+"sim": 0.5548,
+"noise": 0.0105
+}
+},
+"user": "girl",
+"guess": "girl",
+"best": "act",
+"gap": 0.015,
+"noise": 0.0152,
+"verdict": "no difference"
+},
+{
+"tag": "toilet",
+"lines": 16,
+"current": "scene",
+"ceiling": 0.7922756860968302,
+"roles": {
+"girl": {
+"sim": 0.4685,
+"noise": 0.0381
+},
+"male": {
+"sim": 0.4843,
+"noise": 0.036
+},
+"act": {
+"sim": 0.506,
+"noise": 0.0052
+},
+"depiction": {
+"sim": 0.505,
+"noise": 0.0225
+},
+"emotion": {
+"sim": 0.4983,
+"noise": 0.0117
+},
+"scene": {
+"sim": 0.4859,
+"noise": 0.0258
+}
+},
+"user": "scene",
+"guess": "scene",
+"best": "act",
+"gap": 0.0201,
+"noise": 0.0232,
+"verdict": "no difference"
+},
+{
+"tag": "sanpaku",
+"lines": 16,
+"current": "emotion",
+"ceiling": 0.7546851190155743,
+"roles": {
+"girl": {
+"sim": 0.5236,
+"noise": 0.0311
+},
+"male": {
+"sim": 0.5358,
+"noise": 0.0036
+},
+"act": {
+"sim": 0.5417,
+"noise": 0.0029
+},
+"depiction": {
+"sim": 0.543,
+"noise": 0.007
+},
+"emotion": {
+"sim": 0.5378,
+"noise": 0.0404
+},
+"scene": {
+"sim": 0.5422,
+"noise": 0.0118
+}
+},
+"user": "emotion",
+"guess": "emotion",
+"best": "depiction",
+"gap": 0.0052,
+"noise": 0.0161,
+"verdict": "no difference"
+}
+]
