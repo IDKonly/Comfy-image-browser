@@ -182,15 +182,31 @@ async function main() {
     g.selectFlick = await evaluate(`return { scrolled: document.getElementById('gridScroll').scrollTop - ${st2}, selected: document.querySelectorAll('.tile.selected').length }`);
     await evaluate("document.querySelector('#gridBar .bar-btn.ghost').click(); return 1");
 
-    // 5. Cull: taps mark, a flick scrolls and grows the reviewed band.
-    await evaluate("document.getElementById('cullBtn').click(); return 1");
+    // 5. Cull: a tap Keeps, a second Trashes, a third clears. Scrolling must imply nothing
+    //    — the mode used to count everything flicked past as kept.
+    await evaluate("document.getElementById('dockCullBtn').click(); return 1");
     await sleep(100);
-    for (const n of [0, 3]) { const c = await tileAt(n); await tap([c.x, c.y]); await sleep(120); }
-    const bandBefore = await evaluate("return document.querySelectorAll('.tile.reviewed').length");
+    const entered = await evaluate("return document.querySelectorAll('.tile.kept, .tile.marked').length");
+    const tile0 = await tileAt(0);
+    // Read the tile under the finger, not the first in the DOM: the grid is a masonry of
+    // recycled tiles, so document order is not screen order.
+    const markAt = (x, y) => evaluate(`const t = document.elementFromPoint(${x}, ${y}).closest('.tile');
+      return t.classList.contains('kept') ? 'keep' : t.classList.contains('marked') ? 'trash' : 'none'`);
+    const cycle = [];
+    for (let i = 0; i < 3; i++) {
+      await tap([tile0.x, tile0.y]); await sleep(140);
+      cycle.push(await markAt(tile0.x, tile0.y));
+    }
+    const tile3 = await tileAt(3);
+    await tap([tile3.x, tile3.y]); await sleep(140);
+    const marksBeforeFlick = await evaluate("return document.querySelectorAll('.tile.kept, .tile.marked').length");
     await drag([200, 650], [200, 350], 200);
     await sleep(700);
-    g.cull = await evaluate(`return { marked: document.querySelectorAll('.tile.marked').length, bar: document.getElementById('gridBar').innerText.replace(/\\n/g, ' | '), reviewedBefore: ${bandBefore} }`);
-    await evaluate("document.getElementById('cullBtn').click(); return 1");
+    g.cull = await evaluate(`return { enteredWithMarks: ${entered}, cycle: ${JSON.stringify(cycle)},
+      marksBeforeFlick: ${marksBeforeFlick},
+      marksAfterFlick: document.querySelectorAll('.tile.kept, .tile.marked').length,
+      bar: document.getElementById('gridBar').innerText.replace(/\\n/g, ' | ') }`);
+    await evaluate("document.getElementById('dockCullBtn').click(); return 1");
 
     // 6. Pinch: spread two fingers -> fewer columns; squeeze -> more.
     const cols = () => evaluate("return document.querySelector('[data-cols].on').dataset.cols");
@@ -353,24 +369,26 @@ async function main() {
     a.undo = { folderBack: (await total()) === t0, counter: await counter(),
       tileBack: await evaluate(`return [...document.querySelectorAll('.tile')].some(x => x.dataset.path === ${JSON.stringify(t.path)})`) };
 
-    // Cull: mark two, flick on, commit "trash + keep the rest" — one undo reverts both.
-    await evaluate("document.getElementById('cullBtn').click(); return 1");
+    // Cull: one Keep and one Trash, applied together — one undo reverts both.
+    await evaluate("document.getElementById('dockCullBtn').click(); return 1");
     await sleep(100);
-    for (const n of [1, 4]) { const c = await tileAt(n); await tap([c.x, c.y]); await sleep(120); }
-    await drag([200, 650], [200, 300], 200);
-    await sleep(700);
+    const tileK = await tileAt(1);
+    await tap([tileK.x, tileK.y]); await sleep(140);                                 // one tap: Keep
+    const tileT = await tileAt(4);
+    await tap([tileT.x, tileT.y]); await sleep(140);
+    await tap([tileT.x, tileT.y]); await sleep(140);                                 // two taps: Trash
     const bar = await evaluate("return document.getElementById('gridBar').innerText.replace(/\\n/g, ' | ')");
-    const m = /Trash (\d+) \+ keep (\d+)/.exec(bar);
+    const m = /Apply (\d+)/.exec(bar);
     const c0 = await total();
-    await clickText('#gridBar .bar-btn', '+ keep');
+    await clickText('#gridBar .bar-btn', 'Apply');
     await sleep(900);
-    a.cull = { bar, folderShrankBy: c0 - await total(), expected: m ? +m[1] + +m[2] : null,
-      stillCulling: await evaluate("return document.getElementById('cullBtn').classList.contains('live-on')"),
+    a.cull = { bar, folderShrankBy: c0 - await total(), expected: m ? +m[1] : null,
+      stillCulling: await evaluate("return document.getElementById('dockCullBtn').classList.contains('cull-on')"),
       toast: await evaluate("return [...document.querySelectorAll('.toast-msg')].map(t => t.textContent).pop()") };
     await click('.toast .toast-action');
     await sleep(900);
     a.cullUndo = { folderBack: (await total()) === c0 };
-    await evaluate("document.getElementById('cullBtn').click(); return 1");
+    await evaluate("document.getElementById('dockCullBtn').click(); return 1");
 
     // Viewer round trip: keep there, come back to the same place without that tile.
     await drag([200, 700], [200, 300], 150);

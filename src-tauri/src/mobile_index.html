@@ -171,7 +171,11 @@
             scrollbar-width: none;   /* it only measures the pages loaded so far; #gridScrub measures the folder */
         }
         #gridScroll::-webkit-scrollbar { display: none; }
-        .grid-top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.55rem 0.5rem 0.2rem; }
+        .grid-top { display: flex; align-items: center; gap: 0.4rem; padding: 0.55rem 0.5rem 0.2rem; }
+        /* Columns as one segmented control: three loose pills and a "Cols" label used to push the
+           resolution picker onto a second line. Pinching the grid changes it too. */
+        .cols-pick { display: inline-flex; flex-shrink: 0; border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px; }
+        .cols-pick .sort-btn { border: none; padding: 0.3rem 0.62rem; }
         .grid-top-gap { flex: 1; }
         .grid-note { padding: 0.15rem 0.6rem 0.2rem; }
         #gridTopSentinel { height: 1px; }
@@ -185,6 +189,9 @@
             padding: 0.5rem 1.45rem 0.5rem 0.7rem; border-radius: 999px; outline: none;
         }
         .sort-pick::after { content: "▾"; position: absolute; right: 0.6rem; font-size: 0.6rem; color: var(--blue); pointer-events: none; }
+        /* A setting, not the order: drawn quieter than the order picker beside it. */
+        .sort-pick.quiet select { color: var(--fg-dim); background: transparent; border-color: var(--border-strong); }
+        .sort-pick.quiet::after { color: var(--fg-faint); }
 
         /* Position in the whole folder, not just in what is loaded: shown while scrolling, and
            draggable to go anywhere in it. */
@@ -235,13 +242,17 @@
         .tile.selected { transform: scale(0.92); }
         .tile.selected .tile-check { background: var(--blue-600); border-color: var(--blue-600); }
         .tile.selected::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--blue); border-radius: 0.6rem; pointer-events: none; }
-        .tile-x {
+        /* Cull mode is a three-way cycle per tile: unmarked -> Keep -> Trash -> unmarked.
+           Both decisions are worn on the tile's face, so nothing is implied by how far the
+           user has scrolled and an untouched tile is simply undecided. */
+        .tile-x, .tile-keep {
             position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
-            background: rgba(127,29,29,0.55); color: #fecaca; font-size: 2rem; font-weight: 900; pointer-events: none;
+            font-size: 2rem; font-weight: 900; pointer-events: none;
         }
+        .tile-x { background: rgba(127,29,29,0.55); color: #fecaca; }
+        .tile-keep { background: rgba(6,78,59,0.55); color: #bbf7d0; }
         .tile.marked .tile-x { display: flex; }
-        /* Cull mode: unmarked tiles the user has scrolled past, i.e. what "keep the rest" would keep */
-        .tile.reviewed::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--green); opacity: 0.85; z-index: 1; }
+        .tile.kept .tile-keep { display: flex; }
         .tile.leaving { opacity: 0; transform: scale(0.6); }
         #gridEnd { text-align: center; color: var(--fg-ghost); font-size: 0.6rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.15em; padding: 1.2rem 0 calc(6rem + var(--safe-b)); }
 
@@ -318,49 +329,288 @@
             position: absolute; inset: 0;
             display: flex; align-items: center; justify-content: center;
             transition: transform 0.28s ease, opacity 0.28s ease;
+            transform-origin: center center; will-change: transform;
         }
+        .feed-post.zoomed { touch-action: none; }
+        .post-preview {
+            position: absolute; max-width: 100%; max-height: 100%; object-fit: contain;
+            opacity: 0; transition: opacity 0.18s ease;
+            pointer-events: none; user-select: none; z-index: 1;
+        }
+        .post-preview.loaded { opacity: 1; }
         .post-image {
+            position: relative; z-index: 2;
             max-width: 100%; max-height: 100%; object-fit: contain;
-            opacity: 0; transition: opacity 0.3s ease;
+            opacity: 0; transition: opacity 0.25s ease;
             pointer-events: none; user-select: none;
         }
         .post-image.loaded { opacity: 1; }
         .post-error {
             position: absolute; inset: 0; display: flex; flex-direction: column;
             align-items: center; justify-content: center; gap: 0.5rem;
-            color: var(--fg-faint); font-size: 0.75rem;
+            color: var(--fg-faint); font-size: 0.75rem; z-index: 3;
         }
         .post-error .ico { font-size: 2rem; }
 
         .post-info {
-            position: absolute; bottom: calc(1.5rem + var(--safe-b)); max-width: 60%;
-            z-index: 10; pointer-events: none;
+            position: absolute; bottom: calc(1.25rem + var(--safe-b)); max-width: calc(100% - 6rem);
+            z-index: 10; pointer-events: auto;
+            display: flex; flex-direction: column; gap: 0.25rem;
+            padding: 0.55rem 0.75rem; border-radius: 0.85rem;
+            background: rgba(16, 16, 16, 0.72); backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            transition: opacity 0.22s ease, transform 0.22s ease;
+            cursor: pointer;
         }
-        .post-info.info-left { left: 1rem; text-align: left; }
-        .post-info.info-right { right: 1rem; text-align: right; }
-        .post-name { color: #fff; font-size: 0.7rem; font-weight: 700; opacity: 0.8; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
-        .post-meta { color: rgba(255,255,255,0.55); font-size: 0.6rem; font-weight: 700; margin: 0.15rem 0 0; font-variant-numeric: tabular-nums; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
+        .post-info:active { transform: scale(0.98); background: rgba(28, 28, 28, 0.88); }
+        .post-info.info-left { left: 0.85rem; text-align: left; align-items: flex-start; }
+        .post-info.info-right { right: 0.85rem; text-align: right; align-items: flex-end; }
+        .post-name { color: #fff; font-size: 0.72rem; font-weight: 800; opacity: 0.92; margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
+        .post-meta { color: rgba(255,255,255,0.62); font-size: 0.6rem; font-weight: 700; margin: 0; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+        .post-prompt-pill {
+            display: inline-flex; align-items: center; gap: 0.25rem;
+            font-size: 0.58rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.06em;
+            color: #93c5fd; background: rgba(59, 130, 246, 0.16); border: 1px solid rgba(59, 130, 246, 0.32);
+            padding: 0.18rem 0.48rem; border-radius: 999px; margin-top: 0.1rem;
+            max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
 
         .action-sidebar {
-            position: absolute; bottom: calc(4rem + var(--safe-b));
-            display: flex; flex-direction: column; gap: 1.25rem; z-index: 10;
+            position: absolute; bottom: calc(1.25rem + var(--safe-b));
+            display: flex; flex-direction: column; gap: 0.75rem; z-index: 10;
+            transition: opacity 0.22s ease, transform 0.22s ease;
         }
-        .action-sidebar.sidebar-right { right: 1rem; }
-        .action-sidebar.sidebar-left { left: 1rem; }
+        .action-sidebar.sidebar-right { right: 0.85rem; align-items: center; }
+        .action-sidebar.sidebar-left { left: 0.85rem; align-items: center; }
+        #viewerView.clean-hud .post-info,
+        #viewerView.clean-hud .action-sidebar {
+            opacity: 0; pointer-events: none; transform: translateY(0.4rem);
+        }
         .action-btn {
-            width: 3.5rem; height: 3.5rem; border-radius: 50%;
+            width: 3.25rem; height: 3.25rem; border-radius: 50%;
             display: flex; flex-direction: column; align-items: center; justify-content: center;
-            background: rgba(20,20,20,0.8); backdrop-filter: blur(10px);
+            background: rgba(20,20,20,0.82); backdrop-filter: blur(10px);
             border: 1px solid var(--border-strong); color: #fff;
             box-shadow: 0 10px 25px rgba(0,0,0,0.5); transition: transform 0.1s ease;
         }
         .action-btn:active { transform: scale(0.9); }
-        .action-btn.keep { color: var(--blue); border-color: rgba(59,130,246,0.35); }
-        .action-btn.trash { color: var(--red); border-color: rgba(239,68,68,0.35); }
-        .action-btn.skip { color: var(--fg-dim); width: 3rem; height: 3rem; }
-        .btn-icon { font-size: 1.25rem; }
-        .btn-label { font-size: 0.5rem; font-weight: 900; text-transform: uppercase; margin-top: 2px; }
-        .action-btn.skip .btn-icon { font-size: 1rem; }
+        .action-btn.keep { color: var(--blue); border-color: rgba(59,130,246,0.4); }
+        .action-btn.trash { color: var(--red); border-color: rgba(239,68,68,0.4); }
+        .action-btn.info { color: #a78bfa; border-color: rgba(167,139,250,0.35); width: 2.85rem; height: 2.85rem; }
+        .action-btn.skip, .action-btn.save { color: var(--fg-dim); width: 2.85rem; height: 2.85rem; }
+        .btn-icon { font-size: 1.15rem; line-height: 1; }
+        .btn-label { font-size: 0.48rem; font-weight: 900; text-transform: uppercase; margin-top: 2px; }
+        .action-btn.skip .btn-icon, .action-btn.save .btn-icon, .action-btn.info .btn-icon { font-size: 0.95rem; }
+
+        .zoom-reset-pill {
+            position: absolute; top: 0.75rem; left: 50%; transform: translateX(-50%);
+            z-index: 25; padding: 0.4rem 0.85rem; border-radius: 999px;
+            background: rgba(20, 20, 20, 0.88); border: 1px solid rgba(59, 130, 246, 0.45);
+            color: #93c5fd; font-size: 0.65rem; font-weight: 900; font-variant-numeric: tabular-nums;
+            backdrop-filter: blur(10px); box-shadow: 0 6px 20px rgba(0,0,0,0.5);
+        }
+
+        /* ---------- Subfolder strip, Resume banner, Search row & Bottom Thumb Dock ---------- */
+        .subfolder-strip {
+            display: flex; align-items: center; gap: 0.4rem;
+            padding: 0.5rem 0.5rem 0.15rem; overflow-x: auto; scrollbar-width: none;
+        }
+        .subfolder-strip::-webkit-scrollbar { display: none; }
+        .sub-chip {
+            display: inline-flex; align-items: center; gap: 0.3rem; flex-shrink: 0;
+            padding: 0.42rem 0.7rem; border-radius: 999px;
+            background: rgba(255,255,255,0.05); border: 1px solid var(--border-strong);
+            font-size: 0.65rem; font-weight: 800; color: var(--fg); white-space: nowrap;
+        }
+        .sub-chip:active { transform: scale(0.96); }
+        .sub-chip.up { color: var(--blue); background: rgba(59,130,246,0.12); border-color: rgba(59,130,246,0.35); }
+        .sub-chip.keep { border-color: rgba(59,130,246,0.28); }
+        .sub-chip.trash { border-color: rgba(239,68,68,0.28); }
+
+        .resume-banner {
+            display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+            margin: 0.35rem 0.5rem 0.1rem; padding: 0.4rem 0.65rem; border-radius: 0.75rem;
+            background: rgba(37, 99, 235, 0.14); border: 1px solid rgba(59, 130, 246, 0.35);
+        }
+        .resume-jump {
+            flex: 1; text-align: left; font-size: 0.66rem; font-weight: 900;
+            color: #93c5fd; text-transform: uppercase; letter-spacing: 0.05em;
+        }
+        .resume-close { color: var(--fg-faint); font-size: 0.75rem; padding: 0.15rem 0.35rem; }
+
+        .grid-search-row {
+            display: flex; align-items: center; gap: 0.35rem;
+            padding: 0.25rem 0.5rem 0.3rem;
+        }
+        #gridSearchInput {
+            flex: 1; min-width: 0; padding: 0.48rem 0.75rem; border-radius: 999px;
+            background: rgba(255,255,255,0.06); border: 1px solid var(--border-strong);
+            color: var(--fg); font-size: 0.72rem; font-family: inherit; outline: none;
+        }
+        #gridSearchInput:focus { border-color: var(--blue); }
+        .search-clear {
+            padding: 0.4rem 0.6rem; border-radius: 999px; font-size: 0.65rem;
+            color: var(--fg-dim); background: rgba(255,255,255,0.06);
+        }
+        .search-chip {
+            flex-shrink: 0; padding: 0.48rem 0.7rem; border-radius: 999px; font-size: 0.62rem; font-weight: 900;
+            text-transform: uppercase; color: var(--fg-dim); border: 1px solid var(--border-strong);
+        }
+        .search-chip.on { color: #fff; background: var(--blue-600); border-color: var(--blue-600); }
+        .search-go {
+            padding: 0.48rem 0.8rem; border-radius: 999px; font-size: 0.62rem; font-weight: 900;
+            text-transform: uppercase; background: var(--blue-600); color: #fff;
+        }
+
+        /* Five equal cells, icon over label: as one line of "📁 Folders"-style pills the dock was
+           wider than a phone and the last button ran off the edge. */
+        .grid-dock {
+            position: absolute; left: 0.5rem; right: 0.5rem; bottom: calc(0.6rem + var(--safe-b)); z-index: 29;
+            display: flex; align-items: stretch; gap: 0.2rem;
+            padding: 0.3rem; border-radius: 1.1rem;
+            background: rgba(22, 22, 22, 0.94); border: 1px solid var(--border-strong);
+            box-shadow: 0 10px 28px rgba(0,0,0,0.65); backdrop-filter: blur(12px);
+        }
+        .dock-btn {
+            flex: 1 1 0; min-width: 0; padding: 0.4rem 0.1rem 0.35rem; border-radius: 0.8rem;
+            display: flex; flex-direction: column; align-items: center; gap: 0.18rem;
+            font-size: 0.56rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.02em;
+            color: var(--fg-dim); text-align: center;
+            transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+        }
+        .dock-ico { font-size: 0.95rem; line-height: 1; }
+        .dock-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .dock-btn:active { transform: scale(0.95); }
+        .dock-btn.on { color: #fff; background: var(--blue-600); }
+        .dock-btn.accent { color: #93c5fd; background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.3); }
+        .dock-btn.cull-on { color: #fff; background: rgba(239, 68, 68, 0.85); }
+
+        /* ---------- Quick Peek Loupe (Cull hold) ---------- */
+        .peek-overlay {
+            position: fixed; inset: 0; z-index: 75;
+            background: rgba(0, 0, 0, 0.86); backdrop-filter: blur(8px);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            padding: calc(1rem + var(--safe-t)) 0.75rem calc(1.25rem + var(--safe-b));
+            pointer-events: none;
+        }
+        #peekImg {
+            max-width: 96%; max-height: 82%; object-fit: contain; border-radius: 0.75rem;
+            box-shadow: 0 16px 40px rgba(0,0,0,0.75); transition: transform 0.15s ease;
+        }
+        .peek-hud {
+            margin-top: 0.75rem; display: flex; flex-direction: column; align-items: center; gap: 0.25rem;
+            text-align: center;
+        }
+        #peekName { font-size: 0.72rem; font-weight: 800; color: #fff; }
+        #peekHint { font-size: 0.6rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.08em; color: #93c5fd; }
+
+        /* ---------- Prompt & Metadata Bottom Sheet ---------- */
+        .sheet-backdrop {
+            position: fixed; inset: 0; z-index: 78;
+            background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(4px);
+            display: flex; align-items: flex-end; justify-content: center;
+        }
+        .info-sheet {
+            width: 100%; max-width: 34rem; max-height: 80vh;
+            background: #141414; border-top: 1px solid var(--border-strong);
+            border-radius: 1.35rem 1.35rem 0 0;
+            padding: 0.5rem 1rem calc(1.2rem + var(--safe-b));
+            display: flex; flex-direction: column; gap: 0.75rem;
+            box-shadow: 0 -12px 40px rgba(0,0,0,0.7);
+            animation: sheetUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        @keyframes sheetUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+        .sheet-handle {
+            width: 2.5rem; height: 4px; border-radius: 999px;
+            background: rgba(255,255,255,0.2); align-self: center; margin-bottom: 0.15rem;
+        }
+        .sheet-head { display: flex; align-items: center; gap: 0.5rem; }
+        .sheet-head-titles { flex: 1; min-width: 0; }
+        .sheet-title { font-size: 0.78rem; font-weight: 900; color: #fff; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .sheet-sub { font-size: 0.62rem; font-weight: 700; color: var(--fg-faint); margin: 0.15rem 0 0; font-variant-numeric: tabular-nums; }
+        .sheet-copy-btn {
+            padding: 0.48rem 0.75rem; border-radius: 0.65rem;
+            background: var(--blue-600); color: #fff;
+            font-size: 0.62rem; font-weight: 900; text-transform: uppercase; white-space: nowrap;
+        }
+        .sheet-close-btn {
+            width: 2rem; height: 2rem; border-radius: 50%;
+            background: rgba(255,255,255,0.06); color: var(--fg-dim);
+            display: flex; align-items: center; justify-content: center; font-size: 0.85rem;
+        }
+        .sheet-specs {
+            display: flex; flex-wrap: wrap; gap: 0.35rem;
+        }
+        .spec-pill {
+            font-size: 0.6rem; font-weight: 800; color: var(--fg-dim);
+            background: rgba(255,255,255,0.05); border: 1px solid var(--border);
+            padding: 0.25rem 0.55rem; border-radius: 0.5rem; font-variant-numeric: tabular-nums;
+        }
+        .spec-pill b { color: #fff; font-weight: 900; }
+        .sheet-body {
+            overflow-y: auto; display: flex; flex-direction: column; gap: 0.75rem;
+            padding-right: 0.15rem; -webkit-overflow-scrolling: touch;
+        }
+        .sheet-sec-label, .sheet-sec-title {
+            font-size: 0.58rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.14em;
+            color: var(--fg-faint); margin: 0 0 0.25rem;
+        }
+        .tag-chips, .prompt-chips { display: flex; flex-wrap: wrap; gap: 0.32rem; }
+        .tag-chip, .prompt-chip {
+            font-size: 0.66rem; font-weight: 700; color: var(--fg);
+            background: rgba(255,255,255,0.06); border: 1px solid var(--border-strong);
+            padding: 0.28rem 0.58rem; border-radius: 999px; text-align: left;
+            transition: background 0.12s ease, border-color 0.12s ease;
+        }
+        .tag-chip:active, .prompt-chip:active { background: rgba(59,130,246,0.22); border-color: var(--blue); color: #fff; }
+        .prompt-raw, .sheet-raw {
+            font-size: 0.68rem; line-height: 1.5; color: var(--fg-dim);
+            background: rgba(0,0,0,0.35); border: 1px solid var(--border);
+            padding: 0.6rem 0.75rem; border-radius: 0.65rem; margin: 0;
+            white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text;
+        }
+        .sheet-empty {
+            font-size: 0.72rem; color: var(--fg-faint); text-align: center; padding: 1.25rem 0.5rem; margin: 0;
+        }
+
+        /* ---------- Folder Switcher Bottom Sheet & Breadcrumbs ---------- */
+        .crumb-bar {
+            display: flex; align-items: center; gap: 0.25rem; flex-wrap: wrap;
+        }
+        .crumb-btn {
+            font-size: 0.66rem; font-weight: 800; color: var(--fg-dim);
+            background: rgba(255,255,255,0.05); border: 1px solid var(--border);
+            padding: 0.28rem 0.55rem; border-radius: 0.5rem; max-width: 11rem;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .crumb-btn.current { color: #fff; border-color: rgba(59,130,246,0.45); background: rgba(59,130,246,0.14); }
+        .crumb-sep { color: var(--fg-ghost); font-size: 0.65rem; }
+        .folder-nav-row {
+            display: flex; gap: 0.4rem; flex-wrap: wrap;
+        }
+        .folder-nav-btn {
+            flex: 1; min-width: 5.5rem; padding: 0.55rem 0.65rem; border-radius: 0.7rem;
+            background: rgba(255,255,255,0.06); border: 1px solid var(--border-strong);
+            color: var(--fg); font-size: 0.64rem; font-weight: 900; text-transform: uppercase;
+            letter-spacing: 0.04em; text-align: center; white-space: nowrap;
+        }
+        .folder-nav-btn:active { transform: scale(0.97); }
+        .folder-nav-btn.primary { color: #93c5fd; background: rgba(59,130,246,0.14); border-color: rgba(59,130,246,0.35); }
+        .folder-sheet-grid {
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.42rem;
+        }
+        .folder-sheet-btn {
+            display: flex; align-items: center; gap: 0.45rem;
+            padding: 0.62rem 0.7rem; border-radius: 0.75rem;
+            background: var(--bg-card); border: 1px solid var(--border-strong);
+            color: var(--fg); font-size: 0.72rem; font-weight: 800; text-align: left;
+            min-width: 0; transition: transform 0.1s ease, border-color 0.12s ease;
+        }
+        .folder-sheet-btn:active { transform: scale(0.97); }
+        .folder-sheet-btn.current { border-color: var(--blue); background: rgba(59,130,246,0.14); color: #93c5fd; }
+        .folder-sheet-btn.keep { border-color: rgba(59,130,246,0.32); }
+        .folder-sheet-btn.trash { border-color: rgba(239,68,68,0.32); }
+        .folder-sheet-btn .f-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
         /* Swipe feedback lives BEHIND the picture: nothing is drawn over the image at rest, and as it
            is dragged aside, the side it uncovers says what letting go will do — blue Keep on the
@@ -511,8 +761,7 @@
         <div class="header-actions">
             <button id="liveBtn" class="header-btn" title="Live: a slideshow of new images as they are added to this folder">LIVE</button>
             <button id="sfwBtn" class="header-btn" title="Toggle SFW mode (hide NSFW images)">SFW</button>
-            <button id="cullBtn" class="header-btn hidden" title="Cull: tap to mark rejects, scroll past the rest">Cull</button>
-            <button id="selectBtn" class="header-btn hidden" title="Select images">Select</button>
+            <button id="foldersBtn" class="header-btn hidden" title="Switch folders">📁</button>
             <button id="swapBtn" class="header-btn hidden">Side</button>
             <button id="backBtn" class="header-btn accent hidden">Back</button>
         </div>
@@ -536,10 +785,9 @@
 
         <div id="browseView" class="scroll-view hidden">
             <div class="browse-head">
-                <h2 id="browseTitle">Folder</h2>
+                <div id="browseTitle" class="crumb-bar">Folder</div>
                 <button id="upBtn">Up ⬆️</button>
             </div>
-            <div id="browseList" class="list"></div>
             <div id="browseImageList">
                 <div class="sort-row">
                     <span class="sort-label">Order</span>
@@ -552,32 +800,45 @@
                 <button id="resumeBtn" class="cta cta-secondary hidden">Resume Session</button>
                 <button id="startGradingBtn" class="cta cta-primary">Open Grid</button>
             </div>
+            <div id="browseList" class="list"></div>
         </div>
 
         <div id="gridView" class="hidden">
             <div id="gridScroll">
+                <div id="gridSubfolders" class="subfolder-strip hidden"></div>
+                <div id="gridResumeBanner" class="resume-banner hidden">
+                    <button id="gridResumeJump" class="resume-jump"></button>
+                    <button id="gridResumeClose" class="resume-close" aria-label="Dismiss">✕</button>
+                </div>
                 <div class="grid-top">
                     <label class="sort-pick">
                         <select id="gridSort" aria-label="Order">
-                            <option value="mtime">Oldest first</option>
-                            <option value="mtime_desc">Newest first</option>
-                            <option value="name">Name A–Z</option>
-                            <option value="name_desc">Name Z–A</option>
+                            <option value="mtime">Oldest</option>
+                            <option value="mtime_desc">Newest</option>
+                            <option value="name">A–Z</option>
+                            <option value="name_desc">Z–A</option>
+                        </select>
+                    </label>
+                    <label class="sort-pick quiet">
+                        <select id="gridThumb" aria-label="Thumbnail resolution">
+                            <option value="auto">Res · Auto</option>
+                            <option value="standard">Res · Std</option>
+                            <option value="high">Res · High</option>
+                            <option value="max">Res · Max</option>
                         </select>
                     </label>
                     <span class="grid-top-gap"></span>
-                    <span class="sort-label">Cols</span>
-                    <button class="sort-btn" data-cols="2">2</button>
-                    <button class="sort-btn" data-cols="3">3</button>
-                    <button class="sort-btn" data-cols="4">4</button>
-                    <label class="sort-pick">
-                        <select id="gridThumb" aria-label="Thumbnail resolution">
-                            <option value="auto">Thumbs · Auto</option>
-                            <option value="standard">Thumbs · Std</option>
-                            <option value="high">Thumbs · High</option>
-                            <option value="max">Thumbs · Max</option>
-                        </select>
-                    </label>
+                    <span class="cols-pick" role="group" aria-label="Columns">
+                        <button class="sort-btn" data-cols="2" aria-label="2 columns">2</button>
+                        <button class="sort-btn" data-cols="3" aria-label="3 columns">3</button>
+                        <button class="sort-btn" data-cols="4" aria-label="4 columns">4</button>
+                    </span>
+                </div>
+                <div id="gridSearchRow" class="grid-search-row hidden">
+                    <button id="gridUnseenBtn" class="search-chip" aria-pressed="false" title="Show only images not seen yet">● Unseen</button>
+                    <input id="gridSearchInput" type="search" placeholder="Filter by prompt tag or filename (e.g. 1girl, -monochrome)…" autocomplete="off">
+                    <button id="gridSearchClear" class="search-clear hidden" aria-label="Clear search">✕</button>
+                    <button id="gridSearchGo" class="search-go">Filter</button>
                 </div>
                 <p id="gridNote" class="browse-note grid-note hidden"></p>
                 <div id="gridTopSentinel"></div>
@@ -588,7 +849,21 @@
                 <div id="scrubThumb"><span id="scrubBubble"><span id="scrubPos"> </span><span id="scrubWhen" class="sub"> </span></span></div>
             </div>
             <button id="newPill" class="hidden"></button>
+            <div id="gridDock" class="grid-dock">
+                <button id="dockFoldersBtn" class="dock-btn" title="Switch folders"><span class="dock-ico">📁</span><span class="dock-label">Folders</span></button>
+                <button id="dockSearchBtn" class="dock-btn" title="Filter by prompt tag, filename or unseen"><span class="dock-ico">🔍</span><span class="dock-label">Filter</span></button>
+                <button id="dockSelectBtn" class="dock-btn" title="Select multiple images"><span class="dock-ico">✓</span><span class="dock-label">Select</span></button>
+                <button id="dockCullBtn" class="dock-btn" title="Cull: tap to cycle Keep → Trash → undecided"><span class="dock-ico">⚡</span><span class="dock-label">Cull</span></button>
+                <button id="dockFeedBtn" class="dock-btn accent" title="Open single-image feed viewer"><span class="dock-ico">▶</span><span class="dock-label">Viewer</span></button>
+            </div>
             <div id="gridBar" class="hidden"></div>
+            <div id="peekOverlay" class="peek-overlay hidden">
+                <img id="peekImg" alt="">
+                <div class="peek-hud">
+                    <span id="peekName"></span>
+                    <span id="peekHint">Slide ▶ Keep · ◀ Trash · Release to close</span>
+                </div>
+            </div>
         </div>
 
         <div id="liveView" class="hidden">
@@ -599,18 +874,51 @@
                 <img class="live-layer" id="liveB" alt="">
                 <div id="liveWait"></div>
                 <div id="livePaused" class="hidden">Paused — tap to resume</div>
-                <div id="liveInfo" class="post-info"><p id="liveName" class="post-name"></p></div>
+                <div id="liveInfo" class="post-info"><p id="liveName" class="post-name"></p><span class="post-prompt-pill">▴ Prompt & Info</span></div>
                 <div id="liveActions" class="action-sidebar"></div>
             </div>
             <div id="liveStrip"></div>
         </div>
 
         <div id="viewerView" class="hidden">
+            <button id="zoomResetPill" class="zoom-reset-pill hidden">1.0× · Reset ↺</button>
             <div id="swipeUnder" class="swipe-under"><div class="under-badge"><span class="under-icon"></span><span class="under-label"></span></div></div>
             <div id="feedContainer"></div>
             <div id="pullHint"><span id="pullIcon">↻</span><span id="pullText">Pull to refresh</span></div>
         </div>
     </main>
+
+    <div id="folderSheetBackdrop" class="sheet-backdrop hidden">
+        <div id="folderSheet" class="info-sheet">
+            <div class="sheet-handle"></div>
+            <div class="sheet-head">
+                <div class="sheet-head-titles">
+                    <p id="folderSheetTitle" class="sheet-title">Switch Folder</p>
+                    <p id="folderSheetSub" class="sheet-sub"></p>
+                </div>
+                <button id="folderSheetCloseBtn" class="sheet-close-btn" aria-label="Close">✕</button>
+            </div>
+            <div id="folderSheetCrumbs" class="crumb-bar"></div>
+            <div id="folderSheetNav" class="folder-nav-row"></div>
+            <div id="folderSheetBody" class="sheet-body"></div>
+        </div>
+    </div>
+
+    <div id="infoSheetBackdrop" class="sheet-backdrop hidden">
+        <div id="infoSheet" class="info-sheet">
+            <div class="sheet-handle"></div>
+            <div class="sheet-head">
+                <div class="sheet-head-titles">
+                    <p id="sheetTitle" class="sheet-title"></p>
+                    <p id="sheetSub" class="sheet-sub"></p>
+                </div>
+                <button id="sheetCopyBtn" class="sheet-copy-btn">📋 Copy Prompt</button>
+                <button id="sheetCloseBtn" class="sheet-close-btn" aria-label="Close">✕</button>
+            </div>
+            <div id="sheetSpecs" class="sheet-specs"></div>
+            <div id="sheetBody" class="sheet-body"></div>
+        </div>
+    </div>
 
     <div id="toastLayer"></div>
 
@@ -629,7 +937,12 @@
         const state = {
             view: 'root',
             pathStack: [],
+            authorizedFolders: [],
+            recentFolders: [],
+            autoEnterLeaf: false,
             currentFolderPath: null,
+            query: '',
+            cleanHud: false,
             // Oldest first unless another order was picked. A new key: `cv_sort` held the earlier
             // two-way choice, whose default was by name.
             sort: (s => SORTS.includes(s) ? s : 'mtime')(localStorage.getItem('cv_order')),
@@ -690,9 +1003,98 @@
 
         function vibrate(ms) { if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) {} } }
 
+        /** Copy text with LAN HTTP fallback where navigator.clipboard is unavailable. */
+        async function copyText(text) {
+            if (!text) return false;
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(text);
+                    return true;
+                }
+            } catch (_) {}
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                ta.style.pointerEvents = 'none';
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+                const ok = document.execCommand('copy');
+                ta.remove();
+                return ok;
+            } catch (_) {
+                return false;
+            }
+        }
+
         function formatPath(p) {
-            const parts = p.split(/[\\/]/).filter(Boolean);
+            const parts = String(p || '').split(/[\\/]/).filter(Boolean);
             return parts.length > 2 ? '.../' + parts.slice(-2).join('/') : parts.join('/');
+        }
+
+        function normSlash(p) {
+            return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+        }
+
+        function folderName(p) {
+            const parts = String(p || '').split(/[\\/]/).filter(Boolean);
+            return parts[parts.length - 1] || p || 'Folder';
+        }
+
+        /** Reconstruct the full ancestor chain from an authorized root (or existing stack) to `targetPath`. */
+        function buildPathStack(targetPath) {
+            if (!targetPath) return [];
+            const normTarget = normSlash(targetPath);
+            const cmpTarget = normTarget.toLowerCase();
+            const sep = String(targetPath).includes('\\') ? '\\' : '/';
+
+            let bestRoot = null;
+            let bestNorm = '';
+            const candidates = (state.authorizedFolders || []).concat(state.pathStack.length ? [state.pathStack[0]] : []);
+            candidates.forEach(root => {
+                if (!root) return;
+                const nr = normSlash(root);
+                const cr = nr.toLowerCase();
+                if (cmpTarget === cr || cmpTarget.startsWith(cr + '/')) {
+                    if (nr.length > bestNorm.length) {
+                        bestRoot = root;
+                        bestNorm = nr;
+                    }
+                }
+            });
+
+            if (bestRoot) {
+                const rootClean = bestNorm.replace(/\//g, sep);
+                if (cmpTarget === bestNorm.toLowerCase()) return [rootClean];
+                const rel = normTarget.slice(bestNorm.length + 1);
+                const segs = rel.split('/').filter(Boolean);
+                const stack = [rootClean];
+                let cur = rootClean;
+                segs.forEach(seg => {
+                    cur = cur + sep + seg;
+                    stack.push(cur);
+                });
+                return stack;
+            }
+
+            for (let i = state.pathStack.length - 1; i >= 0; i--) {
+                const anc = normSlash(state.pathStack[i]);
+                if (cmpTarget === anc.toLowerCase()) return state.pathStack.slice(0, i + 1);
+                if (cmpTarget.startsWith(anc.toLowerCase() + '/')) {
+                    const base = state.pathStack.slice(0, i + 1);
+                    const rel = normTarget.slice(anc.length + 1).split('/').filter(Boolean);
+                    let cur = anc.replace(/\//g, sep);
+                    rel.forEach(seg => {
+                        cur = cur + sep + seg;
+                        base.push(cur);
+                    });
+                    return base;
+                }
+            }
+
+            return [targetPath];
         }
 
         /** New images arrive at the start of the order, not the end. */
@@ -823,6 +1225,10 @@
         }
 
         function pushView(view, path) {
+            if (history.state && history.state.v === 'overlay') {
+                history.replaceState(viewState(view, path, currentDepth()), '', hashFor(view, path));
+                return;
+            }
             history.pushState(viewState(view, path, currentDepth() + 1), '', hashFor(view, path));
         }
 
@@ -848,12 +1254,21 @@
             if (state.overlays.length) history.back(); // popstate runs the close handler
         }
 
+        /** Close the top overlay synchronously when immediately transitioning to another view. */
+        function closeOverlayForNav() {
+            if (state.overlays.length) {
+                const onClose = state.overlays.pop();
+                if (onClose) onClose();
+            }
+        }
+
         window.addEventListener('popstate', e => {
             if (state.overlays.length) {
                 const onClose = state.overlays.pop();
                 if (onClose) onClose();
                 return;
             }
+            state.autoEnterLeaf = false;
             applyView(e.state || parseHash());
         });
 
@@ -936,6 +1351,9 @@
 
         /* ---------------- Folder listing API ---------------- */
         function imageUrl(path) { return '/api/image?path=' + encodeURIComponent(path); }
+        function previewUrl(path, mtime) {
+            return '/api/thumb?path=' + encodeURIComponent(path) + '&v=' + (mtime || 0) + '&size=1024';
+        }
 
         /** One page of a folder's listing — everything the feed knows about a folder starts here. */
         async function fetchImages(params) {
@@ -945,6 +1363,8 @@
             q.set('sort', params.sort || state.sort);
             q.set('limit', String(params.limit != null ? params.limit : PAGE));
             if (state.sfw) q.set('sfw', '1');
+            const queryText = params.q != null ? params.q : state.query;
+            if (queryText) q.set('q', queryText);
             if (params.offset != null) q.set('offset', String(params.offset));
             if (params.tail) q.set('tail', '1');
             if (params.locate) q.set('locate', params.locate);
@@ -983,12 +1403,12 @@
         /** Drive the UI from a history entry. The single place any view is entered from. */
         function applyView(st) {
             if ((st.v === 'feed' || st.v === 'grid' || st.v === 'live') && st.p) {
-                state.pathStack = (st.stack && st.stack.length) ? st.stack.slice() : [st.p];
+                state.pathStack = (st.stack && st.stack.length > 1) ? st.stack.slice() : buildPathStack(st.p);
                 if (st.v === 'feed') showFeed(st.p);
                 else if (st.v === 'grid') showGrid(st.p);
                 else showLive(st.p);
             } else if (st.v === 'browse' && st.p) {
-                state.pathStack = (st.stack && st.stack.length) ? st.stack.slice() : [st.p];
+                state.pathStack = (st.stack && st.stack.length > 1) ? st.stack.slice() : buildPathStack(st.p);
                 showBrowse(st.p);
             } else {
                 showRoot();
@@ -999,9 +1419,10 @@
         function showOnly(id) {
             ['rootView', 'browseView', 'gridView', 'viewerView', 'liveView'].forEach(v =>
                 $(v).classList.toggle('hidden', v !== id));
-            $('cullBtn').classList.toggle('hidden', id !== 'gridView');
-            $('selectBtn').classList.toggle('hidden', id !== 'gridView');
             $('swapBtn').classList.toggle('hidden', id !== 'viewerView');
+            // The grid has its own dock with Folders, Select and Cull in it; the header held a
+            // second copy of each. Only the views without a dock keep the header's folder button.
+            $('foldersBtn').classList.toggle('hidden', id !== 'viewerView' && id !== 'liveView');
             $('progressBar').parentElement.classList.toggle('hidden', id !== 'viewerView' && id !== 'gridView');
         }
 
@@ -1033,7 +1454,7 @@
             state.view = 'browse';
             syncLiveBtn();
             state.currentFolderPath = path;
-            if (!state.pathStack.length) state.pathStack = [path];
+            state.pathStack = buildPathStack(path);
             showOnly('browseView');
             $('backBtn').classList.remove('hidden');
             $('indexDisplay').classList.add('hidden');
@@ -1056,11 +1477,23 @@
         }
 
         /* ---------------- Root / browse ---------------- */
+        async function ensureRootsLoaded() {
+            if (state.authorizedFolders.length) return;
+            try {
+                const resp = await fetch('/api/state');
+                const data = await resp.json();
+                state.authorizedFolders = data.authorizedFolders || [];
+                state.recentFolders = data.recentFolders || [];
+            } catch (_) {}
+        }
+
         async function init() {
             try {
                 const resp = await fetch('/api/state');
                 const data = await resp.json();
-                renderRoots(data.authorizedFolders || [], data.recentFolders || []);
+                state.authorizedFolders = data.authorizedFolders || [];
+                state.recentFolders = data.recentFolders || [];
+                renderRoots(state.authorizedFolders, state.recentFolders);
             } catch (e) {
                 console.error("Init failed:", e);
                 showToast("Couldn't reach the desktop app.", { error: true });
@@ -1093,18 +1526,78 @@
             }
         }
 
-        /** Open `path` in the browse view. `fresh` starts a new path stack (a root was picked). */
-        function openFolder(path, fresh) {
-            state.pathStack = fresh ? [path] : state.pathStack.concat([path]);
+        /** Render clickable breadcrumb chips for `stack` into `container`. */
+        function renderCrumbs(container, stack, onPick) {
+            if (!container) return;
+            container.replaceChildren();
+            const rootBtn = el('button', 'crumb-btn');
+            rootBtn.textContent = '🏠 Roots';
+            rootBtn.addEventListener('click', () => {
+                if (onPick) onPick(null, -1);
+                else { pushView('root', null); showRoot(); }
+            });
+            container.appendChild(rootBtn);
+
+            (stack || []).forEach((p, idx) => {
+                const sep = el('span', 'crumb-sep');
+                sep.textContent = '›';
+                container.appendChild(sep);
+                const isLast = idx === stack.length - 1;
+                const b = el('button', 'crumb-btn' + (isLast ? ' current' : ''));
+                b.textContent = folderName(p);
+                b.title = p;
+                b.addEventListener('click', () => {
+                    if (onPick) { onPick(p, idx); return; }
+                    if (isLast && state.view === 'browse') return;
+                    state.pathStack = stack.slice(0, idx + 1);
+                    state.autoEnterLeaf = false;
+                    pushView('browse', p);
+                    showBrowse(p);
+                });
+                container.appendChild(b);
+            });
+            container.scrollLeft = container.scrollWidth;
+        }
+
+        /** Open `path` into `#browseView` first; if it is a pure leaf folder (0 subfolders, >0 images),
+            `refreshBrowse` automatically replaces into `#gridView`. */
+        function openFolder(path, fresh, opts) {
+            opts = opts || {};
+            if (fresh) state.pathStack = [];
+            state.pathStack = buildPathStack(path);
             state.currentFolderPath = path;
+            state.query = '';
+            if ($('gridSearchInput')) $('gridSearchInput').value = '';
+            if ($('gridSearchClear')) $('gridSearchClear').classList.add('hidden');
+            state.autoEnterLeaf = !opts.stayBrowse;
             pushView('browse', path);
             showBrowse(path);
         }
 
+        /** Walk one directory up `state.pathStack` into `#browseView` (or `#rootView` if at top). */
+        function stepUpFolder() {
+            state.autoEnterLeaf = false;
+            if (state.pathStack.length <= 1 && state.currentFolderPath) {
+                state.pathStack = buildPathStack(state.currentFolderPath);
+            }
+            if (state.pathStack.length > 1) {
+                state.pathStack.pop();
+                const parent = state.pathStack[state.pathStack.length - 1];
+                replaceView('browse', parent);
+                showBrowse(parent);
+            } else {
+                goBackOr('root', null);
+            }
+        }
+
         async function refreshBrowse() {
             const path = state.currentFolderPath;
-            const parts = path.split(/[\\/]/).filter(Boolean);
-            $('browseTitle').textContent = parts.slice(-2).join(' / ') || path;
+            const autoLeaf = state.autoEnterLeaf;
+            state.autoEnterLeaf = false;
+
+            await ensureRootsLoaded();
+            state.pathStack = buildPathStack(path);
+            renderCrumbs($('browseTitle'), state.pathStack);
             syncSortRow();
 
             const startBtn = $('startGradingBtn'), resumeBtn = $('resumeBtn'), note = $('browseNote');
@@ -1112,23 +1605,34 @@
                 const saved = readPosition(path);
                 const [subfolders, page] = await Promise.all([
                     fetch('/api/subfolders?path=' + encodeURIComponent(path)).then(r => r.json()),
-                    // limit=1: this screen needs the counts and where Resume would land, not a
-                    // listing. The feed itself pages in what it renders.
                     fetchImages({ folder: path, limit: 1, locate: saved && saved.path })
                 ]);
-                // A back/forward press during the fetch means this answer is for the wrong folder.
                 if (state.view !== 'browse' || state.currentFolderPath !== path) return;
 
+                // Smart Leaf Auto-Entry: when entering a leaf folder (no subfolders, has images),
+                // go straight into the masonry Grid without requiring an extra tap.
+                if (autoLeaf && subfolders.length === 0 && page.total > 0) {
+                    replaceView('grid', path);
+                    showGrid(path, { index: 0, offerResume: true });
+                    return;
+                }
+
                 const browseList = $('browseList'); browseList.replaceChildren();
-                subfolders.forEach(f => {
-                    const card = el('button', 'subfolder');
-                    const bucket = bucketKind(f.name);
-                    const ico = el('span'); ico.textContent = bucket === 'trash' ? '🗑️' : bucket === 'keep' ? '⭐' : '📁'; ico.style.fontSize = '1.1rem';
-                    const name = el('span', 'subfolder-name'); name.textContent = f.name;
-                    card.appendChild(ico); card.appendChild(name);
-                    card.addEventListener('click', () => openFolder(f.path, false));
-                    browseList.appendChild(card);
-                });
+                if (subfolders.length === 0 && page.total === 0) {
+                    const empty = el('p', 'empty-note');
+                    empty.textContent = 'No subfolders or images in this folder.';
+                    browseList.appendChild(empty);
+                } else {
+                    subfolders.forEach(f => {
+                        const card = el('button', 'subfolder');
+                        const bucket = bucketKind(f.name);
+                        const ico = el('span'); ico.textContent = bucket === 'trash' ? '🗑️' : bucket === 'keep' ? '⭐' : '📁'; ico.style.fontSize = '1.1rem';
+                        const name = el('span', 'subfolder-name'); name.textContent = f.name;
+                        card.appendChild(ico); card.appendChild(name);
+                        card.addEventListener('click', () => openFolder(f.path, false));
+                        browseList.appendChild(card);
+                    });
+                }
 
                 const notes = [];
                 if (page.hiddenNsfw) notes.push('SFW mode is hiding <b>' + page.hiddenNsfw + '</b>.');
@@ -1162,28 +1666,12 @@
             }
         }
 
-        $('upBtn').addEventListener('click', () => {
-            if (state.pathStack.length > 1) {
-                // The entry behind us IS the parent folder, so let the browser walk back to it.
-                state.pathStack.pop();
-                goBackOr('browse', state.pathStack[state.pathStack.length - 1]);
-            } else {
-                goBackOr('root', null);
-            }
-        });
+        $('upBtn').addEventListener('click', () => stepUpFolder());
 
-        /* ---------------- Grid (masonry) ----------------
-           The folder's main view: many images at once, classified in batches. It keeps its own
-           list of items keyed by path rather than the feed's server numbering — nothing here is
-           addressed by index, so classifying images out of the folder never renumbers anything.
-
-           Layout is arithmetic, not DOM: every item gets a column and a box (x, y, h) from its
-           pixel size, shortest column first, and only the tiles within a couple of screens of the
-           viewport exist as elements at all. A folder of thousands scrolled end to end therefore
-           holds the same few dozen tiles as a fresh one — keeping every tile in the DOM grew the
-           page by ~11 nodes and several MB of layer memory per image. */
+        /* ---------------- Grid (masonry) ---------------- */
         const LONG_PRESS_MS = 420;       // hold to start selecting (and painting)
         const REPAINT_PRESS_MS = 260;    // ...shorter once already selecting
+        const CULL_PEEK_MS = 320;        // hold in cull mode to open quick-peek loupe
         const FALLBACK_W = 832, FALLBACK_H = 1216;
         const TILE_GAP = 4;
         const GRID_PAGE = 150;           // tiles are small: fetch more per request than the viewer
@@ -1191,7 +1679,9 @@
         const TILE_BELOW = 1.5;          // ...and below it (thumbnails fetched ahead of the scroll)
 
         const grid = {
-            folder: null, sort: null, sfw: null,
+            folder: null, sort: null, sfw: null, query: '',
+            unseenOnly: false,
+            subfolders: [],
             built: false,
             token: 0,                    // bumped on (re)build; stale page loads bail out
             items: [],                   // folder order; classified ones keep `acted` until pruned
@@ -1211,15 +1701,11 @@
             hiddenNsfw: 0, hiddenUnknown: 0,
             mode: 'browse',              // 'browse' | 'select' | 'cull'
             selected: new Set(),
-            marked: new Set(),           // cull: marked for trash
-            cullTop: 0, reviewedY: 0,    // cull: the scrolled-past band "keep the rest" applies to
-            reviewed: new Set(),         // cull: paths that band currently covers
+            marked: new Set(),           // cull: cycled to Trash
+            kept: new Set(),             // cull: cycled to Keep
             pendingUndo: null,
             returnAnchor: null,          // where to put the user back after the viewer / slideshow
             unseen: 0,                   // live arrivals below the fold
-            // Descending orders: new images found for the top while the user is further down.
-            // Putting them in there would reshuffle the columns under the user's finger, so they
-            // wait (counted on the pill) until the top is reached or the pill is tapped.
             pending: [],
             checkedNewerAt: 0, checkingNewer: false,
             scrubbing: false,            // dragging the position thumb: tiles skip their thumbnails
@@ -1236,8 +1722,6 @@
         const THUMB_STEPS = [384, 512, 768, 1024];
         let thumbPref = (p => p === 'auto' || THUMB_FIXED[p] ? p : 'auto')(localStorage.getItem('cv_thumb'));
 
-        /** The thumbnail size to ask for: the server fits the image in a square of this edge, so a
-         *  portrait tile needs its height covered, in device pixels. */
         function thumbSize(it) {
             if (thumbPref !== 'auto') return THUMB_FIXED[thumbPref];
             const ratio = it && it.w && it.h ? Math.max(1, it.h / it.w) : 1.5;
@@ -1256,8 +1740,6 @@
             refreshTileThumbs();
         }
 
-        /** Tiles on screen whose thumbnail size changed (setting, or column width under Auto) fetch
-         *  the new one now; tiles made later get it anyway. */
         function refreshTileThumbs() {
             grid.tiles.forEach((tile, path) => {
                 const img = tile.querySelector('img');
@@ -1279,6 +1761,62 @@
             showGrid(state.currentFolderPath, opts || { index: 0 });
         }
 
+        function renderGridSubfolders(path, subfolders) {
+            const bar = $('gridSubfolders');
+            if (!bar) return;
+            bar.replaceChildren();
+            if (state.pathStack.length > 1 || (subfolders && subfolders.length)) {
+                const up = el('button', 'sub-chip up');
+                up.textContent = (subfolders && subfolders.length) ? '📋 Folders' : '⬆ Parent';
+                up.addEventListener('click', () => {
+                    if (subfolders && subfolders.length) {
+                        state.autoEnterLeaf = false;
+                        pushView('browse', path);
+                        showBrowse(path);
+                    } else {
+                        stepUpFolder();
+                    }
+                });
+                bar.appendChild(up);
+            }
+            (subfolders || []).forEach(f => {
+                const bucket = bucketKind(f.name);
+                const chip = el('button', 'sub-chip' + (bucket ? ' ' + bucket : ''));
+                const ico = bucket === 'trash' ? '🗑️ ' : bucket === 'keep' ? '⭐ ' : '📁 ';
+                chip.textContent = ico + f.name;
+                chip.addEventListener('click', () => openFolder(f.path, false));
+                bar.appendChild(chip);
+            });
+            bar.classList.toggle('hidden', bar.childElementCount === 0);
+        }
+
+        function renderResumeBanner(path, saved, total) {
+            const banner = $('gridResumeBanner');
+            if (!banner) return;
+            if (!saved || !(saved.index > 0) || total <= 1) {
+                banner.classList.add('hidden');
+                return;
+            }
+            const idx = Math.min(saved.index, total - 1);
+            banner.replaceChildren();
+            const label = el('span');
+            label.textContent = 'Resume from #' + (idx + 1) + (saved.name ? ' · ' + saved.name : '') + ' ➔';
+            const closeBtn = el('button', 'resume-close');
+            closeBtn.textContent = '✕';
+            closeBtn.setAttribute('aria-label', 'Dismiss resume banner');
+            closeBtn.addEventListener('click', e => {
+                e.stopPropagation();
+                banner.classList.add('hidden');
+            });
+            banner.onclick = () => {
+                banner.classList.add('hidden');
+                buildGrid(path, { locate: saved.path, index: saved.index });
+            };
+            banner.appendChild(label);
+            banner.appendChild(closeBtn);
+            banner.classList.remove('hidden');
+        }
+
         function showGrid(path, opts) {
             teardownFeed();   // back from the viewer: saves its position, commits its undo
             teardownLive();
@@ -1292,10 +1830,8 @@
             $('title').classList.add('hidden');
 
             const reusable = !opts && grid.built && grid.folder === path
-                && grid.sort === state.sort && grid.sfw === state.sfw;
+                && grid.sort === state.sort && grid.sfw === state.sfw && grid.query === state.query;
             if (reusable) {
-                // Whatever the viewer classified has left the folder: drop those tiles too. Its
-                // undo was committed on the way out, so they can go for good.
                 let gone = 0;
                 state.actedPaths.forEach(p => {
                     const it = grid.byPath.get(p);
@@ -1329,7 +1865,7 @@
             grid.items = []; grid.byPath = new Map();
             grid.boxes = new Map(); grid.colLists = []; grid.colY = []; grid.laidWidth = 0;
             grid.tiles = new Map();
-            grid.selected = new Set(); grid.marked = new Set(); grid.reviewed = new Set();
+            grid.selected = new Set(); grid.marked = new Set(); grid.kept = new Set();
             grid.mode = 'browse'; grid.built = false; grid.unseen = 0; grid.returnAnchor = null;
             grid.hasMore = false; grid.hasEarlier = false; grid.loading = false; grid.loadingEarlier = false;
             grid.pending = []; grid.ranked = []; grid.checkedNewerAt = Date.now(); grid.checkingNewer = false;
@@ -1337,27 +1873,38 @@
             $('grid').style.height = '';
             $('grid').classList.remove('selecting');
             $('newPill').classList.add('hidden');
+            if ($('gridResumeBanner')) $('gridResumeBanner').classList.add('hidden');
             syncGridBar();
         }
 
         /** Leaving the folder's grid for good (browse, root, another folder). */
         function teardownGrid() {
             if (!grid.folder) return;
-            if (grid.marked.size) showToast('Discarded ' + grid.marked.size + ' cull mark' + (grid.marked.size > 1 ? 's' : '') + '.');
+            discardCullMarks();
             resetGrid();
             grid.folder = null;
+            grid.unseenOnly = false;
         }
 
         async function buildGrid(path, opts) {
+            opts = opts || {};
             resetGrid();
-            grid.folder = path; grid.sort = state.sort; grid.sfw = state.sfw;
+            grid.folder = path; grid.sort = state.sort; grid.sfw = state.sfw; grid.query = state.query;
             const token = grid.token;
             const sc = $('gridScroll');
             sc.scrollTop = 0;
             $('gridEnd').textContent = 'Loading…';
 
-            // `offset` is also the fallback when `locate` has left the folder: the page then opens
-            // where that image used to be, not at the top.
+            // Fetch subfolders in parallel so the top chip strip populates immediately
+            fetch('/api/subfolders?path=' + encodeURIComponent(path))
+                .then(r => r.ok ? r.json() : [])
+                .then(subs => {
+                    if (token !== grid.token) return;
+                    grid.subfolders = subs || [];
+                    renderGridSubfolders(path, grid.subfolders);
+                })
+                .catch(() => {});
+
             const index = Math.max(0, opts.index || 0);
             let page;
             try {
@@ -1385,6 +1932,11 @@
             gridLayout(false);
             syncGridChrome();
 
+            if (opts.offerResume) {
+                const saved = readPosition(path);
+                renderResumeBanner(path, saved, page.total);
+            }
+
             // Put the user on the image asked for: the one located, or the one at `index`.
             let target = null;
             if (opts.locate) {
@@ -1399,8 +1951,6 @@
             if (box) { sc.scrollTop = boxTop(box) - TILE_GAP; renderWindow(); }
             syncGridPosition();
 
-            // Observed only once positioned (the scroll above is synchronous), so the first check
-            // sees where the user actually is.
             grid.bottomObserver = new IntersectionObserver(entries => {
                 if (entries[0].isIntersecting) gridLoadMore();
             }, { root: sc, rootMargin: '0px 0px 1200px 0px' });
@@ -1450,7 +2000,9 @@
             grid.colY = []; grid.colLists = []; grid.ranked = [];
             for (let c = 0; c < grid.cols; c++) { grid.colY.push(TILE_GAP); grid.colLists.push([]); }
             grid.boxes = new Map();
-            grid.items.forEach(it => { if (!it.acted) placeBox(it); });
+            grid.items.forEach(it => {
+                if (!it.acted && (!grid.unseenOnly || !isSeen(it))) placeBox(it);
+            });
             grid.laidWidth = w;
             syncGridHeight();
             $('grid').classList.toggle('selecting', grid.mode === 'select');
@@ -1462,7 +2014,7 @@
         /** Add items to the end of a current layout (paging, live arrivals). */
         function appendBoxes(items) {
             if (!grid.laidWidth || grid.laidWidth !== $('grid').clientWidth) { gridLayout(true); return; }
-            items.forEach(placeBox);
+            items.forEach(it => { if (!grid.unseenOnly || !isSeen(it)) placeBox(it); });
             syncGridHeight();
             renderWindow();
             syncGridPosition();
@@ -1498,7 +2050,8 @@
             else img.src = thumbUrl(it);
             const check = el('span', 'tile-check'); check.textContent = '✓';
             const x = el('span', 'tile-x'); x.textContent = '✕';
-            tile.appendChild(img); tile.appendChild(check); tile.appendChild(x);
+            const keep = el('span', 'tile-keep'); keep.textContent = '⭐';
+            tile.appendChild(img); tile.appendChild(check); tile.appendChild(x); tile.appendChild(keep);
             if (!isSeen(it)) tile.classList.add('unseen');
             return tile;
         }
@@ -1537,7 +2090,7 @@
                 }
                 tile.classList.toggle('selected', grid.selected.has(path));
                 tile.classList.toggle('marked', grid.marked.has(path));
-                tile.classList.toggle('reviewed', grid.mode === 'cull' && grid.reviewed.has(path));
+                tile.classList.toggle('kept', grid.kept.has(path));
                 tile.classList.toggle('unseen', !isSeen(box.it));
             });
             trackSeen();
@@ -1625,12 +2178,6 @@
             gridLayout(true);
             if (thumbPref === 'auto') refreshTileThumbs();
             syncGridChrome();
-            if (grid.mode === 'cull') {
-                // Tiles changed places: the band starts over from this screen (marks are kept).
-                grid.cullTop = $('gridScroll').scrollTop;
-                grid.reviewedY = reviewLine();
-                syncGridBar();
-            }
         }
         document.querySelectorAll('[data-cols]').forEach(b =>
             b.addEventListener('click', () => setCols(parseInt(b.dataset.cols, 10))));
@@ -1729,13 +2276,7 @@
                 grid.startOffset = page.offset;
                 grid.hasEarlier = page.offset > 0 && fresh.length > 0;
                 grid.total = page.total;
-                if (fresh.length) {
-                    const sc = $('gridScroll'), before = sc.scrollTop;
-                    gridLayout(true);
-                    // The cull band is measured from the top, and everything just moved down.
-                    const d = sc.scrollTop - before;
-                    grid.cullTop += d; grid.reviewedY += d;
-                }
+                if (fresh.length) gridLayout(true);
                 syncGridChrome();
             } catch (e) {
                 console.error('Failed to load earlier images:', e);
@@ -1778,11 +2319,6 @@
             const sc = $('gridScroll');
             // At the very top they push the rest down, into view; anywhere else the view holds.
             gridLayout(sc.scrollTop > 8);
-            if (grid.mode === 'cull') {
-                grid.cullTop = sc.scrollTop;
-                grid.reviewedY = reviewLine();
-                syncGridBar();
-            }
             syncGridChrome();
         }
 
@@ -1823,10 +2359,6 @@
             sc.addEventListener('scroll', () => {
                 if (state.view !== 'grid') return;
                 renderWindow();
-                if (grid.mode === 'cull') {
-                    const line = reviewLine();
-                    if (line > grid.reviewedY) { grid.reviewedY = line; syncGridBar(); }
-                }
                 if (grid.unseen && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) {
                     grid.unseen = 0;
                     syncNewPill();
@@ -2061,15 +2593,8 @@
             const held = heldSpan();
             const box = n >= held.lo && n <= held.hi ? grid.ranked[n - held.lo] : null;
             if (box) { $('gridScroll').scrollTop = boxTop(box) - TILE_GAP; return; }
-            if (grid.marked.size) showToast('Discarded ' + grid.marked.size + ' cull mark' + (grid.marked.size > 1 ? 's' : '') + '.');
+            discardCullMarks();
             buildGrid(grid.folder, { index: n });
-        }
-
-        /** The bottom of what the user can see, above the action bar. */
-        function reviewLine() {
-            const sc = $('gridScroll'), bar = $('gridBar');
-            const barH = bar.classList.contains('hidden') ? 0 : bar.offsetHeight + 12;
-            return sc.scrollTop + sc.clientHeight - barH;
         }
 
         /* Position is shared with the viewer (same key, same {path, index} shape): wherever the
@@ -2089,19 +2614,12 @@
         function setGridMode(m) {
             if (grid.mode === m) m = 'browse';
             grid.mode = m;
-            grid.selected = new Set(); grid.marked = new Set(); grid.reviewed = new Set();
+            grid.selected = new Set(); grid.marked = new Set(); grid.kept = new Set();
             $('grid').classList.toggle('selecting', m === 'select');
-            syncGridBar();   // shows the bar first, so the review line below accounts for it
-            if (m === 'cull') {
-                // Only what is on screen from now on counts as looked at.
-                grid.cullTop = $('gridScroll').scrollTop;
-                grid.reviewedY = reviewLine();
-                syncGridBar();
-            }
+            // Entering cull leaves every tile undecided; only a tap commits one either way.
+            syncGridBar();
             renderWindow();
         }
-        $('selectBtn').addEventListener('click', () => setGridMode('select'));
-        $('cullBtn').addEventListener('click', () => setGridMode('cull'));
 
         function setSelected(tile, on) {
             const p = tile.dataset.path;
@@ -2110,27 +2628,37 @@
             syncGridBar();
         }
 
-        function toggleMark(tile) {
+        /** What cull will do with this tile: 'keep', 'trash', or 'none' for undecided. */
+        function cullMarkOf(path) {
+            return grid.kept.has(path) ? 'keep' : grid.marked.has(path) ? 'trash' : 'none';
+        }
+
+        /** How many tiles carry a decision either way. */
+        function cullMarkCount() { return grid.kept.size + grid.marked.size; }
+
+        function discardCullMarks() {
+            const n = cullMarkCount();
+            if (n) showToast('Discarded ' + n + ' cull mark' + (n > 1 ? 's' : '') + '.');
+        }
+
+        function setCullMark(tile, want) {
             const p = tile.dataset.path;
-            const on = !grid.marked.has(p);
-            if (on) grid.marked.add(p); else grid.marked.delete(p);
-            tile.classList.toggle('marked', on);
-            vibrate(on ? 8 : 4);
+            if (cullMarkOf(p) === want) return;
+            grid.kept.delete(p); grid.marked.delete(p);
+            if (want === 'keep') grid.kept.add(p);
+            else if (want === 'trash') grid.marked.add(p);
+            tile.classList.toggle('kept', want === 'keep');
+            tile.classList.toggle('marked', want === 'trash');
+            // Deciding is firmer than undeciding, so a clear taps back lighter.
+            vibrate(want === 'none' ? 4 : 8);
             syncGridBar();
         }
 
-        /** Cull: unmarked boxes inside the band the user has scrolled through since cull began. */
-        function reviewedKeepers() {
-            const out = [];
-            const off = $('grid').offsetTop;
-            grid.colLists.forEach(list => {
-                for (let i = firstBelow(list, grid.cullTop - off); i < list.length; i++) {
-                    const b = list[i], t = b.y + off;
-                    if (t + b.h > grid.reviewedY) break;
-                    if (t >= grid.cullTop - TILE_GAP && !grid.marked.has(b.it.path)) out.push(b.it.path);
-                }
-            });
-            return out;
+        /** Tap order: undecided -> Keep -> Trash -> undecided. Keep comes first because
+            most of a folder survives a cull, so the common verdict costs one tap. */
+        function cycleMark(tile) {
+            const at = cullMarkOf(tile.dataset.path);
+            setCullMark(tile, at === 'none' ? 'keep' : at === 'keep' ? 'trash' : 'none');
         }
 
         function barBtn(cls, label, onClick) {
@@ -2142,13 +2670,21 @@
 
         function syncGridBar() {
             const bar = $('gridBar');
-            $('selectBtn').classList.toggle('accent', grid.mode === 'select');
-            $('cullBtn').classList.toggle('live-on', grid.mode === 'cull');
+            const dock = $('gridDock');
+            $('gridUnseenBtn').classList.toggle('on', !!grid.unseenOnly);
+            $('gridUnseenBtn').setAttribute('aria-pressed', grid.unseenOnly ? 'true' : 'false');
+            // Filter reads as on while anything narrows the grid, so a hidden filter row still shows.
+            const searchOpen = !$('gridSearchRow').classList.contains('hidden');
+            $('dockSearchBtn').classList.toggle('on', !!state.query || !!grid.unseenOnly || searchOpen);
+            if ($('dockSelectBtn')) $('dockSelectBtn').classList.toggle('on', grid.mode === 'select');
+            if ($('dockCullBtn')) $('dockCullBtn').classList.toggle('cull-on', grid.mode === 'cull');
+
             if (state.view !== 'grid' || grid.mode === 'browse') {
                 bar.classList.add('hidden');
-                if (grid.reviewed.size) { grid.reviewed = new Set(); grid.tiles.forEach(t => t.classList.remove('reviewed')); }
+                if (dock) dock.classList.toggle('hidden', state.view !== 'grid');
                 return;
             }
+            if (dock) dock.classList.add('hidden');
             bar.classList.remove('hidden');
             bar.replaceChildren();
             if (grid.mode === 'select') {
@@ -2160,35 +2696,123 @@
                 bar.appendChild(barBtn('ghost', '✕', () => setGridMode('browse')));
                 return;
             }
-            // cull
-            grid.reviewed = new Set(reviewedKeepers());
-            grid.tiles.forEach((t, p) => t.classList.toggle('reviewed', grid.reviewed.has(p)));
-            const m = grid.marked.size, k = grid.reviewed.size;
-            const count = el('span', 'bar-count red'); count.textContent = '✕ ' + m;
+            // cull - the two tallies are the decisions made, not anything inferred
+            const t = grid.marked.size, k = grid.kept.size;
+            const count = el('span', 'bar-count');
+            const kSpan = el('span'); kSpan.style.color = 'var(--green)'; kSpan.textContent = '⭐ ' + k;
+            const tSpan = el('span'); tSpan.style.color = '#f87171'; tSpan.textContent = '✕ ' + t;
+            count.appendChild(kSpan); count.appendChild(document.createTextNode('\u2002')); count.appendChild(tSpan);
             bar.appendChild(count);
-            bar.appendChild(barBtn('trash', 'Trash ' + m, () => m && gridClassify(
-                [{ action: 'trash', paths: [...grid.marked] }], { stay: true })));
-            bar.appendChild(barBtn('keep wide', 'Trash ' + m + ' + keep ' + k, () => {
-                const keep = reviewedKeepers();
-                if (!m && !keep.length) return;
-                gridClassify([{ action: 'trash', paths: [...grid.marked] }, { action: 'keep', paths: keep }], { stay: true });
+            bar.appendChild(barBtn('keep wide', 'Apply ' + (k + t), () => {
+                if (!k && !t) return;
+                gridClassify([
+                    { action: 'keep', paths: [...grid.kept] },
+                    { action: 'trash', paths: [...grid.marked] },
+                ], { stay: true });
             }));
             bar.appendChild(barBtn('ghost', '✕', () => setGridMode('browse')));
         }
 
-        /* ---- Gestures: tap, long-press, drag-paint, pinch ---- */
+        function applySearchQuery(raw) {
+            const q = (raw || '').trim();
+            state.query = q;
+            const input = $('gridSearchInput'), clear = $('gridSearchClear'), row = $('gridSearchRow');
+            if (input && input.value !== q) input.value = q;
+            if (clear) clear.classList.toggle('hidden', !q);
+            if (row && q) row.classList.remove('hidden');
+            syncGridBar();
+            if (!state.currentFolderPath) return;
+            if (state.view === 'grid') {
+                buildGrid(state.currentFolderPath, { index: 0 });
+                showToast(q ? 'Filtered by: ' + q : 'Cleared filter');
+            } else if (state.view === 'feed') {
+                openGrid({ index: 0 });
+                showToast(q ? 'Filtered by: ' + q : 'Cleared filter');
+            }
+        }
+
+        (function setupGridDockAndSearch() {
+            $('dockFoldersBtn').addEventListener('click', () => openFolderSheet());
+            $('foldersBtn').addEventListener('click', () => openFolderSheet());
+            $('gridUnseenBtn').addEventListener('click', () => {
+                grid.unseenOnly = !grid.unseenOnly;
+                gridLayout(false);
+                syncGridChrome();
+                syncGridBar();
+                showToast(grid.unseenOnly ? 'Showing unseen images only' : 'Showing all images');
+            });
+            $('dockSearchBtn').addEventListener('click', () => {
+                const row = $('gridSearchRow'), input = $('gridSearchInput');
+                const open = row.classList.toggle('hidden');
+                syncGridBar();
+                if (!open && input) { input.focus(); input.select(); }
+            });
+            $('dockSelectBtn').addEventListener('click', () => setGridMode('select'));
+            $('dockCullBtn').addEventListener('click', () => setGridMode('cull'));
+            $('dockFeedBtn').addEventListener('click', () => {
+                const a = gridAnchor();
+                if (a && a.path) { openViewer(a.path); return; }
+                const saved = readPosition(state.currentFolderPath);
+                startFeed(saved ? { locate: saved.path, index: saved.index } : { index: 0 });
+            });
+
+            const input = $('gridSearchInput'), clear = $('gridSearchClear'), go = $('gridSearchGo');
+            input.addEventListener('input', () => {
+                clear.classList.toggle('hidden', !input.value.trim());
+            });
+            input.addEventListener('keydown', e => {
+                if (e.key === 'Enter') { e.preventDefault(); input.blur(); applySearchQuery(input.value); }
+            });
+            go.addEventListener('click', () => applySearchQuery(input.value));
+            clear.addEventListener('click', () => {
+                input.value = '';
+                clear.classList.add('hidden');
+                applySearchQuery('');
+            });
+        })();
+
+        /* ---- Gestures: tap, long-press, drag-paint, cull quick-peek loupe, pinch ---- */
         function onTileTap(tile) {
             if (grid.mode === 'select') setSelected(tile, !grid.selected.has(tile.dataset.path));
-            else if (grid.mode === 'cull') toggleMark(tile);
+            else if (grid.mode === 'cull') cycleMark(tile);
             else openViewer(tile.dataset.path);
         }
 
         (function setupGridGestures() {
             const g = $('grid'), sc = $('gridScroll');
-            let down = null, lpTimer = null, painting = null, moved = false;
+            let down = null, lpTimer = null, painting = null, peeking = null, moved = false;
             let autoDir = 0, autoRaf = 0;
 
             function clearPress() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } }
+
+            function updatePeekHud(path) {
+                const mark = cullMarkOf(path);
+                $('peekHint').textContent = mark === 'trash'
+                    ? '✕ Trash · Slide ◀ again to clear, ▶ to Keep'
+                    : mark === 'keep'
+                        ? '⭐ Keep · Slide ▶ again to clear, ◀ to Trash'
+                        : 'Slide ▶ Keep · ◀ Trash · Release to close';
+                $('peekHint').style.color = mark === 'trash' ? '#fca5a5' : mark === 'keep' ? '#86efac' : 'var(--accent)';
+            }
+
+            function openPeek(tile) {
+                const path = tile.dataset.path;
+                const it = grid.byPath.get(path);
+                if (!it) return;
+                peeking = { tile, path, anchorX: down ? down.x : 0 };
+                $('peekImg').src = previewUrl(it.path, it.mtime);
+                $('peekName').textContent = it.name + (it.w && it.h ? ' · ' + it.w + '×' + it.h : '');
+                updatePeekHud(path);
+                $('peekOverlay').classList.remove('hidden');
+                vibrate(10);
+            }
+
+            function closePeek() {
+                if (!peeking) return;
+                peeking = null;
+                $('peekOverlay').classList.add('hidden');
+                $('peekImg').removeAttribute('src');
+            }
 
             function autoScroll() {
                 if (!autoDir || painting === null) { autoRaf = 0; return; }
@@ -2205,7 +2829,14 @@
                 down = { x: e.clientX, y: e.clientY, tile: tile, id: e.pointerId };
                 moved = false; painting = null;
                 clearPress();
-                if (grid.mode === 'cull') return;   // cull is tap-only: every drag is a scroll
+                if (grid.mode === 'cull') {
+                    lpTimer = setTimeout(() => {
+                        lpTimer = null;
+                        if (!down || moved) return;
+                        openPeek(tile);
+                    }, CULL_PEEK_MS);
+                    return;
+                }
                 lpTimer = setTimeout(() => {
                     lpTimer = null;
                     if (!down || moved) return;
@@ -2218,6 +2849,18 @@
 
             g.addEventListener('pointermove', e => {
                 if (!down || e.pointerId !== down.id) return;
+                if (peeking) {
+                    const dx = e.clientX - peeking.anchorX;
+                    if (Math.abs(dx) > 46) {
+                        peeking.anchorX = e.clientX;
+                        // The picture is right there, so direction decides rather than a cycle:
+                        // right Keeps, left Trashes, and sliding the way it already leans clears it.
+                        const want = dx > 0 ? 'keep' : 'trash';
+                        setCullMark(peeking.tile, cullMarkOf(peeking.path) === want ? 'none' : want);
+                        updatePeekHud(peeking.path);
+                    }
+                    return;
+                }
                 if (!moved && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) {
                     moved = true;
                     clearPress();
@@ -2226,7 +2869,6 @@
                 const hit = document.elementFromPoint(e.clientX, e.clientY);
                 const tile = hit && hit.closest && hit.closest('.tile');
                 if (tile && grid.selected.has(tile.dataset.path) !== painting) setSelected(tile, painting);
-                // Dragging near an edge keeps going: selecting a long run shouldn't need a lift.
                 const r = sc.getBoundingClientRect();
                 autoDir = e.clientY > r.bottom - 60 ? 1 : e.clientY < r.top + 50 ? -1 : 0;
                 if (autoDir && !autoRaf) autoRaf = requestAnimationFrame(autoScroll);
@@ -2235,14 +2877,19 @@
             function end(cancelled) {
                 if (!down) return;
                 clearPress();
+                if (peeking) {
+                    closePeek();
+                    down = null; painting = null; autoDir = 0;
+                    return;
+                }
                 if (!cancelled && !moved && painting === null) onTileTap(down.tile);
                 down = null; painting = null; autoDir = 0;
             }
             g.addEventListener('pointerup', () => end(false));
             g.addEventListener('pointercancel', () => end(true));
 
-            // Once painting, the finger belongs to the selection, not to the scroller.
-            g.addEventListener('touchmove', e => { if (painting !== null) e.preventDefault(); }, { passive: false });
+            // Once painting or peeking, the finger belongs to the gesture, not to the scroller.
+            g.addEventListener('touchmove', e => { if (painting !== null || peeking !== null) e.preventDefault(); }, { passive: false });
 
             // Pinch: spread for bigger tiles (fewer columns), squeeze for more.
             let pinch = null;
@@ -2250,7 +2897,7 @@
             sc.addEventListener('touchstart', e => {
                 if (e.touches.length === 2) {
                     pinch = { d0: span(e.touches), ratio: 1 };
-                    clearPress(); down = null; painting = null;
+                    clearPress(); closePeek(); down = null; painting = null;
                 }
             }, { passive: true });
             sc.addEventListener('touchmove', e => {
@@ -2359,7 +3006,7 @@
             moved.forEach(p => {
                 const it = grid.byPath.get(p);
                 if (it) { it.acted = true; it.actedAt = now; }
-                grid.selected.delete(p); grid.marked.delete(p);
+                grid.selected.delete(p); grid.marked.delete(p); grid.kept.delete(p);
             });
             grid.total = Math.max(0, grid.total - moved.size);
 
@@ -2369,11 +3016,6 @@
             }
             gridLayout(false);
             restoreAnchor(anchor);
-            if (grid.mode === 'cull') {
-                // Carry on culling from here: the next band starts at the current screen.
-                grid.cullTop = $('gridScroll').scrollTop;
-                grid.reviewedY = reviewLine();
-            }
             syncGridBar();
             syncGridChrome();
             renderWindow();
@@ -2659,6 +3301,9 @@
                     if (entry.isIntersecting && entry.intersectionRatio > 0.6) {
                         const idx = parseInt(entry.target.dataset.index, 10);
                         if (!isNaN(idx)) {
+                            if (activeZoom.post && activeZoom.post !== entry.target && activeZoom.reset) {
+                                activeZoom.reset();
+                            }
                             state.visibleIndex = idx;
                             updateCounter();
                             savePosition(idx);
@@ -2704,13 +3349,9 @@
             return marker;
         }
 
-        /* The end card means two different things and must not look like one. Mid-folder — the
-           user simply out-scrolled the loader — it says so and offers nothing to press; only at
-           the real end of the folder does it become the refresh control. */
         function syncEndHint() {
             const hint = $('endMarkerHint'), btn = $('endRefreshBtn');
             const more = state.hasMore || state.renderedCount < state.loadedEnd;
-            // A descending order ends at its oldest image; new ones turn up at the other end.
             if (btn) btn.classList.toggle('hidden', more || descending());
             if (!hint) return;
             hint.textContent = more
@@ -2729,15 +3370,35 @@
             const post = el('div', 'feed-post');
             post.dataset.index = index;
             post.dataset.path = imgData.path;
+            post.dataset.mtime = String(imgData.mtime || 0);
+            post.dataset.w = String(imgData.w || 0);
+            post.dataset.h = String(imgData.h || 0);
             post.id = 'post-' + index;
 
-            // No src yet: syncPixelWindow decides which posts hold pixels (see below).
             const media = el('div', 'post-media');
+            // 2-tier progressive loading: cached 1024px thumbnail sits underneath while full-res decodes
+            const preview = el('img', 'post-preview');
+            preview.alt = '';
+            preview.decoding = 'async';
             const img = el('img', 'post-image');
             img.dataset.unloaded = '1';
             img.alt = imgData.name;
             img.decoding = 'async';
-            img.addEventListener('load', () => img.classList.add('loaded'));
+            img.addEventListener('load', () => {
+                img.classList.add('loaded');
+                preview.classList.add('hidden');
+                if ((!imgData.w || !imgData.h) && img.naturalWidth && img.naturalHeight) {
+                    imgData.w = img.naturalWidth;
+                    imgData.h = img.naturalHeight;
+                    post.dataset.w = String(imgData.w);
+                    post.dataset.h = String(imgData.h);
+                    const dimEl = post.querySelector('.post-dim');
+                    if (dimEl) {
+                        dimEl.textContent = imgData.w + '×' + imgData.h;
+                        dimEl.classList.remove('hidden');
+                    }
+                }
+            });
             img.addEventListener('error', () => {
                 if (img.dataset.unloaded === '1') return;   // we dropped the src ourselves
                 if (post.querySelector('.post-error')) return;
@@ -2747,18 +3408,36 @@
                 err.appendChild(ico); err.appendChild(txt);
                 post.appendChild(err);
             });
+            media.appendChild(preview);
             media.appendChild(img);
             post.appendChild(media);
 
             const info = el('div', 'post-info ' + (state.btnSide === 'right' ? 'info-left' : 'info-right'));
             const name = el('p', 'post-name'); name.textContent = imgData.name;
             info.appendChild(name);
+            const meta = el('p', 'post-meta');
             const when = formatTime(imgData.mtime);
-            if (when) { const meta = el('p', 'post-meta'); meta.textContent = when; info.appendChild(meta); }
+            if (when) {
+                const whenSpan = el('span');
+                whenSpan.textContent = when;
+                meta.appendChild(whenSpan);
+            }
+            const dimSpan = el('span', 'post-dim' + (imgData.w && imgData.h ? '' : ' hidden'));
+            if (imgData.w && imgData.h) dimSpan.textContent = imgData.w + '×' + imgData.h;
+            meta.appendChild(dimSpan);
+            info.appendChild(meta);
+            const pill = el('span', 'post-prompt-pill');
+            pill.textContent = '▴ Prompt & Info';
+            info.appendChild(pill);
+            info.addEventListener('click', e => {
+                e.stopPropagation();
+                openInfoSheet(imgData.path, imgData.name, parseInt(post.dataset.w, 10) || imgData.w, parseInt(post.dataset.h, 10) || imgData.h);
+            });
             post.appendChild(info);
 
             const sidebar = el('div', 'action-sidebar ' + (state.btnSide === 'right' ? 'sidebar-right' : 'sidebar-left'));
             sidebar.appendChild(makeActionBtn('keep', '⭐', 'Keep', () => handleFeedAction(index, 'keep')));
+            sidebar.appendChild(makeActionBtn('info', 'ℹ', 'Prompt', () => openInfoSheet(imgData.path, imgData.name, parseInt(post.dataset.w, 10) || imgData.w, parseInt(post.dataset.h, 10) || imgData.h)));
             sidebar.appendChild(makeActionBtn('skip', '⏭', 'Skip', () => skipPost(index)));
             sidebar.appendChild(makeActionBtn('save', '⬇️', 'Save', () => downloadImage(imgData.path, imgData.name)));
             sidebar.appendChild(makeActionBtn('trash', '🗑️', 'Trash', () => handleFeedAction(index, 'trash')));
@@ -2779,8 +3458,6 @@
 
         function downloadImage(path, name) {
             const a = document.createElement('a');
-            // &dl=1 makes the server send Content-Disposition: attachment so mobile browsers
-            // save the file (with its original name) instead of opening it inline.
             a.href = imageUrl(path) + '&dl=1';
             a.download = name || path.split('/').pop() || 'image.png';
             document.body.appendChild(a);
@@ -2789,16 +3466,18 @@
             showToast('Saving image…');
         }
 
-        /* Full-resolution images are what ends a long mobile session: a few hundred decoded
-           bitmaps and the tab is gone. Posts stay in the DOM — the scroll box keeps its height
-           and the user's position — but only a window around the visible one holds pixels. */
         function loadPostPixels(index) {
             if (state.pixelLoaded.has(index)) return;
             const post = $('post-' + index);
             if (!post) return;
+            const preview = post.querySelector('.post-preview');
             const img = post.querySelector('.post-image');
             if (!img) return;
             state.pixelLoaded.add(index);
+            if (preview && !preview.getAttribute('src')) {
+                preview.classList.remove('hidden');
+                preview.src = previewUrl(post.dataset.path, post.dataset.mtime);
+            }
             if (!img.getAttribute('src')) {
                 delete img.dataset.unloaded;
                 img.src = imageUrl(post.dataset.path);
@@ -2809,6 +3488,11 @@
             state.pixelLoaded.delete(index);
             const post = $('post-' + index);
             if (!post) return;
+            const preview = post.querySelector('.post-preview');
+            if (preview) {
+                preview.removeAttribute('src');
+                preview.classList.remove('hidden');
+            }
             const img = post.querySelector('.post-image');
             if (!img || !img.getAttribute('src')) return;
             img.dataset.unloaded = '1';   // set first: dropping the src can fire `error`
@@ -3333,22 +4017,122 @@
             under.classList.remove('armed');
         }
 
-        /* ---------------- Swipe + double-tap ---------------- */
+        /* ---------------- Inline Zoom, Pan, Swipe & Clean HUD ---------------- */
+        const activeZoom = { post: null, media: null, scale: 1, tx: 0, ty: 0, reset: null };
+
+        function syncZoomPill() {
+            const pill = $('zoomResetPill');
+            if (!pill) return;
+            if (activeZoom.post && activeZoom.scale > 1.02) {
+                pill.textContent = activeZoom.scale.toFixed(1) + '× · Reset ↺';
+                pill.classList.remove('hidden');
+            } else {
+                pill.classList.add('hidden');
+            }
+        }
+        $('zoomResetPill').addEventListener('click', () => {
+            if (activeZoom.reset) activeZoom.reset();
+        });
+
+        function toggleCleanHud() {
+            state.cleanHud = !state.cleanHud;
+            $('viewerView').classList.toggle('clean-hud', state.cleanHud);
+        }
+
         function attachSwipe(post, media) {
             let startX = 0, startY = 0, dx = 0, dy = 0, swiping = false, decided = false, armed = false;
-            let lastTap = 0;
+            let lastTap = 0, tapTimer = null;
+            let scale = 1, tx = 0, ty = 0, startDist = 0, startScale = 1, panX = 0, panY = 0, pinching = false, panning = false;
             const under = $('swipeUnder');
 
+            function clampPan(nx, ny, s) {
+                if (s <= 1.02) return { x: 0, y: 0 };
+                const w = post.clientWidth || window.innerWidth;
+                const h = post.clientHeight || window.innerHeight;
+                const maxX = Math.max(0, (w * (s - 1)) / 2);
+                const maxY = Math.max(0, (h * (s - 1)) / 2);
+                return {
+                    x: Math.max(-maxX, Math.min(maxX, nx)),
+                    y: Math.max(-maxY, Math.min(maxY, ny))
+                };
+            }
+
+            function applyZoom(animate) {
+                const c = clampPan(tx, ty, scale);
+                tx = c.x; ty = c.y;
+                media.style.transition = animate ? 'transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1)' : 'none';
+                if (scale > 1.02) {
+                    media.style.transform = 'translate(' + tx + 'px, ' + ty + 'px) scale(' + scale + ')';
+                    post.classList.add('zoomed');
+                    activeZoom.post = post;
+                    activeZoom.media = media;
+                    activeZoom.scale = scale;
+                    activeZoom.tx = tx;
+                    activeZoom.ty = ty;
+                    activeZoom.reset = resetZoom;
+                } else {
+                    scale = 1; tx = 0; ty = 0;
+                    media.style.transform = '';
+                    post.classList.remove('zoomed');
+                    if (activeZoom.post === post) {
+                        activeZoom.post = null;
+                        activeZoom.scale = 1;
+                    }
+                }
+                syncZoomPill();
+            }
+
+            function resetZoom() {
+                scale = 1; tx = 0; ty = 0;
+                applyZoom(true);
+            }
+
+            function touchDist(t) {
+                return Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+            }
+
             post.addEventListener('touchstart', e => {
-                if (e.touches.length !== 1 || post.dataset.acting === '1') return;
+                if (post.dataset.acting === '1') return;
+                if (e.target.closest('button') || e.target.closest('.post-info')) return;
+                if (e.touches.length === 2) {
+                    if (tapTimer) { clearTimeout(tapTimer); tapTimer = null; }
+                    if (swiping) { swiping = false; settleSwipe(media, under); }
+                    pinching = true;
+                    panning = false;
+                    startDist = Math.max(10, touchDist(e.touches));
+                    startScale = scale;
+                    return;
+                }
+                if (e.touches.length !== 1) return;
                 startX = e.touches[0].clientX; startY = e.touches[0].clientY;
                 dx = 0; dy = 0; swiping = false; decided = false; armed = false;
+                if (scale > 1.02) {
+                    panning = true;
+                    panX = startX - tx;
+                    panY = startY - ty;
+                } else {
+                    panning = false;
+                }
             }, { passive: true });
 
             post.addEventListener('touchmove', e => {
-                if (e.touches.length !== 1 || post.dataset.acting === '1') return;
+                if (post.dataset.acting === '1') return;
+                if (pinching && e.touches.length === 2) {
+                    e.preventDefault();
+                    scale = Math.max(1, Math.min(5, startScale * (touchDist(e.touches) / startDist)));
+                    applyZoom(false);
+                    return;
+                }
+                if (e.touches.length !== 1) return;
                 dx = e.touches[0].clientX - startX;
                 dy = e.touches[0].clientY - startY;
+                if (panning && scale > 1.02) {
+                    e.preventDefault();
+                    tx = e.touches[0].clientX - panX;
+                    ty = e.touches[0].clientY - panY;
+                    applyZoom(false);
+                    return;
+                }
                 if (!decided) {
                     if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.3) { swiping = true; decided = true; }
                     else if (Math.abs(dy) > 12) { decided = true; }
@@ -3360,13 +4144,28 @@
             }, { passive: false });
 
             post.addEventListener('touchcancel', () => {
+                pinching = false; panning = false;
+                if (scale < 1.05 && scale !== 1) resetZoom();
                 if (!swiping || post.dataset.acting === '1') return;
                 swiping = false;
                 settleSwipe(media, under);
             });
 
-            post.addEventListener('touchend', () => {
+            post.addEventListener('touchend', e => {
                 if (post.dataset.acting === '1') return;
+                if (e.target.closest('button') || e.target.closest('.post-info')) return;
+                if (pinching) {
+                    if (e.touches.length === 0) {
+                        pinching = false;
+                        if (scale < 1.08) resetZoom();
+                        else vibrate(4);
+                    }
+                    return;
+                }
+                if (panning) {
+                    panning = false;
+                    if (Math.abs(dx) >= 10 || Math.abs(dy) >= 10) return;
+                }
                 if (swiping) {
                     swiping = false;
                     if (Math.abs(dx) >= SWIPE_COMMIT) {
@@ -3377,11 +4176,34 @@
                     }
                     return;
                 }
-                // Double-tap → zoom
+                // Tap / Double-tap handling (when finger stayed within 10px)
                 if (!decided || (Math.abs(dx) < 10 && Math.abs(dy) < 10)) {
                     const now = Date.now();
-                    if (now - lastTap < 300) { openZoom(post.dataset.path); lastTap = 0; }
-                    else { lastTap = now; }
+                    if (now - lastTap < 280) {
+                        if (tapTimer) { clearTimeout(tapTimer); tapTimer = null; }
+                        lastTap = 0;
+                        vibrate(6);
+                        if (scale > 1.02) {
+                            resetZoom();
+                        } else {
+                            const r = post.getBoundingClientRect();
+                            const cx = r.left + r.width / 2;
+                            const cy = r.top + r.height / 2;
+                            scale = 2.5;
+                            tx = (cx - startX) * 1.4;
+                            ty = (cy - startY) * 1.4;
+                            applyZoom(true);
+                        }
+                    } else {
+                        lastTap = now;
+                        if (scale <= 1.02) {
+                            if (tapTimer) clearTimeout(tapTimer);
+                            tapTimer = setTimeout(() => {
+                                tapTimer = null;
+                                toggleCleanHud();
+                            }, 285);
+                        }
+                    }
                 }
             });
         }
@@ -3435,7 +4257,7 @@
             if (state.view === 'browse') refreshBrowse();
             else if (state.view === 'grid') {
                 // A new order starts from its top: that is where "newest first" puts what it is for.
-                if (grid.marked.size) showToast('Discarded ' + grid.marked.size + ' cull mark' + (grid.marked.size > 1 ? 's' : '') + '.');
+                discardCullMarks();
                 buildGrid(state.currentFolderPath, { index: 0 });
                 showToast(SORT_LABELS[sort]);
             }
@@ -3782,12 +4604,24 @@
         (function setupLiveControls() {
             const actions = $('liveActions');
             actions.appendChild(makeActionBtn('keep', '⭐', 'Keep', () => liveAction('keep')));
+            actions.appendChild(makeActionBtn('info', 'ℹ', 'Prompt', () => {
+                if (!live.showing) return;
+                setPaused(true);
+                openInfoSheet(live.showing.path, live.showing.name, live.showing.w, live.showing.h);
+            }));
             actions.appendChild(makeActionBtn('trash', '🗑️', 'Trash', () => liveAction('trash')));
+
+            $('liveInfo').addEventListener('click', e => {
+                e.stopPropagation();
+                if (!live.showing) return;
+                setPaused(true);
+                openInfoSheet(live.showing.path, live.showing.name, live.showing.w, live.showing.h);
+            });
 
             const stage = $('liveStage'), under = $('liveUnder');
             // Tap anywhere else on the slide: pause / resume.
             stage.addEventListener('click', e => {
-                if (e.target.closest('button') || Date.now() - live.swipeAt < 400) return;
+                if (e.target.closest('button') || e.target.closest('.post-info') || Date.now() - live.swipeAt < 400) return;
                 setPaused(!live.paused);
             });
 
@@ -3840,7 +4674,6 @@
             try { if (live.wake) live.wake.release(); } catch (e) {}
             live.wake = null;
         }
-        // The lock is dropped whenever the page is hidden; take it back on return.
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible' && state.view === 'live') requestWakeLock();
         });
@@ -3864,12 +4697,378 @@
             if (val == null) return;
             const newIdx = parseInt(val, 10) - 1;
             if (isNaN(newIdx) || newIdx < 0 || newIdx >= reach) return;
-            // Same view, new anchor: rewrite the entry instead of stacking one per jump.
             replaceView('feed', state.currentFolderPath);
             startSession({ index: newIdx });
         });
 
-        /* ---------------- Zoom overlay (pinch + double-tap + pan) ---------------- */
+        /* ---------------- Prompt & Metadata Bottom Sheet ---------------- */
+        const infoCache = new Map();
+        let sheetOpen = false;
+        let currentSheetPrompt = '';
+
+        function makeSpecPill(label, value, onTap) {
+            const p = el('span', 'spec-pill');
+            const b = el('b'); b.textContent = label;
+            const v = document.createTextNode(String(value));
+            p.appendChild(b); p.appendChild(v);
+            if (onTap) {
+                p.style.cursor = 'pointer';
+                p.addEventListener('click', onTap);
+            }
+            return p;
+        }
+
+        function splitPromptTags(prompt) {
+            if (!prompt) return [];
+            return prompt
+                .split(/[\n,]+/)
+                .map(s => s.trim())
+                .filter(Boolean)
+                .slice(0, 120);
+        }
+
+        async function openInfoSheet(path, name, fallbackW, fallbackH) {
+            if (!path) return;
+            const backdrop = $('infoSheetBackdrop');
+            const specs = $('sheetSpecs'), body = $('sheetBody'), copyBtn = $('sheetCopyBtn');
+            $('sheetTitle').textContent = name || path.split(/[\\/]/).pop() || 'Image Info';
+            $('sheetSub').textContent = (fallbackW && fallbackH ? fallbackW + ' × ' + fallbackH + ' · ' : '') + formatPath(path);
+            specs.replaceChildren();
+            body.replaceChildren();
+            const loading = el('p', 'sheet-empty');
+            loading.textContent = 'Reading embedded metadata…';
+            body.appendChild(loading);
+            currentSheetPrompt = '';
+            copyBtn.classList.add('hidden');
+
+            if (!sheetOpen) {
+                sheetOpen = true;
+                backdrop.classList.remove('hidden');
+                openOverlay(() => {
+                    sheetOpen = false;
+                    backdrop.classList.add('hidden');
+                });
+            }
+            vibrate(6);
+
+            let info = infoCache.get(path);
+            if (!info) {
+                try {
+                    const resp = await fetch('/api/info?path=' + encodeURIComponent(path));
+                    if (!resp.ok) throw new Error(await resp.text());
+                    info = await resp.json();
+                    infoCache.set(path, info);
+                } catch (e) {
+                    body.replaceChildren();
+                    const err = el('p', 'sheet-empty');
+                    err.textContent = 'Could not read metadata (' + e.message + ').';
+                    body.appendChild(err);
+                    return;
+                }
+            }
+            if (!sheetOpen) return;
+
+            const w = info.w || fallbackW || 0;
+            const h = info.h || fallbackH || 0;
+            $('sheetSub').textContent = (w && h ? w + ' × ' + h + ' · ' : '') + formatPath(path);
+
+            specs.replaceChildren();
+            if (info.model) specs.appendChild(makeSpecPill('Model', info.model, () => {
+                copyText(info.model).then(() => showToast('Copied model name'));
+            }));
+            if (info.sampler) specs.appendChild(makeSpecPill('Sampler', info.sampler));
+            if (info.steps) specs.appendChild(makeSpecPill('Steps', info.steps));
+            if (info.cfg) specs.appendChild(makeSpecPill('CFG', info.cfg));
+            if (info.seed) specs.appendChild(makeSpecPill('Seed', info.seed, () => {
+                copyText(String(info.seed)).then(() => showToast('Copied seed: ' + info.seed));
+            }));
+            if (w && h) specs.appendChild(makeSpecPill('Size', w + '×' + h));
+
+            body.replaceChildren();
+            const mainPrompt = (info.prompt || info.enhancedPrompt || '').trim();
+            currentSheetPrompt = mainPrompt;
+            copyBtn.classList.toggle('hidden', !mainPrompt);
+
+            if (mainPrompt) {
+                const tags = splitPromptTags(mainPrompt);
+                if (tags.length > 1) {
+                    const tagTitle = el('p', 'sheet-sec-title');
+                    tagTitle.textContent = 'Prompt Tags (' + tags.length + ' · tap to copy or filter)';
+                    body.appendChild(tagTitle);
+                    const chipWrap = el('div', 'prompt-chips');
+                    tags.forEach(tag => {
+                        const chip = el('button', 'prompt-chip');
+                        chip.textContent = tag;
+                        chip.addEventListener('click', () => {
+                            vibrate(6);
+                            copyText(tag);
+                            const cleanTag = tag.replace(/^\(+|\)+$/g, '').split(':')[0].trim();
+                            showToast('Copied "' + tag + '"', {
+                                actionLabel: '🔍 Filter folder',
+                                duration: 3600,
+                                onAction: () => {
+                                    if (sheetOpen) dismissOverlay();
+                                    applySearchQuery(cleanTag || tag);
+                                }
+                            });
+                        });
+                        chipWrap.appendChild(chip);
+                    });
+                    body.appendChild(chipWrap);
+                }
+
+                const rawTitle = el('p', 'sheet-sec-title');
+                rawTitle.textContent = 'Positive Prompt';
+                body.appendChild(rawTitle);
+                const rawBlock = el('div', 'sheet-raw');
+                rawBlock.textContent = mainPrompt;
+                body.appendChild(rawBlock);
+            }
+
+            if (info.enhancedPrompt && info.enhancedPrompt.trim() && info.enhancedPrompt.trim() !== mainPrompt) {
+                const enhTitle = el('p', 'sheet-sec-title');
+                enhTitle.textContent = 'Enhanced / Secondary Prompt';
+                body.appendChild(enhTitle);
+                const enhBlock = el('div', 'sheet-raw');
+                enhBlock.textContent = info.enhancedPrompt.trim();
+                body.appendChild(enhBlock);
+            }
+
+            if (info.negativePrompt && info.negativePrompt.trim()) {
+                const negTitle = el('p', 'sheet-sec-title');
+                negTitle.textContent = 'Negative Prompt';
+                body.appendChild(negTitle);
+                const negBlock = el('div', 'sheet-raw');
+                negBlock.textContent = info.negativePrompt.trim();
+                body.appendChild(negBlock);
+            }
+
+            if (!mainPrompt && !(info.negativePrompt && info.negativePrompt.trim()) && !specs.childElementCount) {
+                const empty = el('p', 'sheet-empty');
+                empty.textContent = 'No embedded ComfyUI / A1111 prompt metadata found in this image.';
+                body.appendChild(empty);
+            }
+        }
+
+        (function setupInfoSheetControls() {
+            const backdrop = $('infoSheetBackdrop');
+            $('sheetCloseBtn').addEventListener('click', () => { if (sheetOpen) dismissOverlay(); });
+            backdrop.addEventListener('click', e => {
+                if (e.target === backdrop && sheetOpen) dismissOverlay();
+            });
+            $('sheetCopyBtn').addEventListener('click', async () => {
+                if (!currentSheetPrompt) return;
+                const ok = await copyText(currentSheetPrompt);
+                vibrate(8);
+                showToast(ok ? 'Copied full prompt to clipboard 📋' : 'Could not copy prompt', { error: !ok });
+            });
+        })();
+
+        /* ---------------- Folder Quick-Switcher Bottom Sheet ---------------- */
+        let folderSheetOpen = false;
+        let folderSheetToken = 0;
+
+        function makeFolderSheetBtn(icoText, labelText, cls, onClick) {
+            const btn = el('button', 'folder-sheet-btn' + (cls ? ' ' + cls : ''));
+            const ico = el('span', 'ico'); ico.textContent = icoText;
+            const name = el('span', 'name'); name.textContent = labelText;
+            btn.appendChild(ico); btn.appendChild(name);
+            btn.addEventListener('click', onClick);
+            return btn;
+        }
+
+        async function openFolderSheet() {
+            const path = state.currentFolderPath;
+            if (!path) return;
+            if (sheetOpen) closeOverlayForNav();
+
+            const token = ++folderSheetToken;
+            const backdrop = $('folderSheetBackdrop');
+            const crumbs = $('folderSheetCrumbs');
+            const nav = $('folderSheetNav');
+            const body = $('folderSheetBody');
+
+            $('folderSheetTitle').textContent = folderName(path);
+            $('folderSheetSub').textContent = formatPath(path);
+            crumbs.replaceChildren();
+            nav.replaceChildren();
+            body.replaceChildren();
+            const loading = el('p', 'sheet-empty');
+            loading.textContent = 'Loading folder hierarchy…';
+            body.appendChild(loading);
+
+            if (!folderSheetOpen) {
+                folderSheetOpen = true;
+                backdrop.classList.remove('hidden');
+                openOverlay(() => {
+                    folderSheetOpen = false;
+                    backdrop.classList.add('hidden');
+                });
+            }
+            vibrate(6);
+
+            await ensureRootsLoaded();
+            if (!folderSheetOpen || token !== folderSheetToken) return;
+            state.pathStack = buildPathStack(path);
+
+            renderCrumbs(crumbs, state.pathStack, (targetPath, idx) => {
+                vibrate(6);
+                closeOverlayForNav();
+                if (idx < 0 || !targetPath) {
+                    pushView('root', null);
+                    showRoot();
+                    return;
+                }
+                state.pathStack = state.pathStack.slice(0, idx + 1);
+                state.autoEnterLeaf = false;
+                pushView('browse', targetPath);
+                showBrowse(targetPath);
+            });
+
+            const parentPath = state.pathStack.length > 1 ? state.pathStack[state.pathStack.length - 2] : null;
+            if (parentPath) {
+                const upBtn = el('button', 'folder-nav-btn primary');
+                upBtn.textContent = '⬆️ Parent (' + folderName(parentPath) + ')';
+                upBtn.addEventListener('click', () => {
+                    vibrate(6);
+                    closeOverlayForNav();
+                    stepUpFolder();
+                });
+                nav.appendChild(upBtn);
+            }
+
+            const browseBtn = el('button', 'folder-nav-btn');
+            browseBtn.textContent = '📋 Folder Screen';
+            browseBtn.addEventListener('click', () => {
+                vibrate(6);
+                closeOverlayForNav();
+                state.autoEnterLeaf = false;
+                pushView('browse', path);
+                showBrowse(path);
+            });
+            nav.appendChild(browseBtn);
+
+            const rootsBtn = el('button', 'folder-nav-btn');
+            rootsBtn.textContent = '🏠 All Roots';
+            rootsBtn.addEventListener('click', () => {
+                vibrate(6);
+                closeOverlayForNav();
+                pushView('root', null);
+                showRoot();
+            });
+            nav.appendChild(rootsBtn);
+
+            let subfolders = [];
+            let siblings = [];
+            try {
+                const tasks = [
+                    fetch('/api/subfolders?path=' + encodeURIComponent(path)).then(r => r.ok ? r.json() : [])
+                ];
+                if (parentPath) {
+                    tasks.push(fetch('/api/subfolders?path=' + encodeURIComponent(parentPath)).then(r => r.ok ? r.json() : []));
+                }
+                const res = await Promise.all(tasks);
+                subfolders = res[0] || [];
+                siblings = res[1] || [];
+            } catch (_) {}
+            if (!folderSheetOpen || token !== folderSheetToken) return;
+
+            body.replaceChildren();
+
+            // 1. Subfolders inside the current folder
+            if (subfolders.length > 0) {
+                const subTitle = el('p', 'sheet-sec-title');
+                subTitle.textContent = 'Subfolders in ' + folderName(path) + ' (' + subfolders.length + ')';
+                body.appendChild(subTitle);
+                const subGrid = el('div', 'folder-sheet-grid');
+                subfolders.forEach(f => {
+                    const bucket = bucketKind(f.name);
+                    const ico = bucket === 'trash' ? '🗑️' : bucket === 'keep' ? '⭐' : '📁';
+                    subGrid.appendChild(makeFolderSheetBtn(ico, f.name, bucket || '', () => {
+                        vibrate(6);
+                        closeOverlayForNav();
+                        openFolder(f.path, false);
+                    }));
+                });
+                body.appendChild(subGrid);
+            }
+
+            // 2. Sibling folders inside the parent directory (1-tap jump between batch folders)
+            if (parentPath && siblings.length > 1) {
+                const sibTitle = el('p', 'sheet-sec-title');
+                sibTitle.textContent = 'Sibling Folders in ' + folderName(parentPath) + ' (' + siblings.length + ')';
+                body.appendChild(sibTitle);
+                const sibGrid = el('div', 'folder-sheet-grid');
+                const normCur = normSlash(path).toLowerCase();
+                let activeBtn = null;
+                siblings.forEach(f => {
+                    const isCur = normSlash(f.path).toLowerCase() === normCur;
+                    const bucket = bucketKind(f.name);
+                    const ico = isCur ? '📍' : bucket === 'trash' ? '🗑️' : bucket === 'keep' ? '⭐' : '📁';
+                    const cls = [bucket || '', isCur ? 'active' : ''].filter(Boolean).join(' ');
+                    const btn = makeFolderSheetBtn(ico, f.name, cls, () => {
+                        vibrate(6);
+                        closeOverlayForNav();
+                        if (isCur && state.view === 'grid') return;
+                        openFolder(f.path, false);
+                    });
+                    if (isCur) activeBtn = btn;
+                    sibGrid.appendChild(btn);
+                });
+                body.appendChild(sibGrid);
+                if (activeBtn && activeBtn.scrollIntoView) {
+                    requestAnimationFrame(() => activeBtn.scrollIntoView({ block: 'nearest' }));
+                }
+            }
+
+            // 3. Authorized Roots & Recent Folders
+            const roots = state.authorizedFolders || [];
+            const recents = (state.recentFolders || []).filter(r => {
+                const nr = normSlash(r).toLowerCase();
+                return nr !== normSlash(path).toLowerCase()
+                    && !roots.some(a => normSlash(a).toLowerCase() === nr);
+            });
+            if (roots.length || recents.length) {
+                const rootTitle = el('p', 'sheet-sec-title');
+                rootTitle.textContent = 'Roots & Recent Folders';
+                body.appendChild(rootTitle);
+                const rootGrid = el('div', 'folder-sheet-grid');
+                const normCur = normSlash(path).toLowerCase();
+                roots.forEach(r => {
+                    const isCur = normSlash(r).toLowerCase() === normCur;
+                    rootGrid.appendChild(makeFolderSheetBtn('📌', formatPath(r), isCur ? 'active' : '', () => {
+                        vibrate(6);
+                        closeOverlayForNav();
+                        openFolder(r, true);
+                    }));
+                });
+                recents.slice(0, 8).forEach(r => {
+                    rootGrid.appendChild(makeFolderSheetBtn('🕘', formatPath(r), '', () => {
+                        vibrate(6);
+                        closeOverlayForNav();
+                        openFolder(r, true);
+                    }));
+                });
+                body.appendChild(rootGrid);
+            }
+
+            if (!body.childElementCount) {
+                const empty = el('p', 'sheet-empty');
+                empty.textContent = 'No subfolders found here.';
+                body.appendChild(empty);
+            }
+        }
+
+        (function setupFolderSheetControls() {
+            const backdrop = $('folderSheetBackdrop');
+            if (!backdrop) return;
+            $('folderSheetCloseBtn').addEventListener('click', () => { if (folderSheetOpen) dismissOverlay(); });
+            backdrop.addEventListener('click', e => {
+                if (e.target === backdrop && folderSheetOpen) dismissOverlay();
+            });
+        })();
+
+        /* ---------------- Zoom overlay (legacy fallback) ---------------- */
         let zoom = null;
         function openZoom(path) {
             const overlay = el('div'); overlay.id = 'zoomOverlay';
@@ -3886,7 +5085,6 @@
             function apply() { img.style.transform = 'translate(' + zoom.tx + 'px,' + zoom.ty + 'px) scale(' + zoom.scale + ')'; }
             function reset() { zoom.scale = 1; zoom.tx = 0; zoom.ty = 0; apply(); }
             function clampScale(s) { return Math.max(1, Math.min(5, s)); }
-
             function dist(t) { const a = t[0], b = t[1]; return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); }
 
             overlay.addEventListener('touchstart', e => {
@@ -3924,8 +5122,6 @@
                 }
             });
 
-            // Registered with the history stack, so the phone's Back button closes the zoom
-            // rather than leaving the feed underneath it.
             openOverlay(() => { overlay.remove(); zoom = null; });
             close.addEventListener('click', dismissOverlay);
             overlay.addEventListener('click', e => {
@@ -3935,14 +5131,23 @@
 
         /* ---------------- Navigation ---------------- */
         $('backBtn').addEventListener('click', () => {
-            if (state.view === 'feed' || state.view === 'live') goBackOr('grid', state.currentFolderPath);
-            else if (state.view === 'grid') goBackOr('browse', state.currentFolderPath);
-            else goBackOr('root', null);
+            state.autoEnterLeaf = false;
+            if (state.view === 'feed' || state.view === 'live') {
+                goBackOr('grid', state.currentFolderPath);
+            } else if (state.view === 'grid') {
+                if (grid.subfolders && grid.subfolders.length > 0) {
+                    replaceView('browse', state.currentFolderPath);
+                    showBrowse(state.currentFolderPath);
+                } else {
+                    stepUpFolder();
+                }
+            } else if (state.view === 'browse') {
+                stepUpFolder();
+            } else {
+                goBackOr('root', null);
+            }
         });
 
-        // Show the "Add to Home Screen" hint only in a normal browser tab (not when already
-        // launched standalone), and remember dismissal. This is the address-bar-free path now
-        // that the feed no longer forces fullscreen.
         (function setupInstallHint() {
             const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
                 || window.navigator.standalone === true;
@@ -3956,11 +5161,15 @@
             });
         })();
 
-        // Enter whatever view the URL names. A reload, a shared link or a restored tab all come
-        // back here, and `replaceState` stamps the entry so `currentDepth()` starts from 0.
         (function bootstrap() {
             const initial = parseHash();
             state.pathStack = initial.stack.slice();
+            ensureRootsLoaded().then(() => {
+                if (state.currentFolderPath) {
+                    state.pathStack = buildPathStack(state.currentFolderPath);
+                    if (state.view === 'browse') renderCrumbs($('browseTitle'), state.pathStack);
+                }
+            });
             replaceView(initial.v, initial.p);
             applyView(initial);
         })();

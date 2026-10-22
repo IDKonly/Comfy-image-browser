@@ -147,6 +147,39 @@ pub struct ImagesQuery {
     pub after: Option<String>,
     #[serde(default)]
     pub before: Option<String>,
+    /// Optional comma-separated search query matched against filename and prompt (prefix `-` excludes).
+    #[serde(default)]
+    pub q: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct InfoQuery {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageInfoResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enhanced_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negative_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sampler: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cfg: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -921,6 +954,7 @@ pub fn router(shared_state: SharedState) -> Router {
         .route("/api/subfolders", get(get_subfolders_handler))
         .route("/api/images", get(get_images_handler))
         .route("/api/image", get(get_image_handler))
+        .route("/api/info", get(get_info_handler))
         .route("/api/thumb", get(get_thumb_handler))
         .route("/api/feed", get(get_feed_handler))
         .route("/api/action", post(post_action_handler))
@@ -1004,6 +1038,70 @@ async fn get_subfolders_handler(
     Json(folders).into_response()
 }
 
+fn filter_entries_by_query(
+    entries: &[ImageEntry],
+    raw_q: &str,
+    folder: &str,
+    host: Option<&dyn FeedHost>,
+) -> Vec<ImageEntry> {
+    let mut pos_terms = Vec::new();
+    let mut neg_terms = Vec::new();
+    for part in raw_q.split(',') {
+        let t = part.trim().to_lowercase();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some(neg) = t.strip_prefix('-') {
+            let neg = neg.trim();
+            if !neg.is_empty() {
+                neg_terms.push(neg.to_string());
+            }
+        } else {
+            pos_terms.push(t);
+        }
+    }
+    if pos_terms.is_empty() && neg_terms.is_empty() {
+        return entries.to_vec();
+    }
+
+    let mut indexed = std::collections::HashMap::new();
+    if let Some(h) = host {
+        for (p, prompt) in h.folder_prompts(folder) {
+            let base = Path::new(&p)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if !base.is_empty() {
+                indexed.insert(base, prompt.map(|s| s.to_lowercase()));
+            }
+        }
+    }
+
+    let mut budget = SFW_PARSE_BUDGET;
+    let mut out = Vec::new();
+    for entry in entries {
+        let lower_name = entry.name.to_lowercase();
+        let prompt_lower = if let Some(p) = indexed.get(&lower_name) {
+            p.clone()
+        } else if budget > 0 {
+            budget -= 1;
+            crate::metadata::read_metadata(Path::new(&entry.path))
+                .ok()
+                .and_then(|m| m.prompt)
+                .map(|s| s.to_lowercase())
+        } else {
+            None
+        };
+        let p_str = prompt_lower.as_deref().unwrap_or("");
+        let matches_pos = pos_terms.iter().all(|t| lower_name.contains(t) || p_str.contains(t));
+        let matches_neg = neg_terms.iter().any(|t| lower_name.contains(t) || p_str.contains(t));
+        if matches_pos && !matches_neg {
+            out.push(entry.clone());
+        }
+    }
+    out
+}
+
 async fn get_images_handler(
     State(state): State<SharedState>,
     Query(query): Query<ImagesQuery>,
@@ -1028,6 +1126,7 @@ async fn get_images_handler(
     let locate = query.locate.clone();
     let after = query.after.clone();
     let before = query.before.clone();
+    let search_q = query.q.clone().unwrap_or_default();
 
     // Listing a folder, querying the index and reading prompts off disk are all blocking work.
     // Left on the async worker, one big folder listing stalled every other request behind it —
@@ -1044,7 +1143,8 @@ async fn get_images_handler(
     // Left on the async worker, one big folder listing stalled every other request behind it —
     // including the SSE live feed.
     let page = tokio::task::spawn_blocking(move || {
-        let (listing, index) = cached_listing(&folder, order, sfw_key, || {
+        let host_for_sfw = host.clone();
+        let (listing, base_index) = cached_listing(&folder, order, sfw_key, || {
             if !sfw_mode {
                 return None;
             }
@@ -1053,7 +1153,7 @@ async fn get_images_handler(
                 return None; // no keywords configured: nothing is NSFW, so nothing to filter
             }
             let mut indexed = std::collections::HashMap::new();
-            if let Some(host) = &host {
+            if let Some(host) = &host_for_sfw {
                 for (p, prompt) in host.folder_prompts(&folder) {
                     let base = Path::new(&p)
                         .file_name()
@@ -1066,12 +1166,36 @@ async fn get_images_handler(
             }
             Some(SfwCtx { matcher, indexed })
         });
-        let total = listing.entries.len();
+
+        let filtered_entries: std::borrow::Cow<'_, [ImageEntry]> = if search_q.trim().is_empty() {
+            std::borrow::Cow::Borrowed(&listing.entries)
+        } else {
+            std::borrow::Cow::Owned(filter_entries_by_query(
+                &listing.entries,
+                &search_q,
+                &folder,
+                host.as_deref(),
+            ))
+        };
+        let filtered_index: std::borrow::Cow<'_, std::collections::HashMap<String, usize>> =
+            if search_q.trim().is_empty() {
+                std::borrow::Cow::Borrowed(&base_index)
+            } else {
+                std::borrow::Cow::Owned(
+                    filtered_entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| (path_key(&e.path), i))
+                        .collect(),
+                )
+            };
+
+        let total = filtered_entries.len();
 
         // Resume and paging both ask by path rather than by index, so that classifying images out
         // of the folder — which shifts every index behind them — doesn't land the user somewhere
         // else, and doesn't make the next page skip whatever was classified.
-        let find = |want: &str| index.get(&path_key(want)).copied();
+        let find = |want: &str| filtered_index.get(&path_key(want)).copied();
         let locate_index = locate.as_deref().and_then(&find);
         let after_index = after.as_deref().and_then(&find);
         let before_index = before.as_deref().and_then(&find);
@@ -1096,7 +1220,7 @@ async fn get_images_handler(
         ImagesPage {
             total,
             offset,
-            images: with_dimensions(&listing.entries[offset..end]),
+            images: with_dimensions(&filtered_entries[offset..end]),
             locate_index,
             has_more: end < total,
             anchor_found: !asked_for_anchor || after_index.is_some() || before_index.is_some(),
@@ -1112,6 +1236,63 @@ async fn get_images_handler(
             log::error!("Failed to list images: {}", e);
             (StatusCode::INTERNAL_SERVER_ERROR, "Failed to list folder").into_response()
         }
+    }
+}
+
+async fn get_info_handler(
+    State(state): State<SharedState>,
+    Query(query): Query<InfoQuery>,
+) -> Response {
+    let path_buf = PathBuf::from(&query.path);
+    let host = {
+        let gs = state.lock().unwrap();
+        if !is_path_authorized(&path_buf, &gs) {
+            return (StatusCode::FORBIDDEN, "Access denied").into_response();
+        }
+        gs.host.clone()
+    };
+
+    let res = tokio::task::spawn_blocking(move || {
+        let mut meta = crate::metadata::read_metadata(&path_buf).unwrap_or_default();
+        if meta.prompt.is_none() {
+            if let (Some(h), Some(parent), Some(fname)) = (
+                host.as_ref(),
+                path_buf.parent().map(|p| p.to_string_lossy().to_string()),
+                path_buf.file_name().map(|n| n.to_string_lossy().to_lowercase()),
+            ) {
+                for (p, indexed_prompt) in h.folder_prompts(&parent) {
+                    let base = Path::new(&p)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    if base == fname && indexed_prompt.is_some() {
+                        meta.prompt = indexed_prompt;
+                        break;
+                    }
+                }
+            }
+        }
+        let (w, h) = image::image_dimensions(&path_buf)
+            .map(|(w, h)| (Some(w), Some(h)))
+            .unwrap_or((None, None));
+        ImageInfoResponse {
+            prompt: meta.prompt,
+            enhanced_prompt: meta.enhanced_prompt,
+            negative_prompt: meta.negative_prompt,
+            steps: meta.steps,
+            sampler: meta.sampler,
+            cfg: meta.cfg,
+            seed: meta.seed,
+            model: meta.model,
+            w,
+            h,
+        }
+    })
+    .await;
+
+    match res {
+        Ok(info) => Json(info).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
@@ -1854,6 +2035,81 @@ mod tests {
             .header(reqwest::header::ORIGIN, "http://evil.example.com")
             .header(reqwest::header::ACCESS_CONTROL_REQUEST_METHOD, "POST").send().await.unwrap();
         assert!(preflight.headers().get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    }
+
+    struct StubPromptHost(std::collections::HashMap<String, Option<String>>);
+    impl FeedHost for StubPromptHost {
+        fn folder_prompts(&self, _folder: &str) -> std::collections::HashMap<String, Option<String>> {
+            self.0.clone()
+        }
+        fn keep(&self, _path: &str) -> Result<(), String> { Ok(()) }
+        fn trash(&self, _path: &str) -> Result<(), String> { Ok(()) }
+        fn undo(&self, _original: &str, _current: &str) -> Result<String, String> { Ok(String::new()) }
+    }
+
+    #[test]
+    fn query_filter_matches_prompts_and_exclusions() {
+        let entries = vec![
+            ImageEntry { path: "D:/out/a.png".into(), name: "a.png".into(), mtime: 1, w: None, h: None },
+            ImageEntry { path: "D:/out/b.png".into(), name: "b.png".into(), mtime: 2, w: None, h: None },
+            ImageEntry { path: "D:/out/c_sunset.png".into(), name: "c_sunset.png".into(), mtime: 3, w: None, h: None },
+        ];
+        let mut map = std::collections::HashMap::new();
+        map.insert("D:/out/a.png".into(), Some("1girl, blue eyes, smile".into()));
+        map.insert("D:/out/b.png".into(), Some("1girl, red eyes, monochrome".into()));
+        map.insert("D:/out/c_sunset.png".into(), Some("scenery, outdoors".into()));
+        let host = StubPromptHost(map);
+
+        let res = filter_entries_by_query(&entries, "1girl, -monochrome", "D:/out", Some(&host));
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].name, "a.png");
+
+        let by_name = filter_entries_by_query(&entries, "sunset", "D:/out", Some(&host));
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].name, "c_sunset.png");
+    }
+
+    #[tokio::test]
+    async fn info_endpoint_returns_dimensions_and_prompt_and_guards_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("sample.png");
+        let out_path = outside.path().join("secret.png");
+        image::RgbImage::new(16, 24).save(&img_path).unwrap();
+        image::RgbImage::new(8, 8).save(&out_path).unwrap();
+
+        let state = test_server_state(dir.path());
+        {
+            let mut map = std::collections::HashMap::new();
+            map.insert(img_path.to_string_lossy().to_string(), Some("masterpiece, 1girl, silver hair".into()));
+            state.lock().unwrap().host = Some(Arc::new(StubPromptHost(map)));
+        }
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        let forbidden = client
+            .get(format!("{base}/api/info"))
+            .query(&[("path", out_path.to_string_lossy().as_ref())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), 403);
+
+        let ok = client
+            .get(format!("{base}/api/info"))
+            .query(&[("path", img_path.to_string_lossy().as_ref())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+        let info: ImageInfoResponse = ok.json().await.unwrap();
+        assert_eq!(info.w, Some(16));
+        assert_eq!(info.h, Some(24));
+        assert_eq!(info.prompt.as_deref(), Some("masterpiece, 1girl, silver hair"));
     }
 }
 
