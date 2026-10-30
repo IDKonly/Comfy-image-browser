@@ -152,9 +152,6 @@ def plan(args):
         cast = "solo" if k % 2 == 0 else "pair"
         seed = rng.getrandbits(48)
         if k in done_slots:
-            # Advance arm RNGs in sync if skipped
-            for a in ARMS:
-                _ = P[a].one(cast)
             continue
 
         rows = [(a, P[a].one(cast)) for a in ARMS]
