@@ -19,11 +19,13 @@ from v3.store import DATA, connect  # noqa: E402
 
 REFRESH = 30
 PATIENCE = 10
-# the trainings in the order they run (2026-10-15)
+# the trainings in the order they run (2026-10-15 .. 2026-10-24)
 TRAININGS = [
     ("retrain.log", "① 지금 모델 연장 학습", "_Keep + tag screening, 조기 종료"),
     ("retrain_next.log", "② 라이브러리 사전학습 + 조건부", "끝나면 ①이 멈춘 뒤 자동 교체"),
     ("retrain_danbooru.log", "③ ② + 단부루 1만 줄", "②가 교체되면 자동 시작, 끝나면 자동 교체"),
+    ("retrain_r6_argon.log", "④ r6_argon (구조 보완 + 고밀도 브릿지 + 계층 리플레이)",
+     "의상 슬롯 정렬 · 임베딩 감쇠 분리 · 단부루 고밀도 브릿지 · Keep 4x"),
 ]
 EPOCH = re.compile(r"epoch (\d+)( \(pretraining\))?(?: on (\w+))?: train ([\d.]+)\s+held out ([\d.]+) "
                    r"\(perplexity (\d+)\)(\s+best)?")
@@ -50,7 +52,7 @@ def training(log, procs):
     path = os.path.join(DATA, log)
     if not os.path.exists(path):
         return "대기 (아직 시작 전)", []
-    text = open(path, encoding="utf-8", errors="replace").read()
+    text = open(path, encoding="utf-8", errors="replace").read().replace("\x00", "")
     rows = [m for m in EPOCH.finditer(text)]
     lines = []
     if rows:
@@ -73,9 +75,12 @@ def training(log, procs):
     elif "stopped; best epoch" in text or text.rstrip().endswith("done"):
         state = "완료"
     else:
-        running = any(
-            ("v3.retrain" in p and (("--staging" in p) == (log != "retrain.log"))
-             and (("--extra" in p) == (log == "retrain_danbooru.log"))) for p in procs.splitlines())
+        if log == "retrain_r6_argon.log":
+            running = any(("v3.retrain" in p or "v3.loop" in p) and "r6_argon" in p for p in procs.splitlines())
+        else:
+            running = any(
+                ("v3.retrain" in p and "r6_argon" not in p and (("--staging" in p) == (log != "retrain.log"))
+                 and (("--extra" in p) == (log == "retrain_danbooru.log"))) for p in procs.splitlines())
         state = "학습 중" if running else "멈춤 (프로세스 없음)"
     return state, lines
 
@@ -192,7 +197,7 @@ def draw():
         out += [f"    {l}" for l in lines]
         out.append("")
     rnd, slots, label = current()
-    out.append(f"④ {label}  [{round_state(rnd, slots)}]")
+    out.append(f"⑤ {label}  [{round_state(rnd, slots)}]")
     out.append("")
     sv = supervisor_alive()
     out.append(f"감시 프로세스: {'실행 중' if sv else '꺼짐' if sv is False else '?'}  ·  그림/태깅 작업: {jobs()}")

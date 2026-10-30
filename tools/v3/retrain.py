@@ -51,14 +51,20 @@ def main():
     ap.add_argument("--given", type=float, default=0.0, help="share of lines trained with a <given> block")
     ap.add_argument("--extra", help="more pretraining lines (danbooru_pool.py select -> danbooru_bridge.json)")
     ap.add_argument("--keeps", help="kept v3 prompts as more of the user's own lines (loop.py retrain)")
+    ap.add_argument("--keeps-weight", type=int, default=4,
+                    help="oversampling weight for kept v3 prompts during fine-tuning")
     ap.add_argument("--replay", type=float, default=0.0, help="pretraining lines mixed into fine-tuning (share)")
     ap.add_argument("--patience", type=int, default=10)
+    ap.add_argument("--out", help="target model directory name or path (e.g. lm_r6_argon)")
     ap.add_argument("--staging", action="store_true",
                     help="train beside the model in use (lm_next) and swap it in when training ends")
     a = ap.parse_args()
     live = lm.OUT
-    if a.staging:
+    if a.out:
+        lm.OUT = a.out if os.path.isabs(a.out) else os.path.join(os.path.dirname(live), a.out)
+    elif a.staging:
         lm.OUT = live + "_next"         # the generator keeps the model in use until this one is done
+    a.out = lm.OUT
     stamp = f"{datetime.datetime.now():%Y-%m-%d %H:%M}"
     if built_from(a.source, a.pretrain_requests, a.extra, a.keeps):
         print(stamp, "the model in place comes from these folders: training goes on from its checkpoint", flush=True)
@@ -75,10 +81,10 @@ def main():
             data["source"]["keeps_total"] = len(json.load(open(a.keeps, encoding="utf-8"))["lines"])
             json.dump(data, open(path + ".tmp", "w", encoding="utf-8"), ensure_ascii=False)
             os.replace(path + ".tmp", path)
-        if not a.staging:
+        if lm.OUT == live and not a.staging:
             reset_mix()
     lm.train(a)
-    if a.staging:
+    if a.staging and lm.OUT != live:
         swap(live)
     print(f"{datetime.datetime.now():%Y-%m-%d %H:%M} done", flush=True)
 
@@ -97,8 +103,8 @@ def others():
                           "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"],
                          capture_output=True, text=True).stdout
     me = os.getpid()
-    return [l for l in out.splitlines() if "	" in l and int(l.split("	")[0]) != me
-            and ("v3.retrain" in l or "v3.lm train" in l) and "--staging" not in l]
+    return [l for l in out.splitlines() if "\t" in l and int(l.split("\t")[0]) != me
+            and ("v3.retrain" in l or "v3.lm train" in l) and "--staging" not in l and "--out" not in l]
 
 
 def swap(live):

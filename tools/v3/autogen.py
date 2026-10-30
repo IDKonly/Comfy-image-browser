@@ -56,7 +56,8 @@ def main():
         from v3.loop import arm_stats, producers, thompson
         P, pool = producers(random.Random(f"autogen-{a.batch}-{len(done)}"))
         n_arm, k_arm = arm_stats([r for r in a.sorted.split(",") if r])
-        arms = [x for x in ("hot", "replay", "novel", "must") if x in P]
+        from v3.loop import EXPLORE_ARMS
+        arms = [x for x in EXPLORE_ARMS if x in P]
         print("exploration arms", arms, "keep so far", {x: f"{k_arm[x]}/{n_arm[x]}" for x in arms}, flush=True)
         p = P["base"]
     else:

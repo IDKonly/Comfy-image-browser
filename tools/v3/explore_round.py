@@ -40,7 +40,9 @@ RULE_TAGS = {"clothes aside", "lifted skirt"}      # put in by the finishing rul
 
 def models():
     from v3.lm import OUT
-    return {"m3": OUT, "replay": OUT + "_replay"}
+    # once the replay model is the one in use (lm), it is its own replay model
+    rep = OUT + "_replay"
+    return {"m3": OUT, "replay": rep if os.path.exists(os.path.join(rep, "best.pt")) else OUT}
 
 
 def folder_sets(corpus):
@@ -59,7 +61,10 @@ def folder_sets(corpus):
 
 def must_pool(gen, mine):
     """Required tags for the `must` arm, by cast: in the model's vocabulary, never in the user's folders, written by
-    at least 5 pretraining lines of the cast, not a character's own step (hair, eyes, name), nothing it never writes."""
+    at least 5 pretraining lines of the cast, not a character's own step (hair, eyes, name), nothing it never writes.
+    For `pair` (r6_argon), exclude hand-consuming and whole-posture-overriding tags that inflate 2-person trash."""
+    from hand_load import load_of
+    from v3 import scene
     n = collections.defaultdict(collections.Counter)
     step = collections.defaultdict(collections.Counter)
     origin = {}
@@ -72,10 +77,15 @@ def must_pool(gen, mine):
             origin.setdefault(t, "danbooru" if L.get("extra") else "library")
             if not L.get("extra"):
                 origin[t] = "library"
+
+    def pair_safe(t):
+        return not load_of(t) and "posture" not in {k for k, _ in scene.row(t).get("states", [])}
+
     pool = {}
     for cast in ("solo", "pair"):
         pool[cast] = sorted(t for t, c in n[cast].items() if c >= 5 and t not in mine and t in gen.ix
-                            and not gen.never[gen.ix[t]] and step[t].most_common(1)[0][0] != 0)
+                            and not gen.never[gen.ix[t]] and step[t].most_common(1)[0][0] != 0
+                            and (cast != "pair" or pair_safe(t)))
     return pool, origin
 
 
@@ -86,10 +96,10 @@ def plan(args):
         sys.exit(f"no replay model yet ({M['replay']}): run v3.replay first")
     rnd = lambda a: random.Random(f"{ROUND}-{a}")  # noqa: E731
     P = {"base": Producer(rnd("base"), state=None, model_dir=M["m3"]),
-         "hot": Producer(rnd("hot"), state=None, model_dir=M["m3"], temp=HOT),
-         "replay": Producer(rnd("replay"), state=None, model_dir=M["replay"]),
-         "novel": Producer(rnd("novel"), state=None, model_dir=M["replay"]),
-         "must": Producer(rnd("must"), state=None, model_dir=M["m3"])}
+        "hot": Producer(rnd("hot"), state=None, model_dir=M["m3"], temp=HOT),
+        "replay": Producer(rnd("replay"), state=None, model_dir=M["replay"]),
+        "novel": Producer(rnd("novel"), state=None, model_dir=M["replay"]),
+        "must": Producer(rnd("must"), state=None, model_dir=M["m3"])}
     P["novel"].gen.set_novel(NOVEL)
     mine, _ = folder_sets(P["base"].gen.lines)
     pool, origin = must_pool(P["must"].gen, mine)

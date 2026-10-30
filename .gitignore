@@ -34,6 +34,7 @@ dist-ssr
 
 temp_sidebar_log.txt
 src-tauri/target_test/
+target_test/
 
 # agent.md
 gemini.md

@@ -95,17 +95,20 @@ HARM_WORDS = ("artist name", "signature", "watermark", "text", "censor", "inset"
               "pixiv id", "twitter", "subtitled", "character name", "copyright name", "happy birthday")
 KNOWN = 0.85          # share of a post's usable tags the model already knows
 MIN_DANBOORU = 1000   # a new tag Danbooru uses at least this often (the picture model likely knows it)
-PER_TAG = 20          # bridging posts kept per new tag
+PER_TAG = 60          # bridging posts kept per new tag
+MIN_CONTEXTS = 15     # minimum bridging posts a new tag must have in the pool to be taught
 
 
 def select(args):
     """Bridging posts as pretraining lines: the post is one of the generator's casts (one girl, or a girl and a boy;
     no split views, no minors, no furry/futanari), its tags lose what the user removes (drawing style, bookkeeping,
     words that hurt the picture, drawing-error words), most of the rest are known, and it teaches at least one new
-    tag that still needs contexts (at most PER_TAG posts a new tag)."""
+    tag that has at least --min-contexts bridging posts in the pool (at most --per-tag posts a new tag)."""
     import csv
     from tag_policy import is_anomaly, is_defect, is_disliked
-    vocab = set(json.load(open(os.path.join(DATA, args.model, "corpus.json"), encoding="utf-8"))["vocab"])
+    data = json.load(open(os.path.join(DATA, args.model, "corpus.json"), encoding="utf-8"))
+    lib_counts = collections.Counter(t for L in data["corpus"] if not L.get("extra") for t in set(L["tags"]))
+    vocab = {t for t, c in lib_counts.items() if c >= 2} if lib_counts else set(data["vocab"])
     count = {}
     for r in csv.reader(open(os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "tags", "danbooru.csv"),
                              encoding="utf-8", errors="replace")):
@@ -118,10 +121,13 @@ def select(args):
         return not (is_defect(t) or kind.get(t) == 3 or t in STYLE or t in BOOKKEEPING or any(w in t for w in STYLE_WORDS)
                     or any(w in t for w in FURRY_WORDS) or any(w in t for w in BOOKKEEPING_WORDS)
                     or any(w in t for w in HARM_WORDS) or is_disliked(t))     # the user's dislikes: tag_policy
-    lines, contexts = [], collections.Counter()
+    per_tag = getattr(args, "per_tag", PER_TAG)
+    min_ctx = getattr(args, "min_contexts", MIN_CONTEXTS)
+    known_floor = getattr(args, "known", KNOWN)
     dropped = collections.Counter()
     posts = [json.loads(l) for l in open(POOL, encoding="utf-8")]
     posts.sort(key=lambda p: -(p.get("score") or 0))     # better-rated posts first
+    candidates, avail = [], collections.Counter()
     for p in posts:
         G = [t.replace("_", " ") for t in p["general"]]
         S = set(G)
@@ -140,20 +146,35 @@ def select(args):
         if not body:
             continue
         known = sum(t in vocab for t in body) / len(body)
-        new = [t for t in body if t not in vocab and count.get(t, 0) >= MIN_DANBOORU and contexts[t] < PER_TAG]
-        if known < KNOWN or not new:
+        new = [t for t in body if t not in vocab and count.get(t, 0) >= MIN_DANBOORU]
+        if known < known_floor or not new:
             dropped["not bridging"] += 1
             continue
-        contexts.update(new)
+        candidates.append((cast, p["character"], body, new))
+        avail.update(set(new))
+    viable = {t for t, c in avail.items() if c >= min_ctx}
+    lines, contexts = [], collections.Counter()
+    for cast, chars, body, new in candidates:
+        vnew = [t for t in new if t in viable and contexts[t] < per_tag]
+        if not vnew:
+            dropped["below min_contexts or capped"] += 1
+            continue
+        taught = [t for t in new if t in viable]
+        contexts.update(taught)
         # the character's name stays (her block); the work's name does not (user, 2026-10-15)
-        names = [t.replace("_", " ") for t in p["character"]]
+        # strip non-viable new tags so sub-threshold noise tags never pollute the model's vocabulary
+        names = [t.replace("_", " ") for t in chars]
         lead = ["1girl", "1boy", "hetero"] if cast == "pair" else ["1girl", "solo"]
-        lines.append({"cast": cast, "tags": lead + names[:1] + [t for t in body if t not in lead]})
-    out = os.path.join(DATA, "danbooru_bridge.json")
-    json.dump({"lines": lines, "new_tags": dict(contexts.most_common())}, open(out, "w", encoding="utf-8"),
-              ensure_ascii=False)
+        kept_body = [t for t in body if t not in lead and (t in vocab or t in viable)]
+        lines.append({"cast": cast, "tags": lead + names[:1] + kept_body})
+    out = getattr(args, "out", None) or os.path.join(DATA, "danbooru_bridge.json")
+    if not os.path.isabs(out):
+        out = os.path.join(DATA, out)
+    json.dump({"lines": lines, "new_tags": dict(contexts.most_common()),
+               "config": {"per_tag": per_tag, "min_contexts": min_ctx, "known": known_floor}},
+              open(out, "w", encoding="utf-8"), ensure_ascii=False)
     print(f"{len(posts)} posts: {len(lines)} bridging lines kept, {dict(dropped)}; {len(contexts)} new tags taught "
-          f"({sum(c >= 5 for c in contexts.values())} with 5+ contexts)")
+          f"(min {min(contexts.values(), default=0)}, {sum(c >= 20 for c in contexts.values())} with 20+ contexts)")
     print("most taught:", ", ".join(f"{t} {c}" for t, c in contexts.most_common(25)))
     print("->", out)
 
@@ -164,6 +185,11 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["fetch", "select"])
     ap.add_argument("--requests", default="20", help="fetch: requests per slice; select: the library export")
     ap.add_argument("--model", default="lm", help="select: the model folder whose vocabulary counts as known")
+    ap.add_argument("--per-tag", type=int, default=PER_TAG, help="select: max bridging posts kept per new tag")
+    ap.add_argument("--min-contexts", type=int, default=MIN_CONTEXTS,
+                    help="select: min bridging posts a new tag needs in the pool to be taught")
+    ap.add_argument("--known", type=float, default=0.80, help="select: min share of known tags in a bridging post")
+    ap.add_argument("--out", default=None, help="select: output file name or path (default: danbooru_bridge.json)")
     a = ap.parse_args()
     if a.cmd == "fetch":
         a.requests = int(a.requests)

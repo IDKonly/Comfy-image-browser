@@ -25,10 +25,14 @@ TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "autoloop")]
 from v3.store import DATA, connect, tags_of  # noqa: E402
 
-EXPLORE_ARMS = ("hot", "replay", "novel", "must")
+# r5 (2026-10-22): `hot` lost keep and found nothing new, `replay` keeps the taste but writes nothing new (it becomes
+# the base model): exploration is a new tag, by the replay model's own choice (`novel`) or required (`must`)
+EXPLORE_ARMS = ("novel", "must")
 KEEPS = os.path.join(DATA, "kept_store.json")
 FOLDERS = [r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\_Keep",
            r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\tag screening"]
+SHARED = [(r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\_Keep", "keep"),
+          (r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\_Trash", "trash")]
 REQUESTS = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "solo", "requests_2026-10-15.jsonl")
 
 
@@ -39,6 +43,11 @@ def where(f):
         d = os.path.dirname(d)
     for sub, v in (("_Keep", "keep"), ("_Trash", "trash"), ("", "pass")):
         if os.path.exists(os.path.join(d, sub, b)):
+            return v
+    # the user may gather a batch's keepers in a shared folder (2026-10-22: batch 20261017 -> auto screening/_Keep);
+    # batch file names are unique, so the name finds them there
+    for shared, v in SHARED:
+        if os.path.exists(os.path.join(shared, b)):
             return v
     return None
 
@@ -58,13 +67,28 @@ def sorted_renders(rounds):
     return out
 
 
-def arm_stats(rounds):
-    """Keep counts by arm (`m3` in a plain batch counts as base)."""
+def arm_stats(rounds, reward="found"):
+    """Pictures and rewards by arm (`m3` in a plain batch counts as base). reward `found`: kept among prompts that
+    carried a tag the user's folders never wrote (`keep | newtag`, so `novel` and `must` are compared fairly on their
+    new-tag trials); `keep`: kept at all."""
     n, k = collections.Counter(), collections.Counter()
-    for _, arm, _, _, v in sorted_renders(rounds):
+    mine = None
+    if reward == "found":
+        from v3.explore_round import BASE, folder_sets
+        from v3.lm import OUT
+        mine, _ = folder_sets(json.load(open(os.path.join(OUT, "corpus.json"), encoding="utf-8"))["corpus"])
+    for _, arm, _, text, v in sorted_renders(rounds):
         arm = "base" if arm == "m3" else arm
-        n[arm] += 1
-        k[arm] += v == "keep"
+        if mine is None:
+            n[arm] += 1
+            if v == "keep":
+                k[arm] += 1
+        else:
+            has_new = any(t.replace("_", " ") not in mine and t not in BASE for t in tags_of(text))
+            if has_new or arm not in EXPLORE_ARMS:
+                n[arm] += 1
+                if v == "keep" and has_new:
+                    k[arm] += 1
     return n, k
 
 
@@ -92,17 +116,20 @@ def producers(rng, model_in_use=None):
 
 def stats(args):
     rounds = [r for r in args.sorted.split(",") if r]
-    n, k = arm_stats(rounds)
-    for a in sorted(n):
-        print(f"{a:7s} n {n[a]:6d}  keep {k[a]:5d}  rate {k[a] / max(n[a], 1):.3f}")
+    n_all, kk = arm_stats(rounds, reward="keep")
+    n_new, k = arm_stats(rounds, reward="found")
+    for a in sorted(n_all):
+        print(f"{a:7s} n {n_all[a]:6d}  keep {kk[a]:5d} ({kk[a] / max(n_all[a], 1):.3f})  "
+              f"kept with a new tag {k[a]:4d}/{n_new[a]:4d} (keep|newtag {k[a] / max(n_new[a], 1):.3f}, "
+              f"found {k[a] / max(n_all[a], 1):.3f})")
     rng = random.Random(0)
-    draws = collections.Counter(thompson(n, k, rng) for _ in range(10000))
-    print("exploration share by arm (Thompson):", {a: f"{draws[a] / 10000:.2f}" for a in EXPLORE_ARMS})
+    draws = collections.Counter(thompson(n_new, k, rng) for _ in range(10000))
+    print("exploration share by arm (Thompson on keep|newtag):", {a: f"{draws[a] / 10000:.2f}" for a in EXPLORE_ARMS})
 
 
 def retrain(args):
     """The kept prompts of the sorted rounds/batches as fine-tuning lines beside the user's folders, then the staged
-    retrain (library pretraining + Danbooru bridge + <given> + replay, as m3 and lm_replay) and the swap."""
+    retrain (library pretraining + high-density Danbooru bridge + <given> + stratified replay, r6_argon)."""
     rounds = [r for r in args.sorted.split(",") if r]
     seen, lines = set(), []
     for _, _, cast, text, v in sorted_renders(rounds):
@@ -112,11 +139,17 @@ def retrain(args):
             lines.append({"cast": cast, "tags": T})
     json.dump({"rounds": rounds, "lines": lines}, open(KEEPS, "w", encoding="utf-8"), ensure_ascii=False)
     print(f"{len(lines)} kept prompts from {', '.join(rounds)} -> {KEEPS}", flush=True)
+    r6_bridge = os.path.join(DATA, "danbooru_bridge_r6_argon.json")
+    bridge = r6_bridge if os.path.exists(r6_bridge) else os.path.join(DATA, "danbooru_bridge.json")
     py = sys.executable
-    cmd = [py, "-X", "utf8", "-u", "-W", "ignore", "-m", "v3.retrain", "--staging", "--requests", REQUESTS,
-           "--pretrain-requests", REQUESTS, "--extra", os.path.join(DATA, "danbooru_bridge.json"), "--keeps", KEEPS,
+    cmd = [py, "-X", "utf8", "-u", "-W", "ignore", "-m", "v3.retrain", "--requests", REQUESTS,
+           "--pretrain-requests", REQUESTS, "--extra", bridge, "--keeps", KEEPS, "--keeps-weight", "4",
            "--pretrain-epochs", "15", "--given", "0.3", "--replay", str(args.replay), "--epochs", "300",
            "--patience", "10", "--device", "auto"]
+    if getattr(args, "out", None):
+        cmd += ["--out", args.out]
+    if not getattr(args, "no_staging", False):
+        cmd += ["--staging"]
     for f in FOLDERS:
         cmd += ["--source", f]
     print(" ".join(cmd), flush=True)
@@ -128,6 +161,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["stats", "retrain"])
     ap.add_argument("--sorted", default="", help="rounds/batches the user has sorted (trash and keep), comma separated")
-    ap.add_argument("--replay", type=float, default=0.1)
+    ap.add_argument("--replay", type=float, default=0.2)
+    ap.add_argument("--out", default=None, help="retrain: target model directory (e.g. lm_r6_argon)")
+    ap.add_argument("--no-staging", action="store_true", help="retrain: write only to --out without swapping into lm")
     a = ap.parse_args()
     {"stats": stats, "retrain": retrain}[a.cmd](a)

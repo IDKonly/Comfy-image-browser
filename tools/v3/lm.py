@@ -3,8 +3,8 @@ plan, learnt from the tag-screening prompts. One model for one girl and for a gi
 NSFW: the plan's first tokens say which.
 
   sequence   <bos> <cast=…> <rating=…> <stage=…> <len=…>  her tags  the rest in the tree's order  <eos>
-             (the tree's order: the facet steps of treegen.TREES for the line's rating; inside a step the
-             order is shuffled every epoch, since a prompt is a set)
+             (the tree's order: the facet steps of treegen.TREES for the line's rating; inside step 4 (wearing),
+             garments follow coarse-to-fine wardrobe slot sub-steps so substitutes compete at the same position)
   model      decoder-only, 4 layers, 256 wide, 4 heads, context 112
   training   resumable: a checkpoint (model, optimiser, epoch, RNG) after every epoch, written aside and swapped
 
@@ -17,6 +17,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,6 +32,19 @@ SPECIAL = ["<pad>", "<bos>", "<eos>", "<cast=solo>", "<cast=pair>", "<rating=sfw
 CAST_TAGS = {"1girl", "1boy", "hetero", "solo"}
 GIVEN = ["<given>", "</given>"]   # a block of tags handed to the model (conditional training)
 
+_WEAR_SLOTS = ("wear:whole", "wear:top", "wear:bottom", "wear:outer",
+               "wear:under top", "wear:under bottom", "wear:legwear", "wear:footwear")
+_WEAR_SUB = {}
+_HAIR_ACC = re.compile(r"\b(hairband|hairpin|hairpins|hairclip|hairclips|hair ornament|hair bow|hair bows|"
+                       r"hair ribbon|hair flower|hair bell|hair bobbles|hair rings|hair tubes|hair stick|"
+                       r"hair sticks|hair brush|hair dryer)\b")
+_ACT_VERB = re.compile(r"\b(adjusting|brushing|drying|playing with|tucking|twirling|tying|ruffling|covering|"
+                       r"holding|grabbing|kissing|biting|licking|poking|touching|lifting|spreading|floating|"
+                       r"flowing)\b")
+_NON_CHAR = {"hands", "comp:action", "comp:pose", "state:posture", "state:lean", "state:surface", "state:position",
+             "state:eyes", "state:mouth", "comp:expression", "role:emotion", "comp:accessory", "undress", "camera",
+             "tpo", "comp:clothing", "state:wear", "state:top", "state:bottom"}
+
 
 def len_token(n):
     return f"<len={min(n // 5 * 5, 75)}>"
@@ -42,6 +56,79 @@ def under(folders):
     return lambda path: any(path.replace("\\", "/").lower().startswith(r) for r in roots)
 
 
+def refine_facets(fac):
+    """r6_argon facet refinement: remove substring-misclassified action/furniture/accessory tags from step 0 (her)
+    and connect groups.json / scene.row facets to canonical tree steps so Danbooru/library tags do not fall into rest."""
+    from genders import danbooru_dict
+    from v3 import scene
+    cat, _ = danbooru_dict()
+    for t, f0 in list(fac.of.items()):
+        f = set(f0)
+        is_named = cat.get(t.replace(" ", "_"), cat.get(t)) in (3, 4)
+        if not is_named:
+            if "chair" in t:
+                f.discard("comp:character")
+                f.add("comp:pose" if "position" in t else "state:surface")
+            if _HAIR_ACC.search(t):
+                f.discard("comp:character")
+                f.add("comp:accessory")
+            if _ACT_VERB.search(t):
+                f.add("comp:action")
+        r = scene.row(t)
+        if r.get("male") or t.endswith(" boy") or t.endswith(" male") or "male" in t.split() \
+                or t in ("bare pectorals", "chest hair"):
+            f.add("role:male")
+        for kind, _ in r.get("states", []):
+            if kind.startswith("wear:"):
+                f.add("state:wear")
+            elif not kind.startswith("vis:"):
+                f.add("state:" + kind)
+        if f & {"group:image composition", "group:lighting"}:
+            f.add("comp:composition")
+        if f & {"group:backgrounds", "group:locations", "group:real world locations"}:
+            f.add("tpo")
+        if f & {"group:posture", "group:gestures", "group:verbs and gerunds"}:
+            f.add("comp:action")
+        if f & {"group:attire", "group:fashion style", "group:list of armor", "group:sleeves"}:
+            f.add("comp:clothing")
+        if f & {"group:face tags", "group:eyes tags"}:
+            f.add("comp:expression")
+        if f & {"group:accessories", "group:headwear", "group:neck and neckwear"}:
+            f.add("comp:accessory")
+        if f & {"group:sex acts", "group:bdsm and torture"}:
+            f.add("role:act")
+        if not is_named and (f & _NON_CHAR):
+            f.discard("comp:character")
+            f.discard("identity")
+        fac.of[t] = frozenset(f)
+
+
+def wear_substep(t):
+    """Coarse-to-fine wardrobe slot ordering inside step 4 (wearing):
+    whole (0) -> top (1) -> bottom (2) -> outer (3) -> under top (4) -> under bottom (5) -> legwear (6) -> footwear (7) -> other (8).
+    Within each slot: base garment noun (0) -> #said modifier (1) -> general slot detail (2)."""
+    sub = _WEAR_SUB.get(t)
+    if sub is not None:
+        return sub
+    from v3 import scene
+    sts = scene.row(t).get("states", [])
+    kinds = {k for k, _ in sts}
+    slot = next((i for i, k in enumerate(_WEAR_SLOTS) if k in kinds), None)
+    if slot is not None:
+        mod = 1 if any(k.endswith(scene.MOD) for k in kinds) else 0
+        sub = (slot, mod)
+    elif "top" in kinds and "bottom" in kinds:
+        sub = (0, 2)
+    elif "top" in kinds or "sleeves" in kinds:
+        sub = (1, 2)
+    elif "bottom" in kinds:
+        sub = (2, 2)
+    else:
+        sub = (8, 0)
+    _WEAR_SUB[t] = sub
+    return sub
+
+
 def build(args):
     """corpus.json: the lines to learn from. `--source` folders are the lines the generator should write like
     (its held-out check and its fine-tuning); `--pretrain-requests` adds every other library prompt of that
@@ -49,6 +136,7 @@ def build(args):
     from hierarchy import line_stage
     from multicast import library
     from treegen import Facets, TREES, rating, step_of, tag_screening_lines
+    out_dir = getattr(args, "out", None) or OUT
     if args.source:
         # the user's own picture folders (2026-10-15: output/_Keep and output/tag screening), read from a
         # library export (preference-lab --index, then --export <file>)
@@ -60,7 +148,7 @@ def build(args):
     if getattr(args, "keeps", None):
         # prompts of v3 pictures the user kept (loop.py retrain: read from the store), as the user's own lines
         have = {tuple(T) for _, T, _ in lines}
-        kept = [(L["cast"], L["tags"], False) for L in json.load(open(args.keeps, encoding="utf-8"))["lines"]
+        kept = [(L["cast"], L["tags"], "kept") for L in json.load(open(args.keeps, encoding="utf-8"))["lines"]
                 if tuple(L["tags"]) not in have]
         n_keeps = len(kept)
         lines += kept
@@ -82,20 +170,23 @@ def build(args):
     n = collections.Counter(t for _, T, _ in lines for t in set(T) if t not in CAST_TAGS)
     vocab = sorted(t for t, c in n.items() if c >= MIN_TAG)
     fac = Facets(vocab)
+    refine_facets(fac)
     corpus = []
-    for cast, T, is_pre in lines:
+    for cast, T, kind in lines:
         rt = rating(T)
         tags = [t for t in dict.fromkeys(T) if t in fac.of and t not in CAST_TAGS]
         st = line_stage(T) if rt == "nsfw" else None
         steps = [step_of(rt, fac(t)) for t in tags]
         line = {"cast": cast, "rating": rt, "stage": None if st is None else int(round(st)), "tags": tags,
                 "steps": steps}
-        if is_pre:
+        if kind == "kept":
+            line["kept"] = True
+        elif kind:
             line["pre"] = True
-            if is_pre == "extra":
+            if kind == "extra":
                 line["extra"] = True      # from outside the library: never a plan's template (gen.py)
         corpus.append(line)
-    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
     json.dump({"vocab": SPECIAL + GIVEN + vocab, "corpus": corpus,
                "step_names": {k: [s for s, _ in v] for k, v in TREES.items()},
                "source": {"folders": args.source or ["(tag screening, default)"], "requests": args.requests,
@@ -103,29 +194,36 @@ def build(args):
                           "pretrain_requests": getattr(args, "pretrain_requests", None), "pretrain_lines": n_pre,
                           "extra": getattr(args, "extra", None), "keeps": getattr(args, "keeps", None),
                           "keeps_lines": n_keeps}},
-              open(os.path.join(OUT, "corpus.json"), "w", encoding="utf-8"), ensure_ascii=False)
+              open(os.path.join(out_dir, "corpus.json"), "w", encoding="utf-8"), ensure_ascii=False)
     print(len(corpus), "lines,", len(vocab), "tags",
           f"({len(solo)} one girl, {len(pair)} girl and boy, {n_pre} pretraining)")
 
 
 def encode(line, ix, rng, given_p=0.0):
-    """The token ids of a line, its steps shuffled inside, and the positions whose prediction is not learnt.
+    """The token ids of a line, its steps shuffled inside (with step 4 ordered by wardrobe slot sub-steps so
+    paradigmatic substitutes share the same slot while cross-slot outfits stay sequential), and the positions
+    whose prediction is not learnt.
 
     With probability `given_p` (and when the vocabulary has the markers) a few of the line's tags are shown first
     as `<given> ... </given>` after her block and left out of the rest: the model learns to write a scene around
     tags it is handed, wherever they belong (a required tag at generation goes there)."""
-    by = collections.defaultdict(list)
+    her, by = [], collections.defaultdict(list)
     for t, s in zip(line["tags"], line["steps"]):
-        by[s].append(t)
-    her = by.pop(0, [])
-    rest = [t for s in sorted(by) for t in by[s]]
+        if s == 0:
+            her.append(t)
+        else:
+            sub = wear_substep(t) if s == 4 else (0, 0)
+            by[(s, sub)].append(t)
+    rest = [t for k in sorted(by) for t in by[k]]
     given = []
     if given_p and "<given>" in ix and len(rest) >= 3 and rng.random() < given_p:
         given = rng.sample(rest, rng.randint(1, min(4, len(rest) - 2)))
+    given_set = set(given)
     order = []
-    for s in sorted(by):
-        g = [t for t in by[s] if t not in given]
-        rng.shuffle(g)
+    for k in sorted(by):
+        g = [t for t in by[k] if t not in given_set]
+        if len(g) > 1:
+            rng.shuffle(g)
         order += g
     rng.shuffle(her)
     head = ["<bos>", f"<cast={line['cast']}>", f"<rating={line['rating']}>",
@@ -177,17 +275,21 @@ def train(args):
     lines alone, stopping after `--patience` epochs without a better held-out loss (held-out: 5% of the source
     lines, never trained on). `--device auto` takes the GPU for an epoch only while ComfyUI is idle and has room."""
     import torch
-    data = json.load(open(os.path.join(OUT, "corpus.json"), encoding="utf-8"))
+    out_dir = getattr(args, "out", None) or OUT
+    data = json.load(open(os.path.join(out_dir, "corpus.json"), encoding="utf-8"))
     vocab = data["vocab"]
     ix = {t: i for i, t in enumerate(vocab)}
     corpus = data["corpus"]
     rng = random.Random(0)
     mine = [i for i, L in enumerate(corpus) if not L.get("pre")]
     pre = [i for i, L in enumerate(corpus) if L.get("pre")]
+    pre_lib = [i for i, L in enumerate(corpus) if L.get("pre") and not L.get("extra")]
+    pre_extra = [i for i, L in enumerate(corpus) if L.get("extra")]
     rng.shuffle(mine)
     hold = set(mine[: len(mine) // 20])               # 5% of the source lines held out, never trained on
     given_p = getattr(args, "given", 0.0) or 0.0
     pre_epochs = (getattr(args, "pretrain_epochs", 0) or 0) if pre else 0
+    keeps_weight = max(1, int(getattr(args, "keeps_weight", 4) or 4))
 
     def device():
         if args.device in ("cuda", "cpu"):
@@ -205,9 +307,17 @@ def train(args):
 
     dev = device()
     net = model(len(vocab)).to(dev)
-    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.05)
-    ckpt = os.path.join(OUT, "ckpt.pt")
-    best_path = os.path.join(OUT, "best.pt")
+    # Decoupled weight decay (r6_argon): embeddings (tok, pos) and norms have weight_decay=0.0 so rare/bridge
+    # token embeddings do not decay toward zero on the 99% of batches where they do not appear.
+    no_decay_ids = {id(net.tok.weight), id(net.pos.weight)}
+    decay_params = [p for p in net.parameters() if id(p) not in no_decay_ids and p.ndim >= 2]
+    no_decay_params = [p for p in net.parameters() if id(p) in no_decay_ids or p.ndim < 2]
+    opt = torch.optim.AdamW([
+        {"params": decay_params, "weight_decay": 0.05},
+        {"params": no_decay_params, "weight_decay": 0.0},
+    ], lr=args.lr)
+    ckpt = os.path.join(out_dir, "ckpt.pt")
+    best_path = os.path.join(out_dir, "best.pt")
     start, best, best_epoch = 0, None, 0
     init = getattr(args, "init", None)
     if init and not os.path.exists(ckpt):
@@ -219,7 +329,8 @@ def train(args):
     if os.path.exists(ckpt):
         st = torch.load(ckpt, map_location=dev, weights_only=False)
         net.load_state_dict(st["model"])
-        opt.load_state_dict(st["opt"])
+        if len(st["opt"].get("param_groups", ())) == len(opt.param_groups):
+            opt.load_state_dict(st["opt"])
         start = st["epoch"]
         rng.setstate(st["rng"])
         best, best_epoch = st.get("best", st["held_out"]), st.get("best_epoch", st["epoch"])
@@ -268,15 +379,28 @@ def train(args):
         return torch.nn.functional.cross_entropy(logits.reshape(-1, logits.shape[-1]), y.reshape(-1),
                                                  ignore_index=-100)
 
+    base_mine = [i for i in mine if i not in hold]
+    kept_mine = [i for i in base_mine if corpus[i].get("kept")]
     for ep in range(start, args.epochs):
         move(device())
         pretraining = ep < pre_epochs
-        use = [i for i in mine if i not in hold] + (pre if pretraining else [])
-        replay = getattr(args, "replay", 0.0) or 0.0
-        if replay and not pretraining and pre:
-            # a share of pretraining lines in every fine-tuning epoch, so the tags only they write keep some
-            # probability (2026-10-20: fine-tuning on the folders alone left 3,262 known tags never sampled)
-            use += rng.sample(pre, min(len(pre), int(replay * len(use))))
+        use = list(base_mine)
+        if not pretraining and kept_mine and keeps_weight > 1:
+            use += kept_mine * (keeps_weight - 1)
+        if pretraining:
+            use += pre
+        else:
+            replay = getattr(args, "replay", 0.0) or 0.0
+            if replay and pre:
+                # Stratified replay (r6_argon): draw equal shares from Danbooru bridging lines (`pre_extra`) and
+                # library pretraining lines (`pre_lib`) so bridge vocabulary is never starved during fine-tuning.
+                n_rep = int(replay * len(base_mine))
+                if pre_extra and pre_lib:
+                    n_ext = min(len(pre_extra), n_rep // 2)
+                    n_lib = min(len(pre_lib), n_rep - n_ext)
+                    use += rng.sample(pre_extra, n_ext) + rng.sample(pre_lib, n_lib)
+                else:
+                    use += rng.sample(pre, min(len(pre), n_rep))
         net.train()
         items = [encode(corpus[i], ix, rng, given_p) for i in use]
         rng.shuffle(items)
@@ -332,10 +456,13 @@ if __name__ == "__main__":
     ap.add_argument("--pretrain-epochs", type=int, default=0, help="train: epochs over every line before fine-tuning")
     ap.add_argument("--extra", help="build: more pretraining lines (danbooru_bridge.json)")
     ap.add_argument("--keeps", help="build: kept v3 prompts as the user's own lines (loop.py retrain)")
+    ap.add_argument("--keeps-weight", type=int, default=4,
+                    help="train: oversampling weight for kept v3 prompts during fine-tuning")
     ap.add_argument("--given", type=float, default=0.0, help="train: share of lines shown with a <given> block")
     ap.add_argument("--replay", type=float, default=0.0, help="train: pretraining lines mixed into fine-tuning, as a "
                                                               "share of the fine-tuning lines")
     ap.add_argument("--init", help="train: start from this model folder's best.pt (same vocabulary)")
+    ap.add_argument("--out", help="build/train: target model directory (default: DATA/lm)")
     ap.add_argument("--patience", type=int, default=10, help="train: stop after this many epochs without a better "
                                                                "held-out loss (0: run all --epochs)")
     a = ap.parse_args()
