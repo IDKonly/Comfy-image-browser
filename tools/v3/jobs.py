@@ -146,6 +146,16 @@ def work_render(con, flying_max=4):
                 if have:
                     record(jid, p, have)
                     continue
+                if p.get("dup_of"):
+                    orig_path = os.path.join(p["folder"], p["dup_of"] + ".png")
+                    orig_trash = os.path.join(p["folder"], "_Trash", p["dup_of"] + ".png")
+                    orig_keep = os.path.join(p["folder"], "_Keep", p["dup_of"] + ".png")
+                    orig_have = next((x for x in (orig_path, orig_trash, orig_keep) if os.path.exists(x)), None)
+                    if orig_have:
+                        import shutil
+                        shutil.copyfile(orig_have, path)
+                        record(jid, p, path)
+                        continue
                 rel = os.path.relpath(p["folder"], OUTPUT).replace("\\", "/")
                 graph = auto_screen.build(template, ui, p["text"], WIDTH, HEIGHT, p["seed"], rel, p["name"])
                 if p.get("steps"):          # a preview: the same picture with fewer sampling steps
