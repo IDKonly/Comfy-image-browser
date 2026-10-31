@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "autoloop")]
 from v3 import scene  # noqa: E402
-from v3.lm import CTX, OUT, len_token  # noqa: E402
+from v3.lm import CTX, OUT, len_token, model, scene_substep  # noqa: E402
 
 STAGE = json.load(open(os.path.join(HERE, "kb", "stage.json"), encoding="utf-8"))
 CUM = re.compile(STAGE["cum_pattern"])
@@ -43,6 +43,8 @@ class Gen:
         self.temp, self.top_p = temp, top_p
         self.novel = 0.0           # logit bonus for tags the user's own lines never write (set_novel)
         self.novel_max = 2         # at most this many of them a prompt: one pulls the next in (bonus 7: up to 16)
+        self.algo = "base"
+        self.recent_tags = collections.deque(maxlen=24)
         self.torch = torch
         d = model_dir or OUT
         # the epoch that read held-out lines best (lm.py keeps it), else the last one
@@ -51,9 +53,10 @@ class Gen:
                         weights_only=False)
         self.vocab = st["vocab"]
         self.ix = {t: i for i, t in enumerate(self.vocab)}
-        from v3.lm import model
+        self.arch = st.get("arch", "r6")
+        self.arch_meta = st.get("arch_meta")
         self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.net = model(len(self.vocab)).to(self.dev)
+        self.net = model(len(self.vocab), arch=self.arch, arch_meta=self.arch_meta).to(self.dev)
         self.net.load_state_dict(st["model"])
         self.net.eval()
         data = json.load(open(os.path.join(d, "corpus.json"), encoding="utf-8"))
@@ -86,8 +89,8 @@ class Gen:
         # where each tag is written in a line (its tree step), by rating: a required tag goes in at its step
         steps = collections.defaultdict(collections.Counter)
         for L in self.lines:
-            for t, st in zip(L["tags"], L["steps"]):
-                steps[(L["rating"], t)][st] += 1
+            for t, st_i in zip(L["tags"], L["steps"]):
+                steps[(L["rating"], t)][st_i] += 1
         self.step = {k: c.most_common(1)[0][0] for k, c in steps.items()}
         mine = {t for L in self.lines if not L.get("pre") for t in L["tags"]}
         self.outside = np.array([not t.startswith("<") and t not in mine for t in self.vocab])
@@ -95,6 +98,110 @@ class Gen:
         # does not get them (2026-10-20 dry run: `poking another's breast` in a solo prompt)
         self.outside_other = self.outside & np.array([bool(re.search(r"\banother|\bother's|\bpartner", t))
                                                       for t in self.vocab])
+        self._init_r8_tables()
+
+    def _init_r8_tables(self):
+        """Precompute normalized composite tag embeddings, sub-step slot groups, and high-synergy anchor pairs
+        for Factor G=1 (Semantic Pivot Sampling + Anchor-First Bidirectional Scene Planning)."""
+        emb = self.net.tag_embeddings().float().cpu().numpy()
+        norms = np.linalg.norm(emb, axis=1, keepdims=True)
+        self.emb_norm = emb / np.maximum(norms, 1e-8)
+
+        self.slot_of = {}
+        self.slot_members = collections.defaultdict(list)
+        for idx, t in enumerate(self.vocab):
+            if self.never[idx] or t.startswith("<"):
+                continue
+            for rt in ("sfw", "nsfw"):
+                st = self.step.get((rt, t), 99)
+                if st in (0, 99):
+                    continue
+                sub = scene_substep(t, st, rt)[0]
+                key = (rt, st, sub)
+                self.slot_of[(rt, idx)] = key
+                self.slot_members[key].append(idx)
+        self.slot_members = {k: np.array(v, dtype=np.int32) for k, v in self.slot_members.items()}
+
+        # Build high-synergy (garment, pose/tpo) anchor pairs from user's own lines (3x weight for kept lines)
+        self.anchor_pairs = collections.defaultdict(list)
+        pair_counts = collections.defaultdict(collections.Counter)
+        tag_counts = collections.defaultdict(collections.Counter)
+        for L in self.lines:
+            if L.get("pre"):
+                continue
+            w = 3 if L.get("kept") else 1
+            key = (L["cast"], L["rating"])
+            wear_tags = [
+                t for t, s in zip(L["tags"], L["steps"])
+                if s == 4 and t in self.ix and not self.never[self.ix[t]]
+                and scene_substep(t, 4, L["rating"])[0] in (0, 1, 2, 3)
+            ]
+            scene_tags = [
+                t for t, s in zip(L["tags"], L["steps"])
+                if ((L["rating"] == "sfw" and s in (2, 3)) or (L["rating"] == "nsfw" and s in (1, 2, 10)))
+                and t in self.ix and not self.never[self.ix[t]]
+            ]
+            for wt in set(wear_tags):
+                tag_counts[key][wt] += w
+            for st_t in set(scene_tags):
+                tag_counts[key][st_t] += w
+            for wt in set(wear_tags):
+                for st_t in set(scene_tags):
+                    if wt != st_t:
+                        pair_counts[key][(wt, st_t)] += w
+
+        for key, p_cnt in pair_counts.items():
+            t_cnt = tag_counts[key]
+            total = max(sum(t_cnt.values()), 1)
+            scored = []
+            for (wt, st_t), c in p_cnt.items():
+                if c < 4:
+                    continue
+                pmi = np.log((c * total) / max(t_cnt[wt] * t_cnt[st_t], 1))
+                if pmi > 0.15:
+                    scored.append((float(pmi) * np.sqrt(c), wt, st_t))
+            scored.sort(reverse=True)
+            self.anchor_pairs[key] = [(wt, st_t) for _, wt, st_t in scored[:250]]
+
+        # Keep-enriched tag bonus vector for semantic pivot weighting
+        kept_cnt = collections.Counter()
+        base_cnt = collections.Counter()
+        for L in self.lines:
+            if L.get("pre"):
+                continue
+            c_target = kept_cnt if L.get("kept") else base_cnt
+            for t in set(L["tags"]):
+                if t in self.ix:
+                    c_target[self.ix[t]] += 1
+        n_k = max(sum(kept_cnt.values()), 1)
+        n_b = max(sum(base_cnt.values()), 1)
+        self.taste_weight = np.ones(len(self.vocab), dtype=np.float32)
+        for idx in range(len(self.vocab)):
+            pk = (kept_cnt[idx] + 1.0) / (n_k + len(self.vocab))
+            pb = (base_cnt[idx] + 1.0) / (n_b + len(self.vocab))
+            self.taste_weight[idx] = float(np.clip((pk / pb) ** 0.35, 0.6, 2.2))
+        self.taste_weight[self.outside] *= 1.25
+
+    def set_algo(self, algo="base"):
+        self.algo = algo
+
+    def sample_anchors(self, plan):
+        """Factor G1: Anchor-First Bidirectional Scene Planning.
+        Selects a high-synergy (garment, pose/setting) anchor pair to place in <given> ... </given> after her block."""
+        pool = self.anchor_pairs.get((plan["cast"], plan["rating"]))
+        if not pool or self.rng.random() > 0.65:
+            return []
+        rec = collections.Counter(t for P in self.recent_tags for t in P)
+        sub = self.rng.sample(pool, min(24, len(pool)))
+        weights = [1.0 / (1.0 + rec[w] + rec[s]) for w, s in sub]
+        tot = sum(weights)
+        r = self.rng.random() * tot
+        acc = 0.0
+        for (w, s), wt in zip(sub, weights):
+            acc += wt
+            if acc >= r:
+                return [w, s]
+        return list(sub[0])
 
     def set_novel(self, bonus, most=2):
         """A logit bonus for every tag the user's own lines never write: how often a new tag is tried. Which one
@@ -153,9 +260,20 @@ class Gen:
         for t, b in (boost or {}).items():
             if t in self.ix:
                 bias[self.ix[t]] = b
+        rec_counts = collections.Counter()
+        if self.algo == "r8" and self.recent_tags:
+            for P in self.recent_tags:
+                rec_counts.update(P)
+            for t_rec, c_rec in rec_counts.items():
+                if t_rec in self.ix:
+                    bias[self.ix[t_rec]] -= min(1.2, 0.30 * c_rec)
         refused, missing = set(), []
         n_out = 0
+        n_pivots = 0
         pending = [t for t in dict.fromkeys(must) if t not in chosen and t not in unknown]
+        soft_anchors = []
+        if self.algo == "r8" and not pending and "<given>" in self.ix:
+            soft_anchors = [t for t in self.sample_anchors(plan) if t not in chosen and t not in ban]
 
         def step_of(t):
             return self.step.get((plan["rating"], t), 99)
@@ -175,21 +293,29 @@ class Gen:
                 else:
                     unknown.append(t)
         put(1)                                 # required character tags go with her
-        if pending and "<given>" in self.ix:
-            # a model trained with <given> blocks (lm.py --given) is handed the required tags it knows in one
+        if (pending or soft_anchors) and "<given>" in self.ix:
+            # a model trained with <given> blocks (lm.py --given) is handed the required/anchor tags it knows in one
             # block after her, as in training; the rest is written around them
             block = []
-            for t in list(pending):
-                pending.remove(t)
-                if not sc.fits(t):
-                    missing.append(t)
-                    continue
-                sc.add(t)
-                if t in self.ix:
-                    block.append(t)
-                    mask[self.ix[t]] = True
-                else:
-                    unknown.append(t)
+            if pending:
+                for t in list(pending):
+                    pending.remove(t)
+                    if not sc.fits(t):
+                        missing.append(t)
+                        continue
+                    sc.add(t)
+                    if t in self.ix:
+                        block.append(t)
+                        mask[self.ix[t]] = True
+                    else:
+                        unknown.append(t)
+            else:
+                for t in soft_anchors:
+                    if t in self.ix and not mask[self.ix[t]] and sc.fits(t):
+                        sc.add(t)
+                        block.append(t)
+                        mask[self.ix[t]] = True
+                        n_out += bool(self.outside[self.ix[t]])
             if block:
                 chosen += block
                 ids += [self.ix["<given>"]] + [self.ix[t] for t in block] + [self.ix["</given>"]]
@@ -197,7 +323,12 @@ class Gen:
             with torch.no_grad():
                 logits = self.net(torch.tensor([ids], device=self.dev))[0, -1].float().cpu().numpy()
             logits += bias
-            if self.novel:
+            if self.algo == "r8" and not self.novel:
+                if n_out < 2:
+                    logits[self.outside] += 1.35
+                else:
+                    logits[self.outside] = -np.inf
+            elif self.novel:
                 if n_out < self.novel_max:
                     logits[self.outside] += self.novel
                 else:
@@ -212,6 +343,36 @@ class Gen:
                 # clipped: the cumulative sum can end a hair below 1 (top-p 1.0 keeps the whole vocabulary)
                 k = int(keep[min(int(np.searchsorted(np.cumsum(q), self.rng.random() * q.sum())), len(keep) - 1)])
                 tag = self.vocab[k]
+                # Factor G2: Semantic Pivot Sampling within the same (rating, step, substep) slot
+                if (
+                    self.algo == "r8"
+                    and tag != "<eos>"
+                    and n_pivots < 2
+                    and (plan["rating"], k) in self.slot_of
+                    and self.rng.random() < 0.28
+                ):
+                    slot_key = self.slot_of[(plan["rating"], k)]
+                    sibs = self.slot_members.get(slot_key)
+                    if sibs is not None and len(sibs) > 2:
+                        top_floor = logits[order[min(96, len(order) - 1)]]
+                        valid_sibs = sibs[(~mask[sibs]) & (logits[sibs] >= top_floor)]
+                        if len(valid_sibs) > 1:
+                            sims = self.emb_norm[valid_sibs] @ self.emb_norm[k]
+                            piv_mask = (sims >= 0.25) & (sims <= 0.72)
+                            piv_cands = valid_sibs[piv_mask]
+                            if len(piv_cands) > 0:
+                                w_piv = (p[piv_cands] ** 0.65) * self.taste_weight[piv_cands]
+                                w_sum = w_piv.sum()
+                                if w_sum > 0:
+                                    k_piv = int(piv_cands[min(
+                                        int(np.searchsorted(np.cumsum(w_piv / w_sum), self.rng.random())),
+                                        len(piv_cands) - 1,
+                                    )])
+                                    t_piv = self.vocab[k_piv]
+                                    if sc.fits(t_piv):
+                                        k, tag = k_piv, t_piv
+                                        n_pivots += 1
+                                        break
                 if tag == "<eos>" or sc.fits(tag):
                     break
                 logits[k] = -np.inf            # the bodies cannot: the next best
@@ -232,7 +393,11 @@ class Gen:
             ids.append(k)
             n_out += bool(self.outside[k])
         put(100)                               # whatever is still owed goes at the end
-        self.last = {"plan": plan, "refused": sorted(refused), "missing": missing}
+        if self.algo == "r8":
+            her_set = set(plan["her"])
+            self.recent_tags.append([t for t in chosen if t not in her_set])
+        self.last = {"plan": plan, "refused": sorted(refused), "missing": missing, "pivots": n_pivots,
+                     "anchors": soft_anchors}
         return base + unknown + chosen
 
     def one(self, cast=None, rating=None, must=(), ban=(), boost=None):
@@ -241,6 +406,8 @@ class Gen:
 
 def sample(args):
     g = Gen(random.Random(args.seed))
+    if getattr(args, "algo", None):
+        g.set_algo(args.algo)
     for _ in range(args.n):
         T_ = g.one(args.cast)
         p = g.last["plan"]
@@ -255,5 +422,6 @@ if __name__ == "__main__":
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--cast", default=None)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--algo", default="base", choices=["base", "r8"])
     a = ap.parse_args()
     sample(a)

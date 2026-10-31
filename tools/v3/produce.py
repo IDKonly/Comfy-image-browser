@@ -1,10 +1,14 @@
-"""The production generator (chosen 2026-10-15 after rounds r1-r3): r3's `v3e`.
+"""The production generator (chosen 2026-10-15 after rounds r1-r3): r3's `v3e`, extended with r8's Tri-Objective
+Selector (`algo="r8"`).
 
   each prompt   the v3 generator (plan -> content model inside the scene compiler -> finalize), N_CANDIDATES drafts
   the choice    the draft with the best log((1 - P(judge fails)) (1 - P(thrown out))), where a girl+boy draft's
                 P(thrown out) is read from the scene's structure (risk.PairRisk), plus a price on drifting from the
                 generator's own mix (hand load, garments, a place, and for one girl the rating):
-                DUAL * log(p*/p^) per category, p* = the first drafts' shares, p^ = the chosen ones' so far
+                DUAL * log(p*/p^) per category, p* = the first drafts' shares, p^ = the chosen ones' so far.
+                When `algo="r8"`, drafts are produced with Anchor-First Bidirectional Scene Planning + Semantic Pivot
+                Sampling and scored by the Tri-Objective Selector (Safety + Learned Taste Log-Odds + Creative Novel
+                Pair/Bridge Synergy + Dual Mix Price).
   repeats       a character used within RECENT prompts counts half
 Measured (user's blind sorting, r3): one girl 2.7-4.0% thrown out with the mix kept (NSFW 10-14%, hand load as
 written), girl+boy 4.7% (against 10.7% for the plain best of 8).
@@ -30,21 +34,25 @@ sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "au
 from v3.store import DATA  # noqa: E402
 
 N_CANDIDATES = 8
+N_CANDIDATES_R8 = 12
 DUAL = 0.5
 RECENT = 30
 BOOST = 2.0           # --boost: logit bias (x7.4 odds before top-p)
 STATE = os.path.join(DATA, "produce_state.json")
+CAST_BASE = {"1girl", "1boy", "solo", "hetero"}
 
 
 class Producer:
-    def __init__(self, rng=None, state=STATE, cards=False, model_dir=None, temp=None):
+    def __init__(self, rng=None, state=STATE, cards=False, model_dir=None, temp=None, algo="base", device="cpu"):
         from finalize import finalize
         from v3.evalround import her
         from v3.gen import Gen
         from v3.risk import PairRisk, Risk
         self.finalize, self.her = finalize, her
         self.rng = rng or random.Random()
-        self.gen = Gen(random.Random(self.rng.getrandbits(64)), device="cpu", model_dir=model_dir)
+        self.algo = algo
+        self.gen = Gen(random.Random(self.rng.getrandbits(64)), device=device, model_dir=model_dir)
+        self.gen.set_algo(algo)
         if temp:
             self.gen.temp = temp
         if not cards:
@@ -56,6 +64,73 @@ class Producer:
         self.seen = {c: collections.Counter(s.get("seen", {}).get(c, {})) for c in ("solo", "pair")}
         self.n = collections.Counter(s.get("n", {}))
         self.recent = collections.deque(s.get("recent", []), maxlen=RECENT)
+        if self.algo == "r8":
+            self._init_r8_scorer()
+
+    def _init_r8_scorer(self):
+        """Precompute known folder tags, known folder pairs, and empirical Keep taste log-odds for Factor G3."""
+        self.known_tags = set()
+        self.known_pairs = set()
+        kept_cnt = collections.Counter()
+        base_cnt = collections.Counter()
+        n_kept_lines = 0
+        n_base_lines = 0
+        for L in self.gen.lines:
+            if L.get("pre"):
+                continue
+            S = sorted(set(L["tags"]) - CAST_BASE)
+            self.known_tags.update(S)
+            for a in range(len(S)):
+                for b in range(a + 1, len(S)):
+                    self.known_pairs.add((S[a], S[b]))
+            if L.get("kept"):
+                n_kept_lines += 1
+                kept_cnt.update(S)
+            else:
+                n_base_lines += 1
+                base_cnt.update(S)
+
+        self.tag_taste = {}
+        denom_k = max(n_kept_lines, 1) + 20.0
+        denom_b = max(n_base_lines, 1) + 20.0
+        for t in self.known_tags:
+            pk = (kept_cnt[t] + 1.5) / denom_k
+            pb = (base_cnt[t] + 1.5) / denom_b
+            self.tag_taste[t] = max(-0.8, min(1.2, math.log(pk / pb)))
+
+    def _synergy_and_taste(self, T, refused_cnt):
+        """Factor G3: Tri-Objective terms (Learned Keep Taste + Sweet-Spot Novel Pair & Bridge Synergy)."""
+        S = sorted(set(T) - CAST_BASE)
+        if not S:
+            return 0.0
+        # 1. Empirical Keep taste alignment across scene tags
+        taste_vals = [self.tag_taste.get(t, 0.05) for t in S]
+        taste_score = sum(taste_vals) / len(taste_vals)
+
+        # 2. Novel pair ratio among known tags + bridge tag bonus
+        known_in_T = [t for t in S if t in self.known_tags]
+        n_bridge = sum(t not in self.known_tags for t in S)
+        n_pairs = 0
+        n_novel_pairs = 0
+        for a in range(len(known_in_T)):
+            for b in range(a + 1, len(known_in_T)):
+                n_pairs += 1
+                if (known_in_T[a], known_in_T[b]) not in self.known_pairs:
+                    n_novel_pairs += 1
+        np_ratio = n_novel_pairs / max(n_pairs, 1)
+        # Creative sweet spot: np_ratio around 0.12..0.35 (avoids both 0.0 cliché copies and >0.55 random salads)
+        if 0.08 <= np_ratio <= 0.38:
+            syn_score = 0.35 - 1.8 * abs(np_ratio - 0.22)
+        else:
+            syn_score = -0.15 * abs(np_ratio - 0.22)
+        if 1 <= n_bridge <= 2:
+            syn_score += 0.18
+        elif n_bridge > 3:
+            syn_score -= 0.20 * (n_bridge - 3)
+        # Penalize drafts that fought the scene compiler heavily
+        if refused_cnt > 6:
+            syn_score -= 0.04 * (refused_cnt - 6)
+        return 0.35 * taste_score + 0.45 * syn_score
 
     def mix(self, T, rating, cast):
         from plausible import is_place
@@ -69,16 +144,18 @@ class Producer:
     def one(self, cast, must=(), ban=(), boost=None):
         """must / ban / boost: see Gen.write. A draft the finishing rules took a required tag out of, or put a banned
         one into, loses to any draft that keeps them, whatever its risk."""
+        n_cand = N_CANDIDATES_R8 if self.algo == "r8" else N_CANDIDATES
         drafts = []
-        for _ in range(N_CANDIDATES):
+        for _ in range(n_cand):
             T = self.finalize(self.gen.one(cast, must=must, ban=ban, boost=boost))
-            drafts.append((T, self.mix(T, self.gen.last["plan"]["rating"], cast)))
+            refused_cnt = len(self.gen.last.get("refused", ()))
+            drafts.append((T, self.mix(T, self.gen.last["plan"]["rating"], cast), refused_cnt))
         if must or ban:
             def kept(T):
                 S = set(T)
                 return sum(t in S for t in must) - sum(t in S for t in ban)
-            top = max(kept(T) for T, _ in drafts)
-            short = [t for t in must if not any(t in T for T, _ in drafts if kept(T) == top)]
+            top = max(kept(T) for T, _, _ in drafts)
+            short = [t for t in must if not any(t in T for T, _, _ in drafts if kept(T) == top)]
             drafts = [d for d in drafts if kept(d[0]) == top]
             self.short = short                 # required tags no draft could keep (the bodies or the rules refused)
         else:
@@ -87,7 +164,7 @@ class Producer:
         i = self.n[cast]
 
         def score(d):
-            T, m = d
+            T, m, refused_cnt = d
             r = self.risk.score(T)
             trash = self.pair_risk.score(T) if cast == "pair" else r["trash"]
             v = math.log(max((1 - r["fail"]) * (1 - trash), 1e-6))
@@ -95,8 +172,10 @@ class Producer:
                 v += math.log(0.5)
             for k in m:
                 v += DUAL * math.log(((self.natural[cast][k] + 1) / (i + 2)) / ((self.seen[cast][k] + 1) / (i + 2)))
+            if self.algo == "r8":
+                v += self._synergy_and_taste(T, refused_cnt)
             return v
-        T, m = max(drafts, key=score)
+        T, m, _ = max(drafts, key=score)
         self.seen[cast].update(m)
         self.n[cast] += 1
         h = self.her(T)
@@ -125,12 +204,13 @@ def main():
     ap.add_argument("--ban", default="", help="tags no prompt carries, comma separated")
     ap.add_argument("--boost", default="", help="tags made likelier, comma separated (logit +BOOST each)")
     ap.add_argument("--temp", type=float, help="sampling temperature (default 1.0; 1.2-1.4 for more new pairings)")
+    ap.add_argument("--algo", default="base", choices=["base", "r8"], help="generation algorithm: base or r8 (Factor G)")
     a = ap.parse_args()
     split = lambda x: [t.strip().lower().replace("_", " ") for t in x.split(",") if t.strip()]  # noqa: E731
     must, ban = split(a.must), split(a.ban)
     boost = {t: BOOST for t in split(a.boost)}
     rng = random.Random(a.seed)
-    p = Producer(rng, cards=a.cards, temp=a.temp)
+    p = Producer(rng, cards=a.cards, temp=a.temp, algo=a.algo)
     lines = []
     for k in range(a.n):
         cast = "pair" if rng.random() < a.pair else "solo"

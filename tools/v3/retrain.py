@@ -54,6 +54,8 @@ def main():
     ap.add_argument("--keeps-weight", type=int, default=4,
                     help="oversampling weight for kept v3 prompts during fine-tuning")
     ap.add_argument("--replay", type=float, default=0.0, help="pretraining lines mixed into fine-tuning (share)")
+    ap.add_argument("--arch", choices=["r6", "r8"], default="r6", help="architecture: r6 (base) or r8 (Factor M)")
+    ap.add_argument("--pairs", help="contrastive preference pairs JSON for r8 DPO margin loss")
     ap.add_argument("--patience", type=int, default=10)
     ap.add_argument("--out", help="target model directory name or path (e.g. lm_r6_argon)")
     ap.add_argument("--staging", action="store_true",
