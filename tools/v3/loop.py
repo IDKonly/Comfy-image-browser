@@ -100,16 +100,17 @@ def thompson(n, k, rng, arms=EXPLORE_ARMS):
 def producers(rng, model_in_use=None):
     """The base producer and the exploration arms' (temperature, model, required-tag pool)."""
     from v3.explore_round import HOT, NOVEL, folder_sets, models, must_pool
+    from v3.lora_produce import production
     from v3.produce import Producer
     M = models()
-    P = {"base": Producer(random.Random(rng.getrandbits(64)))}       # production's own long-run mix
+    P = {"base": production(random.Random(rng.getrandbits(64)))}     # the production generator (lora_keep, 2026-11-03)
     P["hot"] = Producer(random.Random(rng.getrandbits(64)), state=None, temp=HOT)
     if os.path.exists(os.path.join(M["replay"], "best.pt")):
         P["replay"] = Producer(random.Random(rng.getrandbits(64)), state=None, model_dir=M["replay"])
         P["novel"] = Producer(random.Random(rng.getrandbits(64)), state=None, model_dir=M["replay"])
         P["novel"].gen.set_novel(NOVEL)
     P["must"] = Producer(random.Random(rng.getrandbits(64)), state=None)
-    mine, _ = folder_sets(P["base"].gen.lines)
+    mine, _ = folder_sets(P["must"].gen.lines)
     pool, _ = must_pool(P["must"].gen, mine)
     return P, pool
 

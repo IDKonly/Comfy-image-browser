@@ -1,5 +1,5 @@
-"""Automatic production in batches: the production generator (produce.py, r3's v3e) writes the prompts with the
-content model in use, and the job queue draws them (supervise.py), one folder a batch.
+"""Automatic production in batches: the production generator (lora_produce.py's lora_keep since 2026-11-03; r3's
+v3e before) writes the prompts, and the job queue draws them (supervise.py), one folder a batch.
 
   2026-10-17 user: 10,000 pictures a batch from m3 (the model in use since 10-16: library pretraining + Danbooru
   bridging posts). No required tags: r4 found m3 keeps the user's taste as well as m1 when nothing is required.
@@ -36,8 +36,8 @@ def main():
                     help="share of prompts from an exploration arm (loop.py: hot / replay / must, by Thompson sampling)")
     ap.add_argument("--sorted", default="", help="sorted rounds/batches whose keep rates steer the exploration arms")
     a = ap.parse_args()
-    from v3.lm import OUT as MODEL
-    from v3.produce import Producer
+    from v3.lora_lm import SUITE_DIR as MODEL
+    from v3.lora_produce import production
     folder = os.path.join(OUT, a.batch)
     os.makedirs(folder, exist_ok=True)
     con = connect()
@@ -50,8 +50,8 @@ def main():
                        "explore": a.explore, "sorted": a.sorted,
                        "started": f"{datetime.datetime.now():%Y-%m-%d %H:%M}"}, f, ensure_ascii=False, indent=1)
     print(f"batch {a.batch}: {a.n} prompts, girl+boy {a.pair:.0%}, model {MODEL}; {len(done)} queued before", flush=True)
-    # the production generator with its long-run mix (produce_state.json), as the app's v3 tab uses it, and with
-    # --explore the exploration arms beside it (loop.py)
+    # the production generator (lora_keep since 2026-11-03), as the app's v3 tab uses it, and with --explore the
+    # exploration arms beside it (loop.py)
     if a.explore:
         from v3.loop import arm_stats, producers, thompson
         P, pool = producers(random.Random(f"autogen-{a.batch}-{len(done)}"))
@@ -61,7 +61,7 @@ def main():
         print("exploration arms", arms, "keep so far", {x: f"{k_arm[x]}/{n_arm[x]}" for x in arms}, flush=True)
         p = P["base"]
     else:
-        p = Producer(random.Random(f"autogen-{a.batch}-{len(done)}"))
+        p = production(random.Random(f"autogen-{a.batch}-{len(done)}"))
     rng = random.Random(f"autogen-{a.batch}")
     pick = random.Random(f"autogen-pick-{a.batch}-{len(done)}")
     n_new = 0
@@ -71,7 +71,7 @@ def main():
         explore = rng.random() < a.explore
         if k in done:
             continue                       # the draws above keep every later slot's cast and seed after a restart
-        arm, must = "m3", []
+        arm, must = "lora_keep", []
         if explore:
             arm = thompson(n_arm, k_arm, pick, arms)
             if arm == "must":

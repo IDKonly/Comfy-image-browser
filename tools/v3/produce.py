@@ -1,5 +1,7 @@
-"""The production generator (chosen 2026-10-15 after rounds r1-r3): r3's `v3e`, extended with r8's Tri-Objective
-Selector (`algo="r8"`).
+"""The production generator's command line. Since 2026-11-03 it writes with r9/r10's `lora_keep` arm
+(lora_produce.py: r10 kept 33.8% against 23.8% for the class below, near-copies of the user's own lines not counted).
+`--gen base` is the earlier one, below (chosen 2026-10-15 after rounds r1-r3): r3's `v3e` on the r6_argon content
+model, extended with r8's Tri-Objective Selector (`algo="r8"`).
 
   each prompt   the v3 generator (plan -> content model inside the scene compiler -> finalize), N_CANDIDATES drafts
   the choice    the draft with the best log((1 - P(judge fails)) (1 - P(thrown out))), where a girl+boy draft's
@@ -204,13 +206,21 @@ def main():
     ap.add_argument("--ban", default="", help="tags no prompt carries, comma separated")
     ap.add_argument("--boost", default="", help="tags made likelier, comma separated (logit +BOOST each)")
     ap.add_argument("--temp", type=float, help="sampling temperature (default 1.0; 1.2-1.4 for more new pairings)")
-    ap.add_argument("--algo", default="base", choices=["base", "r8"], help="generation algorithm: base or r8 (Factor G)")
+    ap.add_argument("--algo", default="base", choices=["base", "r8"], help="--gen base: base or r8 (Factor G)")
+    ap.add_argument("--gen", default="lora_keep", choices=["lora_keep", "base"],
+                    help="lora_keep (production since 2026-11-03) or base (r6_argon, v3e; --cards / --temp / --algo)")
     a = ap.parse_args()
     split = lambda x: [t.strip().lower().replace("_", " ") for t in x.split(",") if t.strip()]  # noqa: E731
     must, ban = split(a.must), split(a.ban)
     boost = {t: BOOST for t in split(a.boost)}
     rng = random.Random(a.seed)
-    p = Producer(rng, cards=a.cards, temp=a.temp, algo=a.algo)
+    if a.gen == "base":
+        p = Producer(rng, cards=a.cards, temp=a.temp, algo=a.algo)
+    else:
+        from v3.lora_produce import production
+        if a.cards or a.temp or a.algo != "base":
+            print("! --cards / --temp / --algo apply to --gen base only: ignored", file=sys.stderr, flush=True)
+        p = production(random.Random(rng.getrandbits(64)))
     lines = []
     for k in range(a.n):
         cast = "pair" if rng.random() < a.pair else "solo"
@@ -219,7 +229,7 @@ def main():
             print(f"! prompt {k + 1}: could not keep {', '.join(p.short)}", file=sys.stderr, flush=True)
         if (k + 1) % 25 == 0:
             p.save()
-            print(f"{k + 1}/{a.n}", file=sys.stderr, flush=True)
+        print(f"{k + 1}/{a.n}", file=sys.stderr, flush=True)     # each prompt: lora_keep takes ~20 s one
     p.save()
     text = "\n".join(lines) + "\n"
     if a.out:
