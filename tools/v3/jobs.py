@@ -12,6 +12,7 @@ Kinds
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -22,6 +23,20 @@ from v3.store import batch, connect, set_tagger, sha1  # noqa: E402
 STALE = 300          # a running job with no heartbeat for this long was cut off: it is taken again
 MAX_ATTEMPTS = 3
 TAGGER = "wd-eva02-large-v3"
+# a tag ComfyUI would read as a weight: `marsha (reverse:1999)` drew "reverse" at weight 1999, a picture of
+# stripes and nothing else (r8, r10 2026-11-02)
+WEIGHTED = re.compile(r"(?<!\\)\(([^()]*:\s*[0-9.]+)\)")
+BARE_PAREN = re.compile(r"(?<!\\)([()])")
+
+
+def literal(text, p=None):
+    """The prompt as ComfyUI should read it: every parenthesis escaped, as the app sends tags, so
+    `yuuka (blue archive)` is the tag and not "blue archive" weighted 1.1 (from r10, 2026-11-02). A redraw of an
+    earlier round's picture (payload `orig_round`) is drawn as that picture was, with only weight-shaped tags escaped:
+    only its seed may change."""
+    if p and p.get("orig_round"):
+        return WEIGHTED.sub(r"\\(\1\\)", text)
+    return BARE_PAREN.sub(r"\\\1", text)
 
 
 def enqueue(con, kind, key, payload):
@@ -125,7 +140,10 @@ def work_render(con, flying_max=4):
             # (2026-10-14: previews took over the 30-step pictures' rows and paths)
             wf = "week1" if not p.get("steps") else f"week1:steps{p['steps']}"
             if p.get("dup_of"):
-                wf += ":dup"            # a duplicate is the same draw; its own row keeps the original's file and label
+                # a duplicate is the same draw; its own row keeps the original's file and label. A copy of another
+                # round's picture (r10: thrown-out prompts' originals, anchors) gets a name of its own, so a
+                # duplicate of that picture made in its own round keeps its row
+                wf += ":copy" if p.get("dup_folder") else ":dup"
             # an evaluation round's picture, or production's (autogen.py: its own source)
             rid = add_render(con, p["text"], p["seed"], wf, p.get("source") or f"eval:{p['round']}:{p['arm']}:{p['cast']}",
                              None, p["cast"], path)
@@ -147,9 +165,10 @@ def work_render(con, flying_max=4):
                     record(jid, p, have)
                     continue
                 if p.get("dup_of"):
-                    orig_path = os.path.join(p["folder"], p["dup_of"] + ".png")
-                    orig_trash = os.path.join(p["folder"], "_Trash", p["dup_of"] + ".png")
-                    orig_keep = os.path.join(p["folder"], "_Keep", p["dup_of"] + ".png")
+                    src = p.get("dup_folder") or p["folder"]
+                    orig_path = os.path.join(src, p["dup_of"] + ".png")
+                    orig_trash = os.path.join(src, "_Trash", p["dup_of"] + ".png")
+                    orig_keep = os.path.join(src, "_Keep", p["dup_of"] + ".png")
                     orig_have = next((x for x in (orig_path, orig_trash, orig_keep) if os.path.exists(x)), None)
                     if orig_have:
                         import shutil
@@ -157,7 +176,7 @@ def work_render(con, flying_max=4):
                         record(jid, p, path)
                         continue
                 rel = os.path.relpath(p["folder"], OUTPUT).replace("\\", "/")
-                graph = auto_screen.build(template, ui, p["text"], WIDTH, HEIGHT, p["seed"], rel, p["name"])
+                graph = auto_screen.build(template, ui, literal(p["text"], p), WIDTH, HEIGHT, p["seed"], rel, p["name"])
                 if p.get("steps"):          # a preview: the same picture with fewer sampling steps
                     for node in graph.values():
                         if isinstance(node.get("inputs", {}).get("steps"), int):
