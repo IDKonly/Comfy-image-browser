@@ -229,7 +229,7 @@ def main():
             print(f"! prompt {k + 1}: could not keep {', '.join(p.short)}", file=sys.stderr, flush=True)
         if (k + 1) % 25 == 0:
             p.save()
-        print(f"{k + 1}/{a.n}", file=sys.stderr, flush=True)     # each prompt: lora_keep takes ~20 s one
+        print(f"{k + 1}/{a.n}", file=sys.stderr, flush=True)     # each prompt: lora_keep takes ~2 s one
     p.save()
     text = "\n".join(lines) + "\n"
     if a.out:

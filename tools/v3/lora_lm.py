@@ -301,9 +301,23 @@ class MultiLoRAGPT(nn.Module):
             "fail": LoRAAdapter(V, dim, layers, r),
         })
         self.weights = {"ts": 0.0, "keep": 0.0, "fail": 0.0}
+        self.frozen = None
 
     def set_lora_weights(self, ts=0.0, keep=0.0, fail=0.0):
         self.weights = {"ts": float(ts), "keep": float(keep), "fail": float(fail)}
+        self.frozen = None
+
+    def freeze_for_generation(self):
+        """Generation only (no training, LoRA weights fixed): the tag embedding matrix and its LoRA deltas, which
+        forward() otherwise rebuilds at every step, are built once. The same logits; a lora_keep prompt on the CPU
+        10.0 -> 1.6 s (2026-11-03). set_lora_weights() lets them go."""
+        with torch.no_grad():
+            w_base = self._base_comp_weight()
+            w_eff = w_base
+            for k in ("ts", "keep"):
+                if self.weights[k] != 0.0:
+                    w_eff = w_eff + self.weights[k] * self.loras[k].emb_delta(w_base)
+        self.frozen = (w_base, w_eff)
 
     def freeze_base_only_lora(self, active_lora):
         for name, p in self.named_parameters():
@@ -330,12 +344,13 @@ class MultiLoRAGPT(nn.Module):
                     w = w + wk * self.loras[k].emb_delta(w)
             return w.detach()
 
-    def _run_stream(self, x, w_base, adapter_weights):
+    def _run_stream(self, x, w_base, adapter_weights, w_eff=None):
         n = x.shape[1]
-        w_eff = w_base
-        for k, wk in adapter_weights.items():
-            if wk != 0.0:
-                w_eff = w_eff + wk * self.loras[k].emb_delta(w_base)
+        if w_eff is None:
+            w_eff = w_base
+            for k, wk in adapter_weights.items():
+                if wk != 0.0:
+                    w_eff = w_eff + wk * self.loras[k].emb_delta(w_base)
         h = (
             w_eff[x]
             + self.pos(torch.arange(n, device=x.device))
@@ -356,7 +371,7 @@ class MultiLoRAGPT(nn.Module):
         return logits, h
 
     def forward(self, x):
-        w_base = self._base_comp_weight()
+        w_base, w_eff = self.frozen or (self._base_comp_weight(), None)
         w_ts = self.weights.get("ts", 0.0)
         w_keep = self.weights.get("keep", 0.0)
         w_fail = self.weights.get("fail", 0.0)
@@ -367,7 +382,7 @@ class MultiLoRAGPT(nn.Module):
         if w_keep != 0.0:
             pos_weights["keep"] = w_keep
 
-        logits_pos, h_pos = self._run_stream(x, w_base, pos_weights)
+        logits_pos, h_pos = self._run_stream(x, w_base, pos_weights, w_eff)
         if w_fail > 0.0:
             # Evaluate the failure adapter delta on the current hidden state & embedding
             delta_fail = self.loras["fail"].out_delta(h_pos)

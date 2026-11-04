@@ -51,6 +51,7 @@ class MultiLoRAArmProducer:
         self.net.load_state_dict(st["model"])
         self.net.eval()
         self.net.set_lora_weights(ts=self.w_ts, keep=self.w_keep, fail=self.w_fail)
+        self.net.freeze_for_generation()        # it never trains: the embedding matrix built once
 
         self.critic = FailurePreferenceCritic(CRITIC_PATH)
         self.critic_map = self.critic.map_to_target_vocab(self.vocab)
