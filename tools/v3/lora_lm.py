@@ -68,12 +68,39 @@ SUITE_DIR = os.path.join(DATA, "lm_lora_suite")
 HOLD_ROUNDS = {"r7", "r8"}
 
 
+def suite_line(fac, cast, T, split, origin=None, culprits=None):
+    """One corpus line of the suite: the tags the vocabulary (`fac`) knows, in order, with their steps; None if
+    fewer than 4 are left."""
+    from hierarchy import line_stage
+    from treegen import rating, step_of
+    rt = rating(T)
+    tags = [t for t in dict.fromkeys(T) if t in fac.of and t not in CAST_TAGS]
+    if len(tags) < 4:
+        return None
+    st = line_stage(T) if rt == "nsfw" else None
+    steps = [step_of(rt, fac(t)) for t in tags]
+    d = {
+        "cast": cast,
+        "rating": rt,
+        "stage": None if st is None else int(round(st)),
+        "tags": tags,
+        "steps": steps,
+        "split": split,
+    }
+    if origin:
+        d["origin"] = origin
+    if culprits:
+        c_clean = [t for t in culprits if t in fac.of]
+        if c_clean:
+            d["culprits"] = c_clean
+    return d
+
+
 def build_suite(_args=None):
     """Build clean 4-split corpus (danbooru, ts, keep, fail) with visual back-translation deleted
     and r7/r8 held out for zero-leakage offline validation."""
-    from hierarchy import line_stage
     from multicast import library
-    from treegen import Facets, TREES, rating, step_of
+    from treegen import Facets, TREES
 
     usable, count, is_anomaly = make_usable_fn()
 
@@ -185,45 +212,22 @@ def build_suite(_args=None):
     fac = Facets(vocab)
     refine_facets(fac)
 
-    def make_line(cast, T, split, origin=None, culprits=None):
-        rt = rating(T)
-        tags = [t for t in dict.fromkeys(T) if t in fac.of and t not in CAST_TAGS]
-        if len(tags) < 4:
-            return None
-        st = line_stage(T) if rt == "nsfw" else None
-        steps = [step_of(rt, fac(t)) for t in tags]
-        d = {
-            "cast": cast,
-            "rating": rt,
-            "stage": None if st is None else int(round(st)),
-            "tags": tags,
-            "steps": steps,
-            "split": split,
-        }
-        if origin:
-            d["origin"] = origin
-        if culprits:
-            c_clean = [t for t in culprits if t in fac.of]
-            if c_clean:
-                d["culprits"] = c_clean
-        return d
-
     corpus = []
     for cast, T in danbooru_raw:
-        L = make_line(cast, T, "danbooru")
+        L = suite_line(fac, cast, T, "danbooru")
         if L:
             corpus.append(L)
     for cast, T in ts_raw:
-        L = make_line(cast, T, "ts")
+        L = suite_line(fac, cast, T, "ts")
         if L:
             corpus.append(L)
     for cast, T, orig in keep_raw:
         sp = "keep_hold_r78" if orig in HOLD_ROUNDS else "keep"
-        L = make_line(cast, T, sp, origin=orig)
+        L = suite_line(fac, cast, T, sp, origin=orig)
         if L:
             corpus.append(L)
     for cast, T, culprits, orig in fail_raw:
-        L = make_line(cast, T, "fail", origin=orig, culprits=culprits)
+        L = suite_line(fac, cast, T, "fail", origin=orig, culprits=culprits)
         if L:
             corpus.append(L)
 
@@ -434,6 +438,49 @@ def loss_of(net, x, no, pad):
     return F.cross_entropy(logits.reshape(-1, logits.shape[-1]), y.reshape(-1), ignore_index=-100)
 
 
+def train_lora(net, name, corpus, tr_idx, va_idx, ix, pad, dev, rng, w_cfg, is_fail, max_ep, lr):
+    """One LoRA on the frozen base (train_all stage 2; lora_retrain.py): AdamW, early stop after 5 epochs without a
+    better held-out loss. The best epoch's adapter weights and its held-out loss."""
+    net.set_lora_weights(**w_cfg)
+    net.freeze_base_only_lora(name)
+    params = [p for p in net.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=1e-2)
+    enc_fn = encode_fail_line if is_fail else (lambda L, ix_, r_: encode(L, ix_, r_, 0.25, "r8"))
+    va_fn = encode_fail_line if is_fail else (lambda L, ix_, r_: encode(L, ix_, r_, 0.0, "r8"))
+    va_items = [va_fn(corpus[i], ix, random.Random(i)) for i in va_idx]
+    best_val = None
+    best_ep = 0
+    best_lora_sd = None
+    for ep in range(max_ep):
+        net.train()
+        tr_items = [enc_fn(corpus[i], ix, rng) for i in tr_idx]
+        rng.shuffle(tr_items)
+        tot, n = 0.0, 0
+        for x, no in make_batches(tr_items, pad, dev, 64):
+            loss = loss_of(net, x, no, pad)
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            opt.step()
+            tot += float(loss.detach()) * len(x)
+            n += len(x)
+        net.eval()
+        with torch.no_grad():
+            vl = sum(float(loss_of(net, x, no, pad)) * len(x) for x, no in make_batches(va_items, pad, dev, 128))
+            vloss = vl / len(va_items)
+        mark = ""
+        if best_val is None or vloss < best_val:
+            best_val = vloss
+            best_ep = ep + 1
+            mark = "  best"
+            best_lora_sd = {k: v.detach().cpu().clone() for k, v in net.loras[name].state_dict().items()}
+        print(f"[LoRA_{name}] ep {ep + 1:2d}: train {tot / n:.3f}  val {vloss:.3f} (ppl {math.exp(vloss):.1f}){mark}",
+              flush=True)
+        if ep + 1 - best_ep >= 5:
+            break
+    return best_lora_sd, best_val
+
+
 def train_all(_args=None):
     """1) Train Base on pure Danbooru (danbooru split)
        2) Freeze Base and train LoRA_ts on tag screening (ts split)
@@ -536,43 +583,8 @@ def train_all(_args=None):
     for name, tr_idx, va_idx, w_cfg, is_fail, max_ep, lr in lora_tasks:
         print(f"\n=== Stage 2.{name}: Training LoRA_{name} ({len(tr_idx)} train, {len(va_idx)} val) on Frozen Base ===",
               flush=True)
-        net.set_lora_weights(**w_cfg)
-        net.freeze_base_only_lora(name)
-        params = [p for p in net.parameters() if p.requires_grad]
-        opt = torch.optim.AdamW(params, lr=lr, weight_decay=1e-2)
-        enc_fn = encode_fail_line if is_fail else (lambda L, ix_, r_: encode(L, ix_, r_, 0.25, "r8"))
-        va_fn = encode_fail_line if is_fail else (lambda L, ix_, r_: encode(L, ix_, r_, 0.0, "r8"))
-        va_items = [va_fn(corpus[i], ix, random.Random(i)) for i in va_idx]
-        best_val = None
-        best_ep = 0
-        best_lora_sd = None
-        for ep in range(max_ep):
-            net.train()
-            tr_items = [enc_fn(corpus[i], ix, rng) for i in tr_idx]
-            rng.shuffle(tr_items)
-            tot, n = 0.0, 0
-            for x, no in make_batches(tr_items, pad, dev, 64):
-                loss = loss_of(net, x, no, pad)
-                opt.zero_grad()
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(params, 1.0)
-                opt.step()
-                tot += float(loss.detach()) * len(x)
-                n += len(x)
-            net.eval()
-            with torch.no_grad():
-                vl = sum(float(loss_of(net, x, no, pad)) * len(x) for x, no in make_batches(va_items, pad, dev, 128))
-                vloss = vl / len(va_items)
-            mark = ""
-            if best_val is None or vloss < best_val:
-                best_val = vloss
-                best_ep = ep + 1
-                mark = "  best"
-                best_lora_sd = {k: v.detach().cpu().clone() for k, v in net.loras[name].state_dict().items()}
-            print(f"[LoRA_{name}] ep {ep + 1:2d}: train {tot / n:.3f}  val {vloss:.3f} (ppl {math.exp(vloss):.1f}){mark}",
-                  flush=True)
-            if ep + 1 - best_ep >= 5:
-                break
+        best_lora_sd, best_val = train_lora(net, name, corpus, tr_idx, va_idx, ix, pad, dev, rng, w_cfg, is_fail,
+                                            max_ep, lr)
         if best_lora_sd is not None:
             net.loras[name].load_state_dict(best_lora_sd)
             torch.save(best_lora_sd, os.path.join(SUITE_DIR, f"lora_{name}.pt"))

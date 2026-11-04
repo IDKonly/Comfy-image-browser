@@ -61,12 +61,13 @@ def scene_tags(text):
 
 
 class Near:
-    """Closeness of a prompt to the user's own lines (r6_argon's corpus without its pretraining lines)."""
-    def __init__(self):
-        ref = set()
-        for L in json.load(open(os.path.join(DATA, "lm_r6_argon", "corpus.json"), encoding="utf-8"))["corpus"]:
-            if not L.get("pre"):
-                ref.add((L["cast"], frozenset(set(L["tags"]) - CAST_TAGS)))
+    """Closeness of a prompt to the user's own lines (r6_argon's corpus without its pretraining lines, or `lines`:
+    (cast, tags) pairs)."""
+    def __init__(self, lines=None):
+        if lines is None:
+            lines = [(L["cast"], L["tags"]) for L in json.load(open(os.path.join(DATA, "lm_r6_argon", "corpus.json"),
+                                                                      encoding="utf-8"))["corpus"] if not L.get("pre")]
+        ref = {(c, frozenset(set(T) - CAST_TAGS)) for c, T in lines}
         self.ref = list(ref)
         self.inv = collections.defaultdict(list)
         for i, (_, S) in enumerate(self.ref):
