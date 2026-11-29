@@ -7,13 +7,33 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use comfyview_gpui::{
-    ime, masonry, selectable_text, tokio_bridge, win32_shell, PocItemStatus, PocVerifyReport,
+    app_state::{
+        self, collect_shortcut_guard, should_dispatch_viewer_shortcut, ActiveOverlay,
+        AutoClassifyPreview, EscapeLayerStack, FolderActionConfirm, FolderActionKind,
+        FolderActionsMenuState, ImageToolTab, LibraryViewModel, PromptStudioTab, SessionViewModel,
+        ShortcutsConfig, ToastLevel, ToastQueue, UndoStack, ViewMode, ViewerCommand,
+    },
+    elements::{
+        batch_crop_canvas::{render_crop_toolbar, BatchCropCanvasElement, BatchCropState},
+        compare_pane::{
+            render_compare_controls_bar, render_compare_diff_panel, ComparePaneElement,
+            CompareState,
+        },
+        tag_picker_grid::{render_tag_picker_toolbar, TagPickerGrid, TagPickerState},
+        zoom_pan::{render_zoom_toolbar, ZoomPanState, ZoomPanViewer},
+    },
+    ime, masonry, selectable_text, theme, tokio_bridge, win32_shell, PocItemStatus,
+    PocVerifyReport,
 };
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Sizable as _, StyledExt as _};
 use gpui_kit::{
-    div, point, px, rgb, size, AnyWindowHandle, App, AppContext, AsyncApp, AsyncWindowContext,
-    Bounds, ClickEvent, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowBounds, WindowOptions,
+    div, point, px, rgb, rgba, size, AnyWindowHandle, App, AppContext, AsyncApp,
+    AsyncWindowContext, Bounds, ClickEvent, Context, ElementId, Entity, ExternalPaths,
+    FocusHandle, Focusable as _, InteractiveElement, IntoElement, KeystrokeEvent, ParentElement,
+    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    WindowBounds, WindowOptions,
 };
 
 const VERIFY_SCROLL_FRAMES: usize = 120;
@@ -62,16 +82,20 @@ impl PocTab {
 
 struct CliArgs {
     verify_mode: bool,
+    poc_tabs: bool,
     json_out: Option<PathBuf>,
 }
 
 fn parse_cli_args() -> CliArgs {
     let mut verify_mode = false;
+    let mut poc_tabs = false;
     let mut json_out = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--poc-verify" {
             verify_mode = true;
+        } else if arg == "--poc-tabs" {
+            poc_tabs = true;
         } else if arg == "--json-out" {
             if let Some(path) = args.next() {
                 json_out = Some(PathBuf::from(path));
@@ -82,6 +106,7 @@ fn parse_cli_args() -> CliArgs {
     }
     CliArgs {
         verify_mode,
+        poc_tabs,
         json_out,
     }
 }
@@ -1322,10 +1347,967 @@ fn run_verify_step(
         .detach();
 }
 
-fn main() {
-    let args = parse_cli_args();
-    let verify_mode = args.verify_mode;
-    let json_out = args.json_out;
+// ---------------------------------------------------------------------------
+// M2.1a ComfyShellApp (Pre-Link Pure GPUI Shell Preview)
+// ---------------------------------------------------------------------------
+
+struct ComfyShellApp {
+    hwnd: Option<isize>,
+    ime_active_flag: Arc<AtomicBool>,
+    ime_hook_installed: bool,
+    wm_drop_fallback_installed: bool,
+    focus_handle: FocusHandle,
+    session: SessionViewModel,
+    library: LibraryViewModel,
+    shortcuts: ShortcutsConfig,
+    undo_stack: UndoStack,
+    toasts: ToastQueue,
+    escape_stack: EscapeLayerStack,
+    active_overlay: ActiveOverlay,
+    folder_menu_open: bool,
+    sidebar_open: bool,
+    debug_panel_open: bool,
+    search_input: Entity<InputState>,
+    masonry_state: Rc<RefCell<masonry::MasonryState>>,
+    zoom_state: Entity<ZoomPanState>,
+    compare_state: Entity<CompareState>,
+    crop_state: Entity<BatchCropState>,
+    tag_picker_state: Entity<TagPickerState>,
+    custom_ime_inputs: Vec<Entity<ime::ImeTextInputState>>,
+    last_dropped_paths: Vec<PathBuf>,
+    _subscriptions: Vec<Subscription>,
+    _drop_pump_task: Option<Task<()>>,
+}
+
+impl ComfyShellApp {
+    fn new(
+        hwnd: Option<isize>,
+        ime_active_flag: Arc<AtomicBool>,
+        ime_hook_installed: bool,
+        wm_drop_fallback_installed: bool,
+        drop_rx: async_channel::Receiver<Vec<PathBuf>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search tags (/ )..."));
+        let zoom_state = cx.new(ZoomPanState::new);
+        let compare_state = cx.new(CompareState::new);
+        let crop_state = cx.new(|cx| BatchCropState::new(window, cx));
+        let tag_picker_state = cx.new(|_| {
+            TagPickerState::new(vec![
+                "1girl".into(),
+                "blue_eyes".into(),
+                "cinematic_lighting".into(),
+                "hair".into(),
+                "long_hair".into(),
+                "masterpiece".into(),
+                "silver_hair".into(),
+                "solo".into(),
+            ])
+        });
+
+        let poc_items = masonry::generate_poc_items(24);
+        let masonry_state = Rc::new(RefCell::new(masonry::MasonryState::new(
+            poc_items,
+            4,
+            masonry::DEFAULT_MAX_CACHE_ENTRIES,
+            masonry::DEFAULT_MAX_CACHE_BYTES,
+        )));
+
+        let mut subs = Vec::new();
+        for ent_obs in [
+            cx.observe(&zoom_state, |_, _, cx| cx.notify()),
+            cx.observe(&compare_state, |_, _, cx| cx.notify()),
+            cx.observe(&crop_state, |_, _, cx| cx.notify()),
+            cx.observe(&tag_picker_state, |_, _, cx| cx.notify()),
+        ] {
+            subs.push(ent_obs);
+        }
+
+        let drop_pump = cx.spawn(async move |weak_self, cx: &mut AsyncApp| {
+            while let Ok(paths) = drop_rx.recv().await {
+                if weak_self
+                    .update(cx, |this, cx| this.handle_external_paths(paths, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut toasts = ToastQueue::default();
+        toasts.push("ComfyView GPUI dark shell ready", ToastLevel::Info);
+
+        Self {
+            hwnd,
+            ime_active_flag,
+            ime_hook_installed,
+            wm_drop_fallback_installed,
+            focus_handle,
+            session: SessionViewModel::default(),
+            library: LibraryViewModel::default(),
+            shortcuts: ShortcutsConfig::default(),
+            undo_stack: UndoStack::default(),
+            toasts,
+            escape_stack: EscapeLayerStack::default(),
+            active_overlay: ActiveOverlay::None,
+            folder_menu_open: false,
+            sidebar_open: true,
+            debug_panel_open: false,
+            search_input,
+            masonry_state,
+            zoom_state,
+            compare_state,
+            crop_state,
+            tag_picker_state,
+            custom_ime_inputs: Vec::new(),
+            last_dropped_paths: Vec::new(),
+            _subscriptions: subs,
+            _drop_pump_task: Some(drop_pump),
+        }
+    }
+
+    fn set_folder_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.folder_menu_open = open;
+        if open {
+            self.escape_stack.push("folder-menu", 50);
+        } else {
+            self.escape_stack.pop("folder-menu");
+        }
+        cx.notify();
+    }
+
+    fn open_overlay(&mut self, overlay: ActiveOverlay, cx: &mut Context<Self>) {
+        for id in [
+            "settings-modal",
+            "open-folder-dialog",
+            "nas-move-dialog",
+            "prompt-studio",
+            "image-tools",
+            "tag-refiner",
+            "folder-confirm",
+        ] {
+            self.escape_stack.pop(id);
+        }
+        match &overlay {
+            ActiveOverlay::None => {}
+            ActiveOverlay::Settings => self.escape_stack.push("settings-modal", 40),
+            ActiveOverlay::OpenFolder => self.escape_stack.push("open-folder-dialog", 40),
+            ActiveOverlay::NasMove => self.escape_stack.push("nas-move-dialog", 40),
+            ActiveOverlay::PromptStudio(_) => self.escape_stack.push("prompt-studio", 30),
+            ActiveOverlay::ImageTools(_) => self.escape_stack.push("image-tools", 30),
+            ActiveOverlay::TagRefiner => self.escape_stack.push("tag-refiner", 35),
+            ActiveOverlay::Confirm(_) => self.escape_stack.push("folder-confirm", 40),
+        }
+        self.active_overlay = overlay;
+        cx.notify();
+    }
+
+    fn close_overlay(&mut self, cx: &mut Context<Self>) {
+        self.open_overlay(ActiveOverlay::None, cx);
+    }
+
+    fn set_debug_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.debug_panel_open = open;
+        if open {
+            self.escape_stack.push("debug-panel", 20);
+        } else {
+            self.escape_stack.pop("debug-panel");
+        }
+        cx.notify();
+    }
+
+    fn custom_input_focus_and_ime(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let cmp = self.compare_state.read(cx);
+        let selectable_focused = cmp.diff_text_a.read(cx).focus_handle(cx).is_focused(window)
+            || cmp.diff_text_b.read(cx).focus_handle(cx).is_focused(window);
+        let mut custom_ime_focused = false;
+        let mut custom_ime_composing = false;
+        for ime_ent in &self.custom_ime_inputs {
+            let s = ime_ent.read(cx);
+            if s.focus_handle(cx).is_focused(window) {
+                custom_ime_focused = true;
+                if s.should_suppress_action_for_ime(s.hwnd) {
+                    custom_ime_composing = true;
+                    break;
+                }
+            }
+        }
+        (custom_ime_composing, selectable_focused || custom_ime_focused)
+    }
+
+    fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        self.library.view_mode = mode;
+        self.set_folder_menu_open(false, cx);
+        self.close_overlay(cx);
+        let triage = mode == ViewMode::Triage;
+        self.masonry_state.borrow_mut().set_triage_mode(triage);
+        let cols = match mode {
+            ViewMode::Triage => self.session.triage_columns,
+            ViewMode::Batch => self.session.batch_columns,
+            _ => self.session.single_columns,
+        };
+        self.masonry_state.borrow_mut().set_cols(cols);
+        cx.notify();
+    }
+
+    fn handle_external_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let normalized = win32_shell::normalize_dropped_paths(&paths);
+        if normalized.is_empty() {
+            return;
+        }
+        let count = normalized.len();
+        self.last_dropped_paths = normalized;
+        self.toasts
+            .push(format!("Received {count} dropped path(s)"), ToastLevel::Success);
+        cx.notify();
+    }
+
+    fn open_folder_action_confirm(&mut self, kind: FolderActionKind, cx: &mut Context<Self>) {
+        self.set_folder_menu_open(false, cx);
+        let folder = self
+            .session
+            .folder_path
+            .clone()
+            .unwrap_or_else(|| "No folder open (preview)".to_string());
+        let confirm = match kind {
+            FolderActionKind::AutoClassify => FolderActionConfirm::AutoClassify(AutoClassifyPreview {
+                folder,
+                recursive: self.session.recursive,
+                total_moved: 0,
+                folder_summary: Vec::new(),
+                non_undoable: true,
+            }),
+            FolderActionKind::MoveNsfw => FolderActionConfirm::MoveNsfw(
+                app_state::MoveNsfwPreview {
+                    folder,
+                    recursive: self.session.recursive,
+                    target_subdir: "nsfw".to_string(),
+                    tag_count: 0,
+                    planned_moves: None,
+                    scanned: None,
+                },
+            ),
+            FolderActionKind::MoveToNas => FolderActionConfirm::MoveToNas(
+                app_state::MoveToNasPlan {
+                    source_paths: Vec::new(),
+                    remote_folder: String::new(),
+                    delete_local: false,
+                },
+            ),
+        };
+        self.open_overlay(ActiveOverlay::Confirm(confirm), cx);
+    }
+
+    fn dispatch_command(
+        &mut self,
+        cmd: ViewerCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match cmd {
+            ViewerCommand::ToggleDebugPanel => {
+                self.set_debug_panel_open(!self.debug_panel_open, cx);
+            }
+            ViewerCommand::EscapeTopLayer => {
+                if matches!(self.active_overlay, ActiveOverlay::ImageTools(ImageToolTab::BatchCrop)) {
+                    let cleared = self.crop_state.update(cx, |s, cx| s.handle_escape(cx));
+                    if cleared {
+                        return;
+                    }
+                }
+                if self.folder_menu_open {
+                    self.set_folder_menu_open(false, cx);
+                } else if self.active_overlay != ActiveOverlay::None {
+                    self.close_overlay(cx);
+                } else if self.debug_panel_open {
+                    self.set_debug_panel_open(false, cx);
+                }
+            }
+            ViewerCommand::ToggleBatchView => {
+                let next = if self.library.view_mode == ViewMode::Batch {
+                    ViewMode::Single
+                } else {
+                    ViewMode::Batch
+                };
+                self.set_view_mode(next, cx);
+            }
+            ViewerCommand::ToggleTriageView => {
+                let next = if self.library.view_mode == ViewMode::Triage {
+                    ViewMode::Single
+                } else {
+                    ViewMode::Triage
+                };
+                self.set_view_mode(next, cx);
+            }
+            ViewerCommand::ToggleCompareView => {
+                let next = if self.library.view_mode == ViewMode::Compare {
+                    ViewMode::Single
+                } else {
+                    ViewMode::Compare
+                };
+                self.set_view_mode(next, cx);
+            }
+            ViewerCommand::FocusSearch => {
+                self.sidebar_open = true;
+                self.search_input.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            }
+            ViewerCommand::UndoLastMove => {
+                if let Some(action) = self.undo_stack.pop() {
+                    self.toasts.push(
+                        format!("Undid {:?} ({} item(s))", action.kind, action.items.len()),
+                        ToastLevel::Info,
+                    );
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let mode = self.library.view_mode;
+        let menu_state = FolderActionsMenuState {
+            has_folder: self.session.folder_path.is_some(),
+            has_selection_or_current: !self.library.images.is_empty(),
+            nsfw_tags_configured: false,
+        };
+
+        let mut mode_bar = div().flex().items_center().gap_1();
+        for vm in ViewMode::ALL {
+            let active = mode == vm;
+            mode_bar = mode_bar.child(
+                Button::new(("shell-mode", vm as usize))
+                    .xsmall()
+                    .with_variant(if active {
+                        gpui_kit::component::button::ButtonVariant::Primary
+                    } else {
+                        gpui_kit::component::button::ButtonVariant::Ghost
+                    })
+                    .label(vm.label())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_view_mode(vm, cx))),
+            );
+        }
+
+        let mut header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .bg(rgb(theme::SOLID_PANEL))
+            .border_b_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_bold()
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child("ComfyView GPUI"),
+                    )
+                    .child(mode_bar),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        Button::new("shell-folder-actions")
+                            .xsmall()
+                            .secondary()
+                            .label("Folder Actions")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_folder_menu_open(!this.folder_menu_open, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("shell-prompt-studio")
+                            .xsmall()
+                            .ghost()
+                            .label("Prompt Studio")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_overlay(
+                                    ActiveOverlay::PromptStudio(PromptStudioTab::Workshop),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("shell-image-tools")
+                            .xsmall()
+                            .ghost()
+                            .label("Image Tools")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_overlay(
+                                    ActiveOverlay::ImageTools(ImageToolTab::BatchCrop),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("shell-debug")
+                            .xsmall()
+                            .ghost()
+                            .label("Debug")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_debug_panel_open(!this.debug_panel_open, cx);
+                            })),
+                    ),
+            );
+
+        if self.folder_menu_open {
+            header = header.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(theme::SOLID_CARD))
+                    .border_1()
+                    .border_color(rgba(theme::BORDER_DEFAULT))
+                    .child(
+                        Button::new("fa-auto-classify")
+                            .xsmall()
+                            .ghost()
+                            .label(if menu_state.can_run(FolderActionKind::AutoClassify) {
+                                "Auto-Classify..."
+                            } else {
+                                "Auto-Classify (Preview)..."
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_folder_action_confirm(FolderActionKind::AutoClassify, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("fa-move-nsfw")
+                            .xsmall()
+                            .ghost()
+                            .label("Move NSFW...")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_folder_action_confirm(FolderActionKind::MoveNsfw, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("fa-move-nas")
+                            .xsmall()
+                            .ghost()
+                            .label("Move to NAS...")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_folder_action_confirm(FolderActionKind::MoveToNas, cx);
+                            })),
+                    ),
+            );
+        }
+
+        header
+    }
+
+    fn render_stage(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        match &self.active_overlay {
+            ActiveOverlay::PromptStudio(tab) => {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(theme::SOLID_BASE))
+                    .p_4()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(format!("Prompt Studio — {}", tab.label())),
+                            )
+                            .child(
+                                Button::new("close-prompt-studio")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("Close")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_overlay(cx);
+                                    })),
+                            ),
+                    )
+                    .child(render_tag_picker_toolbar(&self.tag_picker_state, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .rounded_md()
+                            .bg(rgb(theme::SOLID_CANVAS))
+                            .child(TagPickerGrid::new(
+                                "shell-tag-picker",
+                                self.tag_picker_state.clone(),
+                                cx,
+                            )),
+                    );
+            }
+            ActiveOverlay::ImageTools(tab) => {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(theme::SOLID_CANVAS))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_1p5()
+                            .bg(rgb(theme::SOLID_PANEL))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(format!("Image Tools — {}", tab.label())),
+                            )
+                            .child(
+                                Button::new("close-image-tools")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("Close")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_overlay(cx);
+                                    })),
+                            ),
+                    )
+                    .child(render_crop_toolbar(&self.crop_state, None, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(BatchCropCanvasElement::new("shell-batch-crop", self.crop_state.clone())),
+                    );
+            }
+            ActiveOverlay::Confirm(confirm) => {
+                let desc = match confirm {
+                    FolderActionConfirm::AutoClassify(p) => {
+                        format!("Confirm Auto-Classify for '{}' (non-undoable on disk)", p.folder)
+                    }
+                    FolderActionConfirm::MoveNsfw(p) => {
+                        format!("Confirm Move NSFW into '{}/{}'", p.folder, p.target_subdir)
+                    }
+                    FolderActionConfirm::MoveToNas(p) => {
+                        format!("Confirm Move {} item(s) to NAS", p.source_paths.len())
+                    }
+                };
+                return div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(theme::SOLID_CANVAS))
+                    .child(
+                        div()
+                            .w(px(420.0))
+                            .p_4()
+                            .rounded_lg()
+                            .bg(rgb(theme::SOLID_PANEL))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_DEFAULT))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(div().text_sm().text_color(rgb(theme::TEXT_PRIMARY)).child(desc))
+                            .child(
+                                Button::new("dismiss-folder-confirm")
+                                    .small()
+                                    .secondary()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_overlay(cx);
+                                    })),
+                            ),
+                    );
+            }
+            _ => {}
+        }
+
+        match self.library.view_mode {
+            ViewMode::Single => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .bg(rgb(theme::SOLID_CANVAS))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(ZoomPanViewer::new("shell-zoom-pan", self.zoom_state.clone())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .py_2()
+                        .child(render_zoom_toolbar(&self.zoom_state, None, cx)),
+                ),
+            ViewMode::Batch | ViewMode::Triage => div()
+                .flex_1()
+                .bg(rgb(theme::SOLID_CANVAS))
+                .child(masonry::MasonryGrid::new(
+                    "shell-masonry",
+                    Rc::clone(&self.masonry_state),
+                )),
+            ViewMode::Compare => {
+                let (slot_count, show_diff) = {
+                    let s = self.compare_state.read(cx);
+                    (s.slot_count, s.show_diff)
+                };
+                let mut panes = div().flex_1().flex().gap_1().p_1();
+                for i in 0..slot_count {
+                    panes = panes.child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .child(ComparePaneElement::new(
+                                ("shell-cmp", i),
+                                i,
+                                self.compare_state.clone(),
+                            )),
+                    );
+                }
+                let mut stage = div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(theme::SOLID_CANVAS))
+                    .child(render_compare_controls_bar(&self.compare_state, cx))
+                    .child(panes);
+                if show_diff {
+                    stage = stage.child(render_compare_diff_panel(&self.compare_state, cx));
+                }
+                stage
+            }
+        }
+    }
+}
+
+impl Render for ComfyShellApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_sidebar =
+            self.sidebar_open && matches!(self.library.view_mode, ViewMode::Single | ViewMode::Batch);
+        let show_inspector = self.library.show_inspector();
+        let last_toast = self.toasts.items().back().map(|t| t.message.clone());
+
+        let mut body = div().flex_1().flex().min_h(px(0.0));
+        if show_sidebar {
+            body = body.child(
+                div()
+                    .w(px(self.session.single_sidebar_width))
+                    .h_full()
+                    .p_3()
+                    .bg(rgb(theme::SOLID_PANEL))
+                    .border_r_1()
+                    .border_color(rgba(theme::BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(Input::new(&self.search_input).small())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Folder & Filter Sidebar (M2.1b wiring target)"),
+                    ),
+            );
+        }
+
+        body = body.child(self.render_stage(cx));
+
+        if show_inspector {
+            body = body.child(
+                div()
+                    .w(px(320.0))
+                    .h_full()
+                    .p_3()
+                    .bg(rgb(theme::SOLID_PANEL))
+                    .border_l_1()
+                    .border_color(rgba(theme::BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_bold()
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child("Inspector"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Metadata, Similarity Search & Danbooru (auto-hidden in Triage/Compare)"),
+                    ),
+            );
+        }
+
+        let mut root = div()
+            .id("comfy-shell-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme::SOLID_BASE))
+            .text_color(rgb(theme::TEXT_PRIMARY))
+            .key_context("ViewerWorkspace")
+            .track_focus(&self.focus_handle)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                this.handle_external_paths(paths.paths().to_vec(), cx);
+            }))
+            .child(self.render_header(cx))
+            .child(body);
+
+        if self.debug_panel_open {
+            root = root.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .bg(rgb(theme::SOLID_NESTED))
+                    .border_t_1()
+                    .border_color(rgba(theme::BORDER_DEFAULT))
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!(
+                        "DebugPanel (Ctrl+Alt+D): HWND={:?} ime_hook={} wm_drop_fallback={} ime_active={} drops={}",
+                        self.hwnd,
+                        self.ime_hook_installed,
+                        self.wm_drop_fallback_installed,
+                        self.ime_active_flag.load(Ordering::Acquire),
+                        self.last_dropped_paths.len()
+                    )),
+            );
+        }
+
+        if let Some(msg) = last_toast {
+            root = root.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(theme::TINT_INFO))
+                    .border_t_1()
+                    .border_color(rgba(theme::BORDER_SUBTLE))
+                    .text_xs()
+                    .text_color(rgb(theme::ACCENT_BLUE_TEXT))
+                    .child(msg),
+            );
+        }
+
+        root
+    }
+}
+
+fn handle_comfy_keystroke(
+    ent: &Entity<ComfyShellApp>,
+    event: &KeystrokeEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (custom_ime_composing, custom_text_input_focused, custom_ime_inputs) = {
+        let s = ent.read(cx);
+        let (ime_comp, focused) = s.custom_input_focus_and_ime(window, cx);
+        (ime_comp, focused, s.custom_ime_inputs.clone())
+    };
+
+    if custom_ime_composing
+        && matches!(event.keystroke.key.as_str(), "enter" | "return" | "escape")
+    {
+        for ime_ent in &custom_ime_inputs {
+            let matches_focused = {
+                let s = ime_ent.read(cx);
+                s.focus_handle(cx).is_focused(window) && s.should_suppress_action_for_ime(s.hwnd)
+            };
+            if matches_focused {
+                ime_ent.update(cx, |s, cx| match event.keystroke.key.as_str() {
+                    "enter" | "return" => {
+                        let _ = s.handle_enter(window, cx);
+                    }
+                    "escape" => {
+                        let _ = s.handle_escape(window, cx);
+                    }
+                    _ => {}
+                });
+                break;
+            }
+        }
+        cx.stop_propagation();
+        return;
+    }
+
+    if app_state::intercept_component_input_ime_keystroke(
+        event,
+        custom_ime_composing,
+        window,
+        cx,
+    ) {
+        return;
+    }
+
+    let (
+        shortcuts,
+        has_images,
+        context_menu_open,
+        dropdown_open,
+        overlay_open,
+        debug_panel_open,
+        hwnd_opt,
+        ime_active_flag,
+    ) = {
+        let s = ent.read(cx);
+        (
+            s.shortcuts.clone(),
+            !s.library.images.is_empty(),
+            false,
+            s.folder_menu_open,
+            s.active_overlay != ActiveOverlay::None,
+            s.debug_panel_open,
+            s.hwnd,
+            Arc::clone(&s.ime_active_flag),
+        )
+    };
+
+    let Some(cmd) = shortcuts.resolve_keystroke(&event.keystroke, has_images) else {
+        return;
+    };
+
+    let guard = collect_shortcut_guard(
+        hwnd_opt,
+        &ime_active_flag,
+        custom_ime_composing,
+        custom_text_input_focused,
+        context_menu_open,
+        dropdown_open,
+        overlay_open,
+        debug_panel_open,
+        window,
+        cx,
+    );
+
+    if should_dispatch_viewer_shortcut(cmd, &guard) {
+        let _ = ent.update(cx, |this, cx| this.dispatch_command(cmd, window, cx));
+        cx.stop_propagation();
+    }
+}
+
+fn run_comfy_shell() {
+    gpui_kit::application().run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        theme::init_theme(cx);
+        ime::bind_ime_text_input_keys(cx);
+        selectable_text::ensure_key_bindings(cx);
+        app_state::bind_viewer_fixed_keys(cx);
+
+        let tokio_rt = match tokio_bridge::AppTokioRuntime::new() {
+            Ok(rt) => Some(rt),
+            Err(err) => {
+                log::error!("AppTokioRuntime failed to start: {err}");
+                None
+            }
+        };
+        let tokio_rt = Arc::new(Mutex::new(tokio_rt));
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1360.), px(860.)),
+                cx,
+            ))),
+            ..Default::default()
+        };
+
+        let rt_for_close = Arc::clone(&tokio_rt);
+        let main_window_handle: Arc<Mutex<Option<AnyWindowHandle>>> = Arc::new(Mutex::new(None));
+        let main_window_for_close = Arc::clone(&main_window_handle);
+
+        cx.on_window_closed(move |cx, window_id| {
+            let is_main = main_window_for_close
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .is_some_and(|h| h.window_id() == window_id);
+            if is_main {
+                if let Ok(mut guard) = rt_for_close.lock() {
+                    if let Some(mut rt) = guard.take() {
+                        rt.shutdown(Duration::from_secs(2));
+                    }
+                }
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let (window_handle, app_entity) = gpui_kit::open_window(options, cx, move |window, cx| {
+            let hwnd = win32_shell::extract_win32_hwnd(window)
+                .ok()
+                .or_else(|| ime::extract_hwnd(window));
+            let ime_active_flag = Arc::new(AtomicBool::new(false));
+            let ime_hook_installed = hwnd
+                .is_some_and(|h| ime::install_ime_subclass_hook(h, ime_active_flag.clone()).is_ok());
+
+            let (drop_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(32);
+            let wm_drop_fallback_installed = hwnd.is_some_and(|h| {
+                let diag = win32_shell::inspect_ole_drop_target(h);
+                if diag.ole_drop_target_registered {
+                    false
+                } else if let Ok(res) = win32_shell::install_wm_dropfiles_fallback(h, drop_tx, false)
+                {
+                    if let Some(guard) = res.guard {
+                        guard.detach();
+                    }
+                    res.installed
+                } else {
+                    false
+                }
+            });
+
+            let entity = cx.new(|cx| {
+                ComfyShellApp::new(
+                    hwnd,
+                    ime_active_flag.clone(),
+                    ime_hook_installed,
+                    wm_drop_fallback_installed,
+                    drop_rx,
+                    window,
+                    cx,
+                )
+            });
+
+            let weak_ent = entity.downgrade();
+            cx.intercept_keystrokes(move |event: &KeystrokeEvent, window: &mut Window, cx: &mut App| {
+                let Some(ent) = weak_ent.upgrade() else {
+                    return;
+                };
+                handle_comfy_keystroke(&ent, event, window, cx);
+            })
+            .detach();
+
+            entity
+        })
+        .expect("open ComfyView GPUI main window");
+
+        if let Ok(mut guard) = main_window_handle.lock() {
+            *guard = Some(window_handle);
+        }
+        let _ = app_entity;
+    });
+}
+
+fn run_poc_mode(verify_mode: bool, json_out: Option<PathBuf>) {
     let exit_code = Arc::new(AtomicI32::new(if verify_mode { 1 } else { 0 }));
     let done_signal = Arc::new((Mutex::new(false), Condvar::new()));
 
@@ -1448,5 +2430,140 @@ fn main() {
     let code = exit_code.load(Ordering::Acquire);
     if code != 0 {
         std::process::exit(code);
+    }
+}
+
+fn main() {
+    let args = parse_cli_args();
+    if args.verify_mode || args.poc_tabs {
+        run_poc_mode(args.verify_mode, args.json_out);
+    } else {
+        run_comfy_shell();
+    }
+}
+
+#[cfg(test)]
+mod comfy_shell_tests {
+    use super::*;
+    use gpui_kit::{EntityInputHandler as _, TestAppContext, VisualTestContext};
+
+    #[gpui_kit::test]
+    fn comfy_shell_ime_guard_custom_text_focus_and_escape_stack_sync(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let (_drop_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(8);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1280.), px(800.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .expect("open ComfyShellApp test window");
+
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        // 1. Sync escape_stack across open/close helpers (header/close click equivalents)
+        shell_ent.update(&mut vcx, |s, cx| {
+            s.set_debug_panel_open(true, cx);
+            s.open_overlay(ActiveOverlay::PromptStudio(PromptStudioTab::Workshop), cx);
+            s.set_folder_menu_open(true, cx);
+            assert_eq!(s.escape_stack.top().map(|e| e.id.as_str()), Some("folder-menu"));
+
+            s.set_folder_menu_open(false, cx);
+            assert_eq!(s.escape_stack.top().map(|e| e.id.as_str()), Some("prompt-studio"));
+
+            s.close_overlay(cx);
+            assert_eq!(s.escape_stack.top().map(|e| e.id.as_str()), Some("debug-panel"));
+
+            s.set_debug_panel_open(false, cx);
+            assert!(s.escape_stack.is_empty());
+
+            // Open Prompt Studio overlay for IME escape leak check
+            s.open_overlay(ActiveOverlay::PromptStudio(PromptStudioTab::Workshop), cx);
+        });
+        vcx.run_until_parked();
+
+        // 2. Focus search_input with active marked_text_range -> Escape must NOT close Prompt Studio
+        let search_input = shell_ent.read_with(&vcx, |s, _| s.search_input.clone());
+        vcx.update(|window, cx| {
+            search_input.update(cx, |s, cx| {
+                s.focus_handle(cx).focus(window, cx);
+                s.replace_and_mark_text_in_range(None, "ㅎ", None, window, cx);
+                assert!(s.marked_text_range(window, cx).is_some());
+            });
+        });
+        vcx.run_until_parked();
+
+        vcx.simulate_keystrokes("escape");
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_ne!(
+                s.active_overlay,
+                ActiveOverlay::None,
+                "Escape during search_input IME composition must not close overlay"
+            );
+        });
+
+        // After composition was unmarked, Escape closes the overlay
+        vcx.simulate_keystrokes("escape");
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(s.active_overlay, ActiveOverlay::None);
+            assert!(s.escape_stack.is_empty());
+        });
+
+        // 3. Focused CompareDiffPanel SelectableTextState sets custom_text_input_focused = true
+        // so single-key shortcuts ('b' -> ToggleBatchView) do NOT fire while selecting diff text.
+        shell_ent.update(&mut vcx, |s, cx| {
+            s.set_view_mode(ViewMode::Compare, cx);
+        });
+        vcx.run_until_parked();
+
+        let diff_a = shell_ent.read_with(&vcx, |s, cx| s.compare_state.read(cx).diff_text_a.clone());
+        vcx.update(|window, cx| {
+            diff_a.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        vcx.run_until_parked();
+
+        vcx.simulate_keystrokes("b");
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(
+                s.library.view_mode,
+                ViewMode::Compare,
+                "single-key shortcut 'b' must be suppressed while CompareDiffPanel SelectableText is focused"
+            );
+        });
     }
 }

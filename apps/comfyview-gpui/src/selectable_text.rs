@@ -232,8 +232,16 @@ impl ShapedTextLayout {
                 let local_pos = point(rel_point.x, (rel_point.y - para.y_offset).clamp(px(0.0), max_y));
                 let local_ix = match para.line.closest_index_for_position(local_pos, self.line_height) {
                     Ok(ix) | Err(ix) => ix,
-                };
-                return clamp_to_char_boundary(&self.text, para.byte_start + local_ix);
+                }
+                .min(para.line.len());
+                let mut byte_idx = clamp_to_char_boundary(&self.text, para.byte_start + local_ix);
+                if byte_idx > para.byte_start
+                    && self.text.as_bytes().get(byte_idx - 1) == Some(&b'\r')
+                    && self.text.as_bytes().get(byte_idx) == Some(&b'\n')
+                {
+                    byte_idx -= 1;
+                }
+                return byte_idx;
             }
         }
 
@@ -1022,9 +1030,15 @@ pub fn word_range_at(text: &str, offset: usize) -> Range<usize> {
     }
 
     let mut idx = clamp_to_char_boundary(text, offset);
-    if idx == text.len() || text[idx..].starts_with('\n') {
+    if idx > 0
+        && text.as_bytes().get(idx) == Some(&b'\n')
+        && text.as_bytes().get(idx - 1) == Some(&b'\r')
+    {
+        idx -= 1;
+    }
+    if idx == text.len() || text[idx..].starts_with('\n') || text[idx..].starts_with('\r') {
         if let Some((prev_idx, prev_ch)) = text[..idx].char_indices().next_back() {
-            if prev_ch != '\n' {
+            if prev_ch != '\n' && prev_ch != '\r' {
                 idx = prev_idx;
             } else {
                 return idx..idx;
@@ -1061,15 +1075,24 @@ pub fn word_range_at(text: &str, offset: usize) -> Range<usize> {
     start..end
 }
 
-/// Returns the UTF-8 byte range of the line (`'\n'`-delimited) containing `offset`.
+/// Returns the UTF-8 byte range of the line (`'\n'`-delimited, stripping trailing `'\r'`) containing `offset`.
 pub fn line_range_at(text: &str, offset: usize) -> Range<usize> {
-    let idx = clamp_to_char_boundary(text, offset);
+    let mut idx = clamp_to_char_boundary(text, offset);
+    if idx > 0
+        && text.as_bytes().get(idx) == Some(&b'\n')
+        && text.as_bytes().get(idx - 1) == Some(&b'\r')
+    {
+        idx -= 1;
+    }
     let start = text[..idx].rfind('\n').map_or(0, |pos| pos + 1);
-    let end = text[idx..].find('\n').map_or(text.len(), |pos| idx + pos);
+    let mut end = text[idx..].find('\n').map_or(text.len(), |pos| idx + pos);
+    if end > start && text.as_bytes().get(end - 1) == Some(&b'\r') {
+        end -= 1;
+    }
     start..end
 }
 
-fn clipboard_matches(written: &str, read_back: Option<&str>) -> bool {
+pub(crate) fn clipboard_matches(written: &str, read_back: Option<&str>) -> bool {
     let Some(actual) = read_back else {
         return false;
     };
@@ -1081,7 +1104,7 @@ fn clipboard_matches(written: &str, read_back: Option<&str>) -> bool {
     actual == normalized
 }
 
-fn write_clipboard_with_retry(text: &str, cx: &mut App) -> bool {
+pub(crate) fn write_clipboard_with_retry(text: &str, cx: &mut App) -> bool {
     cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
     let initial_read = cx.read_from_clipboard().and_then(|item| item.text());
     if clipboard_matches(text, initial_read.as_deref()) {
@@ -1107,7 +1130,7 @@ fn write_clipboard_with_retry(text: &str, cx: &mut App) -> bool {
     false
 }
 
-fn read_clipboard_text_with_retry(expected: Option<&str>, cx: &mut App) -> Option<String> {
+pub(crate) fn read_clipboard_text_with_retry(expected: Option<&str>, cx: &mut App) -> Option<String> {
     let mut last = cx.read_from_clipboard().and_then(|item| item.text());
     let satisfied = |val: &Option<String>| match (val.as_deref(), expected) {
         (Some(actual), Some(exp)) => clipboard_matches(exp, Some(actual)),
@@ -1524,5 +1547,106 @@ mod tests {
         assert!(clipboard_matches(crlf_prompt, Some(crlf_prompt)));
         assert!(!clipboard_matches(crlf_prompt, None));
         assert!(!clipboard_matches(crlf_prompt, Some("other")));
+    }
+
+    #[gpui_kit::test]
+    fn test_crlf_far_right_hit_test_word_and_line_selection(cx: &mut TestAppContext) {
+        let crlf_prompt = "alpha\r\n한글 테스트\r\nomega";
+        let (mut vcx, _view, state) =
+            mount_selectable_text(crlf_prompt, size(px(400.), px(200.)), cx);
+
+        // Pure helper assertions around \r (offset 5) and \n (offset 6)
+        assert_eq!(word_range_at(crlf_prompt, 5), 0..5);
+        assert_eq!(word_range_at(crlf_prompt, 6), 0..5);
+        assert_eq!(line_range_at(crlf_prompt, 5), 0..5);
+        assert_eq!(line_range_at(crlf_prompt, 6), 0..5);
+        let line2_cr = crlf_prompt.find("\r\nomega").expect("line2 end");
+        assert_eq!(&crlf_prompt[line_range_at(crlf_prompt, line2_cr)], "한글 테스트");
+
+        let p_line1 = point_for_substr_start(&state, &vcx, "alpha");
+        let p_line2 = point_for_substr_start(&state, &vcx, "한글");
+        let far_right_x = px(350.0);
+
+        // hit_test_point far right (both inside and beyond element width) must clamp without exceeding byte_end
+        for probe_x in [far_right_x, px(480.0)] {
+            let hit_line1 = state
+                .read_with(&vcx, |s, _| s.hit_test_point(point(probe_x, p_line1.y)))
+                .expect("hit line 1");
+            assert!(hit_line1 <= 5, "line 1 hit {hit_line1} exceeded line 1 byte_end 5");
+
+            let hit_line2 = state
+                .read_with(&vcx, |s, _| s.hit_test_point(point(probe_x, p_line2.y)))
+                .expect("hit line 2");
+            assert!(
+                hit_line2 <= line2_cr,
+                "line 2 hit {hit_line2} exceeded line 2 byte_end {line2_cr}"
+            );
+        }
+
+        // Double-click at far right of line 1 & line 2 selects the last word, never empty ""
+        let far_right_1 = point(far_right_x, p_line1.y);
+        vcx.simulate_event(MouseDownEvent {
+            position: far_right_1,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_mouse_up(far_right_1, MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            state.read_with(&vcx, |s, _| s.selected_text()).as_deref(),
+            Some("alpha")
+        );
+
+        let far_right_2 = point(far_right_x, p_line2.y);
+        vcx.simulate_event(MouseDownEvent {
+            position: far_right_2,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_mouse_up(far_right_2, MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            state.read_with(&vcx, |s, _| s.selected_text()).as_deref(),
+            Some("테스트")
+        );
+
+        // Triple-click at far right of line 1 & line 2 selects the line WITHOUT trailing \r
+        vcx.simulate_event(MouseDownEvent {
+            position: far_right_1,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 3,
+            first_mouse: false,
+        });
+        vcx.simulate_mouse_up(far_right_1, MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            state.read_with(&vcx, |s, _| s.selected_text()).as_deref(),
+            Some("alpha")
+        );
+
+        vcx.simulate_event(MouseDownEvent {
+            position: far_right_2,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 3,
+            first_mouse: false,
+        });
+        vcx.simulate_mouse_up(far_right_2, MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            state.read_with(&vcx, |s, _| s.selected_text()).as_deref(),
+            Some("한글 테스트")
+        );
+
+        // Drag from far right of line 1 to far right of line 2 yields valid char boundaries with no orphan \r
+        vcx.simulate_mouse_down(far_right_1, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(far_right_2, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(far_right_2, MouseButton::Left, Modifiers::none());
+        let dragged = state
+            .read_with(&vcx, |s, _| s.selected_text())
+            .expect("dragged selection");
+        assert!(!dragged.ends_with('\r'), "dragged selection has orphan CR: {dragged:?}");
+        assert_eq!(dragged, "\r\n한글 테스트");
     }
 }

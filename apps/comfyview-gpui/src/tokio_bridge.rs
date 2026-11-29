@@ -1,8 +1,10 @@
 //! PoC Item 4: `smol` (GPUI) + `tokio` (Axum) runtime coexistence without deadlock or panic.
 
+use std::future::Future;
 use std::net::{SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -90,140 +92,165 @@ struct BridgeRouterState {
     echo_seq: AtomicU64,
 }
 
-/// Owns an isolated multi-thread Tokio runtime running Axum on `127.0.0.1:0`,
-/// bridged to GPUI's foreground executor via `async_channel` + `oneshot`.
-pub struct TokioBridge {
+/// Async shutdown hook executed during [`AppTokioRuntime::shutdown`] in LIFO order
+/// (e.g. stopping `MobileServerController` and `AiComposerService` before tearing down Tokio).
+pub type AsyncShutdownHook = Box<
+    dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static,
+>;
+
+/// Shared multi-thread Tokio runtime (`comfyview-tokio`) bridging background async services
+/// (`mobile-core`, `prompt-engine` AI Composer, scan/bridge streams) to GPUI's `smol` foreground.
+pub struct AppTokioRuntime {
     rt: Option<tokio::runtime::Runtime>,
-    bound_addr: SocketAddr,
-    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    server_task: Option<tokio::task::JoinHandle<()>>,
-    query_rx: async_channel::Receiver<BridgeQuery>,
-    is_shutdown: bool,
+    shutdown_hooks: Mutex<Vec<(String, AsyncShutdownHook)>>,
+    is_shutdown: AtomicBool,
 }
 
-impl TokioBridge {
-    /// Start the dedicated Tokio runtime (`comfyview-tokio`), bind `127.0.0.1:0`,
-    /// and begin serving Axum routes.
-    pub fn start() -> Result<Self> {
+impl AppTokioRuntime {
+    /// Build a new dedicated multi-thread Tokio runtime named `"comfyview-tokio"`.
+    pub fn new() -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .thread_name("comfyview-tokio")
             .enable_all()
             .build()
             .context("failed to build dedicated comfyview-tokio runtime")?;
-
-        let (query_tx, query_rx) = async_channel::bounded::<BridgeQuery>(512);
-        let shared_state = Arc::new(BridgeRouterState {
-            query_tx,
-            echo_seq: AtomicU64::new(0),
-        });
-
-        let app = Router::new()
-            .route("/health", get(health_handler))
-            .route("/api/poc-status", get(poc_status_handler))
-            .route("/api/poc-echo", post(poc_echo_handler))
-            .with_state(shared_state);
-
-        let listener = rt
-            .block_on(tokio::net::TcpListener::bind(SocketAddr::from((
-                [127, 0, 0, 1],
-                0,
-            ))))
-            .context("failed to bind Tokio TcpListener on 127.0.0.1:0")?;
-        let bound_addr = listener
-            .local_addr()
-            .context("failed to read bound TcpListener address")?;
-
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let server_task = rt.spawn(async move {
-            let server = axum::serve(listener, app).with_graceful_shutdown(async move {
-                let _ = shutdown_rx.await;
-            });
-            if let Err(err) = server.await {
-                log::error!("TokioBridge axum server exited with error: {err}");
-            }
-        });
-
         Ok(Self {
             rt: Some(rt),
-            bound_addr,
-            shutdown_tx: Some(shutdown_tx),
-            server_task: Some(server_task),
-            query_rx,
-            is_shutdown: false,
+            shutdown_hooks: Mutex::new(Vec::new()),
+            is_shutdown: AtomicBool::new(false),
         })
     }
 
-    /// Returns the actual bound loopback socket address (`127.0.0.1:<port>`).
-    pub fn bound_addr(&self) -> SocketAddr {
-        self.bound_addr
-    }
-
-    /// Returns a handle to the bridge's Tokio runtime while active.
-    pub fn handle(&self) -> Option<&tokio::runtime::Handle> {
+    /// Borrow the Tokio runtime handle while active.
+    pub fn runtime_handle(&self) -> Option<&tokio::runtime::Handle> {
         self.rt.as_ref().map(|rt| rt.handle())
     }
 
-    /// Returns a clone of the `async_channel::Receiver<BridgeQuery>` for GPUI foreground pumps.
-    pub fn recv_queries(&self) -> async_channel::Receiver<BridgeQuery> {
-        self.query_rx.clone()
+    /// Spawn a future onto the `"comfyview-tokio"` runtime.
+    pub fn spawn_on_tokio<F>(&self, fut: F) -> Result<tokio::task::JoinHandle<F::Output>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let handle = self
+            .runtime_handle()
+            .context("AppTokioRuntime has already shut down")?;
+        Ok(handle.spawn(fut))
     }
 
-    /// Returns whether `shutdown` has already run.
+    /// Register an async shutdown hook (executed in LIFO order during [`Self::shutdown`]).
+    pub fn register_shutdown_hook(&self, name: impl Into<String>, hook: AsyncShutdownHook) {
+        if let Ok(mut guard) = self.shutdown_hooks.lock() {
+            guard.push((name.into(), hook));
+        }
+    }
+
+    /// Create a bounded `async-channel` pair for streaming events from Tokio to GPUI (`smol`).
+    pub fn bridge_stream<T: Send + 'static>(
+        &self,
+        capacity: usize,
+    ) -> (async_channel::Sender<T>, async_channel::Receiver<T>) {
+        async_channel::bounded(capacity.max(1))
+    }
+
+    /// Returns whether [`Self::shutdown`] has already run.
     pub fn is_shutdown(&self) -> bool {
-        self.is_shutdown
+        self.is_shutdown.load(Ordering::Acquire)
     }
 
-    /// Gracefully shut down the Axum server, close the query channel, and tear down
-    /// the Tokio runtime within `timeout`. Safe to call multiple times.
+    /// Run all registered shutdown hooks within `timeout`, then shut down the Tokio runtime.
+    /// Safe to call multiple times or from inside another Tokio runtime context.
     pub fn shutdown(&mut self, timeout: Duration) {
-        if self.is_shutdown {
+        if self.is_shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.is_shutdown = true;
-
-        // Close and drain queued queries so any waiting `/api/poc-status` request
-        // wakes immediately rather than hanging until its 2s timeout.
-        self.query_rx.close();
-        while self.query_rx.try_recv().is_ok() {}
-
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-
-        let server_task = self.server_task.take();
         let Some(rt) = self.rt.take() else {
             return;
         };
+        let hooks: Vec<(String, AsyncShutdownHook)> = self
+            .shutdown_hooks
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
 
-        shutdown_runtime_safely(rt, server_task, timeout);
+        shutdown_runtime_with_hooks(rt, hooks, timeout);
     }
 }
 
-impl Drop for TokioBridge {
+impl Drop for AppTokioRuntime {
     fn drop(&mut self) {
         self.shutdown(Duration::from_secs(2));
     }
 }
 
-fn shutdown_runtime_safely(
+/// Spawn a GPUI foreground (`smol`) task draining events from `rx` into `entity` via `on_event`.
+pub fn spawn_gpui_event_pump<T, V, F>(
+    rx: async_channel::Receiver<T>,
+    entity: &Entity<V>,
+    cx: &App,
+    mut on_event: F,
+) -> Task<()>
+where
+    T: Send + 'static,
+    V: 'static,
+    F: FnMut(T, &mut V, &mut Context<V>) + 'static,
+{
+    let weak_entity = entity.downgrade();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Ok(item) = rx.recv().await {
+            if weak_entity
+                .update(cx, |state, cx| on_event(item, state, cx))
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+}
+
+fn shutdown_runtime_with_hooks(
     rt: tokio::runtime::Runtime,
-    server_task: Option<tokio::task::JoinHandle<()>>,
+    mut hooks: Vec<(String, AsyncShutdownHook)>,
     timeout: Duration,
 ) {
     let perform_shutdown = move || {
-        if let Some(mut task) = server_task {
-            let drained = rt.block_on(async move {
-                match tokio::time::timeout(timeout, &mut task).await {
-                    Ok(_) => true,
-                    Err(_) => {
-                        task.abort();
-                        false
+        if !hooks.is_empty() {
+            let per_hook_timeout = timeout;
+            rt.block_on(async move {
+                while let Some((name, hook)) = hooks.pop() {
+                    let fut_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(hook));
+                    match fut_res {
+                        Ok(fut) => {
+                            let mut handle = tokio::spawn(fut);
+                            match tokio::time::timeout(per_hook_timeout, &mut handle).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(join_err)) => {
+                                    if join_err.is_panic() {
+                                        log::error!(
+                                            "AppTokioRuntime shutdown hook '{name}' panicked: {join_err}"
+                                        );
+                                    } else {
+                                        log::warn!(
+                                            "AppTokioRuntime shutdown hook '{name}' cancelled: {join_err}"
+                                        );
+                                    }
+                                }
+                                Err(_) => {
+                                    handle.abort();
+                                    log::warn!(
+                                        "AppTokioRuntime shutdown hook '{name}' timed out after {per_hook_timeout:?}"
+                                    );
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            log::error!(
+                                "AppTokioRuntime shutdown hook '{name}' panicked during creation"
+                            );
+                        }
                     }
                 }
             });
-            if !drained {
-                log::warn!("TokioBridge server task did not finish within {timeout:?}; aborted");
-            }
         }
         rt.shutdown_timeout(timeout);
     };
@@ -236,15 +263,135 @@ fn shutdown_runtime_safely(
         {
             Ok(join) => {
                 if let Err(panic_payload) = join.join() {
-                    std::panic::resume_unwind(panic_payload);
+                    if !std::thread::panicking() {
+                        std::panic::resume_unwind(panic_payload);
+                    }
+                    log::error!("AppTokioRuntime shutdown helper thread panicked during unwind");
                 }
             }
             Err(err) => {
-                log::error!("failed to spawn TokioBridge shutdown helper thread: {err}");
+                log::error!("failed to spawn AppTokioRuntime shutdown helper thread: {err}");
             }
         }
     } else {
         perform_shutdown();
+    }
+}
+
+/// Owns an isolated multi-thread Tokio runtime running Axum on `127.0.0.1:0`,
+/// bridged to GPUI's foreground executor via `async_channel` + `oneshot`.
+pub struct TokioBridge {
+    runtime: AppTokioRuntime,
+    bound_addr: SocketAddr,
+    query_rx: async_channel::Receiver<BridgeQuery>,
+}
+
+impl TokioBridge {
+    /// Start the dedicated Tokio runtime (`comfyview-tokio`), bind `127.0.0.1:0`,
+    /// and begin serving Axum routes.
+    pub fn start() -> Result<Self> {
+        let runtime = AppTokioRuntime::new()?;
+        let (query_tx, query_rx) = runtime.bridge_stream::<BridgeQuery>(512);
+        let shared_state = Arc::new(BridgeRouterState {
+            query_tx,
+            echo_seq: AtomicU64::new(0),
+        });
+
+        let app = Router::new()
+            .route("/health", get(health_handler))
+            .route("/api/poc-status", get(poc_status_handler))
+            .route("/api/poc-echo", post(poc_echo_handler))
+            .with_state(shared_state);
+
+        let rt_handle = runtime
+            .runtime_handle()
+            .context("AppTokioRuntime missing handle")?;
+        let listener = rt_handle
+            .block_on(tokio::net::TcpListener::bind(SocketAddr::from((
+                [127, 0, 0, 1],
+                0,
+            ))))
+            .context("failed to bind Tokio TcpListener on 127.0.0.1:0")?;
+        let bound_addr = listener
+            .local_addr()
+            .context("failed to read bound TcpListener address")?;
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_task = runtime.spawn_on_tokio(async move {
+            let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            });
+            if let Err(err) = server.await {
+                log::error!("TokioBridge axum server exited with error: {err}");
+            }
+        })?;
+
+        runtime.register_shutdown_hook(
+            "poc-axum-server",
+            Box::new(move || {
+                Box::pin(async move {
+                    let _ = shutdown_tx.send(());
+                    let mut task = server_task;
+                    if tokio::time::timeout(Duration::from_secs(2), &mut task)
+                        .await
+                        .is_err()
+                    {
+                        task.abort();
+                        log::warn!("TokioBridge server task did not finish within 2s; aborted");
+                    }
+                })
+            }),
+        );
+
+        Ok(Self {
+            runtime,
+            bound_addr,
+            query_rx,
+        })
+    }
+
+    /// Borrow the underlying generalized [`AppTokioRuntime`].
+    pub fn app_runtime(&self) -> &AppTokioRuntime {
+        &self.runtime
+    }
+
+    /// Returns the actual bound loopback socket address (`127.0.0.1:<port>`).
+    pub fn bound_addr(&self) -> SocketAddr {
+        self.bound_addr
+    }
+
+    /// Returns a handle to the bridge's Tokio runtime while active.
+    pub fn handle(&self) -> Option<&tokio::runtime::Handle> {
+        self.runtime.runtime_handle()
+    }
+
+    /// Returns a clone of the `async_channel::Receiver<BridgeQuery>` for GPUI foreground pumps.
+    pub fn recv_queries(&self) -> async_channel::Receiver<BridgeQuery> {
+        self.query_rx.clone()
+    }
+
+    /// Returns whether `shutdown` has already run.
+    pub fn is_shutdown(&self) -> bool {
+        self.runtime.is_shutdown()
+    }
+
+    /// Gracefully shut down the Axum server, close the query channel, and tear down
+    /// the Tokio runtime within `timeout`. Safe to call multiple times.
+    pub fn shutdown(&mut self, timeout: Duration) {
+        if self.is_shutdown() {
+            return;
+        }
+        // Close and drain queued queries so any waiting `/api/poc-status` request
+        // wakes immediately rather than hanging until its 2s timeout.
+        self.query_rx.close();
+        while self.query_rx.try_recv().is_ok() {}
+        self.runtime.shutdown(timeout);
+    }
+}
+
+impl Drop for TokioBridge {
+    fn drop(&mut self) {
+        self.shutdown(Duration::from_secs(2));
     }
 }
 
@@ -260,22 +407,9 @@ where
     V: 'static,
     F: FnMut(&mut V, &mut Context<V>) -> PocUiSnapshot + 'static,
 {
-    let rx = bridge.recv_queries();
-    let weak_entity = entity.downgrade();
-
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        while let Ok(query) = rx.recv().await {
-            let result = weak_entity.update(cx, |state, cx| snapshot_fn(state, cx));
-            match result {
-                Ok(snapshot) => {
-                    let _ = query.reply(snapshot);
-                }
-                Err(_) => {
-                    // Target GPUI entity was dropped; stop pumping queries.
-                    break;
-                }
-            }
-        }
+    spawn_gpui_event_pump(bridge.recv_queries(), entity, cx, move |query, state, cx| {
+        let snapshot = snapshot_fn(state, cx);
+        let _ = query.reply(snapshot);
     })
 }
 
@@ -922,5 +1056,138 @@ mod tests {
         let status = verify_stub();
         assert!(status.passed, "verify_stub failed: {status:?}");
         assert_eq!(status.id, 4);
+    }
+
+    #[gpui_kit::test]
+    async fn app_tokio_runtime_spawns_pumps_events_and_runs_lifo_shutdown_hooks(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+
+        struct CounterState {
+            events: Vec<String>,
+        }
+
+        let entity = cx.update(|cx| cx.new(|_| CounterState { events: Vec::new() }));
+        let mut rt = AppTokioRuntime::new().expect("create AppTokioRuntime");
+        let (tx, rx) = rt.bridge_stream::<String>(16);
+
+        let pump = cx.update(|cx| {
+            spawn_gpui_event_pump(rx, &entity, cx, |msg, state, cx| {
+                state.events.push(msg);
+                cx.notify();
+            })
+        });
+
+        let join = rt
+            .spawn_on_tokio(async move {
+                let name = std::thread::current()
+                    .name()
+                    .unwrap_or("unnamed")
+                    .to_string();
+                let _ = tx.send(name).await;
+            })
+            .expect("spawn_on_tokio");
+
+        let _ = rt.runtime_handle().expect("handle").block_on(join);
+        pump.await;
+
+        let events = entity.read_with(cx, |s, _| s.events.clone());
+        assert!(
+            events.iter().any(|t| t.starts_with("comfyview-tokio")),
+            "expected comfyview-tokio worker thread, got {events:?}"
+        );
+
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let o1 = Arc::clone(&order);
+        rt.register_shutdown_hook(
+            "first",
+            Box::new(move || {
+                Box::pin(async move {
+                    o1.lock().unwrap().push("first");
+                })
+            }),
+        );
+        let o2 = Arc::clone(&order);
+        rt.register_shutdown_hook(
+            "second",
+            Box::new(move || {
+                Box::pin(async move {
+                    o2.lock().unwrap().push("second");
+                })
+            }),
+        );
+
+        rt.shutdown(Duration::from_secs(2));
+        assert!(rt.is_shutdown());
+        assert!(rt.runtime_handle().is_none());
+        assert_eq!(*order.lock().unwrap(), vec!["second", "first"]);
+    }
+
+    #[test]
+    fn app_tokio_runtime_drop_inside_tokio_runtime_does_not_panic() {
+        let rt = AppTokioRuntime::new().expect("create AppTokioRuntime");
+        let ran_hook = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran_hook);
+        rt.register_shutdown_hook(
+            "drop-hook",
+            Box::new(move || {
+                Box::pin(async move {
+                    flag.store(true, Ordering::Release);
+                })
+            }),
+        );
+
+        let outer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("outer runtime");
+        outer.block_on(async move {
+            drop(rt);
+        });
+        assert!(ran_hook.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn app_tokio_runtime_panicking_lifo_hook_does_not_skip_remaining_hooks() {
+        let mut rt = AppTokioRuntime::new().expect("create AppTokioRuntime");
+        let hook1_ran = Arc::new(AtomicBool::new(false));
+        let hook1_flag = Arc::clone(&hook1_ran);
+
+        // Hook #1 (registered first -> runs last in LIFO)
+        rt.register_shutdown_hook(
+            "hook-1-cleanup",
+            Box::new(move || {
+                Box::pin(async move {
+                    hook1_flag.store(true, Ordering::Release);
+                })
+            }),
+        );
+
+        // Hook #2 (panics inside spawned future)
+        rt.register_shutdown_hook(
+            "hook-2-async-panic",
+            Box::new(|| {
+                Box::pin(async move {
+                    panic!("simulated async shutdown hook panic");
+                })
+            }),
+        );
+
+        // Hook #3 (panics synchronously before returning future)
+        rt.register_shutdown_hook(
+            "hook-3-sync-panic",
+            Box::new(|| {
+                panic!("simulated sync shutdown hook panic");
+            }),
+        );
+
+        rt.shutdown(Duration::from_secs(2));
+        assert!(rt.is_shutdown());
+        assert!(
+            hook1_ran.load(Ordering::Acquire),
+            "hook #1 must still execute cleanly after hook #2/#3 panic"
+        );
     }
 }

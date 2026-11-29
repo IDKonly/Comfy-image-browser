@@ -5,25 +5,21 @@ use fast_image_resize::{
     images::{Image as FirImage, ImageRef as FirImageRef},
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
 };
-use gpui_kit::{
-    fill, outline, point, px, relative, size, App, BorderStyle, Bounds, Corners, Element,
-    ElementId, GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity,
-    LayoutId, Overflow, Pixels, Point, RenderImage, Rgba, ScrollHandle,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window,
-};
+use gpui_kit::{point, px, App, RenderImage, ScrollHandle, SharedString, Window};
 use image::{
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
     ExtendedColorType, Frame, ImageEncoder, RgbaImage,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use std::io::Cursor;
+
+pub use crate::elements::masonry_grid::{MasonryGrid, MasonryPrepaintState, TileQuickAction};
+pub use crate::elements::rgba_buffer_to_render_image;
 
 #[cfg(target_os = "windows")]
 use windows::Win32::System::{
@@ -53,13 +49,60 @@ pub const DEFAULT_TARGET_SIZE: u32 = 256;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasonryItem {
     pub id: u64,
+    pub path: String,
+    pub name: String,
     pub mtime: u64,
     pub width: u32,
     pub height: u32,
+    pub batch_key: u64,
+    pub checked: bool,
+    pub error: bool,
     pub color_hint: u32,
 }
 
 impl MasonryItem {
+    pub fn new(
+        id: u64,
+        path: impl Into<String>,
+        name: impl Into<String>,
+        mtime: u64,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        Self {
+            id,
+            path: path.into(),
+            name: name.into(),
+            mtime,
+            width,
+            height,
+            batch_key: 0,
+            checked: false,
+            error: false,
+            color_hint: 0x3b82f6,
+        }
+    }
+
+    pub fn from_poc(id: u64, mtime: u64, width: u32, height: u32, color_hint: u32) -> Self {
+        Self {
+            id,
+            path: format!("poc/{id}.png"),
+            name: format!("{id}.png"),
+            mtime,
+            width,
+            height,
+            batch_key: 0,
+            checked: false,
+            error: false,
+            color_hint,
+        }
+    }
+
+    #[inline]
+    pub fn dims(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// Height-over-width aspect ratio, falling back to `FALLBACK_RATIO` if dimensions are invalid.
     #[inline]
     pub fn aspect_ratio(&self) -> f32 {
@@ -206,12 +249,21 @@ impl MasonryLayout {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StickyAnchor {
+    anchor_id: u64,
+    /// `scroll_top - tile_y`: pixel offset of viewport top relative to the anchor tile's top.
+    offset_within_tile: f32,
+    last_reconciled_scroll: f32,
+}
+
 /// Epoch-aware scroll anchor manager fixing `ImageGrid.tsx`'s stale-scroll bug on folder/filter changes.
 #[derive(Debug, Clone)]
 pub struct ScrollAnchorManager {
     folder_epoch: u64,
     prev_layout: Option<MasonryLayout>,
     prev_item_ids: Vec<u64>,
+    sticky_anchor: Option<StickyAnchor>,
 }
 
 impl Default for ScrollAnchorManager {
@@ -226,11 +278,52 @@ impl ScrollAnchorManager {
             folder_epoch,
             prev_layout: None,
             prev_item_ids: Vec::new(),
+            sticky_anchor: None,
         }
     }
 
     pub fn folder_epoch(&self) -> u64 {
         self.folder_epoch
+    }
+
+    fn sample_and_reconcile(
+        prev_layout: &MasonryLayout,
+        prev_item_ids: &[u64],
+        new_layout: &MasonryLayout,
+        new_item_ids: &[u64],
+        current_scroll_top: f32,
+        max_scroll: f32,
+        out_sticky: &mut Option<StickyAnchor>,
+    ) -> f32 {
+        if let Some(anchor_prev) = prev_layout.anchor_at(current_scroll_top) {
+            let anchor_id = prev_item_ids.get(anchor_prev).copied();
+            let new_anchor = anchor_id.and_then(|id| {
+                if prev_item_ids.get(anchor_prev).copied() == Some(id)
+                    && new_item_ids.get(anchor_prev).copied() == Some(id)
+                {
+                    Some((id, anchor_prev))
+                } else {
+                    new_item_ids
+                        .iter()
+                        .position(|&cand| cand == id)
+                        .map(|b| (id, b))
+                }
+            });
+            if let Some((id, b)) = new_anchor {
+                let offset_within_tile = current_scroll_top - prev_layout.y[anchor_prev];
+                let preserved = (new_layout.y[b] + offset_within_tile).clamp(0.0, max_scroll);
+                *out_sticky = Some(StickyAnchor {
+                    anchor_id: id,
+                    offset_within_tile,
+                    last_reconciled_scroll: preserved,
+                });
+                preserved
+            } else {
+                current_scroll_top.clamp(0.0, max_scroll)
+            }
+        } else {
+            current_scroll_top.clamp(0.0, max_scroll)
+        }
     }
 
     /// Reconcile scroll offset across epoch transitions (reset to top or follow target) and
@@ -245,6 +338,7 @@ impl ScrollAnchorManager {
         follow_index: Option<usize>,
     ) -> f32 {
         let max_scroll = (new_layout.total_height - viewport_height).max(0.0);
+        let mut next_sticky: Option<StickyAnchor> = None;
 
         let target_scroll = if folder_epoch != self.folder_epoch {
             self.folder_epoch = folder_epoch;
@@ -260,31 +354,46 @@ impl ScrollAnchorManager {
         } else if let Some(idx) = follow_index.filter(|&i| i < new_layout.len()) {
             let center = new_layout.y[idx] + new_layout.h[idx] * 0.5 - viewport_height * 0.5;
             center.clamp(0.0, max_scroll)
-        } else if let Some(prev_layout) = &self.prev_layout {
-            if let Some(anchor_prev) = prev_layout.anchor_at(current_scroll_top) {
-                let anchor_id = self.prev_item_ids.get(anchor_prev).copied();
-                let new_anchor = anchor_id.and_then(|id| {
-                    if self.prev_item_ids.get(anchor_prev).copied() == Some(id)
-                        && new_item_ids.get(anchor_prev).copied() == Some(id)
-                    {
-                        Some(anchor_prev)
-                    } else {
-                        new_item_ids.iter().position(|&cand| cand == id)
-                    }
+        } else if let Some(sticky) = self
+            .sticky_anchor
+            .filter(|s| (current_scroll_top - s.last_reconciled_scroll).abs() <= 0.5)
+        {
+            if let Some(b) = new_item_ids.iter().position(|&cand| cand == sticky.anchor_id) {
+                let preserved = (new_layout.y[b] + sticky.offset_within_tile).clamp(0.0, max_scroll);
+                next_sticky = Some(StickyAnchor {
+                    anchor_id: sticky.anchor_id,
+                    offset_within_tile: sticky.offset_within_tile,
+                    last_reconciled_scroll: preserved,
                 });
-                if let Some(b) = new_anchor {
-                    let preserved = new_layout.y[b] - (prev_layout.y[anchor_prev] - current_scroll_top);
-                    preserved.clamp(0.0, max_scroll)
-                } else {
-                    current_scroll_top.clamp(0.0, max_scroll)
-                }
+                preserved
+            } else if let Some(prev_layout) = &self.prev_layout {
+                Self::sample_and_reconcile(
+                    prev_layout,
+                    &self.prev_item_ids,
+                    new_layout,
+                    new_item_ids,
+                    current_scroll_top,
+                    max_scroll,
+                    &mut next_sticky,
+                )
             } else {
                 current_scroll_top.clamp(0.0, max_scroll)
             }
+        } else if let Some(prev_layout) = &self.prev_layout {
+            Self::sample_and_reconcile(
+                prev_layout,
+                &self.prev_item_ids,
+                new_layout,
+                new_item_ids,
+                current_scroll_top,
+                max_scroll,
+                &mut next_sticky,
+            )
         } else {
             current_scroll_top.clamp(0.0, max_scroll)
         };
 
+        self.sticky_anchor = next_sticky;
         self.prev_layout = Some(new_layout.clone());
         self.prev_item_ids = new_item_ids.to_vec();
         target_scroll
@@ -608,7 +717,7 @@ pub fn decode_and_resize_to_render_image(
     let (src_w, src_h) = src_rgba.dimensions();
     let (dst_w, dst_h) = fit_dimensions(src_w, src_h, target_size);
 
-    let mut bgra_bytes = if (dst_w, dst_h) == (src_w, src_h) {
+    let rgba_bytes = if (dst_w, dst_h) == (src_w, src_h) {
         src_rgba.into_raw()
     } else {
         let src_raw = src_rgba.into_raw();
@@ -624,15 +733,7 @@ pub fn decode_and_resize_to_render_image(
         return Ok(None);
     }
 
-    for pixel in bgra_bytes.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-
-    let byte_len = bgra_bytes.len();
-    let bgra_img = RgbaImage::from_raw(dst_w, dst_h, bgra_bytes)
-        .ok_or_else(|| anyhow::anyhow!("invalid BGRA buffer dimensions {dst_w}x{dst_h}"))?;
-    let render_img = Arc::new(RenderImage::new(smallvec![Frame::new(bgra_img)]));
-
+    let (render_img, byte_len) = rgba_buffer_to_render_image(dst_w, dst_h, rgba_bytes)?;
     Ok(Some((render_img, byte_len)))
 }
 
@@ -795,6 +896,12 @@ pub struct MasonryState {
     pub follow_index: Option<usize>,
     pub current_index: Option<usize>,
     pub selected_indices: HashSet<usize>,
+    pub batch_range: Option<(usize, usize)>,
+    pub compare_labels: HashMap<usize, SharedString>,
+    pub is_triage_mode: bool,
+    pub show_hover_actions: bool,
+    pub hovered_index: Option<usize>,
+    pub hovered_action: Option<TileQuickAction>,
     pub texture_cache: TextureLruCache,
     pub pending_drops: Vec<Arc<RenderImage>>,
     pub decode_permit: DecodePermit,
@@ -814,6 +921,12 @@ impl MasonryState {
         max_cache_bytes: usize,
     ) -> Self {
         let item_ids = items.iter().map(|it| it.id).collect();
+        let mut selected_indices = HashSet::new();
+        for (idx, item) in items.iter().enumerate() {
+            if item.checked {
+                selected_indices.insert(idx);
+            }
+        }
         Self {
             items,
             item_ids,
@@ -829,7 +942,13 @@ impl MasonryState {
             anchor_manager: ScrollAnchorManager::new(0),
             follow_index: None,
             current_index: None,
-            selected_indices: HashSet::new(),
+            selected_indices,
+            batch_range: None,
+            compare_labels: HashMap::new(),
+            is_triage_mode: false,
+            show_hover_actions: true,
+            hovered_index: None,
+            hovered_action: None,
             texture_cache: TextureLruCache::new(max_cache_entries, max_cache_bytes),
             pending_drops: Vec::new(),
             decode_permit: DecodePermit::default(),
@@ -845,7 +964,15 @@ impl MasonryState {
     /// Replace grid items; advancing `new_folder_epoch` triggers epoch scroll reset on next prepaint.
     pub fn set_items(&mut self, items: Vec<MasonryItem>, new_folder_epoch: Option<u64>) {
         self.item_ids = items.iter().map(|it| it.id).collect();
+        self.selected_indices.clear();
+        for (idx, item) in items.iter().enumerate() {
+            if item.checked {
+                self.selected_indices.insert(idx);
+            }
+        }
         self.items = items;
+        self.hovered_index = None;
+        self.hovered_action = None;
         self.items_version = self.items_version.wrapping_add(1);
         if let Some(epoch) = new_folder_epoch {
             self.folder_epoch = epoch;
@@ -860,10 +987,94 @@ impl MasonryState {
         self.current_index = index;
     }
 
-    pub fn toggle_selected(&mut self, index: usize) {
-        if !self.selected_indices.remove(&index) {
-            self.selected_indices.insert(index);
+    pub fn set_checked(&mut self, index: usize, checked: bool) {
+        if let Some(item) = self.items.get_mut(index) {
+            item.checked = checked;
+            if checked {
+                self.selected_indices.insert(index);
+            } else {
+                self.selected_indices.remove(&index);
+            }
         }
+    }
+
+    pub fn toggle_checked(&mut self, index: usize) -> bool {
+        let next = !self
+            .items
+            .get(index)
+            .is_some_and(|it| it.checked || self.selected_indices.contains(&index));
+        self.set_checked(index, next);
+        next
+    }
+
+    pub fn set_all_checked(&mut self, checked: bool) {
+        self.selected_indices.clear();
+        for (idx, item) in self.items.iter_mut().enumerate() {
+            item.checked = checked;
+            if checked {
+                self.selected_indices.insert(idx);
+            }
+        }
+    }
+
+    pub fn checked_indices(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| {
+                (it.checked || self.selected_indices.contains(&i)).then_some(i)
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    pub fn set_item_dims(&mut self, index: usize, width: u32, height: u32) {
+        if let Some(item) = self.items.get_mut(index) {
+            if item.width != width || item.height != height {
+                item.width = width;
+                item.height = height;
+                self.items_version = self.items_version.wrapping_add(1);
+            }
+        }
+    }
+
+    pub fn set_item_error(&mut self, index: usize, error: bool) {
+        if let Some(item) = self.items.get_mut(index) {
+            item.error = error;
+        }
+    }
+
+    pub fn set_batch_range(&mut self, range: Option<(usize, usize)>) {
+        self.batch_range = range;
+    }
+
+    pub fn set_compare_labels(&mut self, labels: HashMap<usize, SharedString>) {
+        self.compare_labels = labels;
+    }
+
+    pub fn set_compare_labels_by_path(&mut self, labels_by_path: &HashMap<String, SharedString>) {
+        self.compare_labels.clear();
+        if labels_by_path.is_empty() {
+            return;
+        }
+        for (idx, item) in self.items.iter().enumerate() {
+            if let Some(lbl) = labels_by_path.get(&item.path) {
+                self.compare_labels.insert(idx, lbl.clone());
+            }
+        }
+    }
+
+    pub fn set_triage_mode(&mut self, triage: bool) {
+        self.is_triage_mode = triage;
+        if triage {
+            self.follow_index = None;
+        }
+    }
+
+    pub fn toggle_selected(&mut self, index: usize) {
+        self.toggle_checked(index);
     }
 
     /// Insert a decoded texture into the bounded LRU and queue any evicted `RenderImage`s for `cx.drop_image`.
@@ -918,276 +1129,6 @@ impl MasonryState {
                 .set_offset(point(current_x, px(-next_top)));
         }
     }
-}
-
-type TileMissHandler = Box<dyn Fn(usize, &MasonryItem, TextureKey, &mut Window, &mut App)>;
-
-/// Custom virtualized masonry GPUI `Element` using `Interactivity` + `ScrollHandle`.
-pub struct MasonryGrid {
-    state: Rc<RefCell<MasonryState>>,
-    interactivity: Interactivity,
-    on_tile_miss: Option<TileMissHandler>,
-}
-
-/// Frame prepaint output passed from `MasonryGrid::prepaint` to `MasonryGrid::paint`.
-pub struct MasonryPrepaintState {
-    hitbox: Option<Hitbox>,
-    padded_bounds: Bounds<Pixels>,
-    scroll_offset: Point<Pixels>,
-    visible: Vec<usize>,
-}
-
-impl MasonryGrid {
-    pub fn new(id: impl Into<ElementId>, state: Rc<RefCell<MasonryState>>) -> Self {
-        let id = id.into();
-        let mut base_style = StyleRefinement::default();
-        base_style.overflow.y = Some(Overflow::Scroll);
-        base_style.size.width = Some(relative(1.0).into());
-        base_style.size.height = Some(relative(1.0).into());
-
-        let scroll_handle = state.borrow().scroll_handle.clone();
-        let mut interactivity = Interactivity::new();
-        interactivity.element_id = Some(id);
-        interactivity.base_style = Box::new(base_style);
-
-        Self {
-            state,
-            interactivity,
-            on_tile_miss: None,
-        }
-        .track_scroll(&scroll_handle)
-    }
-
-    /// Optional callback invoked on texture cache miss during `paint` to trigger async decode.
-    pub fn on_tile_miss(
-        mut self,
-        handler: impl Fn(usize, &MasonryItem, TextureKey, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_tile_miss = Some(Box::new(handler));
-        self
-    }
-}
-
-impl Styled for MasonryGrid {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.interactivity.base_style
-    }
-}
-
-impl InteractiveElement for MasonryGrid {
-    fn interactivity(&mut self) -> &mut Interactivity {
-        &mut self.interactivity
-    }
-}
-
-impl StatefulInteractiveElement for MasonryGrid {}
-
-impl Element for MasonryGrid {
-    type RequestLayoutState = ();
-    type PrepaintState = MasonryPrepaintState;
-
-    fn id(&self) -> Option<ElementId> {
-        self.interactivity.element_id.clone()
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        global_id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let layout_id = self.interactivity.request_layout(
-            global_id,
-            inspector_id,
-            window,
-            cx,
-            |style, window, cx| window.request_layout(style, std::iter::empty(), cx),
-        );
-        (layout_id, ())
-    }
-
-    fn prepaint(
-        &mut self,
-        global_id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let style = self
-            .interactivity
-            .compute_style(global_id, None, window, cx);
-        let border = style.border_widths.to_pixels(window.rem_size());
-        let padding = style
-            .padding
-            .to_pixels(bounds.size.into(), window.rem_size());
-
-        let padded_bounds = Bounds::from_corners(
-            bounds.origin + point(border.left + padding.left, border.top + padding.top),
-            bounds.bottom_right()
-                - point(border.right + padding.right, border.bottom + padding.bottom),
-        );
-
-        let viewport_w = padded_bounds.size.width.to_f64().max(1.0) as f32;
-        let viewport_h = padded_bounds.size.height.to_f64().max(0.0) as f32;
-
-        let content_height = {
-            let mut state = self.state.borrow_mut();
-            state.ensure_layout(viewport_w, viewport_h);
-            state.last_viewport_height = viewport_h;
-            state.layout.total_height
-        };
-
-        let content_size = size(padded_bounds.size.width, px(content_height));
-
-        self.interactivity.prepaint(
-            global_id,
-            inspector_id,
-            bounds,
-            content_size,
-            window,
-            cx,
-            |_style, scroll_offset, hitbox, _window, _cx| {
-                let scroll_top = (-scroll_offset.y.to_f64()).max(0.0) as f32;
-                let mut state = self.state.borrow_mut();
-                let visible = state
-                    .layout
-                    .visible_indices_with_overscan(scroll_top, viewport_h);
-
-                let target_size = state.target_size;
-                let keep_keys: HashSet<TextureKey> = visible
-                    .iter()
-                    .filter_map(|&idx| state.items.get(idx).map(|it| it.texture_key(target_size)))
-                    .collect();
-                state.decode_coordinator.cancel_outside(&keep_keys);
-                state.last_visible_indices = visible.clone();
-
-                MasonryPrepaintState {
-                    hitbox,
-                    padded_bounds,
-                    scroll_offset,
-                    visible,
-                }
-            },
-        )
-    }
-
-    fn paint(
-        &mut self,
-        global_id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.state.borrow_mut().flush_pending_drops(window, cx);
-
-        let visible = std::mem::take(&mut prepaint.visible);
-        let padded_bounds = prepaint.padded_bounds;
-        let scroll_offset = prepaint.scroll_offset;
-        let state_rc = Rc::clone(&self.state);
-        let on_tile_miss = self.on_tile_miss.take();
-
-        self.interactivity.paint(
-            global_id,
-            inspector_id,
-            bounds,
-            prepaint.hitbox.as_ref(),
-            window,
-            cx,
-            |_style, window, cx| {
-                let mut painted_count = 0usize;
-                for &idx in &visible {
-                    let (tile_bounds, item, key, cached_img, is_current, is_selected) = {
-                        let mut state = state_rc.borrow_mut();
-                        let Some(item) = state.items.get(idx).cloned() else {
-                            continue;
-                        };
-                        let tile_bounds = Bounds::new(
-                            point(
-                                padded_bounds.origin.x + px(state.layout.x[idx]) + scroll_offset.x,
-                                padded_bounds.origin.y + px(state.layout.y[idx]) + scroll_offset.y,
-                            ),
-                            size(px(state.layout.col_width), px(state.layout.h[idx])),
-                        );
-                        let key = item.texture_key(state.target_size);
-                        let cached = state.texture_cache.get(&key);
-                        if cached.is_some() {
-                            state.paint_cache_hits += 1;
-                        } else {
-                            state.paint_cache_misses += 1;
-                        }
-                        let is_current = state.current_index == Some(idx);
-                        let is_selected = state.selected_indices.contains(&idx);
-                        (tile_bounds, item, key, cached, is_current, is_selected)
-                    };
-
-                    if let Some(render_img) = cached_img {
-                        let _ = window.paint_image(
-                            tile_bounds,
-                            tile_bounds,
-                            Corners::all(px(6.0)),
-                            render_img,
-                            0,
-                            false,
-                        );
-                    } else {
-                        let placeholder = placeholder_color(item.color_hint);
-                        let mut quad = fill(tile_bounds, placeholder);
-                        quad.corner_radii = Corners::all(px(6.0));
-                        window.paint_quad(quad);
-                        if let Some(handler) = on_tile_miss.as_ref() {
-                            handler(idx, &item, key, window, cx);
-                        }
-                    }
-
-                    if is_current || is_selected {
-                        let border_color = if is_current {
-                            Rgba {
-                                r: 0.23,
-                                g: 0.51,
-                                b: 0.96,
-                                a: 1.0,
-                            }
-                        } else {
-                            Rgba {
-                                r: 0.96,
-                                g: 0.72,
-                                b: 0.23,
-                                a: 1.0,
-                            }
-                        };
-                        let mut border_quad =
-                            outline(tile_bounds, border_color, BorderStyle::default());
-                        border_quad.corner_radii = Corners::all(px(6.0));
-                        window.paint_quad(border_quad);
-                    }
-
-                    painted_count += 1;
-                }
-
-                let mut state = state_rc.borrow_mut();
-                state.last_painted_count = painted_count;
-                state.flush_pending_drops(window, cx);
-            },
-        );
-    }
-}
-
-#[inline]
-fn placeholder_color(color_hint: u32) -> Rgba {
-    let r = (((color_hint >> 16) & 0xff) as f32 / 255.0) * 0.25 + 0.12;
-    let g = (((color_hint >> 8) & 0xff) as f32 / 255.0) * 0.25 + 0.12;
-    let b = ((color_hint & 0xff) as f32 / 255.0) * 0.25 + 0.14;
-    Rgba { r, g, b, a: 1.0 }
 }
 
 /// Metrics returned by `run_masonry_benchmarks()`.
@@ -1248,13 +1189,13 @@ pub fn generate_poc_items(count: usize) -> Vec<MasonryItem> {
         x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
         x ^= x >> 31;
         let (w, h) = DIMS[(x as usize) % DIMS.len()];
-        out.push(MasonryItem {
-            id: (i as u64) + 1,
-            mtime: 1_700_000_000 + ((i as u64) % 10_000),
-            width: w,
-            height: h,
-            color_hint: (x & 0x00ff_ffff) as u32,
-        });
+        out.push(MasonryItem::from_poc(
+            (i as u64) + 1,
+            1_700_000_000 + ((i as u64) % 10_000),
+            w,
+            h,
+            (x & 0x00ff_ffff) as u32,
+        ));
     }
     out
 }
@@ -1421,9 +1362,11 @@ pub fn verify_stub() -> PocItemStatus {
 mod tests {
     use super::*;
     use gpui_kit::{
-        point, px, size, Context, IntoElement, Render, ScrollDelta, ScrollEvent, TestAppContext,
-        VisualTestContext, Window,
+        point, px, size, Context, IntoElement, Modifiers, MouseButton, Render, ScrollDelta,
+        ScrollEvent, TestAppContext, VisualTestContext, Window,
     };
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn naive_visible_indices(layout: &MasonryLayout, top: f32, bottom: f32) -> Vec<usize> {
         if bottom < top {
@@ -1820,5 +1763,184 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn test_masonry_state_checked_sync_dims_anchor_and_compare_labels() {
+        let mut items = generate_poc_items(20);
+        items[1].path = "C:/img/one.png".to_string();
+        items[2].path = "C:/img/two.png".to_string();
+        let mut state = MasonryState::new(items, 2, 16, 4 * 1024 * 1024);
+
+        state.set_checked(1, true);
+        assert!(state.items[1].checked);
+        assert_eq!(state.checked_indices(), vec![1]);
+        state.toggle_selected(1);
+        assert!(!state.items[1].checked);
+        assert!(state.checked_indices().is_empty());
+
+        state.set_all_checked(true);
+        assert_eq!(state.checked_indices().len(), 20);
+        state.set_all_checked(false);
+        assert!(state.checked_indices().is_empty());
+
+        let mut labels = HashMap::new();
+        labels.insert("C:/img/one.png".to_string(), SharedString::from("A"));
+        labels.insert("C:/img/two.png".to_string(), SharedString::from("B"));
+        state.set_compare_labels_by_path(&labels);
+        assert_eq!(state.compare_labels.get(&1).map(SharedString::as_ref), Some("A"));
+        assert_eq!(state.compare_labels.get(&2).map(SharedString::as_ref), Some("B"));
+
+        // Triage mode clears follow_index for direct scroll control
+        state.follow_index = Some(5);
+        state.set_triage_mode(true);
+        assert!(state.is_triage_mode);
+        assert_eq!(state.follow_index, None);
+
+        // Async dimension arrival updates items_version and preserves scroll anchor
+        state.ensure_layout(600.0, 400.0);
+        state.scroll_handle.set_offset(point(px(0.0), px(-300.0)));
+        let v_before = state.items_version;
+        state.set_item_dims(0, 1024, 2048);
+        assert_ne!(state.items_version, v_before);
+        state.ensure_layout(600.0, 400.0);
+        assert!(state.scroll_handle.offset().y <= px(0.0));
+    }
+
+    #[gpui_kit::test]
+    fn test_masonry_grid_hover_quick_actions_and_context_menu(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+
+        let items = generate_poc_items(4);
+        let state = Rc::new(RefCell::new(MasonryState::new(items, 2, 16, 4 * 1024 * 1024)));
+        let recorded_action: Rc<RefCell<Option<(usize, TileQuickAction)>>> =
+            Rc::new(RefCell::new(None));
+        let recorded_ctx: Rc<RefCell<Option<usize>>> = Rc::new(RefCell::new(None));
+
+        struct QuickActionTestView {
+            state: Rc<RefCell<MasonryState>>,
+            recorded_action: Rc<RefCell<Option<(usize, TileQuickAction)>>>,
+            recorded_ctx: Rc<RefCell<Option<usize>>>,
+        }
+
+        impl Render for QuickActionTestView {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let act_out = Rc::clone(&self.recorded_action);
+                let ctx_out = Rc::clone(&self.recorded_ctx);
+                MasonryGrid::new("quick-action-masonry", Rc::clone(&self.state))
+                    .on_quick_action(move |idx, _item, action, _window, _cx| {
+                        *act_out.borrow_mut() = Some((idx, action));
+                    })
+                    .on_tile_context_menu(move |idx, _item, _pos, _window, _cx| {
+                        *ctx_out.borrow_mut() = Some(idx);
+                    })
+            }
+        }
+
+        let window_handle = cx.open_window(size(px(800.), px(600.)), {
+            let state = Rc::clone(&state);
+            let recorded_action = Rc::clone(&recorded_action);
+            let recorded_ctx = Rc::clone(&recorded_ctx);
+            move |_w, _cx| QuickActionTestView {
+                state,
+                recorded_action,
+                recorded_ctx,
+            }
+        });
+        let mut vcx = VisualTestContext::from_window(window_handle.into(), cx);
+        vcx.run_until_parked();
+
+        // Compute screen bounds of tile 0 and click its Keep quick-action pill
+        let tile0_bounds = gpui_kit::Bounds::new(
+            point(px(state.borrow().layout.x[0]), px(state.borrow().layout.y[0])),
+            gpui_kit::size(
+                px(state.borrow().layout.col_width),
+                px(state.borrow().layout.h[0]),
+            ),
+        );
+        let (keep_rect, _trash_rect) =
+            crate::elements::masonry_grid::quick_action_rects(tile0_bounds)
+                .expect("tile 0 large enough for quick action pills");
+
+        vcx.simulate_mouse_move(keep_rect.center(), None, Modifiers::none());
+        vcx.simulate_mouse_down(keep_rect.center(), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(keep_rect.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(*recorded_action.borrow(), Some((0, TileQuickAction::Keep)));
+
+        // Right-click tile 0 center invokes context menu callback
+        vcx.simulate_mouse_down(tile0_bounds.center(), MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(tile0_bounds.center(), MouseButton::Right, Modifiers::none());
+        assert_eq!(*recorded_ctx.borrow(), Some(0));
+    }
+
+    #[gpui_kit::test]
+    fn test_masonry_grid_incremental_set_item_dims_preserves_sticky_scroll_anchor(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+
+        let items: Vec<MasonryItem> = (0..120)
+            .map(|i| MasonryItem::from_poc((i as u64) + 1, 100, 0, 0, 0))
+            .collect();
+        let state = Rc::new(RefCell::new(MasonryState::new(
+            items,
+            4,
+            DEFAULT_MAX_CACHE_ENTRIES,
+            DEFAULT_MAX_CACHE_BYTES,
+        )));
+
+        let window_handle = cx.open_window(size(px(1000.), px(600.)), {
+            let state = Rc::clone(&state);
+            move |_w, _cx| MasonryTestView { state }
+        });
+        let vcx = VisualTestContext::from_window(window_handle.into(), cx);
+        vcx.run_until_parked();
+
+        // Scroll to 1200.0 and record initial anchor & pixel offset within anchor tile
+        window_handle
+            .update(cx, |_v, window, cx| {
+                state
+                    .borrow_mut()
+                    .scroll_handle
+                    .set_offset(point(px(0.0), px(-1200.0)));
+                window.refresh();
+                cx.notify();
+            })
+            .expect("scroll to 1200");
+        vcx.run_until_parked();
+
+        let (scroll_before, anchor_idx, off_before) = {
+            let s = state.borrow();
+            let sb = (-s.scroll_handle.offset().y.to_f64()).max(0.0) as f32;
+            let idx = s.layout.anchor_at(sb).expect("anchor at 1200.0");
+            (sb, idx, sb - s.layout.y[idx])
+        };
+        assert!((scroll_before - 1200.0).abs() < 1.0);
+        assert!(anchor_idx > 0);
+
+        // Incrementally update item dims for 0..anchor_idx with frame refreshes between updates
+        let varied_dims = [(768u32, 1344u32), (1344, 768), (832, 1216), (1216, 832)];
+        for i in 0..anchor_idx {
+            let (w, h) = varied_dims[i % varied_dims.len()];
+            window_handle
+                .update(cx, |_v, window, cx| {
+                    state.borrow_mut().set_item_dims(i, w, h);
+                    window.refresh();
+                    cx.notify();
+                })
+                .expect("incremental set_item_dims");
+            vcx.run_until_parked();
+        }
+
+        let (scroll_after, y_after) = {
+            let s = state.borrow();
+            let sa = (-s.scroll_handle.offset().y.to_f64()).max(0.0) as f32;
+            (sa, s.layout.y[anchor_idx])
+        };
+        let off_after = scroll_after - y_after;
+        assert!(
+            (off_after - off_before).abs() < 1.0,
+            "expected sticky anchor offset preserved (< 1.0px drift): anchor_idx={anchor_idx}, scroll_before={scroll_before}, scroll_after={scroll_after}, y_after={y_after}, off_before={off_before}, off_after={off_after}"
+        );
     }
 }

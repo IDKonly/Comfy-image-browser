@@ -18,11 +18,11 @@ use std::sync::{
 
 use gpui_kit::{
     actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size, AnyElement, App,
-    Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyBinding,
-    KeyDownEvent, KeystrokeEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, Subscription,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyBinding, KeyDownEvent,
+    KeystrokeEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, Subscription, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use unicode_segmentation::UnicodeSegmentation;
@@ -601,6 +601,13 @@ impl ImeTextInputState {
         self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
     }
 
+    fn normalize_utf8_range(&self, range: Range<usize>) -> Range<usize> {
+        let len = self.content.len();
+        let start = range.start.min(range.end).min(len);
+        let end = range.start.max(range.end).min(len);
+        start..end
+    }
+
     fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start
@@ -826,24 +833,25 @@ impl ImeTextInputState {
 
     fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            let text = self.content[self.selected_range.clone()].to_string();
+            let _ = crate::selectable_text::write_clipboard_with_retry(&text, cx);
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            let text = self.content[self.selected_range.clone()].to_string();
+            if !crate::selectable_text::write_clipboard_with_retry(&text, cx) {
+                log::warn!("ImeTextInputState::cut clipboard write did not verify after retries");
+            }
             self.replace_text_in_range(None, "", window, cx);
         }
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace('\n', " "), window, cx);
+        if let Some(text) = crate::selectable_text::read_clipboard_text_with_retry(None, cx) {
+            let single_line = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            self.replace_text_in_range(None, &single_line, window, cx);
         }
     }
 
@@ -964,14 +972,14 @@ impl EntityInputHandler for ImeTextInputState {
         cx: &mut Context<Self>,
     ) {
         let had_marked = self.marked_range.is_some();
-        let range = range_utf16
+        let raw_range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
 
-        let start = range.start.min(self.content.len());
-        let end = range.end.min(self.content.len()).max(start);
+        let normalized = self.normalize_utf8_range(raw_range);
+        let (start, end) = (normalized.start, normalized.end);
 
         let mut updated =
             String::with_capacity(self.content.len() - (end - start) + new_text.len());
@@ -1000,14 +1008,14 @@ impl EntityInputHandler for ImeTextInputState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
+        let raw_range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
 
-        let start = range.start.min(self.content.len());
-        let end = range.end.min(self.content.len()).max(start);
+        let normalized = self.normalize_utf8_range(raw_range);
+        let (start, end) = (normalized.start, normalized.end);
 
         let mut updated =
             String::with_capacity(self.content.len() - (end - start) + new_text.len());
@@ -1062,7 +1070,7 @@ impl EntityInputHandler for ImeTextInputState {
             _ => self.shape_current_line(window),
         };
 
-        let range = self.range_from_utf16(&range_utf16);
+        let range = self.normalize_utf8_range(self.range_from_utf16(&range_utf16));
         let x_start = line.x_for_index(range.start);
         let x_end = line.x_for_index(range.end);
         let span_width = (x_end - x_start).max(px(2.0));
@@ -2062,5 +2070,136 @@ mod tests {
         unsafe {
             DestroyWindow(hwnd).expect("DestroyWindow");
         }
+    }
+
+    #[gpui_kit::test]
+    fn ime_copy_cut_paste_roundtrip_hangul_and_ascii(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(bind_ime_text_input_keys);
+
+        let window_handle = cx.open_window(size(px(640.), px(240.)), |_window, cx| {
+            let input = ImeTextInput::new(cx);
+            ModalHarness {
+                input,
+                parent_escape_count: 0,
+                parent_enter_count: 0,
+            }
+        });
+
+        let harness = window_handle.root(cx).expect("root harness");
+        let input_entity = cx.read(|app| harness.read(app).input.state.clone());
+        let mut vcx = VisualTestContext::from_window(window_handle.into(), cx);
+
+        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
+            harness.clone().into_any_element()
+        });
+
+        vcx.update(|window, cx| {
+            input_entity.update(cx, |state, cx| {
+                state.focus_handle.focus(window, cx);
+                state.replace_text_in_range(None, "한글 copy-cut 테스트", window, cx);
+                // Select "copy-cut 테스트" (UTF-16: "한글 " = 3..15)
+                state.set_selected_text_range(3..15, window, cx);
+            });
+        });
+
+        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
+            harness.clone().into_any_element()
+        });
+
+        // Copy via action keybinding
+        vcx.simulate_keystrokes("ctrl-c");
+        vcx.update(|_window, cx| {
+            let clip = crate::selectable_text::read_clipboard_text_with_retry(
+                Some("copy-cut 테스트"),
+                cx,
+            );
+            assert_eq!(clip.as_deref(), Some("copy-cut 테스트"));
+        });
+
+        // Cut via action keybinding
+        vcx.simulate_keystrokes("ctrl-x");
+        vcx.update(|_window, cx| {
+            assert_eq!(input_entity.read(cx).text(), "한글 ");
+            let clip = crate::selectable_text::read_clipboard_text_with_retry(
+                Some("copy-cut 테스트"),
+                cx,
+            );
+            assert_eq!(clip.as_deref(), Some("copy-cut 테스트"));
+        });
+
+        // Put multiline text in clipboard, move caret to 0, and Paste
+        vcx.update(|window, cx| {
+            assert!(crate::selectable_text::write_clipboard_with_retry(
+                "line1\r\nline2",
+                cx
+            ));
+            input_entity.update(cx, |state, cx| {
+                state.set_selected_text_range(0..0, window, cx);
+            });
+        });
+        vcx.simulate_keystrokes("ctrl-v");
+        vcx.read(|app| {
+            assert_eq!(input_entity.read(app).text(), "line1 line2한글 ");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn reversed_utf16_replace_mark_and_bounds_never_panic(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(bind_ime_text_input_keys);
+
+        let window_handle = cx.open_window(size(px(640.), px(240.)), |_window, cx| {
+            let input = ImeTextInput::new(cx);
+            ModalHarness {
+                input,
+                parent_escape_count: 0,
+                parent_enter_count: 0,
+            }
+        });
+
+        let harness = window_handle.root(cx).expect("root harness");
+        let input_entity = cx.read(|app| harness.read(app).input.state.clone());
+        let mut vcx = VisualTestContext::from_window(window_handle.into(), cx);
+
+        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
+            harness.clone().into_any_element()
+        });
+
+        vcx.update(|window, cx| {
+            input_entity.update(cx, |state, cx| {
+                state.focus_handle.focus(window, cx);
+                // "한😀글abc": UTF-16: 한(0..1), 😀(1..3), 글(3..4), a(4..5), b(5..6), c(6..7)
+                state.replace_text_in_range(None, "한😀글abc", window, cx);
+
+                // Reversed UTF-16 range 5..2 -> clamped to 1..5 ("😀글a") -> "한Xbc"
+                state.replace_text_in_range(Some(5..2), "X", window, cx);
+                assert_eq!(state.text(), "한Xbc");
+
+                // Reversed replace_and_mark_text_in_range(4..1, "ㅁ") -> replaces "Xbc" -> "한ㅁ"
+                state.replace_and_mark_text_in_range(Some(4..1), "ㅁ", None, window, cx);
+                assert_eq!(state.text(), "한ㅁ");
+                assert_eq!(state.marked_text_range(window, cx), Some(1..2));
+            });
+        });
+
+        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
+            harness.clone().into_any_element()
+        });
+
+        vcx.update(|window, cx| {
+            input_entity.update(cx, |state, cx| {
+                let elem_bounds = state.last_bounds.expect("last_bounds after draw");
+                let b_rev = state
+                    .bounds_for_range(2..0, elem_bounds, window, cx)
+                    .expect("reversed bounds_for_range");
+                let b_fwd = state
+                    .bounds_for_range(0..2, elem_bounds, window, cx)
+                    .expect("forward bounds_for_range");
+                assert_eq!(b_rev.origin.x, b_fwd.origin.x);
+                assert_eq!(b_rev.size.width, b_fwd.size.width);
+                assert!(b_rev.size.width > px(0.));
+            });
+        });
     }
 }
