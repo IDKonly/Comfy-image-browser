@@ -579,13 +579,16 @@ impl SettingsModalController {
     fn persist_non_secret_settings(&mut self, window: &mut Window, cx: &mut App) -> Result<(), String> {
         self.draft.viewer.shortcuts = self.shortcuts.to_core();
         metadata::set_graph_metadata_fallback(self.draft.viewer.graph_metadata_fallback);
-        // Preserve any `last_folder` written externally, while keeping `delete_local` from draft.
+        // Preserve any `last_folder`, `session`, and `migrated_sources` written externally
+        // (e.g., concurrent folder scans or one-time migrations), while keeping `delete_local` from draft.
         let latest = self.services.settings.get();
         let mut next = self.draft.clone();
         next.nas.url = latest.nas.url;
         next.nas.local_root = latest.nas.local_root;
         next.nas.remote_root = latest.nas.remote_root;
         next.nas.last_folder = latest.nas.last_folder;
+        next.session = latest.session;
+        next.migrated_sources = latest.migrated_sources;
 
         let saved = self.services.settings.update(next.clone())?;
         if let Some(rt) = &self.tokio_rt {
@@ -2219,5 +2222,88 @@ mod tests {
             format_mobile_access_url(false, Some("192.168.1.5"), 4882),
             "http://192.168.1.5:4882"
         );
+    }
+
+    #[gpui_kit::test]
+    fn dialog_settings_save_preserves_concurrent_session_and_migrated_sources(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::init_theme);
+
+        let app_dir = tempdir().unwrap();
+        let secrets = SecretStore::with_backend(Arc::new(MemoryKeyringBackend::new()));
+        let core = Arc::new(
+            CoreServices::init_in_dir_with_secrets(app_dir.path().to_path_buf(), false, secrets)
+                .unwrap(),
+        );
+        core.settings
+            .patch(serde_json::json!({
+                "session": {
+                    "folderPath": "C:/initial",
+                    "recentFolders": ["C:/initial"]
+                }
+            }))
+            .unwrap();
+
+        struct DummyHost(Entity<SettingsModalController>);
+        impl gpui_kit::Render for DummyHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let sink: ActionSink = Rc::new(|_, _, _| {});
+        let core_for_win = Arc::clone(&core);
+        let wh = cx.open_window(gpui_kit::size(px(800.), px(600.)), move |window, cx| {
+            let ctrl = cx.new(|cx| {
+                SettingsModalController::new(
+                    core_for_win,
+                    sink,
+                    SettingsModalOptions::default(),
+                    window,
+                    cx,
+                )
+            });
+            DummyHost(ctrl)
+        });
+        let host = wh.root(cx).unwrap();
+        let ctrl = host.read_with(cx, |h, _| h.0.clone());
+        let mut vcx = gpui_kit::VisualTestContext::from_window(wh.into(), cx);
+        vcx.run_until_parked();
+
+        // Simulate concurrent folder scan + migration completing while SettingsModal is open
+        core.settings
+            .patch(serde_json::json!({
+                "session": {
+                    "folderPath": "C:/concurrent_scan",
+                    "recentFolders": ["C:/concurrent_scan", "C:/initial"]
+                },
+                "migratedSources": {
+                    "backendLegacyV1": true,
+                    "frontendLocalstorageV1": true
+                }
+            }))
+            .unwrap();
+
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.draft.viewer.image_cache_size = 12;
+                this.persist_non_secret_settings(window, cx).unwrap();
+            });
+        });
+
+        let saved = core.settings.get();
+        assert_eq!(saved.viewer.image_cache_size, 12);
+        assert_eq!(
+            saved.session.folder_path.as_deref(),
+            Some("C:/concurrent_scan")
+        );
+        assert_eq!(
+            saved.session.recent_folders,
+            vec!["C:/concurrent_scan".to_string(), "C:/initial".to_string()]
+        );
+        assert!(saved.migrated_sources.backend_legacy_v1);
+        assert!(saved.migrated_sources.frontend_localstorage_v1);
     }
 }

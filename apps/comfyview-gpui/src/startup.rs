@@ -89,6 +89,15 @@ impl CoreServices {
 
     /// Initialize all backend services in a caller-specified `app_data_dir` (ideal for tests).
     pub fn init_in_dir(app_data_dir: PathBuf, init_log: bool) -> Result<Self, String> {
+        Self::init_in_dir_with_secrets(app_data_dir, init_log, SecretStore::os())
+    }
+
+    /// Initialize all backend services in `app_data_dir` using an explicit [`SecretStore`] backend.
+    pub fn init_in_dir_with_secrets(
+        app_data_dir: PathBuf,
+        init_log: bool,
+        secrets: SecretStore,
+    ) -> Result<Self, String> {
         std::fs::create_dir_all(&app_data_dir).map_err(|e| e.to_string())?;
 
         if init_log {
@@ -100,7 +109,7 @@ impl CoreServices {
             }
         }
 
-        let secrets = Arc::new(SecretStore::os());
+        let secrets = Arc::new(secrets);
         let mut resource_dirs = Vec::new();
         if let Ok(cwd) = std::env::current_dir() {
             resource_dirs.push(cwd);

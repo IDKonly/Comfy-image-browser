@@ -6,6 +6,7 @@ members = [
     "crates/mobile-core",
     "src-tauri",
     "nas-feed",
+    "apps/comfyview-gpui",
 ]
 exclude = [
     "experiments/preference-lab",

@@ -1580,6 +1580,8 @@ struct ComfyShellApp {
 
     full_res_gen: Arc<AtomicU64>,
     metadata_gen: Arc<AtomicU64>,
+    scan_gen: Arc<AtomicU64>,
+    completed_folder_scans: u64,
     last_loaded_image_key: Option<String>,
 
     custom_ime_inputs: Vec<Entity<ime::ImeTextInputState>>,
@@ -1797,6 +1799,8 @@ impl ComfyShellApp {
             needs_single_load: false,
             full_res_gen: Arc::new(AtomicU64::new(0)),
             metadata_gen: Arc::new(AtomicU64::new(0)),
+            scan_gen: Arc::new(AtomicU64::new(0)),
+            completed_folder_scans: 0,
             last_loaded_image_key: None,
             custom_ime_inputs: Vec::new(),
             last_dropped_paths: Vec::new(),
@@ -1982,6 +1986,8 @@ impl ComfyShellApp {
         force_reindex: bool,
         cx: &mut Context<Self>,
     ) {
+        let scan_gen = self.scan_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let active_scan_gen = Arc::clone(&self.scan_gen);
         self.pending_auto_workshop_folder = Some(normalize_folder_scope(&folder));
         let host = self.core.make_scanner_host(Some(Arc::new({
             let tx = self.scan_tx.clone();
@@ -2012,17 +2018,23 @@ impl ComfyShellApp {
         cx.spawn(async move |_, async_cx: &mut AsyncApp| {
             match join.await {
                 Ok(Ok(scan_res)) => {
-                    let _ = tx_err.try_send(ScanEvent::FolderUpdated(scan_res));
+                    if active_scan_gen.load(Ordering::Acquire) == scan_gen {
+                        let _ = tx_err.try_send(ScanEvent::FolderUpdated(scan_res));
+                    }
                 }
                 Ok(Err(err)) => {
-                    let _ = weak_err.update(async_cx, |app, cx| {
-                        app.push_toast(format!("Scan failed: {err}"), ToastLevel::Error, cx);
-                    });
+                    if active_scan_gen.load(Ordering::Acquire) == scan_gen {
+                        let _ = weak_err.update(async_cx, |app, cx| {
+                            app.push_toast(format!("Scan failed: {err}"), ToastLevel::Error, cx);
+                        });
+                    }
                 }
                 Err(err) => {
-                    let _ = weak_err.update(async_cx, |app, cx| {
-                        app.push_toast(format!("Scan task failed: {err}"), ToastLevel::Error, cx);
-                    });
+                    if active_scan_gen.load(Ordering::Acquire) == scan_gen {
+                        let _ = weak_err.update(async_cx, |app, cx| {
+                            app.push_toast(format!("Scan task failed: {err}"), ToastLevel::Error, cx);
+                        });
+                    }
                 }
             }
         })
@@ -2044,6 +2056,8 @@ impl ComfyShellApp {
                 if self.is_searching {
                     return;
                 }
+                self.scan_gen.fetch_add(1, Ordering::AcqRel);
+                self.completed_folder_scans = self.completed_folder_scans.saturating_add(1);
                 let norm_folder = normalize_folder_scope(&res.folder);
                 let folder_changed = self.session.folder_path.as_deref() != Some(&norm_folder);
                 if folder_changed {
@@ -5056,7 +5070,14 @@ mod comfy_shell_tests {
         std::fs::create_dir_all(&folder_b).unwrap();
 
         let core = Arc::new(
-            startup::CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+            startup::CoreServices::init_in_dir_with_secrets(
+                app_dir.path().to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
         );
         core.settings
             .patch(serde_json::json!({
@@ -5095,18 +5116,25 @@ mod comfy_shell_tests {
         let shell_ent = wh.root(cx).unwrap();
         let mut vcx = VisualTestContext::from_window(wh.into(), cx);
 
-        // Wait for initial mobile server startup to bind an ephemeral port
+        // Wait for BOTH initial mobile server startup AND initial positional folder scan completion
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut bound_port = None;
+        let mut initial_scan_done = false;
         while std::time::Instant::now() < deadline {
             vcx.run_until_parked();
             let st = core.mobile_controller.status();
-            if st.running {
+            let scans_done = shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 1);
+            if st.running && scans_done {
                 bound_port = st.bound_port;
+                initial_scan_done = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(15));
         }
+        assert!(
+            initial_scan_done,
+            "initial positional folder scan should complete before injecting FolderUpdated"
+        );
         let port = bound_port.expect("mobile server should bind and run");
 
         let fetch_recents = |port: u16| -> Vec<String> {
@@ -6469,5 +6497,251 @@ mod comfy_shell_tests {
                 "Esc dismissing FilterPanel model_select must restore focus to Select trigger"
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn comfy_shell_view_modes_switch_cleanly_and_inspector_auto_hides_in_triage_and_compare(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let lib_dir = tempfile::tempdir().unwrap();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([20, 40, 80, 255]))
+            .save(lib_dir.path().join("one.png"))
+            .unwrap();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([80, 40, 20, 255]))
+            .save(lib_dir.path().join("two.png"))
+            .unwrap();
+
+        let core = Arc::new(
+            startup::CoreServices::init_in_dir_with_secrets(
+                app_dir.path().to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1280.), px(800.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let (_tx, rx) = async_channel::bounded(4);
+                        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+                        let open = lib_dir.path().to_path_buf();
+                        cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                ai,
+                                Some(open),
+                                None,
+                                Arc::new(AtomicBool::new(false)),
+                                false,
+                                false,
+                                rx,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            vcx.run_until_parked();
+            if shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 1));
+
+        for (mode, expect_inspector) in [
+            (ViewMode::Single, true),
+            (ViewMode::Batch, true),
+            (ViewMode::Triage, false),
+            (ViewMode::Compare, false),
+        ] {
+            vcx.update(|window, cx| {
+                shell_ent.update(cx, |app, cx| {
+                    app.handle_action(ShellViewAction::SetViewMode(mode), window, cx);
+                });
+            });
+            vcx.run_until_parked();
+            shell_ent.read_with(&vcx, |app, _| {
+                assert_eq!(app.library.view_mode, mode);
+                assert_eq!(
+                    views::inspector::is_inspector_visible(app.library.view_mode),
+                    expect_inspector
+                );
+                assert_eq!(
+                    app.masonry_state.borrow().is_triage_mode,
+                    mode == ViewMode::Triage
+                );
+            });
+            let (vm_str, _) = mode.to_legacy_viewer();
+            assert_eq!(core.settings.get().viewer.view_mode, vm_str);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn comfy_shell_folder_actions_dialogs_cancel_without_mutating_files(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let lib_dir = tempfile::tempdir().unwrap();
+        let sunset_dir = lib_dir.path().join("sunset");
+        std::fs::create_dir_all(&sunset_dir).unwrap();
+        let img_path = lib_dir.path().join("sunset_nude.png");
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 120, 40, 255]))
+            .save(&img_path)
+            .unwrap();
+
+        let core = Arc::new(
+            startup::CoreServices::init_in_dir_with_secrets(
+                app_dir.path().to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        core.settings
+            .patch(serde_json::json!({
+                "mobileServer": {
+                    "nsfwTags": ["nude"]
+                }
+            }))
+            .unwrap();
+        let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1280.), px(800.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let (_tx, rx) = async_channel::bounded(4);
+                        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+                        let open = lib_dir.path().to_path_buf();
+                        cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                ai,
+                                Some(open),
+                                None,
+                                Arc::new(AtomicBool::new(false)),
+                                false,
+                                false,
+                                rx,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            vcx.run_until_parked();
+            if shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 1));
+
+        // Ensure DB row carries prompt tags so both Auto-Classify and Move NSFW open confirmation dialogs
+        let norm_img = normalize_path(&img_path.to_string_lossy());
+        let info = comfy_core::types::ImageInfo {
+            path: norm_img,
+            name: "sunset_nude.png".into(),
+            mtime: 1,
+            size: std::fs::metadata(&img_path).unwrap().len(),
+        };
+        let meta = comfy_core::types::ImageMetadata {
+            prompt: Some("1girl, sunset, nude".into()),
+            ..Default::default()
+        };
+        core.db
+            .write(|c| {
+                c.insert_images_batch(vec![(&info, meta)])
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+
+        for kind in [
+            FolderActionKind::AutoClassify,
+            FolderActionKind::MoveNsfw,
+            FolderActionKind::MoveToNas,
+        ] {
+            vcx.update(|window, cx| {
+                shell_ent.update(cx, |app, cx| {
+                    app.handle_action(ShellViewAction::TriggerFolderAction(kind), window, cx);
+                });
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                assert!(
+                    window.has_active_dialog(cx),
+                    "{kind:?} must open a confirmation dialog before mutating files"
+                );
+                window.close_dialog(cx);
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                assert!(
+                    !window.has_active_dialog(cx),
+                    "Cancel/close must dismiss {kind:?} dialog cleanly"
+                );
+            });
+            assert!(
+                img_path.exists(),
+                "Cancelling {kind:?} dialog must NOT move or delete {img_path:?}"
+            );
+            assert!(!sunset_dir.join("sunset_nude.png").exists());
+            assert!(!lib_dir.path().join("nsfw/sunset_nude.png").exists());
+        }
     }
 }
