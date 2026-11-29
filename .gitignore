@@ -37,6 +37,8 @@ src-tauri/target_test/
 target_test/
 /target/
 experiments/preference-lab/target/
+target_*/
+**/target_*/
 *.tsbuildinfo
 
 # agent.md
