@@ -11,6 +11,17 @@ pub struct ImageInfo {
     pub size: u64,
 }
 
+/// One subfolder (or drive root) in the folder picker tree.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderNode {
+    pub path: String,
+    pub name: String,
+    /// Images directly inside.
+    pub images: usize,
+    pub has_children: bool,
+}
+
 /// Library sort ordering.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortMethod {

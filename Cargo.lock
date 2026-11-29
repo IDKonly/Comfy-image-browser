@@ -844,6 +844,7 @@ dependencies = [
 name = "comfy-core"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "chrono",
  "fast_image_resize",
  "fern",
@@ -854,14 +855,20 @@ dependencies = [
  "kamadak-exif",
  "keyring",
  "log",
+ "notify",
+ "percent-encoding",
  "rayon",
  "regex",
+ "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
+ "walkdir",
  "webp",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3204,7 +3211,6 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.5",
  "rayon",
- "regex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -3260,11 +3266,8 @@ dependencies = [
  "axum",
  "comfy-core",
  "env_logger",
- "flate2",
  "futures-util",
  "image",
- "img-parts",
- "kamadak-exif",
  "log",
  "mobile-core",
  "notify",

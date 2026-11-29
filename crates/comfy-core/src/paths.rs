@@ -263,12 +263,25 @@ pub fn remove_unbalanced_braces(s: &str) -> String {
     chars.into_iter().collect::<String>().trim().to_string()
 }
 
+/// True when the slice immediately following `'<'` is a `<3` heart emoticon (`"<3"`, `"<3, ..."`,
+/// `"<3!..."`, `"<3 ..."`, or `"<3\n..."`) rather than a syntax token like `<lora:...>`.
+fn is_heart_emoticon_after_lt(rest: &str) -> bool {
+    rest.strip_prefix('3').is_some_and(|after| {
+        after.is_empty()
+            || after.starts_with(|c: char| {
+                matches!(c, ',' | '!' | '.' | '?' | ')' | '~')
+                    || c.is_whitespace()
+                    || c.is_control()
+            })
+    })
+}
+
 /// Wrap every closed `<...>` token in commas so a later comma-split separates LoRA/embedding
 /// tokens from adjacent tags even without commas, while keeping emoticons/unclosed `<3` and
-/// `>_<` literal.
+/// `>_<` literal and allowing commas inside balanced `<...>` tokens (e.g. `<lora:foo,bar:1.0>`).
 ///
-/// Lookahead: `<` enters angle-token mode only if a matching `>` appears before the next `<`,
-/// `,`, `\r`, or `\n`.
+/// Lookahead: `<` enters angle-token mode only if it is not `<3` and a matching `>` appears
+/// before the next `<` or control character (`\r`, `\n`, `\0`, etc.).
 pub fn isolate_angle_tokens(s: &str) -> String {
     if !s.contains('<') {
         return s.to_string();
@@ -279,14 +292,16 @@ pub fn isolate_angle_tokens(s: &str) -> String {
         match c {
             '<' if !inside => {
                 let rest = &s[idx + 1..];
-                let closes_token = rest
-                    .chars()
-                    .find_map(|nc| match nc {
-                        '>' => Some(true),
-                        '<' | ',' | '\r' | '\n' => Some(false),
-                        _ => None,
-                    })
-                    .unwrap_or(false);
+                let closes_token = !is_heart_emoticon_after_lt(rest)
+                    && rest
+                        .chars()
+                        .find_map(|nc| match nc {
+                            '>' => Some(true),
+                            '<' | '\r' | '\n' => Some(false),
+                            _ if nc.is_control() => Some(false),
+                            _ => None,
+                        })
+                        .unwrap_or(false);
                 if closes_token {
                     out.push(',');
                     out.push('<');
@@ -307,13 +322,62 @@ pub fn isolate_angle_tokens(s: &str) -> String {
 }
 
 /// Split a prompt string into individual tags (comma and control-char separated, isolating
-/// `<...>` tokens, trimming, balancing edge braces, and dropping empties).
+/// balanced `<...>` tokens on the same line—preserving commas inside tokens such as
+/// `<lora:foo,bar:1.0>`—while keeping emoticons/unclosed `<3` and `>_<` literal, trimming,
+/// balancing edge braces, and dropping empties).
 pub fn split_prompt_tags<S: AsRef<str>>(prompt: S) -> Vec<String> {
-    isolate_angle_tokens(prompt.as_ref())
-        .split(|c: char| c == ',' || c.is_control())
-        .map(remove_unbalanced_braces)
-        .filter(|s| !s.trim().is_empty())
-        .collect()
+    let s = prompt.as_ref();
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut chars = s.char_indices().peekable();
+
+    let push_buf = |buf: &mut String, out: &mut Vec<String>| {
+        if !buf.is_empty() {
+            let cleaned = remove_unbalanced_braces(buf);
+            if !cleaned.is_empty() {
+                out.push(cleaned);
+            }
+            buf.clear();
+        }
+    };
+
+    while let Some((idx, c)) = chars.next() {
+        if c == ',' || c.is_control() {
+            push_buf(&mut buf, &mut out);
+        } else if c == '<' {
+            let rest = &s[idx + 1..];
+            let closes_token = !is_heart_emoticon_after_lt(rest)
+                && rest
+                    .chars()
+                    .find_map(|nc| match nc {
+                        '>' => Some(true),
+                        '<' | '\r' | '\n' => Some(false),
+                        _ if nc.is_control() => Some(false),
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+            if closes_token {
+                push_buf(&mut buf, &mut out);
+                let mut token = String::from('<');
+                for (_, nc) in chars.by_ref() {
+                    token.push(nc);
+                    if nc == '>' {
+                        break;
+                    }
+                }
+                let cleaned = remove_unbalanced_braces(&token);
+                if !cleaned.is_empty() {
+                    out.push(cleaned);
+                }
+            } else {
+                buf.push('<');
+            }
+        } else {
+            buf.push(c);
+        }
+    }
+    push_buf(&mut buf, &mut out);
+    out
 }
 
 /// True when `tag` is a non-empty generator syntax token like `<lora:name:1.0>` or
@@ -477,6 +541,42 @@ mod tests {
                 "<lora:cutesexy(taken2212)-@yjcg:1.0>",
                 "<lora:kisaki:1.0>"
             ]
+        );
+    }
+
+    #[test]
+    fn split_prompt_tags_preserves_comma_inside_angle_tokens_and_guards_heart() {
+        assert_eq!(
+            split_prompt_tags("1girl, <lora:foo,bar:1.0>, smile"),
+            vec!["1girl", "<lora:foo,bar:1.0>", "smile"]
+        );
+        assert_eq!(
+            split_prompt_tags("1girl, <3, smile, >_<"),
+            vec!["1girl", "<3", "smile", ">_<"]
+        );
+        assert_eq!(
+            split_prompt_tags("1girl, <3, <lora:foo,bar:1.0>, smile"),
+            vec!["1girl", "<3", "<lora:foo,bar:1.0>", "smile"]
+        );
+        assert_eq!(
+            isolate_angle_tokens("1girl, <3, <lora:foo,bar:1.0>, >_<"),
+            "1girl, <3, ,<lora:foo,bar:1.0>,, >_<"
+        );
+        assert_eq!(
+            split_prompt_tags("1girl, <3!, smile, >_<"),
+            vec!["1girl", "<3!", "smile", ">_<"]
+        );
+        assert_eq!(
+            isolate_angle_tokens("1girl, <3!, smile, >_<"),
+            "1girl, <3!, smile, >_<"
+        );
+        assert_eq!(
+            split_prompt_tags("1girl, <lora:a\0b:1.0>, smile"),
+            vec!["1girl", "<lora:a", "b:1.0>", "smile"]
+        );
+        assert_eq!(
+            isolate_angle_tokens("1girl, <lora:a\0b:1.0>, smile"),
+            "1girl, <lora:a\0b:1.0>, smile"
         );
     }
 
