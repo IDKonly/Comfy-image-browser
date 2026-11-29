@@ -14,7 +14,8 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{div, px, App, AppContext as _, IntoElement, ParentElement, Styled, Window};
 
 use crate::app_state::{
-    bidi_ltr_path, AutoClassifyPreview, FolderActionKind, MoveNsfwPreview, ToastLevel,
+    bidi_ltr_path, ActiveOverlay, AutoClassifyPreview, FolderActionKind, MoveNsfwPreview,
+    PromptStudioTab, ToastLevel,
 };
 use crate::startup::CoreServices;
 use crate::views::{ActionSink, ShellViewAction};
@@ -37,6 +38,19 @@ pub fn requires_confirmation(kind: FolderActionKind) -> bool {
 /// while any `Dialog`/`AlertDialog` or non-`None` shell overlay is open.
 pub fn should_accept_external_drop(has_active_dialog: bool, has_active_overlay: bool) -> bool {
     !has_active_dialog && !has_active_overlay
+}
+
+/// Overlay-aware drop guard for `main.rs`: allows external drops when `!has_active_dialog` and
+/// either no overlay is open (`ActiveOverlay::None`) or `Prompt Studio -> Workshop` is active
+/// (routing dropped paths to Workshop inputs instead of blocking).
+pub fn should_accept_drop_for_overlay(has_active_dialog: bool, overlay: &ActiveOverlay) -> bool {
+    if has_active_dialog {
+        return false;
+    }
+    matches!(
+        overlay,
+        ActiveOverlay::None | ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+    )
 }
 
 /// Sanitize a search query into a valid single folder name under the active directory,
@@ -674,6 +688,39 @@ mod tests {
         assert!(!should_accept_external_drop(true, false));
         assert!(!should_accept_external_drop(false, true));
         assert!(!should_accept_external_drop(true, true));
+    }
+
+    #[test]
+    fn dialog_should_accept_drop_for_overlay_allows_workshop_only() {
+        use crate::app_state::ImageToolTab;
+
+        assert!(should_accept_drop_for_overlay(false, &ActiveOverlay::None));
+        assert!(should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+        ));
+        assert!(!should_accept_drop_for_overlay(
+            true,
+            &ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+        ));
+        assert!(!should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy)
+        ));
+        assert!(!should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::PromptStudio(PromptStudioTab::Recombiner)
+        ));
+        assert!(!should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::PromptStudio(PromptStudioTab::AiComposer)
+        ));
+        assert!(!should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::ImageTools(ImageToolTab::BatchCrop)
+        ));
+        assert!(!should_accept_drop_for_overlay(false, &ActiveOverlay::TagRefiner));
+        assert!(!should_accept_drop_for_overlay(false, &ActiveOverlay::Settings));
     }
 
     #[test]

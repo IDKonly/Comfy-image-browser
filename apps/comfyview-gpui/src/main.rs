@@ -28,12 +28,16 @@ use comfyview_gpui::{
         ViewerCommand, MAX_FOLDER_POSITIONS,
     },
     elements::{
-        batch_crop_canvas::{render_crop_toolbar, BatchCropCanvasElement, BatchCropState},
         compare_pane::CompareState,
-        tag_picker_grid::{render_tag_picker_toolbar, TagPickerGrid, TagPickerState},
         zoom_pan::ZoomPanState,
     },
-    ime, masonry, mobile_host, selectable_text,
+    image_tools::{batch_crop::resolve_allowed_root, ImageToolsPanel},
+    ime, masonry, mobile_host,
+    prompt_studio::{
+        self, ai_composer::SharedAiComposerService, workshop::TagRefinerController,
+        PromptStudioController,
+    },
+    selectable_text,
     startup::{self, CoreServices, PositionalLaunchOutcome},
     theme,
     tokio_bridge::{self, AppTokioRuntime},
@@ -42,10 +46,9 @@ use comfyview_gpui::{
     },
     win32_shell, PocItemStatus, PocVerifyReport,
 };
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Sizable as _, StyledExt as _, WindowExt as _};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    div, point, px, rgb, rgba, size, AnyElement, AnyWindowHandle, App, AppContext, AsyncApp,
+    div, point, px, rgb, size, AnyElement, AnyWindowHandle, App, AppContext, AsyncApp,
     AsyncWindowContext, Bounds, ClickEvent, ClipboardItem, Context, ElementId, Entity,
     ExternalPaths, FocusHandle, Focusable as _, InteractiveElement, IntoElement, KeystrokeEvent,
     ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -1523,6 +1526,7 @@ fn key_path_hint<'a>(state: &'a masonry::MasonryState, idx: usize, key: &masonry
 struct ComfyShellApp {
     core: Arc<CoreServices>,
     tokio_rt: Arc<AppTokioRuntime>,
+    shared_ai_composer: Arc<SharedAiComposerService>,
     hwnd: Option<isize>,
     ime_active_flag: Arc<AtomicBool>,
     _ime_hook_installed: bool,
@@ -1546,12 +1550,13 @@ struct ComfyShellApp {
     inspector: Entity<views::inspector::InspectorPanel>,
     triage_panel: Entity<views::triage::TriagePanel>,
     compare_view: Entity<views::compare::CompareViewController>,
+    prompt_studio: Option<Entity<PromptStudioController>>,
+    tag_refiner: Option<Entity<TagRefinerController>>,
+    image_tools: Option<Entity<ImageToolsPanel>>,
 
     masonry_state: Rc<RefCell<masonry::MasonryState>>,
     zoom_state: Entity<ZoomPanState>,
     compare_state: Entity<CompareState>,
-    crop_state: Entity<BatchCropState>,
-    tag_picker_state: Entity<TagPickerState>,
     tile_miss_cb: Option<views::sidebar::TileMissCallback>,
 
     scan_tx: async_channel::Sender<ScanEvent>,
@@ -1560,6 +1565,7 @@ struct ComfyShellApp {
     index_progress: Option<IndexProgress>,
     auto_classify_on_scan: bool,
     pending_auto_classify_folder: Option<String>,
+    pending_auto_workshop_folder: Option<String>,
     pending_selected_file: Option<String>,
     is_searching: bool,
     folder_epoch: u64,
@@ -1589,6 +1595,7 @@ impl ComfyShellApp {
     fn new(
         core: Arc<CoreServices>,
         tokio_rt: Arc<AppTokioRuntime>,
+        shared_ai_composer: Arc<SharedAiComposerService>,
         open_path: Option<PathBuf>,
         hwnd: Option<isize>,
         ime_active_flag: Arc<AtomicBool>,
@@ -1628,8 +1635,6 @@ impl ComfyShellApp {
         compare_state.update(cx, |cs, cx| {
             cs.set_follow_enabled(initial_settings.viewer.compare_follow, cx);
         });
-        let crop_state = cx.new(|cx| BatchCropState::new(window, cx));
-        let tag_picker_state = cx.new(|_| TagPickerState::new(Vec::new()));
 
         let weak_self = cx.entity().downgrade();
         let action_sink: ActionSink = Rc::new(move |action, window, cx| {
@@ -1700,8 +1705,6 @@ impl ComfyShellApp {
         let subs = vec![
             cx.observe(&zoom_state, |_, _, cx| cx.notify()),
             cx.observe(&compare_state, |_, _, cx| cx.notify()),
-            cx.observe(&crop_state, |_, _, cx| cx.notify()),
-            cx.observe(&tag_picker_state, |_, _, cx| cx.notify()),
             cx.observe(&sidebar, |_, _, cx| cx.notify()),
             cx.observe(&inspector, |_, _, cx| cx.notify()),
             cx.observe(&triage_panel, |_, _, cx| cx.notify()),
@@ -1746,6 +1749,7 @@ impl ComfyShellApp {
         let mut app = Self {
             core: Arc::clone(&core),
             tokio_rt: Arc::clone(&tokio_rt),
+            shared_ai_composer,
             hwnd,
             ime_active_flag,
             _ime_hook_installed: ime_hook_installed,
@@ -1767,11 +1771,12 @@ impl ComfyShellApp {
             inspector,
             triage_panel,
             compare_view,
+            prompt_studio: None,
+            tag_refiner: None,
+            image_tools: None,
             masonry_state,
             zoom_state,
             compare_state,
-            crop_state,
-            tag_picker_state,
             tile_miss_cb: Some(tile_miss_cb),
             scan_tx,
             mobile_status_tx,
@@ -1779,6 +1784,7 @@ impl ComfyShellApp {
             index_progress: None,
             auto_classify_on_scan: false,
             pending_auto_classify_folder: None,
+            pending_auto_workshop_folder: None,
             pending_selected_file: None,
             is_searching: false,
             folder_epoch: 0,
@@ -1976,6 +1982,7 @@ impl ComfyShellApp {
         force_reindex: bool,
         cx: &mut Context<Self>,
     ) {
+        self.pending_auto_workshop_folder = Some(normalize_folder_scope(&folder));
         let host = self.core.make_scanner_host(Some(Arc::new({
             let tx = self.scan_tx.clone();
             move |ev| {
@@ -2096,6 +2103,7 @@ impl ComfyShellApp {
                 }
 
                 self.record_current_folder_position();
+        self.sync_tool_viewer_context(cx);
                 self.persist_session_settings();
                 self.sync_mobile_server_from_settings();
 
@@ -2115,6 +2123,14 @@ impl ComfyShellApp {
                     self.maybe_run_auto_classify_on_scan(&norm_folder, cx);
                 }
 
+                if self.core.settings.get().pipeline.auto_run_on_scan
+                    && self.pending_auto_workshop_folder.as_deref() == Some(&norm_folder)
+                    && self.index_progress.is_none()
+                {
+                    self.maybe_run_auto_workshop_on_scan(&norm_folder, cx);
+                }
+
+                self.sync_tool_viewer_context(cx);
                 self.needs_view_sync = true;
                 self.needs_compare_sync = true;
                 self.needs_single_load = true;
@@ -2133,6 +2149,11 @@ impl ComfyShellApp {
                             && self.pending_auto_classify_folder.as_deref() == Some(&folder)
                         {
                             self.maybe_run_auto_classify_on_scan(&folder, cx);
+                        }
+                        if self.core.settings.get().pipeline.auto_run_on_scan
+                            && self.pending_auto_workshop_folder.as_deref() == Some(&folder)
+                        {
+                            self.maybe_run_auto_workshop_on_scan(&folder, cx);
                         }
                     }
                 }
@@ -2263,10 +2284,210 @@ impl ComfyShellApp {
             self.library.images.len(),
         );
 
+        self.sync_tool_viewer_context(cx);
         self.needs_view_sync = true;
         self.needs_compare_sync = true;
         self.needs_single_load = true;
         cx.notify();
+    }
+
+    fn maybe_run_auto_workshop_on_scan(&mut self, folder: &str, cx: &mut Context<Self>) {
+        self.pending_auto_workshop_folder = None;
+        let weak_done = cx.entity().downgrade();
+        prompt_studio::workshop::trigger_auto_run_workshop_batch(
+            Arc::clone(&self.core),
+            folder.to_string(),
+            move |res, async_cx| {
+                let _ = weak_done.update(async_cx, |app, cx| match res {
+                    Ok(out) => {
+                        let msg = if out.saved_files.is_empty() {
+                            format!(
+                                "Workshop batch auto-run complete ({} prompt(s))",
+                                out.total_lines
+                            )
+                        } else {
+                            format!(
+                                "Workshop batch auto-run saved {} file(s) ({} prompt(s))",
+                                out.saved_files.len(),
+                                out.cleaned_lines
+                            )
+                        };
+                        app.push_toast(msg, ToastLevel::Success, cx);
+                    }
+                    Err(err) => {
+                        app.push_toast(
+                            format!("Workshop batch auto-run failed: {err}"),
+                            ToastLevel::Error,
+                            cx,
+                        );
+                    }
+                });
+            },
+            cx,
+        );
+    }
+
+    fn sync_tool_viewer_context(&mut self, cx: &mut Context<Self>) {
+        let folder = self.session.folder_path.clone();
+        let images = self.library.images.clone();
+        let current_image = images
+            .get(self.library.current_index)
+            .map(|i| i.path.clone());
+
+        if let Some(ps) = self.prompt_studio.clone() {
+            let folder_c = folder.clone();
+            ps.update(cx, |p, cx| {
+                p.set_viewer_context(folder_c, images, cx);
+            });
+        }
+        if let Some(it) = self.image_tools.clone() {
+            it.update(cx, |panel, cx| {
+                panel.set_viewer_context(folder, current_image, cx);
+            });
+        }
+    }
+
+    fn ensure_prompt_studio(
+        &mut self,
+        tab: PromptStudioTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PromptStudioController> {
+        if let Some(ps) = self.prompt_studio.clone() {
+            ps.update(cx, |p, cx| p.set_active_tab(tab, cx));
+            return ps;
+        }
+        let sink = self.action_sink(cx);
+        let ps = cx.new(|cx| {
+            PromptStudioController::new(
+                Arc::clone(&self.core),
+                Arc::clone(&self.tokio_rt),
+                Arc::clone(&self.shared_ai_composer),
+                sink,
+                tab,
+                window,
+                cx,
+            )
+        });
+        let folder = self.session.folder_path.clone();
+        let images = self.library.images.clone();
+        ps.update(cx, |p, cx| {
+            p.set_viewer_context(folder, images, cx);
+        });
+        self._subscriptions
+            .push(cx.observe(&ps, |_, _, cx| cx.notify()));
+        self.prompt_studio = Some(ps.clone());
+        ps
+    }
+
+    fn ensure_tag_refiner(
+        &mut self,
+        image_path: Option<String>,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TagRefinerController> {
+        if let Some(tr) = self.tag_refiner.clone() {
+            tr.update(cx, |ctrl, cx| {
+                ctrl.load_prompt(image_path, prompt, cx);
+            });
+            return tr;
+        }
+        let weak_saved = cx.entity().downgrade();
+        let on_saved: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> =
+            Arc::new(move |window, cx| {
+                let _ = weak_saved.update(cx, |app, cx| {
+                    if let Some(ps) = app.prompt_studio.clone() {
+                        ps.update(cx, |p, cx| p.sync_workshop_filter(window, cx));
+                    }
+                });
+            });
+        let weak_close = cx.entity().downgrade();
+        let on_close: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> =
+            Arc::new(move |_, cx| {
+                let _ = weak_close.update(cx, |app, cx| {
+                    app.close_overlay(cx);
+                });
+            });
+        let sink = self.action_sink(cx);
+        let tr = cx.new(|cx| {
+            let mut ctrl = TagRefinerController::new(
+                Arc::clone(&self.core),
+                sink,
+                image_path,
+                prompt,
+                Some(on_saved),
+                window,
+                cx,
+            );
+            ctrl.set_on_close(on_close);
+            ctrl
+        });
+        self._subscriptions
+            .push(cx.observe(&tr, |_, _, cx| cx.notify()));
+        self.tag_refiner = Some(tr.clone());
+        tr
+    }
+
+    fn ensure_image_tools(
+        &mut self,
+        tab: ImageToolTab,
+        opened_from_single: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ImageToolsPanel> {
+        let viewer_folder = self.session.folder_path.clone();
+        let current_image = self
+            .library
+            .images
+            .get(self.library.current_index)
+            .map(|i| i.path.clone());
+
+        if let Some(it) = self.image_tools.clone() {
+            it.update(cx, |panel, cx| {
+                panel.set_viewer_context(viewer_folder.clone(), current_image.clone(), cx);
+                if opened_from_single {
+                    let allowed_root = current_image
+                        .as_deref()
+                        .and_then(|p| resolve_allowed_root(viewer_folder.as_deref(), p));
+                    panel.open_batch_crop_for_image(current_image, allowed_root, true, window, cx);
+                } else if tab == ImageToolTab::BatchCrop {
+                    panel.open_batch_crop_for_image(None, None, false, window, cx);
+                } else {
+                    panel.set_active_tab(tab, cx);
+                }
+            });
+            return it;
+        }
+
+        let sink = self.action_sink(cx);
+        let init_image = if opened_from_single {
+            current_image.clone()
+        } else {
+            None
+        };
+        let it = cx.new(|cx| {
+            ImageToolsPanel::new(
+                Arc::clone(&self.core),
+                Arc::clone(&self.tokio_rt),
+                sink,
+                tab,
+                viewer_folder.clone(),
+                init_image,
+                opened_from_single,
+                window,
+                cx,
+            )
+        });
+        if !opened_from_single {
+            it.update(cx, |panel, cx| {
+                panel.set_viewer_context(viewer_folder, current_image, cx);
+            });
+        }
+        self._subscriptions
+            .push(cx.observe(&it, |_, _, cx| cx.notify()));
+        self.image_tools = Some(it.clone());
+        it
     }
 
     fn maybe_run_auto_classify_on_scan(&mut self, folder: &str, cx: &mut Context<Self>) {
@@ -2316,6 +2537,7 @@ impl ComfyShellApp {
             self.library.images.len(),
         );
         self.record_current_folder_position();
+        self.sync_tool_viewer_context(cx);
 
         {
             let mut ms = self.masonry_state.borrow_mut();
@@ -2584,10 +2806,31 @@ impl ComfyShellApp {
             .compare_state
             .read(cx)
             .any_selectable_focused(window, cx);
-        let selectable_focused = inspector_focused || compare_focused;
+        let prompt_studio_pair = self
+            .prompt_studio
+            .as_ref()
+            .map(|ps| ps.read(cx).has_focused_custom_input(window, cx))
+            .unwrap_or((false, false));
+        let tag_refiner_pair = self
+            .tag_refiner
+            .as_ref()
+            .map(|tr| tr.read(cx).has_focused_custom_input(window, cx))
+            .unwrap_or((false, false));
+        let image_tools_pair = self
+            .image_tools
+            .as_ref()
+            .map(|it| it.read(cx).has_focused_custom_input(window, cx))
+            .unwrap_or((false, false));
+
+        let selectable_focused = inspector_focused
+            || compare_focused
+            || prompt_studio_pair.1
+            || tag_refiner_pair.1
+            || image_tools_pair.1;
 
         let mut custom_ime_focused = false;
-        let mut custom_ime_composing = false;
+        let mut custom_ime_composing =
+            prompt_studio_pair.0 || tag_refiner_pair.0 || image_tools_pair.0;
         for ime_ent in &self.custom_ime_inputs {
             let s = ime_ent.read(cx);
             if s.focus_handle(cx).is_focused(window) {
@@ -2624,15 +2867,35 @@ impl ComfyShellApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !views::dialogs::should_accept_external_drop(
+        let workshop_modal_open = matches!(
+            self.active_overlay,
+            ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+        ) && self
+            .prompt_studio
+            .as_ref()
+            .is_some_and(|ps| ps.read(cx).is_workshop_modal_open(cx));
+
+        if !views::dialogs::should_accept_drop_for_overlay(
             window.has_active_dialog(cx),
-            self.active_overlay != ActiveOverlay::None,
-        ) {
+            &self.active_overlay,
+        ) || workshop_modal_open
+        {
             self.push_toast(
                 "Close the open window to load a dropped folder into the library",
                 ToastLevel::Info,
                 cx,
             );
+            return;
+        }
+
+        if matches!(
+            self.active_overlay,
+            ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+        ) {
+            let ps = self.ensure_prompt_studio(PromptStudioTab::Workshop, window, cx);
+            ps.update(cx, |ctrl, cx| {
+                ctrl.accept_dropped_paths(paths, false, window, cx);
+            });
             return;
         }
 
@@ -2769,6 +3032,7 @@ impl ComfyShellApp {
                         app.needs_view_sync = true;
                         app.needs_compare_sync = true;
                         app.needs_single_load = true;
+                        app.sync_tool_viewer_context(cx);
                     }
 
                     if batch.failed.is_empty() {
@@ -2995,6 +3259,7 @@ impl ComfyShellApp {
                     app.needs_view_sync = true;
                     app.needs_compare_sync = true;
                     app.needs_single_load = true;
+                    app.sync_tool_viewer_context(cx);
                     cx.notify();
                 }
                 Err(err) => {
@@ -3068,6 +3333,7 @@ impl ComfyShellApp {
                     app.needs_view_sync = true;
                     app.needs_compare_sync = true;
                     app.needs_single_load = true;
+                    app.sync_tool_viewer_context(cx);
                     cx.notify();
                 }
                 Err(err) => {
@@ -3524,27 +3790,53 @@ impl ComfyShellApp {
                         cx,
                     );
                 }
+                ActiveOverlay::PromptStudio(tab) => {
+                    let _ = self.ensure_prompt_studio(tab, window, cx);
+                    self.open_overlay(ActiveOverlay::PromptStudio(tab), cx);
+                }
                 ActiveOverlay::TagRefiner => {
-                    self.push_toast(
-                        "Tag Refiner arrives in Milestone 2.2",
-                        ToastLevel::Info,
-                        cx,
-                    );
+                    let image_path = self
+                        .library
+                        .images
+                        .get(self.library.current_index)
+                        .map(|it| it.path.clone());
+                    let prompt = self
+                        .library
+                        .current_metadata
+                        .as_ref()
+                        .and_then(|m| m.prompt.clone())
+                        .or_else(|| {
+                            image_path.as_deref().and_then(|p| {
+                                let norm = normalize_path(p);
+                                self.core
+                                    .db
+                                    .read(|db| db.get_metadata(&norm).map_err(|e| e.to_string()))
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|m| m.prompt)
+                                    .or_else(|| {
+                                        metadata::extract_metadata(&norm)
+                                            .ok()
+                                            .and_then(|ex| ex.metadata.prompt)
+                                    })
+                            })
+                        })
+                        .unwrap_or_default();
+                    let _ = self.ensure_tag_refiner(image_path, prompt, window, cx);
+                    self.open_overlay(ActiveOverlay::TagRefiner, cx);
                 }
                 ActiveOverlay::ImageTools(tab) => {
-                    if tab == ImageToolTab::BatchCrop {
-                        self.push_toast(
-                            "Batch Crop tool shell (full export workflow arrives in Milestone 2.2)",
-                            ToastLevel::Info,
-                            cx,
-                        );
-                    }
+                    let _ = self.ensure_image_tools(tab, false, window, cx);
                     self.open_overlay(ActiveOverlay::ImageTools(tab), cx);
                 }
                 other => {
                     self.open_overlay(other, cx);
                 }
             },
+            ShellViewAction::OpenBatchCropFromSingle => {
+                let _ = self.ensure_image_tools(ImageToolTab::BatchCrop, true, window, cx);
+                self.open_overlay(ActiveOverlay::ImageTools(ImageToolTab::BatchCrop), cx);
+            }
             ShellViewAction::CloseOverlay => {
                 self.close_overlay(cx);
             }
@@ -3612,6 +3904,9 @@ impl ComfyShellApp {
                         cx,
                     );
                 });
+                if let Some(ps) = self.prompt_studio.clone() {
+                    ps.update(cx, |p, cx| p.sync_workshop_filter(window, cx));
+                }
                 self.needs_view_sync = true;
                 cx.notify();
             }
@@ -3774,14 +4069,39 @@ impl ComfyShellApp {
                 true
             }
             ViewerCommand::EscapeTopLayer => {
-                if matches!(
-                    self.active_overlay,
-                    ActiveOverlay::ImageTools(ImageToolTab::BatchCrop)
-                ) {
-                    let cleared = self.crop_state.update(cx, |s, cx| s.handle_escape(cx));
-                    if cleared {
-                        return true;
+                if window.has_focused_input(cx) {
+                    self.focus_handle.focus(window, cx);
+                    return true;
+                }
+                match &self.active_overlay {
+                    ActiveOverlay::TagRefiner => {
+                        let handled = self
+                            .tag_refiner
+                            .as_ref()
+                            .is_some_and(|tr| tr.update(cx, |t, cx| t.handle_escape(window, cx)));
+                        if handled {
+                            return true;
+                        }
                     }
+                    ActiveOverlay::PromptStudio(_) => {
+                        let handled = self
+                            .prompt_studio
+                            .as_ref()
+                            .is_some_and(|ps| ps.update(cx, |p, cx| p.handle_escape(window, cx)));
+                        if handled {
+                            return true;
+                        }
+                    }
+                    ActiveOverlay::ImageTools(_) => {
+                        let handled = self
+                            .image_tools
+                            .as_ref()
+                            .is_some_and(|it| it.update(cx, |p, cx| p.handle_escape(window, cx)));
+                        if handled {
+                            return true;
+                        }
+                    }
+                    _ => {}
                 }
                 if self.folder_menu_open {
                     self.set_folder_menu_open(false, cx);
@@ -3877,187 +4197,16 @@ impl ComfyShellApp {
         }
     }
 
-    fn render_overlay_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_overlay_panel(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         match &self.active_overlay {
-            ActiveOverlay::PromptStudio(tab) => {
-                let active_tab = *tab;
-                let mut tab_row = div().flex().items_center().gap_1();
-                for t in PromptStudioTab::ALL {
-                    tab_row = tab_row.child(
-                        Button::new(("ps-tab", t as usize))
-                            .xsmall()
-                            .with_variant(if active_tab == t {
-                                gpui_kit::component::button::ButtonVariant::Primary
-                            } else {
-                                gpui_kit::component::button::ButtonVariant::Ghost
-                            })
-                            .label(t.label())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_overlay(ActiveOverlay::PromptStudio(t), cx);
-                            })),
-                    );
-                }
-
-                Some(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .bg(rgb(theme::SOLID_BASE))
-                        .p_4()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_bold()
-                                                .text_color(rgb(theme::TEXT_PRIMARY))
-                                                .child(format!(
-                                                    "Prompt Studio — {}",
-                                                    active_tab.label()
-                                                )),
-                                        )
-                                        .child(tab_row),
-                                )
-                                .child(
-                                    Button::new("close-prompt-studio")
-                                        .xsmall()
-                                        .ghost()
-                                        .label("Close (Esc)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.close_overlay(cx);
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(rgb(theme::TINT_INFO))
-                                .border_1()
-                                .border_color(rgba(theme::BORDER_DEFAULT))
-                                .text_xs()
-                                .text_color(rgb(theme::ACCENT_BLUE_TEXT))
-                                .child(format!(
-                                    "M2.2 shell placeholder for {}. Full Workshop/Tag Taxonomy/Recombiner/AI Composer workflows wire in Milestone 2.2.",
-                                    active_tab.label()
-                                )),
-                        )
-                        .child(render_tag_picker_toolbar(&self.tag_picker_state, cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .rounded_md()
-                                .bg(rgb(theme::SOLID_CANVAS))
-                                .child(TagPickerGrid::new(
-                                    "shell-tag-picker",
-                                    self.tag_picker_state.clone(),
-                                    cx,
-                                )),
-                        )
-                        .into_any_element(),
-                )
+            ActiveOverlay::PromptStudio(_) => {
+                self.prompt_studio.as_ref().map(|ps| ps.clone().into_any_element())
             }
-            ActiveOverlay::ImageTools(tab) => {
-                let active_tab = *tab;
-                let mut tab_row = div().flex().items_center().gap_1();
-                for t in ImageToolTab::ALL {
-                    tab_row = tab_row.child(
-                        Button::new(("it-tab", t as usize))
-                            .xsmall()
-                            .with_variant(if active_tab == t {
-                                gpui_kit::component::button::ButtonVariant::Primary
-                            } else {
-                                gpui_kit::component::button::ButtonVariant::Ghost
-                            })
-                            .label(t.label())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_overlay(ActiveOverlay::ImageTools(t), cx);
-                            })),
-                    );
-                }
-
-                let mut panel = div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(theme::SOLID_CANVAS))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .bg(rgb(theme::SOLID_PANEL))
-                            .border_b_1()
-                            .border_color(rgba(theme::BORDER_SUBTLE))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_bold()
-                                            .text_color(rgb(theme::TEXT_PRIMARY))
-                                            .child(format!(
-                                                "Image Tools — {}",
-                                                active_tab.label()
-                                            )),
-                                    )
-                                    .child(tab_row),
-                            )
-                            .child(
-                                Button::new("close-image-tools")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Close (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_overlay(cx);
-                                    })),
-                            ),
-                    );
-
-                if active_tab == ImageToolTab::BatchCrop {
-                    panel = panel
-                        .child(render_crop_toolbar(&self.crop_state, None, cx))
-                        .child(
-                            div().flex_1().min_h_0().child(BatchCropCanvasElement::new(
-                                "shell-batch-crop",
-                                self.crop_state.clone(),
-                            )),
-                        );
-                } else {
-                    panel = panel.child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(format!(
-                                "M2.2 shell placeholder for {}. Full Converter/Shrink tooling wires in Milestone 2.2.",
-                                active_tab.label()
-                            )),
-                    );
-                }
-                Some(panel.into_any_element())
+            ActiveOverlay::TagRefiner => {
+                self.tag_refiner.as_ref().map(|tr| tr.clone().into_any_element())
+            }
+            ActiveOverlay::ImageTools(_) => {
+                self.image_tools.as_ref().map(|it| it.clone().into_any_element())
             }
             _ => None,
         }
@@ -4076,6 +4225,11 @@ impl Render for ComfyShellApp {
         self.compare_state.update(cx, |cs, cx| {
             cs.flush_pending_drops(window, cx);
         });
+        if let Some(it) = self.image_tools.clone() {
+            it.update(cx, |panel, cx| {
+                panel.flush_pending_drops(window, cx);
+            });
+        }
 
         let sink = self.action_sink(cx);
         let action_targets = self.resolve_current_action_targets();
@@ -4281,11 +4435,19 @@ fn handle_comfy_keystroke(
             .filter_panel
             .read(cx)
             .has_open_dropdown(cx);
+        let image_tools_popover_open = matches!(s.active_overlay, ActiveOverlay::ImageTools(_))
+            && s.image_tools
+                .as_ref()
+                .is_some_and(|it| it.read(cx).has_open_popover(cx));
+        let gpui_popup_open = gpui_kit::base::GlobalState::is_in_deferred_context(cx);
         (
             s.shortcuts.clone(),
             !s.library.images.is_empty(),
             s.context_menu.is_open(),
-            filter_dropdown_open || s.folder_menu_open,
+            filter_dropdown_open
+                || s.folder_menu_open
+                || image_tools_popover_open
+                || gpui_popup_open,
             s.active_overlay != ActiveOverlay::None,
             s.debug_panel_open,
             s.hwnd,
@@ -4311,6 +4473,68 @@ fn handle_comfy_keystroke(
     );
 
     if should_dispatch_viewer_shortcut(cmd, &guard) {
+        if cmd == ViewerCommand::EscapeTopLayer {
+            if !guard.dropdown_open && window.has_focused_input(cx) {
+                let target_focus = {
+                    let s = ent.read(cx);
+                    match &s.active_overlay {
+                        ActiveOverlay::ImageTools(_) => s
+                            .image_tools
+                            .as_ref()
+                            .map(|it| it.read(cx).focus_handle_for_active_tab(cx))
+                            .unwrap_or_else(|| s.focus_handle.clone()),
+                        ActiveOverlay::PromptStudio(_) => s
+                            .prompt_studio
+                            .as_ref()
+                            .map(|ps| ps.read(cx).focus_handle(cx))
+                            .unwrap_or_else(|| s.focus_handle.clone()),
+                        ActiveOverlay::TagRefiner => s
+                            .tag_refiner
+                            .as_ref()
+                            .map(|tr| tr.read(cx).focus_handle(cx))
+                            .unwrap_or_else(|| s.focus_handle.clone()),
+                        _ => s.focus_handle.clone(),
+                    }
+                };
+                target_focus.focus(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            let (overlay, tr_opt, ps_opt, it_opt) = {
+                let s = ent.read(cx);
+                (
+                    s.active_overlay.clone(),
+                    s.tag_refiner.clone(),
+                    s.prompt_studio.clone(),
+                    s.image_tools.clone(),
+                )
+            };
+            match overlay {
+                ActiveOverlay::TagRefiner => {
+                    if tr_opt.is_some_and(|tr| tr.update(cx, |t, cx| t.handle_escape(window, cx))) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                ActiveOverlay::PromptStudio(_) => {
+                    if ps_opt.is_some_and(|ps| ps.update(cx, |p, cx| p.handle_escape(window, cx))) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                ActiveOverlay::ImageTools(_) => {
+                    if let Some(it) = it_opt {
+                        let handled = it.update(cx, |p, cx| p.handle_escape(window, cx));
+                        if !handled {
+                            ent.update(cx, |this, cx| this.close_overlay(cx));
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
         let handled = ent.update(cx, |this, cx| this.dispatch_command(cmd, window, cx));
         if handled {
             cx.stop_propagation();
@@ -4340,6 +4564,19 @@ fn run_comfy_shell(open_path: Option<PathBuf>) {
         Arc::clone(&core_services.mobile_controller),
     );
 
+    let shared_ai_composer = Arc::new(SharedAiComposerService::new(
+        core_services.app_data_dir.clone(),
+    ));
+    let ai_for_shutdown = Arc::clone(&shared_ai_composer);
+    tokio_rt.register_shutdown_hook(
+        "ai-composer-ml",
+        Box::new(move || {
+            Box::pin(async move {
+                ai_for_shutdown.shutdown().await;
+            })
+        }),
+    );
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
@@ -4360,6 +4597,7 @@ fn run_comfy_shell(open_path: Option<PathBuf>) {
 
         let rt_for_close = Arc::clone(&tokio_rt);
         let core_for_close = Arc::clone(&core_services);
+        let ai_for_close = Arc::clone(&shared_ai_composer);
         let main_window_handle: Arc<Mutex<Option<AnyWindowHandle>>> = Arc::new(Mutex::new(None));
         let main_window_for_close = Arc::clone(&main_window_handle);
 
@@ -4371,8 +4609,10 @@ fn run_comfy_shell(open_path: Option<PathBuf>) {
                 .is_some_and(|h| h.window_id() == window_id);
             if is_main {
                 let ctrl = Arc::clone(&core_for_close.mobile_controller);
+                let ai = Arc::clone(&ai_for_close);
                 let _ = rt_for_close.spawn_on_tokio(async move {
                     let _ = ctrl.stop().await;
+                    ai.shutdown().await;
                 });
                 cx.quit();
             }
@@ -4381,6 +4621,7 @@ fn run_comfy_shell(open_path: Option<PathBuf>) {
 
         let core_for_win = Arc::clone(&core_services);
         let rt_for_win = Arc::clone(&tokio_rt);
+        let ai_for_win = Arc::clone(&shared_ai_composer);
         let open_path_for_win = open_path.clone();
 
         let (window_handle, app_entity) = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -4411,6 +4652,7 @@ fn run_comfy_shell(open_path: Option<PathBuf>) {
                 ComfyShellApp::new(
                     Arc::clone(&core_for_win),
                     Arc::clone(&rt_for_win),
+                    Arc::clone(&ai_for_win),
                     open_path_for_win.clone(),
                     hwnd,
                     ime_active_flag.clone(),
@@ -4624,6 +4866,7 @@ mod comfy_shell_tests {
         let ime_flag = Arc::new(AtomicBool::new(false));
         let core_clone = Arc::clone(&core);
         let rt_clone = Arc::clone(&tokio_rt);
+        let ai_clone = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
 
         let (wh, shell_ent) = cx
             .update(|cx| {
@@ -4641,6 +4884,7 @@ mod comfy_shell_tests {
                             ComfyShellApp::new(
                                 Arc::clone(&core_clone),
                                 Arc::clone(&rt_clone),
+                                Arc::clone(&ai_clone),
                                 None,
                                 None,
                                 ime_flag.clone(),
@@ -4710,7 +4954,16 @@ mod comfy_shell_tests {
             );
         });
 
-        // After composition was unmarked, Escape closes the overlay
+        // After composition was unmarked, first Escape blurs focused input; second Escape closes overlay.
+        vcx.simulate_keystrokes("escape");
+        vcx.update(|window, cx| {
+            assert!(!window.has_focused_input(cx));
+            assert_ne!(
+                shell_ent.read(cx).active_overlay,
+                ActiveOverlay::None,
+                "First non-IME Escape must blur focused input before closing overlay"
+            );
+        });
         vcx.simulate_keystrokes("escape");
         shell_ent.read_with(&vcx, |s, _| {
             assert_eq!(s.active_overlay, ActiveOverlay::None);
@@ -4764,9 +5017,9 @@ mod comfy_shell_tests {
             );
         });
 
-        // 5. Drop guard blocks external drops while an overlay is open (leaving a toast)
+        // 5. Drop guard blocks external drops while a non-Workshop overlay is open (leaving a toast)
         shell_ent.update(&mut vcx, |s, cx| {
-            s.open_overlay(ActiveOverlay::PromptStudio(PromptStudioTab::Workshop), cx);
+            s.open_overlay(ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy), cx);
         });
         vcx.run_until_parked();
         vcx.update(|window, cx| {
@@ -4820,12 +5073,14 @@ mod comfy_shell_tests {
         let wh = cx.open_window(size(px(1000.), px(700.)), {
             let core = Arc::clone(&core);
             let tokio_rt = Arc::clone(&tokio_rt);
+            let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
             let open_a = folder_a.clone();
             move |window, cx| {
                 let (_tx, rx) = async_channel::bounded(4);
                 ComfyShellApp::new(
                     core,
                     tokio_rt,
+                    ai,
                     Some(open_a),
                     None,
                     Arc::new(AtomicBool::new(false)),
@@ -4920,5 +5175,1299 @@ mod comfy_shell_tests {
             .runtime_handle()
             .unwrap()
             .block_on(core.mobile_controller.stop());
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_drop_policy_allows_workshop_overlay_only(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        assert!(views::dialogs::should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::None
+        ));
+        assert!(views::dialogs::should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+        ));
+        assert!(!views::dialogs::should_accept_drop_for_overlay(
+            true,
+            &ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+        ));
+        assert!(!views::dialogs::should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy)
+        ));
+        assert!(!views::dialogs::should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::ImageTools(ImageToolTab::Converter)
+        ));
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let img_dir = tempfile::tempdir().unwrap();
+        let img_path = img_dir.path().join("drop_sample.png");
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([10, 20, 30, 255]))
+            .save(&img_path)
+            .unwrap();
+
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        // Open PromptStudio(Workshop) and drop an image file -> routes to Workshop, not library
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::Workshop,
+                    )),
+                    window,
+                    cx,
+                );
+                s.accept_dropped_paths(vec![img_path.clone()], window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert!(s.last_dropped_paths.is_empty());
+            assert!(s.session.folder_path.is_none());
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            let ws_targets = ps.read(cx).workshop.read(cx).target_paths().to_vec();
+            assert_eq!(ws_targets.len(), 1);
+            assert_eq!(ws_targets[0], normalize_path(&img_path.to_string_lossy()));
+        });
+
+        // Switch to TagTaxonomy and drop -> blocked with toast
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::TagTaxonomy,
+                    )),
+                    window,
+                    cx,
+                );
+                s.accept_dropped_paths(vec![img_dir.path().to_path_buf()], window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, _| {
+            assert!(s
+                .toasts
+                .items()
+                .back()
+                .is_some_and(|t| t.message.contains("Close the open window")));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_escape_stack_closes_tag_refiner_before_prompt_studio(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        // Open Prompt Studio -> Workshop and open Workshop's nested TagRefiner
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::Workshop,
+                    )),
+                    window,
+                    cx,
+                );
+            });
+            let ws = shell_ent
+                .read(cx)
+                .prompt_studio
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .workshop
+                .clone();
+            ws.update(cx, |w, cx| {
+                w.open_tag_refiner_for_prompt("1girl, blonde hair, smile".to_string(), window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+            );
+            let ps = s.prompt_studio.as_ref().unwrap().read(cx);
+            assert!(ps.workshop.read(cx).has_open_tag_refiner());
+        });
+
+        // First Escape closes TagRefiner while keeping Prompt Studio open
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::PromptStudio(PromptStudioTab::Workshop)
+            );
+            let ps = s.prompt_studio.as_ref().unwrap().read(cx);
+            assert!(!ps.workshop.read(cx).has_open_tag_refiner());
+        });
+
+        // Second Escape closes Prompt Studio
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(s.active_overlay, ActiveOverlay::None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_open_batch_crop_from_single_vs_header_and_tag_refiner_sync(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let img_dir = tempfile::tempdir().unwrap();
+        let img_path = img_dir.path().join("single_img.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([40, 80, 120, 255]))
+            .save(&img_path)
+            .unwrap();
+        let norm_img = normalize_path(&img_path.to_string_lossy());
+        let norm_dir = normalize_folder_scope(&img_dir.path().to_string_lossy());
+
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        // Populate viewer with one image
+        vcx.update(|_window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.session.folder_path = Some(norm_dir.clone());
+                s.library.images = vec![ImageItemDto {
+                    path: norm_img.clone(),
+                    name: "single_img.png".to_string(),
+                    mtime: 1,
+                    size: 100,
+                    width: 32,
+                    height: 32,
+                    batch_key: 1,
+                }];
+                s.library.current_index = 0;
+                s.library.current_metadata = Some(ImageMetadataDto {
+                    prompt: Some("1girl, silver hair, starry sky".to_string()),
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+        });
+
+        // 1. Header Image Tools -> opened_from_single = false, target_path = None
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::ImageTools(
+                        ImageToolTab::BatchCrop,
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, cx| {
+            let it = s.image_tools.as_ref().unwrap().read(cx);
+            let bc = it.batch_crop.read(cx);
+            assert!(!bc.opened_from_single);
+            assert!(bc.target_path.is_none());
+            assert_eq!(bc.viewer_current_image.as_deref(), Some(norm_img.as_str()));
+        });
+
+        // 2. Single Batch Crop -> opened_from_single = true, target_path = Some(norm_img)
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(ShellViewAction::OpenBatchCropFromSingle, window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, cx| {
+            let it = s.image_tools.as_ref().unwrap().read(cx);
+            let bc = it.batch_crop.read(cx);
+            assert!(bc.opened_from_single);
+            assert_eq!(bc.target_path.as_deref(), Some(norm_img.as_str()));
+        });
+
+        // Pressing Esc closes ImageTools cleanly via handle_escape -> CloseOverlay without re-entrancy panic
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(s.active_overlay, ActiveOverlay::None);
+        });
+
+        // 3. TagRefiner on_saved syncs Workshop filter -> PromptStudio
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::Workshop,
+                    )),
+                    window,
+                    cx,
+                );
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::TagRefiner),
+                    window,
+                    cx,
+                );
+            });
+            let tr = shell_ent.read(cx).tag_refiner.clone().unwrap();
+            tr.update(cx, |r, cx| {
+                r.assign_tag_bucket(
+                    "silver hair",
+                    prompt_studio::workshop::TagRefinerBucket::Exact,
+                    None,
+                    Some(window),
+                    cx,
+                );
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().unwrap().read(cx);
+            assert!(ps
+                .workshop
+                .read(cx)
+                .filter()
+                .exact_match
+                .contains(&"silver hair".to_string()));
+            assert!(core
+                .settings
+                .get()
+                .workshop
+                .filter
+                .exact_match
+                .contains(&"silver hair".to_string()));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_batch_crop_canvas_click_and_esc_input_blur_shortcuts(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let img_dir = tempfile::tempdir().unwrap();
+        let img_path = img_dir.path().join("crop_focus_test.png");
+        image::RgbaImage::from_pixel(400, 400, image::Rgba([30, 60, 90, 255]))
+            .save(&img_path)
+            .unwrap();
+        let norm_img = normalize_path(&img_path.to_string_lossy());
+        let norm_dir = normalize_folder_scope(&img_dir.path().to_string_lossy());
+
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.session.folder_path = Some(norm_dir.clone());
+                s.library.images = vec![ImageItemDto {
+                    path: norm_img.clone(),
+                    name: "crop_focus_test.png".to_string(),
+                    mtime: 1,
+                    size: 100,
+                    width: 400,
+                    height: 400,
+                    batch_key: 1,
+                }];
+                s.library.current_index = 0;
+                s.handle_action(ShellViewAction::OpenBatchCropFromSingle, window, cx);
+            });
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            vcx.run_until_parked();
+            let done = shell_ent.read_with(&vcx, |s, cx| {
+                !s.image_tools
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .batch_crop
+                    .read(cx)
+                    .loading
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        vcx.update(|_window, cx| {
+            let bc = shell_ent
+                .read(cx)
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .clone();
+            bc.update(cx, |p, cx| {
+                p.crop_state.update(cx, |cs, cx| {
+                    assert!(cs.image.is_some(), "OpenBatchCropFromSingle must decode image");
+                    assert!(cs.add_grid(2, 2, cx));
+                });
+            });
+        });
+        vcx.run_until_parked();
+
+        // Scenario 1: Clicking BatchCropCanvasElement focuses BatchCropState::focus_handle,
+        // and ctrl-c / ctrl-v / delete mutate rects (4 -> 5 -> 4).
+        let rect0_center = shell_ent.read_with(&vcx, |s, cx| {
+            let bc = s.image_tools.as_ref().unwrap().read(cx).batch_crop.read(cx);
+            let cs = bc.crop_state.read(cx);
+            assert_eq!(cs.rects.len(), 4);
+            cs.natural_rect_to_screen(cs.rects[0]).center()
+        });
+        vcx.simulate_mouse_down(rect0_center, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(rect0_center, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            let cs_fh = shell_ent
+                .read(cx)
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx)
+                .crop_state
+                .read(cx)
+                .focus_handle
+                .clone();
+            assert!(cs_fh.is_focused(window));
+        });
+
+        vcx.simulate_keystrokes("ctrl-c ctrl-v");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            let cs = s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx)
+                .crop_state
+                .read(cx);
+            assert_eq!(cs.rects.len(), 5);
+        });
+
+        vcx.simulate_keystrokes("delete");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            let cs = s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx)
+                .crop_state
+                .read(cx);
+            assert_eq!(cs.rects.len(), 4);
+        });
+
+        // Scenario 2: Focusing R x C InputState inside ComfyShellApp blocks shortcuts while
+        // focused, pressing Esc blurs input without closing overlay, and then ctrl-c / ctrl-v /
+        // delete immediately work (4 -> 5 -> 4).
+        vcx.update(|window, cx| {
+            let bc = shell_ent
+                .read(cx)
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .clone();
+            let input_fh = bc.read(cx).grid_rows_input().read(cx).focus_handle(cx);
+            input_fh.focus(window, cx);
+            bc.update(cx, |p, cx| {
+                p.crop_state.update(cx, |cs, cx| {
+                    cs.selected_ids = vec![cs.rects[0].id];
+                    cx.notify();
+                });
+            });
+        });
+        vcx.run_until_parked();
+        assert!(vcx.update(|window, cx| window.has_focused_input(cx)));
+
+        vcx.simulate_keystrokes("ctrl-c ctrl-v delete");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            let cs = s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx)
+                .crop_state
+                .read(cx);
+            assert_eq!(cs.rects.len(), 4);
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            assert!(
+                !window.has_focused_input(cx),
+                "Esc must blur focused R x C input"
+            );
+            let s = shell_ent.read(cx);
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::ImageTools(ImageToolTab::BatchCrop),
+                "Esc while input is focused must NOT close ImageTools overlay"
+            );
+            let cs_fh = s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx)
+                .crop_state
+                .read(cx)
+                .focus_handle
+                .clone();
+            assert!(
+                cs_fh.is_focused(window),
+                "Esc blur must land focus on BatchCrop canvas focus_handle"
+            );
+        });
+
+        vcx.simulate_keystrokes("ctrl-c ctrl-v");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            let cs = s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx)
+                .crop_state
+                .read(cx);
+            assert_eq!(cs.rects.len(), 5);
+        });
+
+        vcx.simulate_keystrokes("delete");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            let cs = s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx)
+                .crop_state
+                .read(cx);
+            assert_eq!(cs.rects.len(), 4);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_workshop_submodal_blocks_external_drop(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let img_dir = tempfile::tempdir().unwrap();
+        let img_path = img_dir.path().join("modal_guard.png");
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([10, 20, 30, 255]))
+            .save(&img_path)
+            .unwrap();
+
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        // Open Workshop + MergeFilterModal -> external drop rejected with toast
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::Workshop,
+                    )),
+                    window,
+                    cx,
+                );
+                let ps = s.prompt_studio.as_ref().unwrap().clone();
+                ps.update(cx, |p, cx| {
+                    p.workshop.update(cx, |ws, cx| ws.open_merge_filter_modal(cx));
+                    assert!(p.is_workshop_modal_open(cx));
+                });
+                s.accept_dropped_paths(vec![img_path.clone()], window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().unwrap().read(cx);
+            assert!(ps.workshop.read(cx).target_paths().is_empty());
+            assert!(s
+                .toasts
+                .items()
+                .back()
+                .is_some_and(|t| t.message.contains("Close the open window")));
+        });
+
+        // Switch from MergeFilterModal to TagRefiner inside Workshop -> external drop still blocked
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                let ps = s.prompt_studio.as_ref().unwrap().clone();
+                ps.update(cx, |p, cx| {
+                    p.workshop.update(cx, |ws, cx| {
+                        assert!(ws.handle_escape(window, cx)); // close MergeFilterModal
+                        ws.open_tag_refiner_for_prompt("1girl, smile".to_string(), window, cx);
+                    });
+                });
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                let ps = s.prompt_studio.as_ref().unwrap().clone();
+                assert!(ps.read(cx).is_workshop_modal_open(cx));
+                s.accept_dropped_paths(vec![img_path.clone()], window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().unwrap().read(cx);
+            assert!(ps.workshop.read(cx).target_paths().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_batch_crop_color_picker_escape_dismisses_popover_without_closing_overlay(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let img_dir = tempfile::tempdir().unwrap();
+        let img_path = img_dir.path().join("cp_esc_test.png");
+        image::RgbaImage::from_pixel(256, 256, image::Rgba([20, 40, 60, 255]))
+            .save(&img_path)
+            .unwrap();
+        let norm_img = normalize_path(&img_path.to_string_lossy());
+        let norm_dir = normalize_folder_scope(&img_dir.path().to_string_lossy());
+
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        // Open BatchCrop and wait for image decode, then add a 2x2 grid with 1 selected box
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.session.folder_path = Some(norm_dir.clone());
+                s.library.images = vec![ImageItemDto {
+                    path: norm_img.clone(),
+                    name: "cp_esc_test.png".to_string(),
+                    mtime: 1,
+                    size: 100,
+                    width: 256,
+                    height: 256,
+                    batch_key: 1,
+                }];
+                s.library.current_index = 0;
+                s.handle_action(ShellViewAction::OpenBatchCropFromSingle, window, cx);
+            });
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            vcx.run_until_parked();
+            let done = shell_ent.read_with(&vcx, |s, cx| {
+                !s.image_tools
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .batch_crop
+                    .read(cx)
+                    .loading
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let (bc_ent, cp_ent) = vcx.update(|_window, cx| {
+            let bc = shell_ent
+                .read(cx)
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .clone();
+            let cp = bc.read(cx).color_picker(cx);
+            bc.update(cx, |p, cx| {
+                p.crop_state.update(cx, |cs, cx| {
+                    assert!(cs.image.is_some());
+                    assert!(cs.add_grid(2, 2, cx));
+                    cs.selected_ids = vec![cs.rects[0].id];
+                    cx.notify();
+                });
+            });
+            (bc, cp)
+        });
+        vcx.run_until_parked();
+
+        // 1. With 1 selected box + open ColorPicker popover: Esc dismisses popover only,
+        // preserving the selected box and keeping BatchCrop overlay open.
+        vcx.update(|_window, cx| {
+            cp_ent.update(cx, |cp, cx| cp.set_open(true, cx));
+        });
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert!(cp_ent.read(cx).is_open());
+            assert!(s.image_tools.as_ref().unwrap().read(cx).has_open_popover(cx));
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert!(!cp_ent.read(cx).is_open(), "Esc must close ColorPicker popover");
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::ImageTools(ImageToolTab::BatchCrop),
+                "Esc must NOT close ImageTools overlay when dismissing ColorPicker"
+            );
+            assert_eq!(
+                bc_ent.read(cx).crop_state.read(cx).selected_ids.len(),
+                1,
+                "Esc dismissing ColorPicker must NOT deselect crop boxes"
+            );
+        });
+
+        // 2. With 0 selected boxes + open ColorPicker popover: first Esc dismisses popover only,
+        // second Esc closes ImageTools overlay.
+        vcx.update(|_window, cx| {
+            bc_ent.update(cx, |p, cx| {
+                p.crop_state.update(cx, |cs, cx| {
+                    cs.selected_ids.clear();
+                    cx.notify();
+                });
+            });
+            cp_ent.update(cx, |cp, cx| cp.set_open(true, cx));
+        });
+        vcx.run_until_parked();
+        assert!(vcx.read(|cx| cp_ent.read(cx).is_open()));
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert!(
+                !cp_ent.read(cx).is_open(),
+                "Esc with 0 selected boxes must close ColorPicker popover"
+            );
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::ImageTools(ImageToolTab::BatchCrop),
+                "Esc with 0 selected boxes must keep ImageTools overlay open when ColorPicker was open"
+            );
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::None,
+                "Second Esc after ColorPicker closed and 0 boxes selected closes ImageTools"
+            );
+        });
+
+        // 3. With ColorPicker popover open AND hex InputState focused inside it: Esc dismisses
+        // ColorPicker popover cleanly without stealing focus or closing ImageTools.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::ImageTools(
+                        ImageToolTab::BatchCrop,
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|_window, cx| {
+            cp_ent.update(cx, |cp, cx| cp.set_open(true, cx));
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let hex_fh = cp_ent.read(cx).hex_input().read(cx).focus_handle(cx);
+            hex_fh.focus(window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            assert!(window.has_focused_input(cx));
+            assert!(cp_ent.read(cx).is_open());
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert!(
+                !cp_ent.read(cx).is_open(),
+                "Esc while hex InputState is focused inside ColorPicker must dismiss popover"
+            );
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::ImageTools(ImageToolTab::BatchCrop),
+                "Esc while hex InputState is focused must keep ImageTools overlay open"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_prompt_studio_select_dropdown_escape_closes_dropdown_without_closing_overlay(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1280.), px(860.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        let open_first_select_in_prompt_studio = |vcx: &mut VisualTestContext, max_steps: usize| {
+            vcx.update(|window, cx| {
+                let ps = shell_ent.read(cx).prompt_studio.as_ref().unwrap().clone();
+                ps.read(cx).focus_handle(cx).focus(window, cx);
+            });
+            vcx.run_until_parked();
+            for _ in 0..max_steps {
+                vcx.update(|window, cx| {
+                    window.focus_next(cx);
+                });
+                vcx.run_until_parked();
+                vcx.simulate_keystrokes("down");
+                vcx.run_until_parked();
+                let open = vcx.read(|cx| gpui_kit::base::GlobalState::is_in_deferred_context(cx));
+                if open {
+                    return true;
+                }
+            }
+            false
+        };
+
+        // 1. PromptStudio -> TagTaxonomy (`preset_select`):
+        // Esc #1 closes the open Select dropdown without closing the PromptStudio overlay;
+        // Esc #2 closes the PromptStudio overlay.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::TagTaxonomy,
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        vcx.run_until_parked();
+        assert!(
+            open_first_select_in_prompt_studio(&mut vcx, 25),
+            "TagTaxonomy preset_select dropdown should open via keyboard focus + down"
+        );
+        vcx.read(|cx| {
+            assert!(gpui_kit::base::GlobalState::is_in_deferred_context(cx));
+            assert_eq!(
+                shell_ent.read(cx).active_overlay,
+                ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy)
+            );
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            assert!(
+                !gpui_kit::base::GlobalState::is_in_deferred_context(cx),
+                "First Esc must dismiss TagTaxonomy Select dropdown"
+            );
+            assert_eq!(
+                shell_ent.read(cx).active_overlay,
+                ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy),
+                "First Esc dismissing Select dropdown must NOT close PromptStudio overlay"
+            );
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::None,
+                "Second Esc after Select closed must close PromptStudio overlay"
+            );
+        });
+
+        // 2. PromptStudio -> AiComposer (`comfy_size_select`):
+        // Esc #1 closes the open Select dropdown without closing the PromptStudio overlay;
+        // Esc #2 closes the PromptStudio overlay.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::AiComposer,
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        vcx.run_until_parked();
+        assert!(
+            open_first_select_in_prompt_studio(&mut vcx, 40),
+            "AiComposer Select dropdown should open via keyboard focus + down"
+        );
+        vcx.read(|cx| {
+            assert!(gpui_kit::base::GlobalState::is_in_deferred_context(cx));
+            assert_eq!(
+                shell_ent.read(cx).active_overlay,
+                ActiveOverlay::PromptStudio(PromptStudioTab::AiComposer)
+            );
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            assert!(
+                !gpui_kit::base::GlobalState::is_in_deferred_context(cx),
+                "First Esc must dismiss AiComposer Select dropdown"
+            );
+            assert_eq!(
+                shell_ent.read(cx).active_overlay,
+                ActiveOverlay::PromptStudio(PromptStudioTab::AiComposer),
+                "First Esc dismissing AiComposer Select must NOT close PromptStudio overlay"
+            );
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::None,
+                "Second Esc after AiComposer Select closed must close PromptStudio overlay"
+            );
+        });
+
+        // 3. FilterPanel searchable `model_select`:
+        // Esc must dismiss the Select dropdown (and not get intercepted by blur-to-shell
+        // while the Select's internal search query input is focused).
+        let model_select = shell_ent.read_with(&vcx, |s, cx| {
+            s.sidebar.read(cx).filter_panel.read(cx).model_select.clone()
+        });
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.sidebar.update(cx, |sb, cx| {
+                    sb.filter_panel.update(cx, |fp, cx| {
+                        fp.filters_expanded = true;
+                        cx.notify();
+                    });
+                });
+                cx.notify();
+            });
+            let ms_fh = model_select.read(cx).focus_handle(cx);
+            ms_fh.focus(window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            assert!(
+                gpui_kit::base::GlobalState::is_in_deferred_context(cx),
+                "FilterPanel model_select dropdown should open on down"
+            );
+            assert!(
+                window.has_focused_input(cx),
+                "Searchable FilterPanel model_select focuses its internal query input when open"
+            );
+        });
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            assert!(
+                !gpui_kit::base::GlobalState::is_in_deferred_context(cx),
+                "Esc must dismiss FilterPanel searchable Select instead of leaving it stuck open"
+            );
+            assert!(
+                !window.has_focused_input(cx),
+                "Esc dismissing FilterPanel model_select must restore focus to Select trigger"
+            );
+        });
     }
 }

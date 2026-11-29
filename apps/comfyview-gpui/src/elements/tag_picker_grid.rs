@@ -18,9 +18,31 @@ use gpui_kit::{
 };
 
 pub const TAG_ROW_HEIGHT: f32 = 24.0;
+pub const TAG_FONT_SIZE_DEFAULT: f32 = 11.0;
+pub const TAG_FONT_SIZE_MIN: f32 = 8.0;
+pub const TAG_FONT_SIZE_MAX: f32 = 18.0;
 pub const TAG_GAP_X: f32 = 6.0;
 pub const TAG_GAP_Y: f32 = 6.0;
 pub const TAG_PAD: f32 = 8.0;
+
+#[inline]
+pub fn clamp_tag_font_size(px_size: f32) -> f32 {
+    if px_size.is_finite() {
+        px_size.clamp(TAG_FONT_SIZE_MIN, TAG_FONT_SIZE_MAX)
+    } else {
+        TAG_FONT_SIZE_DEFAULT
+    }
+}
+
+#[inline]
+pub fn row_height_for_font(font_size: f32) -> f32 {
+    let clamped = clamp_tag_font_size(font_size);
+    if (clamped - TAG_FONT_SIZE_DEFAULT).abs() < 0.01 {
+        TAG_ROW_HEIGHT
+    } else {
+        (clamped * 1.35 + 9.15).round().max(18.0)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TagSortMode {
@@ -172,14 +194,20 @@ pub fn filter_and_sort_tags(
 }
 
 #[inline]
-pub fn estimate_chip_width(tag: &str, reach: usize) -> f32 {
+pub fn estimate_chip_width_with_font(tag: &str, reach: usize, font_size: f32) -> f32 {
+    let scale = clamp_tag_font_size(font_size) / TAG_FONT_SIZE_DEFAULT;
     let char_count = tag.chars().count().max(1) as f32;
     let reach_chars = if reach > 1 {
         reach.to_string().len() as f32 + 2.0
     } else {
         0.0
     };
-    ((char_count + reach_chars) * 7.2 + 20.0).clamp(36.0, 420.0)
+    ((char_count + reach_chars) * (7.2 * scale) + 20.0 * scale).clamp(36.0 * scale, 420.0 * scale.max(1.0))
+}
+
+#[inline]
+pub fn estimate_chip_width(tag: &str, reach: usize) -> f32 {
+    estimate_chip_width_with_font(tag, reach, TAG_FONT_SIZE_DEFAULT)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -323,6 +351,7 @@ pub struct TagPickerState {
     pub sort_mode: TagSortMode,
     pub filtered_indices: Vec<usize>,
     chip_widths: Vec<f32>,
+    pub chip_font_size: f32,
     pub layout: TagGridLayout,
     layout_width: f32,
     layout_dirty: bool,
@@ -336,7 +365,8 @@ impl TagPickerState {
     pub fn new(tags: Vec<String>) -> Self {
         let reach = compute_reach(&tags);
         let filtered_indices = filter_and_sort_tags(&tags, "", TagSortMode::Reach, &reach);
-        let chip_widths = Self::compute_widths(&tags, &filtered_indices, &reach);
+        let chip_font_size = TAG_FONT_SIZE_DEFAULT;
+        let chip_widths = Self::compute_widths(&tags, &filtered_indices, &reach, chip_font_size);
         Self {
             tags: Arc::new(tags),
             reach: Arc::new(reach),
@@ -344,6 +374,7 @@ impl TagPickerState {
             sort_mode: TagSortMode::Reach,
             filtered_indices,
             chip_widths,
+            chip_font_size,
             layout: TagGridLayout::default(),
             layout_width: -1.0,
             layout_dirty: true,
@@ -358,15 +389,31 @@ impl TagPickerState {
         tags: &[String],
         filtered_indices: &[usize],
         reach: &HashMap<String, usize>,
+        font_size: f32,
     ) -> Vec<f32> {
         filtered_indices
             .iter()
             .map(|&idx| {
                 let tag = &tags[idx];
                 let r = reach.get(tag).copied().unwrap_or(1);
-                estimate_chip_width(tag, r)
+                estimate_chip_width_with_font(tag, r, font_size)
             })
             .collect()
+    }
+
+    pub fn set_font_size(&mut self, px_size: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_tag_font_size(px_size);
+        if (self.chip_font_size - clamped).abs() > 0.01 {
+            self.chip_font_size = clamped;
+            self.chip_widths = Self::compute_widths(
+                &self.tags,
+                &self.filtered_indices,
+                &self.reach,
+                self.chip_font_size,
+            );
+            self.layout_dirty = true;
+            cx.notify();
+        }
     }
 
     pub fn set_tags(&mut self, tags: Vec<String>, cx: &mut Context<Self>) {
@@ -431,19 +478,28 @@ impl TagPickerState {
     fn recompute_filtered(&mut self) {
         self.filtered_indices =
             filter_and_sort_tags(&self.tags, &self.query, self.sort_mode, &self.reach);
-        self.chip_widths = Self::compute_widths(&self.tags, &self.filtered_indices, &self.reach);
+        self.chip_widths = Self::compute_widths(
+            &self.tags,
+            &self.filtered_indices,
+            &self.reach,
+            self.chip_font_size,
+        );
         self.hovered_filtered_pos = None;
         self.layout_dirty = true;
     }
 
     pub fn ensure_layout(&mut self, width: f32) {
         let width = width.max(60.0);
-        if self.layout_dirty || (self.layout_width - width).abs() > 0.5 {
+        let row_h = row_height_for_font(self.chip_font_size);
+        if self.layout_dirty
+            || (self.layout_width - width).abs() > 0.5
+            || (self.layout.row_height - row_h).abs() > 0.5
+        {
             self.layout = TagGridLayout::compute(
                 &self.chip_widths,
                 &self.filtered_indices,
                 width,
-                TAG_ROW_HEIGHT,
+                row_h,
                 TAG_GAP_X,
                 TAG_GAP_Y,
                 TAG_PAD,
@@ -690,7 +746,7 @@ impl Element for TagPickerGrid {
                 }
 
                 // Collect visible placements & visuals while borrowing state briefly.
-                let chips: Vec<(TagChipPlacement, String, usize, TagVisual)> = {
+                let (chip_font_size, chips): (f32, Vec<(TagChipPlacement, String, usize, TagVisual)>) = {
                     let s = state_paint.read(cx);
                     let mut out = Vec::new();
                     for r_idx in visible_rows {
@@ -708,9 +764,10 @@ impl Element for TagPickerGrid {
                             out.push((*p, tag.clone(), reach, vis));
                         }
                     }
-                    out
+                    (s.chip_font_size, out)
                 };
 
+                let line_height = px((chip_font_size + 3.0).max(12.0));
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     for (p, tag, reach, vis) in chips {
                         let chip_bounds = Bounds::new(
@@ -783,14 +840,14 @@ impl Element for TagPickerGrid {
                         };
                         let shaped = window
                             .text_system()
-                            .shape_line(clean, px(11.0), &[run], None);
+                            .shape_line(clean, px(chip_font_size), &[run], None);
                         let text_origin = point(
                             chip_bounds.origin.x + px(8.0),
-                            chip_bounds.origin.y + (chip_bounds.size.height - px(14.0)) * 0.5,
+                            chip_bounds.origin.y + (chip_bounds.size.height - line_height) * 0.5,
                         );
                         let _ = shaped.paint(
                             text_origin,
-                            px(14.0),
+                            line_height,
                             TextAlign::Left,
                             Some(chip_bounds.size.width - px(12.0)),
                             window,
@@ -1021,5 +1078,75 @@ mod tests {
         let short_reach = compute_reach(&short_dup_inputs);
         assert_eq!(short_reach.get("a").copied(), Some(3));
         assert_eq!(short_reach.get("ab").copied(), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_tag_picker_font_size_resizes_layout(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+
+        let mut tags: Vec<String> = (0..40)
+            .map(|i| format!("sample_tag_{i:02}_detail"))
+            .collect();
+        tags.sort();
+        let state = cx.update(|cx| cx.new(|_| TagPickerState::new(tags)));
+
+        struct FontTestView {
+            state: Entity<TagPickerState>,
+        }
+        impl Render for FontTestView {
+            fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(TagPickerGrid::new("test-tag-font-grid", self.state.clone(), cx))
+            }
+        }
+
+        let wh = cx.open_window(size(px(420.), px(320.)), {
+            let state = state.clone();
+            move |_, _| FontTestView { state }
+        });
+        let mut vcx = VisualTestContext::from_window(wh.into(), cx);
+        vcx.run_until_parked();
+
+        let (base_font, base_row_h, base_total_h, base_first_w) = state.read_with(&vcx, |s, _| {
+            (
+                s.chip_font_size,
+                s.layout.row_height,
+                s.layout.total_height,
+                s.layout.placements[0].width,
+            )
+        });
+        assert_eq!(base_font, 11.0);
+        assert_eq!(base_row_h, TAG_ROW_HEIGHT);
+
+        // Verify clamping at min (8.0) and max (18.0)
+        state.update(&mut vcx, |s, cx| s.set_font_size(2.0, cx));
+        assert_eq!(state.read_with(&vcx, |s, _| s.chip_font_size), 8.0);
+        state.update(&mut vcx, |s, cx| s.set_font_size(32.0, cx));
+        assert_eq!(state.read_with(&vcx, |s, _| s.chip_font_size), 18.0);
+
+        // Set to 16.0 and re-render to verify layout expands & hit-testing works
+        state.update(&mut vcx, |s, cx| s.set_font_size(16.0, cx));
+        vcx.run_until_parked();
+
+        let (new_font, new_row_h, new_total_h, new_first_w, hit_ok) = state.read_with(&vcx, |s, _| {
+            let p = s.layout.placements[0];
+            let hit = s
+                .layout
+                .hit_test(point(p.x + p.width * 0.5, p.y + p.height * 0.5))
+                .is_some_and(|h| h.tag_index == p.tag_index);
+            (
+                s.chip_font_size,
+                s.layout.row_height,
+                s.layout.total_height,
+                p.width,
+                hit,
+            )
+        });
+        assert_eq!(new_font, 16.0);
+        assert!(new_row_h > base_row_h, "row height should grow: {new_row_h} vs {base_row_h}");
+        assert!(new_total_h > base_total_h, "total height should grow: {new_total_h} vs {base_total_h}");
+        assert!(new_first_w > base_first_w, "chip width should grow: {new_first_w} vs {base_first_w}");
+        assert!(hit_ok, "hit_test should still locate resized chip");
     }
 }

@@ -138,6 +138,21 @@ impl AppTokioRuntime {
         Ok(handle.spawn(fut))
     }
 
+    /// Spawn a future onto `"comfyview-tokio"` and bridge its single output back to GPUI (`smol`)
+    /// over a bounded `async-channel`, returning `Err` if the runtime has already shut down.
+    pub fn spawn_tokio_result<F>(&self, fut: F) -> Result<async_channel::Receiver<F::Output>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let (tx, rx) = async_channel::bounded::<F::Output>(1);
+        self.spawn_on_tokio(async move {
+            let output = fut.await;
+            let _ = tx.send(output).await;
+        })?;
+        Ok(rx)
+    }
+
     /// Register an async shutdown hook (executed in LIFO order during [`Self::shutdown`]).
     pub fn register_shutdown_hook(&self, name: impl Into<String>, hook: AsyncShutdownHook) {
         if let Ok(mut guard) = self.shutdown_hooks.lock() {
@@ -1189,5 +1204,35 @@ mod tests {
             hook1_ran.load(Ordering::Acquire),
             "hook #1 must still execute cleanly after hook #2/#3 panic"
         );
+    }
+
+    #[gpui_kit::test]
+    async fn app_tokio_runtime_spawn_tokio_result_executes_on_tokio_thread(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+
+        let mut rt = AppTokioRuntime::new().expect("create AppTokioRuntime");
+        let rx = rt
+            .spawn_tokio_result(async move {
+                let has_tokio = tokio::runtime::Handle::try_current().is_ok();
+                let thread = std::thread::current()
+                    .name()
+                    .unwrap_or("unnamed")
+                    .to_string();
+                (has_tokio, thread)
+            })
+            .expect("spawn_tokio_result");
+
+        let (has_tokio, thread) = rx.recv().await.expect("receive result from tokio");
+        assert!(has_tokio);
+        assert!(
+            thread.starts_with("comfyview-tokio"),
+            "expected comfyview-tokio thread, got {thread}"
+        );
+
+        rt.shutdown(Duration::from_secs(2));
+        assert!(rt.spawn_tokio_result(async { 1usize }).is_err());
     }
 }

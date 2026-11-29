@@ -369,7 +369,7 @@ impl BatchCropState {
         )
     }
 
-    fn natural_rect_to_screen(&self, rect: CropRectF) -> Bounds<Pixels> {
+    pub fn natural_rect_to_screen(&self, rect: CropRectF) -> Bounds<Pixels> {
         let b = self.last_image_bounds;
         let inv = 1.0 / self.last_scale.max(1e-4);
         Bounds::new(

@@ -8,7 +8,7 @@ use comfy_core::convert;
 use comfy_core::crop::{self, CropRect};
 use comfy_core::file_ops;
 use comfy_core::nsfw;
-use comfy_core::paths::{normalize_folder_scope, normalize_path};
+use comfy_core::paths::{check_picked_file, normalize_folder_scope, normalize_path};
 use comfy_core::scanner;
 use comfy_core::shrink;
 
@@ -513,6 +513,21 @@ fn exec_move_nsfw(folder: &Path, recursive: bool) -> i32 {
     }
 }
 
+fn cleanup_produced_crops(
+    produced: &[String],
+    default_crop_dir: Option<&Path>,
+    default_dir_existed: bool,
+) {
+    for p in produced {
+        let _ = std::fs::remove_file(p);
+    }
+    if !default_dir_existed {
+        if let Some(d) = default_crop_dir {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+}
+
 fn exec_batch_crop(
     input: &Path,
     output_dir: Option<&Path>,
@@ -547,11 +562,12 @@ fn exec_batch_crop(
     let final_paths = if let Some(out_dir) = output_dir {
         if let Err(e) = std::fs::create_dir_all(out_dir) {
             eprintln!("Failed to create output dir {}: {e}", out_dir.display());
+            cleanup_produced_crops(&produced, default_crop_dir.as_deref(), default_dir_existed);
             return 1;
         }
         let mut relocated = Vec::with_capacity(produced.len());
-        for src_str in produced {
-            let src = PathBuf::from(&src_str);
+        for src_str in &produced {
+            let src = PathBuf::from(src_str);
             let Some(name) = src.file_name() else {
                 continue;
             };
@@ -562,6 +578,11 @@ fn exec_batch_crop(
                         "Failed to move {} -> {}: {e} / {copy_err}",
                         src.display(),
                         dst.display()
+                    );
+                    cleanup_produced_crops(
+                        &produced,
+                        default_crop_dir.as_deref(),
+                        default_dir_existed,
                     );
                     return 1;
                 }
@@ -594,6 +615,14 @@ fn exec_convert(
     lossless: bool,
     delete_original: bool,
 ) -> i32 {
+    let expected_from = match format {
+        "webp" => "png",
+        "png" => "webp",
+        other => {
+            eprintln!("Unsupported format: {other}");
+            return 1;
+        }
+    };
     let effective_lossless = lossless || quality >= 100;
     let paths: Vec<String> = inputs
         .iter()
@@ -607,6 +636,21 @@ fn exec_convert(
         }
         let mut res = convert::ConvertResult::default();
         for src in inputs {
+            let ext_ok = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(expected_from));
+            if !ext_ok {
+                res.errors.push(format!(
+                    "Not a .{expected_from} file: {}",
+                    src.display()
+                ));
+                continue;
+            }
+            if let Err(e) = check_picked_file(src) {
+                res.errors.push(e);
+                continue;
+            }
             let Some(stem) = src.file_stem() else {
                 res.errors
                     .push(format!("Invalid input filename: {}", src.display()));
@@ -669,6 +713,9 @@ fn collect_pngs_recursive(dir: &Path, depth: usize, out: &mut Vec<String>, seen:
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if path.is_symlink() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
             if depth > 0
@@ -855,5 +902,284 @@ mod tests {
         assert_eq!(nsfw_res.moved, 1);
         assert!(lib_dir.path().join("nsfw/nsfw_test_image.png").exists());
         assert!(sfw_img.exists());
+    }
+
+    fn png_crc32(kind: &[u8; 4], data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in kind.iter().chain(data.iter()) {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn build_png_text_chunk(key: &str, value: &str) -> Vec<u8> {
+        let mut data = Vec::with_capacity(key.len() + 5 + value.len());
+        data.extend_from_slice(key.as_bytes());
+        data.push(0);
+        let kind: &[u8; 4] = if value.is_ascii() {
+            data.extend_from_slice(value.as_bytes());
+            b"tEXt"
+        } else {
+            data.extend_from_slice(&[0, 0, 0, 0]);
+            data.extend_from_slice(value.as_bytes());
+            b"iTXt"
+        };
+        let crc = png_crc32(kind, &data);
+        let mut chunk = Vec::with_capacity(12 + data.len());
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(kind);
+        chunk.extend_from_slice(&data);
+        chunk.extend_from_slice(&crc.to_be_bytes());
+        chunk
+    }
+
+    fn write_png_with_chunks(path: &Path, w: u32, h: u32, chunks: &[(&str, &str)]) {
+        let mut img = image::RgbaImage::new(w, h);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgba([
+                ((x * 5 + y * 3) & 0xff) as u8,
+                ((x * 11 + y * 7) & 0xff) as u8,
+                ((x * 13 + y * 17) & 0xff) as u8,
+                255,
+            ]);
+        }
+        let mut raw = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut raw), image::ImageFormat::Png)
+            .unwrap();
+        // Insert text chunks right after PNG signature (8) + IHDR chunk (25) = offset 33.
+        assert_eq!(&raw[12..16], b"IHDR");
+        let mut out = Vec::with_capacity(raw.len() + 512);
+        out.extend_from_slice(&raw[..33]);
+        for (k, v) in chunks {
+            out.extend_from_slice(&build_png_text_chunk(k, v));
+        }
+        out.extend_from_slice(&raw[33..]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    fn extract_png_idat_bytes(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut pos = 8usize;
+        while pos + 12 <= bytes.len() {
+            let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+                as usize;
+            let kind = &bytes[pos + 4..pos + 8];
+            let data_start = pos + 8;
+            let data_end = data_start + len;
+            if kind == b"IDAT" {
+                out.extend_from_slice(&bytes[data_start..data_end]);
+            }
+            pos = data_end + 4;
+        }
+        out
+    }
+
+    #[test]
+    fn cli_batch_crop_oob_output_dir_zero_dims_and_failure_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.png");
+        write_png_with_chunks(&src, 64, 64, &[]);
+        let src_img = image::open(&src).unwrap().to_rgba8();
+
+        // 1. Out-of-bounds negative origin (-16, -16) -> 96x96 with custom fill in --output-dir
+        let out_dir = dir.path().join("crops_out");
+        let code = run_headless_cli(&CliAction::BatchCrop {
+            input: src.clone(),
+            output_dir: Some(out_dir.clone()),
+            x: -16,
+            y: -16,
+            width: 96,
+            height: 96,
+            fill: Some([12, 34, 56]),
+        });
+        assert_eq!(code, Some(0));
+        assert!(!dir.path().join("cropped").exists());
+
+        let out_files: Vec<PathBuf> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        assert_eq!(out_files.len(), 1);
+        let cropped = image::open(&out_files[0]).unwrap().to_rgba8();
+        assert_eq!(cropped.dimensions(), (96, 96));
+        assert_eq!(*cropped.get_pixel(0, 0), image::Rgba([12, 34, 56, 255]));
+        assert_eq!(*cropped.get_pixel(16, 16), *src_img.get_pixel(0, 0));
+
+        // 2. Zero dimensions must fail cleanly and create zero PNGs
+        let err_out = dir.path().join("err_out");
+        let code_zero = run_headless_cli(&CliAction::BatchCrop {
+            input: src.clone(),
+            output_dir: Some(err_out.clone()),
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            fill: None,
+        });
+        assert_eq!(code_zero, Some(1));
+        assert!(!err_out.exists());
+        assert!(!dir.path().join("cropped").exists());
+
+        // 3. If output_dir creation fails (e.g., points to an existing regular file), clean up produced files
+        let blocker_file = dir.path().join("not_a_dir");
+        std::fs::write(&blocker_file, b"file").unwrap();
+        let code_fail = run_headless_cli(&CliAction::BatchCrop {
+            input: src,
+            output_dir: Some(blocker_file),
+            x: 0,
+            y: 0,
+            width: 16,
+            height: 16,
+            fill: None,
+        });
+        assert_eq!(code_fail, Some(1));
+        assert!(
+            !dir.path().join("cropped").exists(),
+            "temporary cropped dir and produced files must be cleaned up on output-dir failure"
+        );
+    }
+
+    #[test]
+    fn cli_convert_quality_100_lossless_exif_skip_existing_and_reject_bad_ext() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = "1girl, 별빛, smile\nNegative prompt: blurry\nSteps: 24";
+        let a_png = dir.path().join("a.png");
+        let b_png = dir.path().join("b.png");
+        let txt = dir.path().join("notes.txt");
+        write_png_with_chunks(&a_png, 32, 32, &[("parameters", params)]);
+        write_png_with_chunks(&b_png, 16, 16, &[]);
+        std::fs::write(&txt, b"not an image").unwrap();
+
+        let out_dir = dir.path().join("webp_out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let existing_b = out_dir.join("b.webp");
+        std::fs::write(&existing_b, b"do-not-overwrite").unwrap();
+
+        // --quality 100 promotes to lossless VP8L, preserves UTF-8 EXIF, skips existing b.webp
+        let code = run_headless_cli(&CliAction::Convert {
+            inputs: vec![a_png.clone(), b_png],
+            output_dir: Some(out_dir.clone()),
+            format: "webp".to_string(),
+            quality: 100,
+            lossless: false,
+            delete_original: false,
+        });
+        assert_eq!(code, Some(0));
+
+        let a_webp = out_dir.join("a.webp");
+        let webp_bytes = std::fs::read(&a_webp).unwrap();
+        assert!(webp_bytes.windows(4).any(|w| w == b"VP8L"));
+        let exif = comfy_core::metadata::extract_webp_exif_bytes(&webp_bytes).expect("EXIF present");
+        let (_, _, restored_params) = convert::extract_exif_meta(&exif);
+        assert_eq!(restored_params, params);
+        assert_eq!(std::fs::read(&existing_b).unwrap(), b"do-not-overwrite");
+
+        // Wrong source extension in --output-dir mode must fail cleanly (exit 1)
+        let bad_code = run_headless_cli(&CliAction::Convert {
+            inputs: vec![txt],
+            output_dir: Some(out_dir),
+            format: "webp".to_string(),
+            quality: 85,
+            lossless: false,
+            delete_original: false,
+        });
+        assert_eq!(bad_code, Some(1));
+    }
+
+    #[test]
+    fn cli_shrink_dry_run_preserves_bytes_mtime_skips_trash_and_apply_collapses_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let trash_dir = root.join("_Trash");
+        std::fs::create_dir_all(&trash_dir).unwrap();
+
+        let mut big_queue = String::new();
+        for i in 0..80 {
+            big_queue.push_str(&format!("prompt line number {i} with extra tags\n"));
+        }
+        let prompt_json = serde_json::json!({
+            "1": {
+                "class_type": "TextQueueLine",
+                "inputs": { "text": big_queue, "index": 4 }
+            }
+        })
+        .to_string();
+        let params = "1girl, silver hair\nNegative prompt: lowres\nSteps: 20";
+
+        let target_png = root.join("queued.png");
+        let trash_png = trash_dir.join("in_trash.png");
+        let plain_png = root.join("no_queue.png");
+        write_png_with_chunks(
+            &target_png,
+            32,
+            32,
+            &[("parameters", params), ("prompt", &prompt_json)],
+        );
+        write_png_with_chunks(
+            &trash_png,
+            32,
+            32,
+            &[("parameters", params), ("prompt", &prompt_json)],
+        );
+        write_png_with_chunks(&plain_png, 16, 16, &[("parameters", params)]);
+
+        let old_stamp =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        for p in [&target_png, &trash_png, &plain_png] {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_times(
+                    std::fs::FileTimes::new()
+                        .set_accessed(old_stamp)
+                        .set_modified(old_stamp),
+                )
+                .unwrap();
+        }
+
+        let orig_bytes = std::fs::read(&target_png).unwrap();
+        let orig_idat = extract_png_idat_bytes(&orig_bytes);
+        let trash_orig_bytes = std::fs::read(&trash_png).unwrap();
+
+        // 1. Dry run leaves every byte and mtime untouched
+        let dry_code = run_headless_cli(&CliAction::Shrink {
+            folder: Some(root.to_path_buf()),
+            inputs: Vec::new(),
+            dry_run: true,
+        });
+        assert_eq!(dry_code, Some(0));
+        assert_eq!(std::fs::read(&target_png).unwrap(), orig_bytes);
+        assert_eq!(
+            std::fs::metadata(&target_png).unwrap().modified().unwrap(),
+            old_stamp
+        );
+
+        // 2. Apply shrinks target_png, preserves IDAT & mtime, ignores _Trash, tolerates NoQueueNode
+        let apply_code = run_headless_cli(&CliAction::Shrink {
+            folder: Some(root.to_path_buf()),
+            inputs: Vec::new(),
+            dry_run: false,
+        });
+        assert_eq!(apply_code, Some(0));
+
+        let shrunk_bytes = std::fs::read(&target_png).unwrap();
+        assert!(shrunk_bytes.len() < orig_bytes.len());
+        assert_eq!(extract_png_idat_bytes(&shrunk_bytes), orig_idat);
+        assert_eq!(
+            std::fs::metadata(&target_png).unwrap().modified().unwrap(),
+            old_stamp
+        );
+        let (_, restored_prompt, _) = convert::extract_png_meta(&shrunk_bytes);
+        assert!(restored_prompt.contains("1girl, silver hair"));
+        assert!(!restored_prompt.contains("prompt line number 79"));
+
+        // _Trash must not be touched
+        assert_eq!(std::fs::read(&trash_png).unwrap(), trash_orig_bytes);
     }
 }

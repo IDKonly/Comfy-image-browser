@@ -25,8 +25,7 @@ use crate::tokio_bridge::AppTokioRuntime;
 use crate::views::inspector::{is_inspector_visible, InspectorPanel};
 use crate::views::sidebar::SidebarPanel;
 use crate::views::{
-    bidi_ltr_path, ActionSink, ActiveOverlay, ContextMenuTarget, ImageToolTab, LibraryViewModel,
-    ShellViewAction,
+    bidi_ltr_path, ActionSink, ActiveOverlay, ContextMenuTarget, LibraryViewModel, ShellViewAction,
 };
 
 /// Format byte size as `X.XX MB` (or KB/B for small files) for the bottom viewer pill.
@@ -139,11 +138,7 @@ pub fn render_single_stage(
     let on_ctx = on_action.clone();
     let on_batch_crop_sink = on_action.clone();
     let on_batch_crop: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
-        on_batch_crop_sink(
-            ShellViewAction::OpenOverlay(ActiveOverlay::ImageTools(ImageToolTab::BatchCrop)),
-            window,
-            cx,
-        );
+        on_batch_crop_sink(ShellViewAction::OpenBatchCropFromSingle, window, cx);
     });
     let on_prev = on_action.clone();
     let on_next = on_action.clone();

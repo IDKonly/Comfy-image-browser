@@ -176,6 +176,7 @@ pub enum ShellViewAction {
     },
     ToggleFavoriteFolder(String),
     OpenOverlay(ActiveOverlay),
+    OpenBatchCropFromSingle,
     CloseOverlay,
     TriggerFolderAction(FolderActionKind),
     ConfirmAutoClassify {

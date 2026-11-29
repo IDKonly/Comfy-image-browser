@@ -232,6 +232,75 @@ pub fn open_file_dialog_with_parent(
     async move { fut.await.map(|handle| handle.path().to_path_buf()) }
 }
 
+fn build_filtered_async_dialog(
+    window: &Window,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+) -> rfd::AsyncFileDialog {
+    let dialog = match Win32WindowParent::from_window(window) {
+        Ok(parent) => rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .set_parent(&parent),
+        Err(_) => rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .set_parent(window),
+    };
+    if !extensions.is_empty() {
+        dialog.add_filter(filter_name, extensions)
+    } else {
+        dialog
+    }
+}
+
+/// Opens a native single-file picker dialog with extension filtering, owned by `window`.
+///
+/// The returned future is `'static` and does not borrow `window` across `.await`.
+pub fn open_file_dialog_with_filter(
+    window: &Window,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+) -> impl Future<Output = Option<PathBuf>> + 'static {
+    let fut = build_filtered_async_dialog(window, title, filter_name, extensions).pick_file();
+    async move { fut.await.map(|handle| handle.path().to_path_buf()) }
+}
+
+/// Opens a native multi-file picker dialog with extension filtering, owned by `window`.
+///
+/// The returned future is `'static` and does not borrow `window` across `.await`.
+pub fn open_files_dialog_with_filter(
+    window: &Window,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+) -> impl Future<Output = Vec<PathBuf>> + 'static {
+    let fut = build_filtered_async_dialog(window, title, filter_name, extensions).pick_files();
+    async move {
+        fut.await
+            .map(|handles| handles.into_iter().map(|h| h.path().to_path_buf()).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Opens a native save-file dialog with extension filtering, owned by `window`.
+///
+/// The returned future is `'static` and does not borrow `window` across `.await`.
+pub fn save_file_dialog_with_filter(
+    window: &Window,
+    title: &str,
+    default_name: &str,
+    filter_name: &str,
+    extensions: &[&str],
+) -> impl Future<Output = Option<PathBuf>> + 'static {
+    let mut dialog = build_filtered_async_dialog(window, title, filter_name, extensions);
+    if !default_name.is_empty() {
+        dialog = dialog.set_file_name(default_name);
+    }
+    let fut = dialog.save_file();
+    async move { fut.await.map(|handle| handle.path().to_path_buf()) }
+}
+
 /// Finds an open child/modal dialog `HWND` in the current process whose Win32 owner
 /// (`GetWindow(hwnd, GW_OWNER)`) matches `owner_hwnd`.
 ///
@@ -1213,6 +1282,9 @@ mod tests {
             let _ = open_file_dialog;
             let _ = open_folder_dialog_with_parent;
             let _ = open_file_dialog_with_parent;
+            let _ = open_file_dialog_with_filter;
+            let _ = open_files_dialog_with_filter;
+            let _ = save_file_dialog_with_filter;
         }
         assert_dialog_fn_signatures();
 
