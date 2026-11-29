@@ -230,7 +230,13 @@ pub fn run() {
             convert::convert_to_webp,
             convert::convert_to_png,
             shrink::shrink_metadata,
-            v3gen::v3_produce
+            v3gen::v3_produce,
+            v3gen::v3_retrain_status,
+            v3gen::v3_mark_sorted_folder,
+            v3gen::v3_retrain_run,
+            v3gen::v3_retrain_rollback,
+            v3gen::v3_comfy_status,
+            v3gen::v3_comfy_send
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

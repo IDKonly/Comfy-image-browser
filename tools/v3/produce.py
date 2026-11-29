@@ -195,13 +195,19 @@ class Producer:
 
 
 def main():
+    import time
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--pair", type=float, default=0.5, help="share of girl+boy prompts")
     ap.add_argument("--out", help="write here (default: stdout)")
     ap.add_argument("--seed", type=int)
-    ap.add_argument("--cards", action="store_true", help="character cards (untested on their own)")
+    ap.add_argument("--cards", action="store_true", help="character cards (--gen base only)")
+    ap.add_argument("--character", default="", help="fixed step-0 character/appearance tags, comma separated")
+    ap.add_argument("--explore", type=float, default=0.15, help="exploration arm share in [0.0, 0.5] for lora_keep")
+    ap.add_argument("--no-near-penalty", action="store_true", help="disable near-copy penalty in lora_keep")
+    ap.add_argument("--no-qwen-reranker", action="store_true", help="disable Qwen3 2-stage GPU reranking")
+    ap.add_argument("--no-ledger", action="store_true", help="do not record generated prompts to v3.sqlite")
     ap.add_argument("--must", default="", help="tags every prompt carries, comma separated")
     ap.add_argument("--ban", default="", help="tags no prompt carries, comma separated")
     ap.add_argument("--boost", default="", help="tags made likelier, comma separated (logit +BOOST each)")
@@ -209,28 +215,96 @@ def main():
     ap.add_argument("--algo", default="base", choices=["base", "r8"], help="--gen base: base or r8 (Factor G)")
     ap.add_argument("--gen", default="lora_keep", choices=["lora_keep", "base"],
                     help="lora_keep (production since 2026-11-03) or base (r6_argon, v3e; --cards / --temp / --algo)")
+    ap.add_argument("--send", action="store_true", help="send generated prompts directly to ComfyUI queue")
+    ap.add_argument("--comfy-url", default="http://127.0.0.1:8188", help="ComfyUI server URL")
+    ap.add_argument("--template", default="", help="workflow template PNG/JSON path (empty = saved default)")
+    ap.add_argument("--subfolder", default="auto screening/v3auto/{date}", help="ComfyUI output subfolder")
+    ap.add_argument("--width", type=int, default=None, help="override workflow image width")
+    ap.add_argument("--height", type=int, default=None, help="override workflow image height")
     a = ap.parse_args()
     split = lambda x: [t.strip().lower().replace("_", " ") for t in x.split(",") if t.strip()]  # noqa: E731
     must, ban = split(a.must), split(a.ban)
+    character = [t.strip() for t in a.character.split(",") if t.strip()]
     boost = {t: BOOST for t in split(a.boost)}
+    explore = max(0.0, min(0.5, float(a.explore)))
     rng = random.Random(a.seed)
     if a.gen == "base":
         p = Producer(rng, cards=a.cards, temp=a.temp, algo=a.algo)
+        if character:
+            must = list(dict.fromkeys(character + must))
+        print("DEVICE cpu", file=sys.stderr, flush=True)
     else:
         from v3.lora_produce import production
         if a.cards or a.temp or a.algo != "base":
             print("! --cards / --temp / --algo apply to --gen base only: ignored", file=sys.stderr, flush=True)
-        p = production(random.Random(rng.getrandbits(64)))
+        p = production(
+            random.Random(rng.getrandbits(64)),
+            use_qwen_reranker="off" if a.no_qwen_reranker else "auto",
+        )
+        mode = f"{p.dev}+qwen3" if getattr(p, "qwen_reranker", None) is not None else str(getattr(p, "dev", "cpu"))
+        print(f"DEVICE {mode}", file=sys.stderr, flush=True)
     lines = []
-    for k in range(a.n):
-        cast = "pair" if rng.random() < a.pair else "solo"
-        lines.append(", ".join(p.one(cast, must, ban, boost)))
-        if p.short:
-            print(f"! prompt {k + 1}: could not keep {', '.join(p.short)}", file=sys.stderr, flush=True)
-        if (k + 1) % 25 == 0:
-            p.save()
-        print(f"{k + 1}/{a.n}", file=sys.stderr, flush=True)     # each prompt: lora_keep takes ~2 s one
-    p.save()
+    ledger_entries = []
+    now = time.time()
+    try:
+        if a.gen == "lora_keep":
+            casts = ["pair" if rng.random() < a.pair else "solo" for _ in range(a.n)]
+            batch_iter = p.produce_batch(
+                casts,
+                must=must,
+                ban=ban,
+                boost=boost,
+                character=character,
+                explore=explore,
+                anti_near=not a.no_near_penalty,
+            )
+            for k, (T, meta, short) in enumerate(batch_iter):
+                entry = dict(meta)
+                entry["text"] = ", ".join(T)
+                entry["cast"] = casts[k]
+                entry["made"] = now + k * 1e-4
+                ledger_entries.append(entry)
+                lines.append(entry["text"])
+                if short:
+                    print(f"! prompt {k + 1}: could not keep {', '.join(short)}", file=sys.stderr, flush=True)
+                if (k + 1) % 25 == 0:
+                    p.save()
+                print(f"{k + 1}/{a.n}", file=sys.stderr, flush=True)
+        else:
+            for k in range(a.n):
+                cast = "pair" if rng.random() < a.pair else "solo"
+                T = p.one(cast, must, ban, boost)
+                lines.append(", ".join(T))
+                if p.short:
+                    print(f"! prompt {k + 1}: could not keep {', '.join(p.short)}", file=sys.stderr, flush=True)
+                if (k + 1) % 25 == 0:
+                    p.save()
+                print(f"{k + 1}/{a.n}", file=sys.stderr, flush=True)
+        p.save()
+    finally:
+        if hasattr(p, "close"):
+            p.close()
+    if ledger_entries and not a.no_ledger:
+        try:
+            from v3.store import connect, record_generated_prompts
+            record_generated_prompts(connect(), ledger_entries)
+        except Exception as exc:
+            print(f"! ledger write skipped: {exc}", file=sys.stderr, flush=True)
+    if a.send and lines:
+        from v3.comfy_send import send_prompts
+        res = send_prompts(
+            lines,
+            url=a.comfy_url,
+            template_path=a.template or None,
+            subfolder=a.subfolder,
+            width=a.width,
+            height=a.height,
+        )
+        print(
+            f"Queued {res['queued']}/{res['total']} prompts to ComfyUI -> {res['subfolder']}",
+            file=sys.stderr,
+            flush=True,
+        )
     text = "\n".join(lines) + "\n"
     if a.out:
         open(a.out, "w", encoding="utf-8").write(text)

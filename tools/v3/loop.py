@@ -32,7 +32,9 @@ KEEPS = os.path.join(DATA, "kept_store.json")
 FOLDERS = [r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\_Keep",
            r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\tag screening"]
 SHARED = [(r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\_Keep", "keep"),
-          (r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\_Trash", "trash")]
+          (r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\_Trash", "trash"),
+          (r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\v3eval\_Keep", "keep"),
+          (r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\v3eval\_Trash", "trash")]
 REQUESTS = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "solo", "requests_2026-10-15.jsonl")
 
 

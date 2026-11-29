@@ -306,22 +306,125 @@ class MultiLoRAGPT(nn.Module):
         })
         self.weights = {"ts": 0.0, "keep": 0.0, "fail": 0.0}
         self.frozen = None
+        self._gen_cache = None
 
     def set_lora_weights(self, ts=0.0, keep=0.0, fail=0.0):
         self.weights = {"ts": float(ts), "keep": float(keep), "fail": float(fail)}
         self.frozen = None
+        self._gen_cache = None
 
     def freeze_for_generation(self):
-        """Generation only (no training, LoRA weights fixed): the tag embedding matrix and its LoRA deltas, which
-        forward() otherwise rebuilds at every step, are built once. The same logits; a lora_keep prompt on the CPU
-        10.0 -> 1.6 s (2026-11-03). set_lora_weights() lets them go."""
+        """Generation only (no training, LoRA weights fixed): fuse tag embeddings, positive output/layer
+        projections, and fail/keep delta weights once so batched KV-cached decoding skips per-step rebuilds."""
         with torch.no_grad():
             w_base = self._base_comp_weight()
             w_eff = w_base
             for k in ("ts", "keep"):
-                if self.weights[k] != 0.0:
-                    w_eff = w_eff + self.weights[k] * self.loras[k].emb_delta(w_base)
+                wk = self.weights[k]
+                if wk != 0.0:
+                    w_eff = w_eff + wk * self.loras[k].emb_delta(w_base)
+
+            w_out = w_eff.clone()
+            layer_w = []
+            pos_keys = [k for k in ("ts", "keep") if self.weights[k] != 0.0]
+            for k in pos_keys:
+                wk = self.weights[k]
+                lr = self.loras[k]
+                w_out = w_out + wk * (lr.out_A @ lr.out_B).t() * lr.scale
+
+            for l_idx in range(self.n_layers):
+                acc = None
+                for k in pos_keys:
+                    wk = self.weights[k]
+                    lr = self.loras[k]
+                    delta = wk * (lr.layer_A[l_idx] @ lr.layer_B[l_idx]) * lr.scale
+                    acc = delta if acc is None else (acc + delta)
+                layer_w.append(acc)
+
+            n_heads = self.blocks[0].self_attn.num_heads
+            head_dim = self.dim // n_heads
+            w_fail = self.weights.get("fail", 0.0)
+            w_keep = self.weights.get("keep", 0.0)
+            fail_A = self.loras["fail"].out_A if w_fail > 0.0 else None
+            fail_B = (self.loras["fail"].out_B * self.loras["fail"].scale) if w_fail > 0.0 else None
+            keep_A = self.loras["keep"].out_A if (w_fail > 0.0 and w_keep > 0.0) else None
+            keep_B = (self.loras["keep"].out_B * self.loras["keep"].scale) if (w_fail > 0.0 and w_keep > 0.0) else None
+
         self.frozen = (w_base, w_eff)
+        self._gen_cache = {
+            "w_eff": w_eff,
+            "w_out": w_out,
+            "layer_w": layer_w,
+            "n_heads": n_heads,
+            "head_dim": head_dim,
+            "w_fail": w_fail,
+            "fail_A": fail_A,
+            "fail_B": fail_B,
+            "keep_A": keep_A,
+            "keep_B": keep_B,
+        }
+
+    def _project_last_logits(self, h_last, gc):
+        logits = h_last @ gc["w_out"].t()
+        if gc["w_fail"] > 0.0:
+            df = (h_last @ gc["fail_A"]) @ gc["fail_B"]
+            dk = ((h_last @ gc["keep_A"]) @ gc["keep_B"]) if gc["keep_A"] is not None else 0.0
+            logits = logits - gc["w_fail"] * F.relu(df - 0.5 * dk)
+        return logits.float()
+
+    def _run_blocks_kv(self, h, k_cache, v_cache, start_pos, attn_mask, gc):
+        B, S, _ = h.shape
+        H, D = gc["n_heads"], gc["head_dim"]
+        end_pos = start_pos + S
+        for li, blk in enumerate(self.blocks):
+            h_in = h
+            xn = blk.norm1(h)
+            q, k, v = F.linear(xn, blk.self_attn.in_proj_weight, blk.self_attn.in_proj_bias).chunk(3, dim=-1)
+            q = q.view(B, S, H, D).transpose(1, 2)
+            k = k.view(B, S, H, D).transpose(1, 2)
+            v = v.view(B, S, H, D).transpose(1, 2)
+            k_cache[li][:, :, start_pos:end_pos, :] = k
+            v_cache[li][:, :, start_pos:end_pos, :] = v
+            k_ctx = k if start_pos == 0 else k_cache[li][:, :, :end_pos, :]
+            v_ctx = v if start_pos == 0 else v_cache[li][:, :, :end_pos, :]
+            attn = F.scaled_dot_product_attention(q, k_ctx, v_ctx, attn_mask=attn_mask)
+            attn = attn.transpose(1, 2).contiguous().view(B, S, self.dim)
+            h = h + F.linear(attn, blk.self_attn.out_proj.weight, blk.self_attn.out_proj.bias)
+            h = h + blk.linear2(blk.activation(blk.linear1(blk.norm2(h))))
+            if gc["layer_w"][li] is not None:
+                h = h + h_in @ gc["layer_w"][li]
+        return h
+
+    def prefill_kv(self, x, pos_ids, valid_mask):
+        """Prefill left-padded prompt prefixes and return `(last_logits, kv_state)`."""
+        if self._gen_cache is None:
+            self.freeze_for_generation()
+        gc = self._gen_cache
+        B, P = x.shape
+        dev = x.device
+        dtype = gc["w_eff"].dtype
+        H, D = gc["n_heads"], gc["head_dim"]
+        k_cache = [torch.empty((B, H, CTX, D), device=dev, dtype=dtype) for _ in range(self.n_layers)]
+        v_cache = [torch.empty((B, H, CTX, D), device=dev, dtype=dtype) for _ in range(self.n_layers)]
+
+        tril = torch.tril(torch.ones((P, P), device=dev, dtype=torch.bool))
+        eye = torch.eye(P, device=dev, dtype=torch.bool)
+        pmask = (tril.unsqueeze(0).unsqueeze(0) & valid_mask[:, :P].unsqueeze(1).unsqueeze(2)) | eye.unsqueeze(0).unsqueeze(0)
+
+        h = gc["w_eff"][x] + self.pos(pos_ids) + self.struct_emb(self.facet_ids[x])
+        h = self._run_blocks_kv(h, k_cache, v_cache, 0, pmask, gc)
+        h_last = self.norm(h[:, -1, :])
+        return self._project_last_logits(h_last, gc), (k_cache, v_cache, P)
+
+    def step_kv(self, next_tok, cur_pos, valid_mask, kv_state):
+        """Advance cached KV generation by 1 token `(B, 1)` and return `(logits, kv_state)`."""
+        gc = self._gen_cache
+        k_cache, v_cache, cur_col = kv_state
+        dmask = valid_mask[:, :cur_col + 1].unsqueeze(1).unsqueeze(2)
+        h = gc["w_eff"][next_tok] + self.pos(cur_pos) + self.struct_emb(self.facet_ids[next_tok])
+        h = self._run_blocks_kv(h, k_cache, v_cache, cur_col, dmask, gc)
+        h_last = self.norm(h[:, 0, :])
+        return self._project_last_logits(h_last, gc), (k_cache, v_cache, cur_col + 1)
 
     def freeze_base_only_lora(self, active_lora):
         for name, p in self.named_parameters():
@@ -479,6 +582,135 @@ def train_lora(net, name, corpus, tr_idx, va_idx, ix, pad, dev, rng, w_cfg, is_f
         if ep + 1 - best_ep >= 5:
             break
     return best_lora_sd, best_val
+
+
+def seq_avg_logp(net, x, no, pad):
+    """Per-sequence mean log-probability over unmasked target tokens (`y != -100`), shape `(B,)`."""
+    logits = net(x[:, :-1])
+    logp = F.log_softmax(logits, dim=-1)
+    y = x[:, 1:].clone()
+    valid = (y != pad) & (~no[:, :-1])
+    valid[:, :4] = False
+    safe_y = y.masked_fill(~valid, 0)
+    tok_lp = logp.gather(-1, safe_y.unsqueeze(-1)).squeeze(-1)
+    tok_lp = tok_lp * valid.float()
+    return tok_lp.sum(dim=1) / valid.float().sum(dim=1).clamp(min=1.0)
+
+
+def train_lora_dpo(net, pref_pairs, ix, pad, dev, rng, max_ep=6, lr=3e-4, beta=0.15, sft_anchor=0.25,
+                   batch_size=32, min_pairs=40):
+    """Refine `LoRA_keep` with Keep > Pass preference pairs (DPO + SFT anchor on Keep).
+    Guards against held-out NLL drift and skips cleanly when fewer than `min_pairs` pairs exist."""
+    init_sd = {k: v.detach().cpu().clone() for k, v in net.loras["keep"].state_dict().items()}
+    if len(pref_pairs) < min_pairs:
+        return init_sd, {"skipped": True, "reason": f"only {len(pref_pairs)} pairs (< {min_pairs})", "n_pairs": len(pref_pairs)}
+
+    pairs = list(pref_pairs)
+    random.Random("dpo-split").shuffle(pairs)
+    cut = max(1, int(0.10 * len(pairs)))
+    va_pairs, tr_pairs = pairs[:cut], pairs[cut:]
+    if not tr_pairs:
+        return init_sd, {"skipped": True, "reason": "empty train split", "n_pairs": len(pairs)}
+
+    def pack_pair_items(plist):
+        w_items = [encode(w, ix, random.Random(k * 2), 0.0, "r8") for k, (w, _) in enumerate(plist)]
+        l_items = [encode(l, ix, random.Random(k * 2 + 1), 0.0, "r8") for k, (_, l) in enumerate(plist)]
+        return w_items, l_items
+
+    tr_w, tr_l = pack_pair_items(tr_pairs)
+    va_w, va_l = pack_pair_items(va_pairs)
+
+    def precompute_ref(w_items, l_items):
+        net.set_lora_weights(ts=0.0, keep=0.0, fail=0.0)
+        net.eval()
+        rw_list, rl_list = [], []
+        with torch.no_grad():
+            for k in range(0, len(w_items), 64):
+                xw, now = next(make_batches(w_items[k:k + 64], pad, dev, 64))
+                xl, nol = next(make_batches(l_items[k:k + 64], pad, dev, 64))
+                rw_list.append(seq_avg_logp(net, xw, now, pad).cpu())
+                rl_list.append(seq_avg_logp(net, xl, nol, pad).cpu())
+        return torch.cat(rw_list), torch.cat(rl_list)
+
+    tr_ref_w, tr_ref_l = precompute_ref(tr_w, tr_l)
+    va_ref_w, va_ref_l = precompute_ref(va_w, va_l)
+
+    net.set_lora_weights(ts=0.0, keep=1.0, fail=0.0)
+    net.freeze_base_only_lora("keep")
+    params = [p for p in net.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=1e-2)
+
+    def eval_val():
+        net.eval()
+        accs, nlls = [], []
+        with torch.no_grad():
+            for k in range(0, len(va_w), 64):
+                xw, now = next(make_batches(va_w[k:k + 64], pad, dev, 64))
+                xl, nol = next(make_batches(va_l[k:k + 64], pad, dev, 64))
+                pw = seq_avg_logp(net, xw, now, pad)
+                pl = seq_avg_logp(net, xl, nol, pad)
+                rw = va_ref_w[k:k + 64].to(dev)
+                rl = va_ref_l[k:k + 64].to(dev)
+                accs.append(((pw - rw) > (pl - rl)).float())
+                nlls.append(-pw)
+        acc = float(torch.cat(accs).mean())
+        nll = float(torch.cat(nlls).mean())
+        return acc, nll
+
+    init_acc, init_nll = eval_val()
+    best_acc, best_nll = init_acc, init_nll
+    best_score = init_acc
+    best_ep = 0
+    best_sd = init_sd
+
+    for ep in range(max_ep):
+        net.train()
+        order = list(range(len(tr_w)))
+        rng.shuffle(order)
+        tot_loss, n_seen = 0.0, 0
+        for k in range(0, len(order), batch_size):
+            b_idx = order[k:k + batch_size]
+            xw, now = next(make_batches([tr_w[i] for i in b_idx], pad, dev, len(b_idx)))
+            xl, nol = next(make_batches([tr_l[i] for i in b_idx], pad, dev, len(b_idx)))
+            rw = tr_ref_w[b_idx].to(dev)
+            rl = tr_ref_l[b_idx].to(dev)
+            pw = seq_avg_logp(net, xw, now, pad)
+            pl = seq_avg_logp(net, xl, nol, pad)
+            margin = (pw - rw) - (pl - rl)
+            dpo_loss = F.softplus(-beta * margin).mean()
+            sft_loss = -pw.mean()
+            loss = dpo_loss + sft_anchor * sft_loss
+            if not torch.isfinite(loss):
+                continue
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            opt.step()
+            tot_loss += float(loss.detach()) * len(b_idx)
+            n_seen += len(b_idx)
+
+        acc, nll = eval_val()
+        score = acc - 0.15 * max(0.0, nll - init_nll)
+        mark = ""
+        if score > best_score:
+            best_score = score
+            best_acc, best_nll = acc, nll
+            best_ep = ep + 1
+            best_sd = {k: v.detach().cpu().clone() for k, v in net.loras["keep"].state_dict().items()}
+            mark = "  best"
+        print(f"[LoRA_keep DPO] ep {ep + 1:2d}: loss {tot_loss / max(n_seen, 1):.4f}  "
+              f"pref_acc {acc:.3f}  val_nll {nll:.3f}{mark}", flush=True)
+        if ep + 1 - best_ep >= 2:
+            break
+
+    return best_sd, {
+        "skipped": False,
+        "n_pairs": len(pairs),
+        "init_pref_acc": round(init_acc, 4),
+        "pref_acc": round(best_acc, 4),
+        "init_val_nll": round(init_nll, 4),
+        "val_nll": round(best_nll, 4),
+    }
 
 
 def train_all(_args=None):

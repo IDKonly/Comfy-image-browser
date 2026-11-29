@@ -12,6 +12,7 @@ Tables
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 
@@ -42,6 +43,34 @@ CREATE TABLE IF NOT EXISTS job (
   attempts INTEGER NOT NULL DEFAULT 0, beat REAL, result TEXT, made REAL
 );
 CREATE INDEX IF NOT EXISTS job_kind_status ON job(kind, status);
+CREATE TABLE IF NOT EXISTS generated_prompt (
+  id TEXT PRIMARY KEY,
+  vocab_hash TEXT NOT NULL,
+  text TEXT NOT NULL,
+  cast TEXT NOT NULL,
+  arm TEXT NOT NULL,
+  w_ts REAL,
+  w_keep REAL,
+  w_fail REAL,
+  novel_bonus REAL,
+  character_lock TEXT,
+  made REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gen_vocab_hash ON generated_prompt(vocab_hash);
+CREATE TABLE IF NOT EXISTS sorted_folder (
+  path TEXT PRIMARY KEY,
+  marked_at REAL NOT NULL,
+  n_keep INTEGER DEFAULT 0,
+  n_pass INTEGER DEFAULT 0,
+  n_trash INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS retrain_history (
+  id TEXT PRIMARY KEY,
+  created_at REAL NOT NULL,
+  status TEXT NOT NULL,
+  metrics_json TEXT NOT NULL,
+  snapshot_dir TEXT
+);
 """
 
 
@@ -113,3 +142,91 @@ class batch:
     def __exit__(self, kind, *_):
         self.con.execute("ROLLBACK" if kind else "COMMIT")
         return False
+
+
+_LORA_RX = re.compile(r"<lora:[^>]+>")
+_WEIGHT_RX = re.compile(r":\s*[-+]?\d+(?:\.\d+)?\s*$")
+
+
+def _balanced_outer_parens(s):
+    if len(s) < 2 or s[0] != "(" or s[-1] != ")":
+        return False
+    depth = 0
+    for idx, ch in enumerate(s):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0 and idx < len(s) - 1:
+                return False
+    return depth == 0
+
+
+def clean_raw_prompt(raw):
+    """Normalize a raw prompt string (including ComfyUI boilerplate, LoRA tags, weights, and escaped parens)
+    into clean lowercase space-separated Danbooru tags, preserving valid Danbooru suffixes like `(blue archive)`."""
+    if not raw:
+        return []
+    text = _LORA_RX.sub(" ", str(raw))
+    text = re.sub(r"\bBREAK\b", ",", text)
+    text = text.replace("\r", ",").replace("\n", ",")
+    out = []
+    seen = set()
+    for part in text.split(","):
+        t = part.strip()
+        if not t:
+            continue
+        t = t.replace(r"\(", "(").replace(r"\)", ")")
+        while _balanced_outer_parens(t):
+            inner = t[1:-1].strip()
+            if _WEIGHT_RX.search(inner):
+                t = _WEIGHT_RX.sub("", inner).strip()
+            elif "(" not in inner or _balanced_outer_parens(inner):
+                t = inner
+            else:
+                break
+        if _WEIGHT_RX.search(t) and "(" not in t:
+            t = _WEIGHT_RX.sub("", t).strip()
+        t = " ".join(t.replace("_", " ").lower().split())
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+def vocab_hash_of(cast, tags, vocab_set):
+    """Order-invariant sha1 over (cast, known non-special tags) for matching generated prompts after ComfyUI reordering/quality blocks."""
+    core = sorted({t for t in tags if t in vocab_set and not t.startswith("<")})
+    return sha1(cast, ",".join(core))
+
+
+def record_generated_prompts(con, entries):
+    """Persist generated prompts into the SQLite ledger (`entries`: dicts with text, cast, vocab_hash, arm, ...)."""
+    if not entries:
+        return 0
+    now = time.time()
+    rows = []
+    for e in entries:
+        text = e["text"]
+        pid = prompt_id(text)
+        rows.append((
+            e.get("id") or sha1(pid, e.get("arm", "exploit"), e.get("made", now), len(rows)),
+            e["vocab_hash"],
+            text,
+            e["cast"],
+            e.get("arm", "exploit"),
+            e.get("w_ts"),
+            e.get("w_keep"),
+            e.get("w_fail"),
+            e.get("novel_bonus"),
+            e.get("character_lock"),
+            float(e.get("made") or now),
+        ))
+    with batch(con):
+        con.executemany(
+            "INSERT OR IGNORE INTO generated_prompt"
+            "(id, vocab_hash, text, cast, arm, w_ts, w_keep, w_fail, novel_bonus, character_lock, made) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    return len(rows)

@@ -36,10 +36,9 @@ from v3 import scene  # noqa: E402
 from v3.lm import CAST_TAGS, build_comp_tables, refine_facets  # noqa: E402
 from v3.loop import sorted_renders  # noqa: E402
 from v3.risk import PAIR_ACT, PAIR_NSFW, load_features  # noqa: E402
-from v3.store import DATA, connect, tags_of  # noqa: E402
+from v3.store import DATA, connect, sha1, tags_of  # noqa: E402
 
 MODEL_PATH = os.path.join(HERE, "kb", "failure_ml.pt")
-ROUNDS_ALL = ["r1", "r2", "r3", "r4", "r5", "20261017", "r6_argon", "r7", "r8"]
 
 
 def scene_features(T):
@@ -55,10 +54,11 @@ def scene_features(T):
     return lf + [nsfw, act, pov, st_val]
 
 
-def load_all_datasets():
-    """Load week1 (36,339 renders) and r1..r8 (24,970 renders) with slot pairing metadata."""
-    con = connect()
+def load_all_datasets(extra_rows=None, db_path=None):
+    """Load week1, all discovered v3 render rounds dynamically, and optional `extra_rows` from checked sorted folders."""
+    con = connect(db_path) if db_path else connect()
     rows = []
+    seen_files = set()
     # 1. week1 renders
     w1 = con.execute("""
         SELECT r.id, p.id, p.text,
@@ -84,32 +84,49 @@ def load_all_datasets():
             "keep": None if (user is None or judge == "fail") else int(user == "keep"),
         })
 
-    # 2. v3 rounds r1..r8 with exact slot IDs
-    for pl, in con.execute(
-        "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN (%s)"
-        % ",".join("?" * len(ROUNDS_ALL)),
-        ROUNDS_ALL,
-    ):
-        p = json.loads(pl)
-        if p.get("dup_of") or p.get("arm") == "dup":
-            continue
+    # 2. All v3 rounds/batches in job ledger with exact slot IDs when present
+    rounds = sorted({
+        r for r, in con.execute("SELECT DISTINCT json_extract(payload, '$.round') FROM job WHERE kind = 'render'")
+        if r
+    })
+    if rounds:
         from v3.loop import where
-        v = where(os.path.join(p["folder"], p["name"] + ".png"))
-        if not v:
-            continue
-        T = [t.replace("_", " ").strip() for t in tags_of(p["text"]) if t.strip()]
-        cast = p.get("cast", "pair" if "1boy" in T else "solo")
-        rows.append({
-            "round": p["round"],
-            "slot": p.get("slot"),
-            "arm": p.get("arm"),
-            "cast": cast,
-            "tags": [t for t in T if t not in CAST_TAGS],
-            "all": T,
-            "fail": None,
-            "trash": int(v == "trash"),
-            "keep": int(v == "keep"),
-        })
+        for pl, in con.execute(
+            "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN (%s)"
+            % ",".join("?" * len(rounds)),
+            rounds,
+        ):
+            p = json.loads(pl)
+            if p.get("dup_of") or p.get("arm") == "dup":
+                continue
+            fpath = os.path.join(p["folder"], p["name"] + ".png")
+            v = where(fpath)
+            if not v:
+                continue
+            seen_files.add(os.path.normpath(fpath).lower())
+            T = [t.replace("_", " ").strip() for t in tags_of(p["text"]) if t.strip()]
+            cast = p.get("cast", "pair" if "1boy" in T else "solo")
+            rows.append({
+                "round": p["round"],
+                "slot": p.get("slot"),
+                "arm": p.get("arm"),
+                "cast": cast,
+                "tags": [t for t in T if t not in CAST_TAGS],
+                "all": T,
+                "fail": None,
+                "trash": int(v == "trash"),
+                "keep": int(v == "keep"),
+            })
+
+    # 3. Extra rows from user-checked sorted folders (deduplicated by file path when supplied)
+    for r in (extra_rows or ()):
+        f = r.get("file")
+        if f:
+            nf = os.path.normpath(f).lower()
+            if nf in seen_files:
+                continue
+            seen_files.add(nf)
+        rows.append(r)
     return rows
 
 
@@ -543,25 +560,24 @@ def evaluate_offline(_args=None):
                       f"Legacy WinRate={100*leg_wins/n_pairs:5.1f}% -> New ML WinRate={100*ml_wins/n_pairs:5.1f}%")
 
 
-def fit_all(_args=None):
-    rows = load_all_datasets()
-    tag_counts = collections.Counter(t for r in rows for t in set(r["tags"]))
-    vocab = ["<pad>"] + sorted(t for t, c in tag_counts.items() if c >= 3)
-    toxic = mine_toxic_pairs(rows, min_trash=3)
-    net, comp_meta = train_critic(rows, vocab, epochs=14, device="cuda")
-    net = net.cpu()
+LEGACY_CRITIC_ROUNDS = {"week1", "r1", "r2", "r3", "r4", "r5", "20261017", "r6_argon", "r7", "r8"}
+
+
+def _save_critic_checkpoint(net, vocab, comp_meta, toxic, n_rows, out_path, trained_rounds=None, oos_metrics=None):
+    net_cpu = net.cpu()
     with torch.no_grad():
-        w_solo = (net.comp_w(False) / 5.0).detach().numpy()
-        w_pair = (net.comp_w(True) / 5.0).detach().numpy()
-        v_mat_tr = net.comp_v().detach().numpy()
+        w_solo = (net_cpu.comp_w(False) / 5.0).detach().numpy()
+        w_pair = (net_cpu.comp_w(True) / 5.0).detach().numpy()
+        v_mat_tr = net_cpu.comp_v().detach().numpy()
         v_mat_kp = v_mat_tr.copy()
-        fm_solo = (torch.tanh(net.inter_scale) * net.fm_proj_solo.weight).detach().numpy()  # (3, dim)
-        fm_pair = (torch.tanh(net.inter_scale) * net.fm_proj_pair.weight).detach().numpy()  # (3, dim)
-    os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
-    torch.save({
+        fm_solo = (torch.tanh(net_cpu.inter_scale) * net_cpu.fm_proj_solo.weight).detach().numpy()
+        fm_pair = (torch.tanh(net_cpu.inter_scale) * net_cpu.fm_proj_pair.weight).detach().numpy()
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    tmp = out_path + ".tmp"
+    payload = {
         "vocab": vocab,
         "comp_meta": comp_meta,
-        "state_dict": net.state_dict(),
+        "state_dict": net_cpu.state_dict(),
         "toxic_pairs": list(toxic.items()),
         "w_solo": w_solo,
         "w_pair": w_pair,
@@ -569,9 +585,137 @@ def fit_all(_args=None):
         "v_mat_kp": v_mat_kp,
         "fm_solo": fm_solo,
         "fm_pair": fm_pair,
-        "n_rows": len(rows),
-    }, MODEL_PATH)
+        "n_rows": n_rows,
+    }
+    if trained_rounds is not None:
+        payload["trained_rounds"] = sorted(trained_rounds)
+    if oos_metrics is not None:
+        payload["oos_metrics"] = oos_metrics
+    torch.save(payload, tmp)
+    os.replace(tmp, out_path)
+
+
+def _auc(y_true, y_score):
+    y_t = np.asarray(y_true, dtype=np.int64)
+    if len(y_t) == 0 or y_t.sum() == 0 or y_t.sum() == len(y_t):
+        return None
+    from sklearn.metrics import roc_auc_score
+    return float(roc_auc_score(y_t, np.asarray(y_score, dtype=np.float64)))
+
+
+def fit_all(_args=None):
+    rows = load_all_datasets()
+    tag_counts = collections.Counter(t for r in rows for t in set(r["tags"]))
+    vocab = ["<pad>"] + sorted(t for t, c in tag_counts.items() if c >= 3)
+    toxic = mine_toxic_pairs(rows, min_trash=3)
+    net, comp_meta = train_critic(rows, vocab, epochs=14, device="cuda")
+    rounds = {r["round"] for r in rows if r.get("round")}
+    _save_critic_checkpoint(net, vocab, comp_meta, toxic, len(rows), MODEL_PATH, trained_rounds=rounds)
     print(f"Saved {MODEL_PATH} trained on {len(rows)} renders ({len(vocab)} tags, {len(toxic)} toxic pairs)", flush=True)
+
+
+def _split_group_key(r):
+    if r.get("slot") is not None:
+        return ("slot", r["round"], r["slot"], r["cast"])
+    return ("prompt", sha1(r["cast"], ",".join(sorted(r["tags"]))))
+
+
+def fit_critic_staged(out_path, extra_rows=None, current_model_path=MODEL_PATH, device="auto", epochs=14, db_path=None):
+    """Compare old vs new critic strictly out-of-sample (never evaluating old on rounds it already trained on),
+    then retrain on all rows and save atomically to `out_path`."""
+    dev = device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
+    rows = load_all_datasets(extra_rows=extra_rows, db_path=db_path)
+
+    old_st = None
+    old_rounds = set()
+    old_oos = {}
+    if current_model_path and os.path.exists(current_model_path):
+        old_st = torch.load(current_model_path, map_location="cpu", weights_only=False)
+        old_rounds = set(old_st.get("trained_rounds") or LEGACY_CRITIC_ROUNDS)
+        old_oos = old_st.get("oos_metrics") or {}
+
+    unseen_rows = [
+        r for r in rows
+        if r.get("round") not in ("week1", None)
+        and r.get("round") not in old_rounds
+        and r.get("trash") is not None
+        and r.get("keep") is not None
+    ]
+    can_compare_direct = (
+        old_st is not None
+        and len(unseen_rows) >= 200
+        and sum(r["trash"] == 1 for r in unseen_rows) >= 5
+        and sum(r["keep"] == 1 for r in unseen_rows) >= 5
+    )
+
+    unseen_groups = collections.defaultdict(list)
+    all_groups = collections.defaultdict(list)
+    base_rows = []
+    for idx, r in enumerate(rows):
+        if r.get("round") not in ("week1", None) and r.get("trash") is not None and r.get("keep") is not None:
+            gk = _split_group_key(r)
+            all_groups[gk].append(idx)
+            if can_compare_direct and r.get("round") not in old_rounds:
+                unseen_groups[gk].append(idx)
+        else:
+            base_rows.append(r)
+
+    if can_compare_direct:
+        gkeys = sorted(unseen_groups.keys(), key=lambda x: str(x))
+        random.Random("critic-holdout-unseen").shuffle(gkeys)
+        n_hold = max(1, int(0.25 * len(gkeys)))
+        hold_set = set(gkeys[:n_hold])
+        holdout_rows = [rows[i] for gk in gkeys[:n_hold] for i in unseen_groups[gk]]
+        tr_rows = [r for i, r in enumerate(rows) if _split_group_key(r) not in hold_set or r.get("round") in ("week1", None)]
+    else:
+        gkeys = sorted(all_groups.keys(), key=lambda x: str(x))
+        random.Random("critic-holdout").shuffle(gkeys)
+        n_hold = max(1, int(0.10 * len(gkeys))) if gkeys else 0
+        hold_set = set(gkeys[:n_hold])
+        holdout_rows = [rows[i] for gk in gkeys[:n_hold] for i in all_groups[gk]]
+        tr_rows = base_rows + [rows[i] for gk in gkeys[n_hold:] for i in all_groups[gk] if gk not in hold_set]
+
+    eval_tc = collections.Counter(t for r in tr_rows for t in set(r["tags"]))
+    eval_vocab = ["<pad>"] + sorted(t for t, c in eval_tc.items() if c >= 3)
+    eval_toxic = mine_toxic_pairs(tr_rows, min_trash=3)
+    net_eval, _ = train_critic(tr_rows, eval_vocab, epochs=epochs, device=dev)
+    new_probs = predict_rows(net_eval, holdout_rows, eval_vocab, toxic_pairs=eval_toxic, device="cpu") if holdout_rows else np.zeros((0, 3))
+
+    y_tr = [r["trash"] for r in holdout_rows]
+    y_kp = [r["keep"] for r in holdout_rows]
+    new_trash_auc = _auc(y_tr, new_probs[:, 1]) if holdout_rows else None
+    new_keep_auc = _auc(y_kp, new_probs[:, 2]) if holdout_rows else None
+
+    old_trash_auc, old_keep_auc = None, None
+    if can_compare_direct and holdout_rows:
+        old_c = FailurePreferenceCritic(current_model_path)
+        old_scores = [old_c.score(r["all"]) for r in holdout_rows]
+        old_trash_auc = _auc(y_tr, [s["trash"] for s in old_scores])
+        old_keep_auc = _auc(y_kp, [s["keep"] for s in old_scores])
+    elif old_oos:
+        old_trash_auc = old_oos.get("trash_auc")
+        old_keep_auc = old_oos.get("keep_auc")
+
+    full_tc = collections.Counter(t for r in rows for t in set(r["tags"]))
+    full_vocab = ["<pad>"] + sorted(t for t, c in full_tc.items() if c >= 3)
+    full_toxic = mine_toxic_pairs(rows, min_trash=3)
+    net_full, comp_meta = train_critic(rows, full_vocab, epochs=epochs, device=dev)
+    trained_rounds = {r["round"] for r in rows if r.get("round")}
+    oos_metrics = {"trash_auc": new_trash_auc, "keep_auc": new_keep_auc}
+    _save_critic_checkpoint(net_full, full_vocab, comp_meta, full_toxic, len(rows), out_path,
+                            trained_rounds=trained_rounds, oos_metrics=oos_metrics)
+
+    return {
+        "n_rows": len(rows),
+        "n_holdout": len(holdout_rows),
+        "compare_mode": "unseen_direct" if can_compare_direct else ("stored_oos" if old_oos else "fresh_oos"),
+        "n_vocab": len(full_vocab),
+        "n_toxic": len(full_toxic),
+        "old_trash_auc": round(old_trash_auc, 4) if old_trash_auc is not None else None,
+        "new_trash_auc": round(new_trash_auc, 4) if new_trash_auc is not None else None,
+        "old_keep_auc": round(old_keep_auc, 4) if old_keep_auc is not None else None,
+        "new_keep_auc": round(new_keep_auc, 4) if new_keep_auc is not None else None,
+    }
 
 
 class FailurePreferenceCritic:
@@ -584,6 +728,10 @@ class FailurePreferenceCritic:
         self.net = InteractionCriticNet(len(self.vocab), st["comp_meta"])
         self.net.load_state_dict(st["state_dict"])
         self.net.eval()
+        with torch.no_grad():
+            self._eval_w_solo = self.net.comp_w(False).detach()
+            self._eval_w_pair = self.net.comp_w(True).detach()
+            self._eval_v_all = self.net.comp_v().detach()
         self.w_solo = st["w_solo"]          # (V, 3)
         self.w_pair = st["w_pair"]          # (V, 3)
         self.v_mat_tr = st["v_mat_tr"]      # (V, dim)
@@ -605,6 +753,49 @@ class FailurePreferenceCritic:
         """Return index mapping array from self.vocab to generator's target_vocab."""
         return np.array([self.ix.get(t, 0) for t in target_vocab], dtype=np.int32)
 
+    def build_step_tables(self, target_vocab, device="cpu"):
+        """Pre-project critic linear & interaction weights onto `target_vocab` and `device` for
+        O(|V| * dim) incremental per-step updates without per-step full vocabulary recomputation."""
+        tmap = self.map_to_target_vocab(target_vocab).astype(np.int64, copy=False)
+        dev = torch.device(device)
+        w_tr = torch.stack([
+            torch.from_numpy(self.w_solo[tmap, 1]),
+            torch.from_numpy(self.w_pair[tmap, 1]),
+        ], dim=0).to(device=dev, dtype=torch.float32)
+        w_kp = torch.stack([
+            torch.from_numpy(self.w_solo[tmap, 2]),
+            torch.from_numpy(self.w_pair[tmap, 2]),
+        ], dim=0).to(device=dev, dtype=torch.float32)
+        cid_to_tis = collections.defaultdict(list)
+        for ti, cid in enumerate(tmap):
+            if cid > 0:
+                cid_to_tis[int(cid)].append(ti)
+        toxic_adj_target = {}
+        for ti, cid in enumerate(tmap):
+            if cid <= 0:
+                continue
+            adj = []
+            for sib_cid, val in self.toxic_adj.get(int(cid), ()):
+                boost = 0.5 * min(val, 4.0)
+                for sib_ti in cid_to_tis.get(int(sib_cid), ()):
+                    adj.append((sib_ti, boost))
+            if adj:
+                toxic_adj_target[ti] = adj
+
+        return {
+            "w_tr": w_tr,
+            "w_kp": w_kp,
+            "v_mat_tr": torch.from_numpy(self.v_mat_tr[tmap]).to(device=dev, dtype=torch.float32),
+            "v_mat_kp": torch.from_numpy(self.v_mat_kp[tmap]).to(device=dev, dtype=torch.float32),
+            "v_tr_solo_T": torch.from_numpy(self.v_tr_solo[tmap].T.copy()).to(device=dev, dtype=torch.float32),
+            "v_kp_solo_T": torch.from_numpy(self.v_kp_solo[tmap].T.copy()).to(device=dev, dtype=torch.float32),
+            "v_tr_pair_T": torch.from_numpy(self.v_tr_pair[tmap].T.copy()).to(device=dev, dtype=torch.float32),
+            "v_kp_pair_T": torch.from_numpy(self.v_kp_pair[tmap].T.copy()).to(device=dev, dtype=torch.float32),
+            "has_cid": (tmap > 0),
+            "dim": int(self.v_mat_tr.shape[1]),
+            "toxic_adj_target": toxic_adj_target,
+        }
+
     def marginal_step_delta(self, chosen_tags, target_map, is_pair=False):
         """Fast O(|V|) marginal interaction logit delta for every candidate token in target_vocab given chosen_tags.
         Returns (delta_trash_risk, delta_keep_affinity) of shape (len(target_vocab),)."""
@@ -625,30 +816,87 @@ class FailurePreferenceCritic:
                 tr_all[sib] += 0.5 * min(val, 4.0)
         return tr_all[target_map], kp_all[target_map]
 
-    def score(self, T):
-        tags = [t.replace("_", " ").strip() for t in T if t not in CAST_TAGS]
-        ids = [self.ix[t] for t in dict.fromkeys(tags) if t in self.ix and self.ix[t] > 0]
-        sf = scene_features(T)
+    def score_batch(self, prompts_T):
+        """Vectorized batch scoring over a list of candidate tag lists, using cached compositional tables."""
+        if not prompts_T:
+            return []
+        ids_list = []
+        s_list = []
+        max_len = 1
+        for T in prompts_T:
+            tags = [t.replace("_", " ").strip() for t in T if t not in CAST_TAGS]
+            ids = [self.ix[t] for t in dict.fromkeys(tags) if t in self.ix and self.ix[t] > 0]
+            ids_list.append(ids)
+            if len(ids) > max_len:
+                max_len = len(ids)
+            s_list.append(scene_features(T))
+
+        B = len(prompts_T)
+        x_np = np.zeros((B, max_len), dtype=np.int64)
+        for i, ids in enumerate(ids_list):
+            if ids:
+                x_np[i, :len(ids)] = ids
+        s_t = torch.tensor(s_list, dtype=torch.float32)
+        x_t = torch.from_numpy(x_np)
+
         with torch.no_grad():
-            x = torch.tensor([ids if ids else [0]], dtype=torch.long)
-            s = torch.tensor([sf], dtype=torch.float32)
-            logits = self.net(x, s)[0].numpy()
-        tox_cnt = 0
-        c_set = set(ids)
-        for cid in c_set:
-            for sib, _ in self.toxic_adj.get(cid, ()):
-                if sib in c_set and cid < sib:
-                    tox_cnt += 1
-        logits[1] += 0.25 * tox_cnt
-        probs = 1.0 / (1.0 + np.exp(-logits))
-        return {
-            "fail": float(probs[0]),
-            "trash": float(probs[1]),
-            "keep": float(probs[2]),
-            "logit_trash": float(logits[1]),
-            "logit_keep": float(logits[2]),
-            "toxic_pairs": tox_cnt,
-        }
+            mask = (x_t > 0).unsqueeze(-1).float()
+            cnt = mask.sum(dim=1).clamp(min=1.0)
+            is_pair = s_t[:, 3:4]
+
+            w_s = self._eval_w_solo[x_t] * mask
+            w_p = self._eval_w_pair[x_t] * mask
+            v_x = self._eval_v_all[x_t] * mask
+
+            b_s = self.net.bias_v3[0]
+            b_p = self.net.bias_v3[1]
+            z_s = w_s.sum(dim=1) / torch.sqrt(cnt) + self.net.w_scene_solo(s_t) + b_s
+            z_p_raw = w_p.sum(dim=1) / torch.sqrt(cnt) + self.net.w_scene_pair(s_t) + b_p
+            z_p_anchor_tr = F.linear(s_t, self.net.anchor_scene_pair)[..., 1] + b_p[..., 1]
+            z_p = torch.stack([
+                z_p_raw[:, 0],
+                0.70 * z_p_anchor_tr + 0.30 * z_p_raw[:, 1],
+                z_p_raw[:, 2],
+            ], dim=-1)
+            z_lin = (1.0 - is_pair) * z_s + is_pair * z_p
+
+            sum_v = v_x.sum(dim=1)
+            sum_sq_v = (v_x ** 2).sum(dim=1)
+            h_fm = 0.5 * (sum_v ** 2 - sum_sq_v) / cnt
+            z_fm = (1.0 - is_pair) * self.net.fm_proj_solo(h_fm) + is_pair * self.net.fm_proj_pair(h_fm)
+
+            mean_v = sum_v / cnt
+            max_v = (v_x + (1.0 - mask) * -1e4).max(dim=1)[0]
+            z_mlp = self.net.mlp(torch.cat([mean_v, max_v, h_fm, s_t], dim=-1))
+
+            scale = torch.tanh(self.net.inter_scale)
+            z_inter = scale * (z_fm + 0.5 * z_mlp)
+            damp = torch.where(is_pair > 0.5, torch.tensor([1.0, 0.35, 1.0]), torch.ones(3))
+            logits = (z_lin + damp * z_inter).numpy()
+
+        out = []
+        for i, ids in enumerate(ids_list):
+            tox_cnt = 0
+            c_set = set(ids)
+            for cid in c_set:
+                for sib, _ in self.toxic_adj.get(cid, ()):
+                    if sib in c_set and cid < sib:
+                        tox_cnt += 1
+            lg = logits[i].copy()
+            lg[1] += 0.25 * tox_cnt
+            probs = 1.0 / (1.0 + np.exp(-lg))
+            out.append({
+                "fail": float(probs[0]),
+                "trash": float(probs[1]),
+                "keep": float(probs[2]),
+                "logit_trash": float(lg[1]),
+                "logit_keep": float(lg[2]),
+                "toxic_pairs": tox_cnt,
+            })
+        return out
+
+    def score(self, T):
+        return self.score_batch([T])[0]
 
 
 if __name__ == "__main__":

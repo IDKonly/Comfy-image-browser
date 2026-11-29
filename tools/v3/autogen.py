@@ -38,6 +38,7 @@ def main():
     a = ap.parse_args()
     from v3.lora_lm import SUITE_DIR as MODEL
     from v3.lora_produce import production
+    from treegen import rating
     folder = os.path.join(OUT, a.batch)
     os.makedirs(folder, exist_ok=True)
     con = connect()
@@ -79,6 +80,10 @@ def main():
             T = P[arm].one(cast, must=must)
         else:
             T = p.one(cast)
+            for _ in range(5):              # no SFW girl+boy (the user's rule): her and him drawn again
+                if cast != "pair" or rating(T) == "nsfw":
+                    break
+                T = p.one(cast)
         name = f"{a.batch}_{k + 1:05d}"
         with batch(con):
             enqueue(con, "render", ("autogen", a.batch, k),
