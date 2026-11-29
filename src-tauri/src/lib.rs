@@ -71,6 +71,12 @@ pub fn run() {
         })))
         .manage(db::DbState::new())
         .manage(mobile_shared_state)
+        .manage(thumbnails::ThumbState(Arc::clone(
+            comfy_core::thumbnails::shared_scheduler(),
+        )))
+        .manage(compare::CompareCacheState(Arc::new(
+            comfy_core::compare::CompareCache::new(),
+        )))
         .setup(|app| {
             let app_handle = app.handle();
             let app_data_dir = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;

@@ -845,14 +845,23 @@ name = "comfy-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "fast_image_resize",
  "fern",
+ "flate2",
+ "image",
+ "img-parts",
+ "jpeg-decoder",
+ "kamadak-exif",
  "keyring",
  "log",
+ "rayon",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "webp",
 ]
 
 [[package]]
@@ -1240,6 +1249,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "document-features"
+version = "0.2.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
+dependencies = [
+ "litrs",
+]
+
+[[package]]
 name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1477,6 +1495,20 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "document-features",
+ "image",
+ "num-traits",
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "fastrand"
@@ -2777,6 +2809,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.85"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3008,6 +3046,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6373607a59f0be73a39b6fe456b8192fcc3585f602af20751600e974dd455e77"
 
 [[package]]
+name = "litrs"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3150,7 +3194,26 @@ dependencies = [
 name = "mobile-core"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "comfy-core",
+ "futures-util",
+ "hmac",
+ "image",
+ "log",
+ "notify",
+ "percent-encoding",
+ "rand 0.8.5",
+ "rayon",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower",
 ]
 
 [[package]]
@@ -3199,22 +3262,21 @@ dependencies = [
  "env_logger",
  "flate2",
  "futures-util",
- "hmac",
  "image",
  "img-parts",
  "kamadak-exif",
  "log",
+ "mobile-core",
  "notify",
  "percent-encoding",
- "regex",
+ "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
  "tokio-stream",
- "tower-http 0.5.2",
+ "tower",
 ]
 
 [[package]]
@@ -4194,7 +4256,25 @@ dependencies = [
 name = "prompt-engine"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "comfy-core",
+ "flate2",
+ "img-parts",
+ "indexmap 2.13.0",
+ "log",
+ "rand 0.8.5",
+ "rayon",
+ "regex",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "walkdir",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

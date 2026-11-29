@@ -18,38 +18,7 @@ pub const CURRENT_SETTINGS_VERSION: u32 = 1;
 
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub fn default_nsfw_tags() -> Vec<String> {
-    [
-        "sex",
-        "nsfw",
-        "nude",
-        "nudity",
-        "naked",
-        "topless",
-        "bottomless",
-        "nipple",
-        "areola",
-        "penis",
-        "pussy",
-        "vagina",
-        "vaginal",
-        "anus",
-        "clitoris",
-        "testicle",
-        "cum",
-        "ejaculation",
-        "penetration",
-        "fellatio",
-        "cunnilingus",
-        "masturbation",
-        "pubic",
-        "ahegao",
-        "cameltoe",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
-}
+pub use crate::nsfw::default_nsfw_tags;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
