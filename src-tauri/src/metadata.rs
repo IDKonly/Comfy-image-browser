@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Read, Cursor};
 use std::path::Path;
-use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 use img_parts::ImageEXIF;
 use img_parts::png::Png;
@@ -11,21 +10,7 @@ use img_parts::webp::WebP;
 use exif::{Reader as ExifReader, Tag, Value};
 use flate2::read::ZlibDecoder;
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
-pub struct ImageMetadata {
-    pub prompt: Option<String>,
-    /// What the sampler was actually conditioned on, when a prompt enhancer rewrote the
-    /// prompt on the way there. `prompt` stays the user's own input, so the pair is what
-    /// makes "show me what TIPO added" answerable.
-    pub enhanced_prompt: Option<String>,
-    pub negative_prompt: Option<String>,
-    pub steps: Option<u32>,
-    pub sampler: Option<String>,
-    pub cfg: Option<f32>,
-    pub seed: Option<u64>,
-    pub model: Option<String>,
-    pub raw: String,
-}
+pub use comfy_core::types::ImageMetadata;
 
 /// Whether the embedded ComfyUI graph may be read as a metadata source at all.
 ///
@@ -47,31 +32,6 @@ pub fn set_graph_metadata_fallback(enabled: bool) {
 
 fn graph_fallback_enabled() -> bool {
     GRAPH_FALLBACK.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-impl ImageMetadata {
-    /// Any field the graph could still supply.
-    fn has_gaps(&self) -> bool {
-        self.prompt.is_none()
-            || self.negative_prompt.is_none()
-            || self.model.is_none()
-            || self.steps.is_none()
-            || self.cfg.is_none()
-            || self.seed.is_none()
-            || self.sampler.is_none()
-    }
-
-    /// Fill empty fields from `other`, never overwriting what the primary source reported.
-    fn fill_gaps_from(&mut self, other: ImageMetadata) {
-        if self.prompt.is_none() { self.prompt = other.prompt; }
-        if self.enhanced_prompt.is_none() { self.enhanced_prompt = other.enhanced_prompt; }
-        if self.negative_prompt.is_none() { self.negative_prompt = other.negative_prompt; }
-        if self.model.is_none() { self.model = other.model; }
-        if self.steps.is_none() { self.steps = other.steps; }
-        if self.cfg.is_none() { self.cfg = other.cfg; }
-        if self.seed.is_none() { self.seed = other.seed; }
-        if self.sampler.is_none() { self.sampler = other.sampler; }
-    }
 }
 
 /// A file still being written should not be shown or indexed.
@@ -738,18 +698,18 @@ fn metadata_for(db_state: &DbState, path: String) -> Result<ImageMetadata, Strin
     // 3. 읽은 데이터를 DB에 즉시 캐싱
     let path_buf = std::path::PathBuf::from(&path);
     if let Ok(file_meta) = std::fs::metadata(&path_buf) {
-        let mut state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_mut() {
-            let info = crate::scanner::ImageInfo {
-                path: path.clone(),
-                name: path_buf.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-                mtime: file_meta.modified().ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs()).unwrap_or(0),
-                size: file_meta.len(),
-            };
-            let _ = db.insert_images_batch(vec![(&info, meta.clone())]);
-        }
+        let info = crate::scanner::ImageInfo {
+            path: comfy_core::normalize_path(&path),
+            name: path_buf.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            mtime: file_meta.modified().ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()).unwrap_or(0),
+            size: file_meta.len(),
+        };
+        let _ = db_state.write(|db| {
+            db.insert_images_batch(vec![(&info, meta.clone())])
+                .map_err(|e| e.to_string())
+        });
     }
 
     Ok(meta)

@@ -1,15 +1,21 @@
 //! "Move to NAS": send images to a standalone feed server (`nas-feed/`, e.g. on a Synology) and
 //! remove them here once the server has confirmed every byte.
 //!
-//! The server's address and password (stored as `token`, its older name) live together in the OS keychain, like the Twitter keys.
+//! Non-secret address & drive mapping live in `settings.json`; only the token lives in OS Keychain.
 
 use crate::db::DbState;
 use crate::scanner::WatcherState;
+use comfy_core::secrets::SecretStore;
+use comfy_core::settings::SettingsStore;
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
+use std::sync::{Arc, OnceLock};
+use tauri::{Emitter, Manager};
 
-const KEYRING_SERVICE: &str = "com.comfyview.app";
-const NAS_ENTRY: &str = "nas_feed";
+static STORES: OnceLock<(Arc<SettingsStore>, Arc<SecretStore>)> = OnceLock::new();
+
+pub fn init_stores(settings: Arc<SettingsStore>, secrets: Arc<SecretStore>) {
+    let _ = STORES.set((settings, secrets));
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
@@ -27,41 +33,62 @@ pub struct NasConfig {
     pub remote_root: String,
 }
 
-fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, NAS_ENTRY).map_err(|e| e.to_string())
-}
-
 pub(crate) fn load_config() -> NasConfig {
-    match entry().and_then(|e| e.get_password().map_err(|e| e.to_string())) {
-        Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
-        Err(_) => NasConfig::default(),
-    }
-}
-
-#[tauri::command]
-pub fn nas_load_config() -> NasConfig {
-    load_config()
-}
-
-/// Blank address and token clear the stored entry.
-#[tauri::command]
-pub fn nas_save_config(config: NasConfig) -> Result<(), String> {
-    let entry = entry()?;
-    let config = NasConfig {
-        url: config.url.trim().trim_end_matches('/').to_string(),
-        token: config.token.trim().to_string(),
-        local_root: config.local_root.trim().replace('\\', "/").trim_end_matches('/').to_string(),
-        remote_root: config.remote_root.trim().trim_end_matches('/').to_string(),
-    };
-    crate::nas_assist::forget_mapping();
-    if config.url.is_empty() && config.token.is_empty() {
-        return match entry.delete_password() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
+    if let Some((settings, secrets)) = STORES.get() {
+        let snap = settings.get();
+        let token = if snap.migrated_sources.backend_legacy_v1 {
+            secrets
+                .get_secret(comfy_core::secrets::ENTRY_NAS_TOKEN)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        } else {
+            secrets.get_nas_token().ok().flatten().unwrap_or_default()
+        };
+        return NasConfig {
+            url: snap.nas.url,
+            token,
+            local_root: snap.nas.local_root,
+            remote_root: snap.nas.remote_root,
         };
     }
-    let json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
-    entry.set_password(&json).map_err(|e| e.to_string())
+    let secrets = SecretStore::os();
+    let legacy = secrets.read_legacy_nas_config().ok().flatten().unwrap_or_default();
+    let token = secrets.get_nas_token().ok().flatten().unwrap_or(legacy.token);
+    NasConfig {
+        url: legacy.url,
+        token,
+        local_root: legacy.local_root,
+        remote_root: legacy.remote_root,
+    }
+}
+
+#[tauri::command]
+pub async fn nas_load_config() -> Result<NasConfig, String> {
+    tokio::task::spawn_blocking(|| Ok(load_config()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Save non-secret NAS fields (`url`, `local_root`, `remote_root`) to `settings.json` and
+/// store only `token` in OS Keychain. Blank token clears only the secret entry, never wiping
+/// the configured drive mapping.
+#[tauri::command]
+pub async fn nas_save_config(app: tauri::AppHandle, config: NasConfig) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let url = config.url.trim().trim_end_matches('/').to_string();
+        let token = config.token.trim().to_string();
+        let local_root = comfy_core::normalize_folder_scope(config.local_root.trim());
+        let remote_root = comfy_core::normalize_folder_scope(config.remote_root.trim());
+
+        app.state::<Arc<SettingsStore>>()
+            .update_nas_mapping(url, local_root, remote_root)?;
+        app.state::<Arc<SecretStore>>().set_nas_token(&token)?;
+        crate::nas_assist::forget_mapping();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The configured server, ready to send requests to.
@@ -238,9 +265,7 @@ pub async fn nas_move(
                         out.failed.push(NasFailed { path, error: format!("Copied to the NAS, but the local file stayed: {}", e) });
                         continue;
                     }
-                    if let Some(db) = db_state.0.lock().unwrap().as_ref() {
-                        let _ = db.delete_image(&path);
-                    }
+                    let _ = db_state.write(|db| db.delete_image(&path).map_err(|e| e.to_string()));
                 }
                 log::info!("[nas] {} -> {}", path, to);
                 out.moved.push(NasMoved { from: path, to });

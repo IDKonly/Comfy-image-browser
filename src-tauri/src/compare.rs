@@ -373,6 +373,19 @@ pub fn pair_by_prompt(
     (matches, unmatched_a, unmatched_b)
 }
 
+fn folder_b_prefix(folder_b: Option<&str>) -> Option<String> {
+    folder_b
+        .map(|f| comfy_core::normalize_folder_scope(f).to_lowercase())
+        .filter(|norm| !norm.is_empty())
+        .map(|norm| {
+            if norm.ends_with('/') {
+                norm
+            } else {
+                format!("{}/", norm)
+            }
+        })
+}
+
 /// Pair one set of images against another by prompt.
 ///
 /// `folder_b` is set only when the right-hand side came from picking a folder: a recursive
@@ -388,16 +401,10 @@ pub fn pair_images_by_prompt(
     folder_b: Option<String>,
     threshold: f32,
 ) -> Result<PairingResult, String> {
-    let normalize = |p: &String| p.replace('\\', "/");
+    let normalize = |p: &String| comfy_core::normalize_path(p);
     let paths_b: Vec<String> = paths_b.iter().map(normalize).collect();
 
-    let b_prefix = folder_b
-        .map(|f| {
-            let mut f = f.replace('\\', "/").to_lowercase();
-            while f.ends_with('/') { f.pop(); }
-            format!("{}/", f)
-        })
-        .filter(|f| f.len() > 1);
+    let b_prefix = folder_b_prefix(folder_b.as_deref());
 
     let all_a = paths_a.len();
     let paths_a: Vec<String> = match &b_prefix {
@@ -645,5 +652,17 @@ mod tests {
         let text = nodes[0].values.get("text").unwrap();
         assert!(text.ends_with('…'));
         assert!(text.len() <= MAX_VALUE_LEN + 3);
+    }
+
+    #[test]
+    fn empty_folder_b_produces_no_prefix_and_does_not_exclude_unix_paths() {
+        assert_eq!(folder_b_prefix(Some("")), None);
+        assert_eq!(folder_b_prefix(None), None);
+        assert_eq!(folder_b_prefix(Some("/")), Some("/".to_string()));
+        assert_eq!(
+            folder_b_prefix(Some(r"C:\Out\Sub\")),
+            Some("c:/out/sub/".to_string())
+        );
+        assert_eq!(folder_b_prefix(Some("C:/")), Some("c:/".to_string()));
     }
 }

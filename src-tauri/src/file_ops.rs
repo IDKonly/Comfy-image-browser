@@ -77,18 +77,18 @@ struct Moved {
 
 impl Moved {
     fn moved(&mut self, from: &Path, to: &Path) {
-        self.moves.push((from.to_string_lossy().to_string(), to.to_string_lossy().to_string()));
+        self.moves.push((
+            comfy_core::normalize_path(&from.to_string_lossy()),
+            comfy_core::normalize_path(&to.to_string_lossy()),
+        ));
     }
 
     /// Apply it all to the index, in one transaction. Also after a failed batch: whatever did move
     /// before the failure has to be followed all the same.
     fn record(self, db_state: &DbState) {
         if self.moves.is_empty() && self.gone.is_empty() { return; }
-        let state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_ref() {
-            if let Err(e) = db.follow_moves(&self.moves, &self.gone) {
-                log::warn!("The index could not follow {} moved file(s): {}", self.moves.len() + self.gone.len(), e);
-            }
+        if let Err(e) = db_state.write(|db| db.follow_moves(&self.moves, &self.gone).map_err(|e| e.to_string())) {
+            log::warn!("The index could not follow {} moved file(s): {}", self.moves.len() + self.gone.len(), e);
         }
     }
 }
@@ -269,11 +269,9 @@ pub fn restore_moved(
     }
 
     fs::rename(src, &dst).map_err(|e| e.to_string())?;
-    let restored = dst.to_string_lossy().to_string();
+    let restored = comfy_core::normalize_path(&dst.to_string_lossy());
 
-    let state = db_state.0.lock().unwrap();
-    let db = state.as_ref().ok_or("Database not initialized")?;
-    let _ = db.update_image_path(current_path, &restored);
+    let _ = db_state.write(|db| db.update_image_path(current_path, &restored).map_err(|e| e.to_string()))?;
 
     Ok(restored)
 }
@@ -359,14 +357,12 @@ fn plan_auto_classify(
         return Ok(AutoClassifyPlan { moves: std::collections::HashMap::new(), total: 0 });
     }
 
-    let (counts, images) = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
-        (
+    let (counts, images) = db_state.read(|db| {
+        Ok((
             db.get_subfolder_counts(subfolders.clone()).map_err(|e| e.to_string())?,
             db.get_all_images_with_tags(&root, recursive).map_err(|e| e.to_string())?,
-        )
-    };
+        ))
+    })?;
 
     subfolders.sort_by(|a, b| {
         let count_a = counts.get(a).unwrap_or(&0);
@@ -447,11 +443,9 @@ pub fn classify_nsfw(
     }
     let dest_dir = root_path.join("nsfw");
 
-    let images = {
-        let state = db_state.0.lock().unwrap();
-        let db = state.as_ref().ok_or("Database not initialized")?;
-        db.get_all_images_with_tags(&root, recursive).map_err(|e| e.to_string())?
-    };
+    let images = db_state.read(|db| {
+        db.get_all_images_with_tags(&root, recursive).map_err(|e| e.to_string())
+    })?;
     let scanned = images.len();
 
     let mut to_move = Vec::new();

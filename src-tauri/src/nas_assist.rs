@@ -23,31 +23,56 @@ pub struct Mapping {
     server: Server,
     /// Forward slashes, no trailing slash, as given (e.g. `Z:/home/Photos/comfy`).
     local: String,
-    /// Lowercase `local`, for matching: drive paths reach us in any case.
-    local_key: String,
     /// The server's spelling (e.g. `/images`).
     remote: String,
+}
+
+/// Case-insensitive prefix strip returning an exact slice of `s` without byte-index mismatch
+/// when Unicode lowercasing changes UTF-8 byte length.
+fn strip_prefix_case_insensitive<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut s_chars = s.char_indices();
+    for pc in prefix.chars() {
+        let (_, sc) = s_chars.next()?;
+        if sc.to_lowercase().ne(pc.to_lowercase()) {
+            return None;
+        }
+    }
+    let next_byte = s_chars.next().map(|(i, _)| i).unwrap_or(s.len());
+    Some(&s[next_byte..])
 }
 
 impl Mapping {
     /// The server's path for `local`, if `local` is the mapped folder or below it.
     fn remote_of(&self, local: &str) -> Option<String> {
-        let norm = local.replace('\\', "/");
-        let key = norm.to_lowercase();
-        let rest = key.strip_prefix(&self.local_key)?;
-        if !(rest.is_empty() || rest.starts_with('/')) {
+        let norm = comfy_core::normalize_path(local);
+        let rest = strip_prefix_case_insensitive(&norm, &self.local)?;
+        if !(rest.is_empty() || rest.starts_with('/') || self.local.ends_with('/')) {
             return None; // `Z:/comfy2` is not under `Z:/comfy`
         }
-        Some(format!("{}{}", self.remote, &norm[self.local.len()..]))
+        let remote_base = self.remote.strip_suffix('/').unwrap_or(&self.remote);
+        if rest.is_empty() {
+            Some(self.remote.clone())
+        } else if rest.starts_with('/') {
+            Some(format!("{}{}", remote_base, rest))
+        } else {
+            Some(format!("{}/{}", remote_base, rest))
+        }
     }
 
     /// The local spelling of a server path below the mapped folder.
     fn local_of(&self, remote: &str) -> Option<String> {
         let rest = remote.strip_prefix(&self.remote)?;
-        if !(rest.is_empty() || rest.starts_with('/')) {
+        if !(rest.is_empty() || rest.starts_with('/') || self.remote.ends_with('/')) {
             return None;
         }
-        Some(format!("{}{}", self.local, rest))
+        let local_base = self.local.strip_suffix('/').unwrap_or(&self.local);
+        if rest.is_empty() {
+            Some(self.local.clone())
+        } else if rest.starts_with('/') {
+            Some(format!("{}{}", local_base, rest))
+        } else {
+            Some(format!("{}/{}", local_base, rest))
+        }
     }
 }
 
@@ -66,12 +91,11 @@ fn mapping() -> Option<Arc<Mapping>> {
         .then(|| Server::configured().ok())
         .flatten()
         .map(|server| {
-            let local = cfg.local_root.replace('\\', "/").trim_end_matches('/').to_string();
+            let local = comfy_core::normalize_folder_scope(&cfg.local_root);
             Arc::new(Mapping {
                 server,
-                local_key: local.to_lowercase(),
                 local,
-                remote: cfg.remote_root.trim_end_matches('/').to_string(),
+                remote: comfy_core::normalize_folder_scope(&cfg.remote_root),
             })
         });
     *mapping_slot().write().unwrap() = Some(m.clone());
@@ -184,7 +208,11 @@ pub async fn dimensions(paths: &[String]) -> Option<Result<Vec<[u32; 2]>, String
 /// The cached thumbnail of `local` at `size`, fetched from the server on a miss.
 pub async fn thumbnail(local: &str, size: u32) -> Option<Result<std::path::PathBuf, String>> {
     let (m, remote) = mapped(local)?;
-    let stamp = stamps().lock().unwrap().get(&local.replace('\\', "/").to_lowercase()).copied();
+    let stamp = stamps()
+        .lock()
+        .unwrap()
+        .get(&comfy_core::normalize_path(local).to_lowercase())
+        .copied();
     let (file_size, mtime) = match stamp {
         Some(s) => s,
         None => match std::fs::metadata(local) {
@@ -365,19 +393,29 @@ mod tests {
         Mapping {
             server: Server::for_test(),
             local: local.to_string(),
-            local_key: local.to_lowercase(),
             remote: remote.to_string(),
         }
     }
 
     #[test]
     fn paths_map_both_ways_only_below_the_folder() {
-        let m = m("Z:/home/Photos/comfy", "/images");
-        assert_eq!(m.remote_of("Z:/home/Photos/comfy").as_deref(), Some("/images"));
-        assert_eq!(m.remote_of("z:\\home\\photos\\comfy\\Day 1\\a.png").as_deref(), Some("/images/Day 1/a.png"));
-        assert_eq!(m.remote_of("Z:/home/Photos/comfy2/a.png"), None);
-        assert_eq!(m.remote_of("D:/out/a.png"), None);
-        assert_eq!(m.local_of("/images/Day 1/a.png").as_deref(), Some("Z:/home/Photos/comfy/Day 1/a.png"));
-        assert_eq!(m.local_of("/images2/a.png"), None);
+        let map = m("Z:/home/Photos/comfy", "/images");
+        assert_eq!(map.remote_of("Z:/home/Photos/comfy").as_deref(), Some("/images"));
+        assert_eq!(map.remote_of("z:\\home\\photos\\comfy\\Day 1\\a.png").as_deref(), Some("/images/Day 1/a.png"));
+        assert_eq!(map.remote_of("Z:/home/Photos/comfy2/a.png"), None);
+        assert_eq!(map.remote_of("D:/out/a.png"), None);
+        assert_eq!(map.local_of("/images/Day 1/a.png").as_deref(), Some("Z:/home/Photos/comfy/Day 1/a.png"));
+        assert_eq!(map.local_of("/images2/a.png"), None);
+    }
+
+    #[test]
+    fn unicode_case_expansion_in_prefix_does_not_panic() {
+        // Turkish capital 'İ' (2 bytes) lowercases to "i\u{307}" (3 bytes); previously sliced &norm[local.len()..]
+        let m1 = m("Z:/İmages", "/images");
+        assert_eq!(m1.remote_of("Z:/İmages/sub/a.png").as_deref(), Some("/images/sub/a.png"));
+        assert_eq!(m1.remote_of("Z:/images/sub/a.png").as_deref(), None);
+        // Also ensure 'ß' or mixed non-ASCII path after prefix never panics
+        let m2 = m("Z:/café", "/cafe");
+        assert_eq!(m2.remote_of("Z:/CAFÉ/a.png").as_deref(), Some("/cafe/a.png"));
     }
 }

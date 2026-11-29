@@ -82,11 +82,10 @@ fn sync_newly_parsed_metadata(db_state: &tauri::State<'_, DbState>, paths_and_me
             }, meta)
         }).collect();
 
-        let mut state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_mut() {
+        let _ = db_state.write(|db| {
             let refs: Vec<(&ImageInfo, ImageMetadata)> = batch_data.iter().map(|(info, meta)| (info, meta.clone())).collect();
-            let _ = db.insert_images_batch(refs);
-        }
+            db.insert_images_batch(refs).map_err(|e| e.to_string())
+        });
     }
 }
 

@@ -268,10 +268,14 @@ fn is_image_ext(p: &Path) -> bool {
 /// `p` with `root` and the separator after it removed, or the whole path when `p` is not under
 /// `root`. Case-insensitive on Windows, where the same folder reaches us in either case.
 fn strip_root<'a>(p_norm: &'a str, root_norm: &str) -> &'a str {
-    let root = root_norm.trim_end_matches('/');
-    if root.is_empty() {
+    let scope = comfy_core::normalize_folder_scope(root_norm);
+    if scope.is_empty() {
         return p_norm;
     }
+    if scope == "/" {
+        return p_norm.strip_prefix('/').unwrap_or(p_norm);
+    }
+    let root = scope.strip_suffix('/').unwrap_or(&scope);
     let cut = root.len();
     if p_norm.len() > cut && p_norm.as_bytes()[cut] == b'/' && p_norm[..cut].eq_ignore_ascii_case(root)
     {

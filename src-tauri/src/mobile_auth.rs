@@ -16,14 +16,14 @@ use axum::{
     middleware::Next,
     response::{Html, IntoResponse, Response},
 };
+use comfy_core::secrets::SecretStore;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+use tauri::Manager;
 
-const KEYRING_SERVICE: &str = "com.comfyview.app";
-const KEYRING_ENTRY: &str = "mobile_server_password";
 const COOKIE: &str = "cv_session";
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const MAX_FAILURES: usize = 10;
@@ -185,15 +185,8 @@ button{{background:#2563eb;border-color:#2563eb;font-weight:700}}
 
 // ─── The app's password ───────────────────────────────────────────────────────
 
-fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_ENTRY).map_err(|e| e.to_string())
-}
-
 fn stored_password() -> Option<String> {
-    match entry().and_then(|e| e.get_password().map_err(|err| err.to_string())) {
-        Ok(p) if !p.is_empty() => Some(p),
-        _ => None,
-    }
+    SecretStore::os().get_mobile_password().ok().flatten()
 }
 
 /// The gate the app's mobile server runs behind, loaded from the keychain on first use.
@@ -204,26 +197,28 @@ pub fn global() -> Arc<Auth> {
 
 /// Whether the mobile server asks for a password.
 #[tauri::command]
-pub fn mobile_password_set() -> bool {
-    global().is_set()
+pub async fn mobile_password_set() -> Result<bool, String> {
+    tokio::task::spawn_blocking(|| Ok(global().is_set()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Set the mobile server's password; an empty one removes it. Applies to the running server at
 /// once, and signs phones out when it changes.
 #[tauri::command]
-pub fn set_mobile_password(password: String) -> Result<(), String> {
-    let entry = entry()?;
-    if password.is_empty() {
-        match entry.delete_password() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(e) => return Err(e.to_string()),
+pub async fn set_mobile_password(app: tauri::AppHandle, password: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let secrets = app.state::<Arc<SecretStore>>();
+        secrets.set_mobile_password(&password)?;
+        if password.is_empty() {
+            global().set(None);
+        } else {
+            global().set(Some(password));
         }
-        global().set(None);
-    } else {
-        entry.set_password(&password).map_err(|e| e.to_string())?;
-        global().set(Some(password));
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

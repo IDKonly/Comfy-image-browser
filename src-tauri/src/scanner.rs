@@ -104,26 +104,11 @@ pub struct FolderWatcher {
 
 pub struct WatcherState(pub Mutex<FolderWatcher>);
 
-/// Where `path` is, for a path that may not exist yet: its nearest existing ancestor, resolved by
-/// the file system, with the rest appended as written.
-///
-/// The missing part can't contain `..` (`file_name` refuses it), so it can't climb back out of
-/// the ancestor it is checked against.
-pub fn resolve_even_if_missing(path: &Path) -> Result<PathBuf, String> {
-    let mut missing = Vec::new();
-    let mut at = path.to_path_buf();
-    loop {
-        if at.exists() {
-            let mut resolved = at.canonicalize().map_err(|e| format!("Invalid path {}: {}", path.display(), e))?;
-            resolved.extend(missing.iter().rev());
-            return Ok(resolved);
-        }
-        let name = at.file_name().ok_or_else(|| format!("Invalid path {}", path.display()))?.to_os_string();
-        missing.push(name);
-        if !at.pop() {
-            return Err(format!("Invalid path {}", path.display()));
-        }
-    }
+pub use comfy_core::paths::{check_under_root, resolve_even_if_missing};
+
+/// Adapter accepting `&str` for callers such as `shrink.rs` and existing tests.
+pub fn check_picked_file(path_str: &str) -> Result<PathBuf, String> {
+    comfy_core::paths::check_picked_file(Path::new(path_str))
 }
 
 /// The open folder, resolved: the root every path a file command touches must lie under.
@@ -135,15 +120,6 @@ pub fn open_root(watcher_state: &tauri::State<'_, WatcherState>) -> Result<PathB
         .map_err(|e| format!("Invalid root path: {}", e))
 }
 
-/// `path` resolved, if it lies under `root` (itself resolved) — whether or not it exists yet.
-pub fn check_under_root(path_str: &str, root: &Path) -> Result<PathBuf, String> {
-    let resolved = resolve_even_if_missing(Path::new(path_str))?;
-    if !resolved.starts_with(root) {
-        return Err(format!("Access denied: Path {} is outside of the open directory", path_str));
-    }
-    Ok(resolved)
-}
-
 /// Security helper to ensure paths are within the currently open directory.
 ///
 /// A path that does not exist yet is checked too, through its nearest existing parent. It used to
@@ -153,58 +129,7 @@ pub fn validate_path(path_str: &str, watcher_state: &tauri::State<'_, WatcherSta
     check_under_root(path_str, &open_root(watcher_state)?)
 }
 
-/// Folders of the operating system and of installed programs, resolved. Nothing a picture tool
-/// has any business rewriting or deleting in.
-fn system_dirs() -> Vec<PathBuf> {
-    #[cfg(windows)]
-    let candidates: Vec<PathBuf> = ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .collect();
-    #[cfg(not(windows))]
-    let candidates: Vec<PathBuf> = ["/bin", "/sbin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/sys", "/usr", "/System", "/Library", "/Applications"]
-        .iter()
-        .map(PathBuf::from)
-        .collect();
-    candidates.into_iter().filter_map(|d| d.canonicalize().ok()).collect()
-}
-
-/// A file the user picked themselves (Toolkit's Converter and Shrink take files and folders from
-/// anywhere, not only the open folder), checked before it is rewritten or deleted: it must exist,
-/// be a regular file and not a link (writing through a link changes the file it points at), and
-/// not lie in a system folder. Answers the resolved path.
-pub fn check_picked_file(path_str: &str) -> Result<PathBuf, String> {
-    let path = Path::new(path_str);
-    let meta = std::fs::symlink_metadata(path).map_err(|_| format!("Not found: {path_str}"))?;
-    if meta.file_type().is_symlink() {
-        return Err(format!("Refused: {path_str} is a link"));
-    }
-    if !meta.is_file() {
-        return Err(format!("Not a file: {path_str}"));
-    }
-    let resolved = path.canonicalize().map_err(|e| format!("Invalid path {path_str}: {e}"))?;
-    if system_dirs().iter().any(|d| resolved.starts_with(d)) {
-        return Err(format!("Refused: {path_str} is in a system folder"));
-    }
-    Ok(resolved)
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct ImageInfo {
-    pub path: String,
-    pub name: String,
-    pub mtime: u64,
-    pub size: u64,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
-pub enum SortMethod {
-    Newest,
-    Oldest,
-    NameAsc,
-    NameDesc,
-}
+pub use comfy_core::types::{ImageInfo, SortMethod};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct IndexProgress {
@@ -455,35 +380,31 @@ fn rescan_watched_folder(app: &tauri::AppHandle, p: &str, folder_str: &str) {
     drop(images);
 
     let db_state = app.state::<DbState>();
-    let needs_indexing: Vec<ImageInfo> = {
-        let mut state = db_state.0.lock().unwrap();
-        let Some(db) = state.as_mut() else { return };
-        let indexed_stats = db.get_folder_stats(folder_str, is_recursive).unwrap_or_default();
-        let disk_paths: std::collections::HashSet<_> = disk_entries.iter().map(|img| img.path.clone()).collect();
-        let stale_paths: Vec<_> = indexed_stats.keys().filter(|path| !disk_paths.contains(*path)).cloned().collect();
-        if !stale_paths.is_empty() { let _ = db.delete_images(&stale_paths); }
+    let indexed_stats = db_state
+        .read(|db| Ok(db.get_folder_stats(folder_str, is_recursive).unwrap_or_default()))
+        .unwrap_or_default();
+    let disk_paths: std::collections::HashSet<_> = disk_entries.iter().map(|img| img.path.clone()).collect();
+    let stale_paths: Vec<_> = indexed_stats.keys().filter(|path| !disk_paths.contains(*path)).cloned().collect();
+    if !stale_paths.is_empty() {
+        let _ = db_state.write(|db| db.delete_images(&stale_paths).map_err(|e| e.to_string()));
+    }
 
-        disk_entries.into_iter().filter(|img| {
-            if let Some(changed) = &changed {
-                if !changed.contains(&img.path) { return false; }
-            }
-            match indexed_stats.get(&img.path) {
-                Some(&(m, s)) => m != img.mtime || s != img.size,
-                None => true,
-            }
-        }).collect()
-    };
+    let needs_indexing: Vec<ImageInfo> = disk_entries.into_iter().filter(|img| {
+        if let Some(changed) = &changed {
+            if !changed.contains(&img.path) { return false; }
+        }
+        match indexed_stats.get(&img.path) {
+            Some(&(m, s)) => m != img.mtime || s != img.size,
+            None => true,
+        }
+    }).collect();
 
     // Read outside the lock and written a chunk at a time. Collecting everything before writing
     // any of it held every file's metadata at once (a few KB each, so ~100MB for a big unindexed
     // folder) and kept the database locked for the whole read, stalling every other query.
     for chunk in needs_indexing.chunks(RESCAN_INDEX_CHUNK) {
         let results = read_metadata_chunk(chunk);
-        {
-            let mut state = db_state.0.lock().unwrap();
-            let Some(db) = state.as_mut() else { return };
-            let _ = db.insert_images_batch(results);
-        }
+        let _ = db_state.write(|db| db.insert_images_batch(results).map_err(|e| e.to_string()));
         let _ = app.emit("metadata-chunk-updated", ());
     }
 }
@@ -507,7 +428,7 @@ pub async fn scan_directory(
         return Err("Path does not exist".to_string());
     };
 
-    let root_str = root.to_string_lossy().to_string().replace("\\", "/");
+    let root_str = comfy_core::normalize_folder_scope(&root.to_string_lossy());
     let is_recursive = recursive.unwrap_or(false);
     let method = sort_method.unwrap_or(SortMethod::NameAsc);
 
@@ -583,8 +504,7 @@ pub async fn scan_directory(
         let disk_paths: std::collections::HashSet<_> = disk_entries.iter().map(|img| img.path.clone()).collect();
         let stale_paths: Vec<_> = indexed_stats.keys().filter(|p| !disk_paths.contains(*p)).cloned().collect();
         if !stale_paths.is_empty() {
-            let state = db_state.0.lock().unwrap();
-            let _ = state.as_ref().unwrap().delete_images(&stale_paths);
+            let _ = db_state.write(|db| db.delete_images(&stale_paths).map_err(|e| e.to_string()));
         }
 
         let mut remaining_needs: Vec<_> = disk_entries.into_iter().filter(|img| {
@@ -642,12 +562,7 @@ pub async fn scan_directory(
             // once for the whole chunk afterwards.
             let results = read_metadata_chunk(&batch);
 
-            {
-                let mut state = db_state.0.lock().unwrap();
-                if let Some(db_mut) = state.as_mut() {
-                    let _ = db_mut.insert_images_batch(results);
-                }
-            }
+            let _ = db_state.write(|db| db.insert_images_batch(results).map_err(|e| e.to_string()));
 
             processed_count += batch.len();
             if last_event.elapsed() >= EVENT_INTERVAL {
@@ -683,14 +598,18 @@ fn scan_paths_blocking(db_state: &DbState, paths: Vec<String>, recursive: bool) 
         if !input_path.exists() { return Vec::new(); }
         if input_path.is_file() {
             if let Some(ext) = input_path.extension().and_then(|s| s.to_str()) {
-                if extensions.contains(&ext.to_lowercase().as_str()) { return vec![input_path.to_string_lossy().to_string()]; }
+                if extensions.contains(&ext.to_lowercase().as_str()) {
+                    return vec![comfy_core::normalize_path(&input_path.to_string_lossy())];
+                }
             }
             return Vec::new();
         }
         let depth = if recursive { 99 } else { 1 };
         WalkDir::new(input_path).max_depth(depth).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()).filter_map(|entry| {
             if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                if extensions.contains(&ext.to_lowercase().as_str()) { return Some(entry.path().to_string_lossy().to_string()); }
+                if extensions.contains(&ext.to_lowercase().as_str()) {
+                    return Some(comfy_core::normalize_path(&entry.path().to_string_lossy()));
+                }
             }
             None
         }).collect::<Vec<_>>()
@@ -703,9 +622,12 @@ fn scan_paths_blocking(db_state: &DbState, paths: Vec<String>, recursive: bool) 
 
     match db_state.read(|db| Ok(db.get_images_by_paths(&discovered_paths).unwrap_or_default())) {
         Ok(indexed_data) => {
-            let indexed_map: HashMap<String, crate::db::ImageInfoWithTags> = indexed_data.into_iter().map(|img| (img.path.clone(), img)).collect();
+            let indexed_map: HashMap<String, crate::db::ImageInfoWithTags> = indexed_data
+                .into_iter()
+                .map(|img| (comfy_core::normalize_path(&img.path).to_lowercase(), img))
+                .collect();
             for path in discovered_paths {
-                if let Some(indexed) = indexed_map.get(&path) {
+                if let Some(indexed) = indexed_map.get(&path.to_lowercase()) {
                     all_images.push(ImageInfo { path: indexed.path.clone(), name: indexed.name.clone(), mtime: indexed.mtime, size: indexed.size });
                 } else { paths_to_stat.push(path); }
             }
@@ -733,10 +655,7 @@ fn scan_paths_blocking(db_state: &DbState, paths: Vec<String>, recursive: bool) 
     // A chunk at a time, read outside the lock: the same reason as in rescan_watched_folder.
     for chunk in needs_parsing.chunks(RESCAN_INDEX_CHUNK) {
         let results: Vec<_> = chunk.par_iter().map(|img| (img, read_metadata(&img.path).unwrap_or_default())).collect();
-        let mut state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_mut() {
-            let _ = db.insert_images_batch(results);
-        }
+        let _ = db_state.write(|db| db.insert_images_batch(results).map_err(|e| e.to_string()));
     }
     all_images
 }
@@ -758,9 +677,7 @@ fn keep_existing(db_state: &DbState, rows: Vec<ImageInfo>) -> Vec<ImageInfo> {
     }
     if !stale.is_empty() {
         log::info!("Search: forgetting {} image(s) no longer on disk.", stale.len());
-        if let Some(db) = db_state.0.lock().unwrap().as_ref() {
-            let _ = db.delete_images(&stale);
-        }
+        let _ = db_state.write(|db| db.delete_images(&stale).map_err(|e| e.to_string()));
     }
     kept
 }
@@ -893,69 +810,13 @@ pub fn search_similar_images(
         return Ok(SimilarityResult { images: Vec::new(), matched_tags: Vec::new() });
     }
 
-    // 6. Search for images under auth_folders containing all selected tags
-    let mut sql = "SELECT path, name, mtime, size, prompt FROM images WHERE (".to_string();
-    let mut params: Vec<String> = Vec::new();
-
-    // Folder condition, in the range form the path index can serve (see `db::path_scope`).
-    for (i, folder) in auth_folders.iter().enumerate() {
-        if i > 0 {
-            sql.push_str(" OR ");
-        }
-        let normalized = folder.replace("\\", "/").trim_end_matches('/').to_string();
-        let param_idx = params.len() + 1;
-        sql.push_str(&crate::db::path_scope(param_idx));
-        params.push(normalized);
-    }
-    sql.push_str(")");
-
-    // Tag condition using LIKE for initial SQLite filtering
-    for tag in &selected_tags {
-        let param_idx = params.len() + 1;
-        sql.push_str(&format!(" AND (prompt LIKE ?{} COLLATE NOCASE)", param_idx));
-        params.push(format!("%{}%", tag));
-    }
-
-    sql.push_str(" ORDER BY mtime DESC");
-
-    let candidates: Vec<(String, String, u64, u64, Option<String>)> = db_state.read(|db| {
-        let mut stmt = db.conn.prepare(&sql).map_err(|e: rusqlite::Error| e.to_string())?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row: &rusqlite::Row| {
-             Ok((
-                 row.get::<_, String>(0)?,
-                 row.get::<_, String>(1)?,
-                 row.get::<_, i64>(2)? as u64,
-                 row.get::<_, i64>(3)? as u64,
-                 row.get::<_, Option<String>>(4)?,
-             ))
-        }).map_err(|e: rusqlite::Error| e.to_string())?;
-        Ok(rows.into_iter().filter_map(|r| r.ok()).collect())
+    // 6. Search for images under auth_folders containing all selected tags via indexed image_tags.
+    let matched_images = db_state.read(|db| {
+        db.search_similar_candidates(&auth_folders, &selected_tags)
+            .map_err(|e| e.to_string())
     })?;
-    let candidates_count = candidates.len();
-    log::info!("[Similarity Search] SQLite candidates found: {}", candidates_count);
-
-    // 7. Verify candidates in Rust (exact match for all selected tags). Only the matches are then
-    //    looked for on disk — after the database is let go, see `keep_existing`.
-    let mut matched_images = Vec::new();
-    let lower_selected: Vec<String> = selected_tags.iter().map(|t: &String| t.trim().to_lowercase()).collect();
-
-    for (path, name, mtime, size, prompt_opt) in candidates {
-        if let Some(p) = prompt_opt {
-            // Parse this candidate's tags
-            let candidate_tags: std::collections::HashSet<String> =
-                crate::wildcard::utils::split_prompt_tags(&p)
-                    .into_iter()
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s: &String| !s.is_empty())
-                    .collect();
-
-            // Check if candidate contains all selected rarest tags
-            let contains_all = lower_selected.iter().all(|t| candidate_tags.contains(t));
-            if contains_all {
-                matched_images.push(ImageInfo { path, name, mtime, size });
-            }
-        }
-    }
+    let candidates_count = matched_images.len();
+    log::info!("[Similarity Search] Indexed candidates found: {}", candidates_count);
 
     let matched_images = keep_existing(&db_state, matched_images);
 
@@ -1020,7 +881,7 @@ fn tags_with_prefix(tags: &[(String, String, usize)], prefix: &str) -> Vec<(Stri
 }
 
 fn suggest_tags(db_state: &DbState, folder: &str, recursive: bool, prefix: &str) -> Result<Vec<(String, usize)>, String> {
-    let key = format!("{}|{}", folder.replace('\\', "/").trim_end_matches('/').to_lowercase(), recursive);
+    let key = format!("{}|{}", comfy_core::normalize_folder_scope(folder).to_lowercase(), recursive);
     let generation = crate::db::write_generation();
     {
         let cache = SUGGESTION_TAGS.lock().unwrap();

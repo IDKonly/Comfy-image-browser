@@ -17,37 +17,12 @@ mod convert;
 mod shrink;
 mod v3gen;
 mod compare;
+mod settings_cmd;
 #[cfg(test)]
 mod benchmarks;
 
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
-
-/// Past this size the log is set aside (as `app.log.1`) when the app starts, rather than growing
-/// for good — it was never trimmed, and at debug level it reached tens of MB.
-const LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
-
-fn setup_logging() -> Result<(), fern::InitError> {
-    let log = std::path::Path::new("app.log");
-    if std::fs::metadata(log).map(|m| m.len() > LOG_ROTATE_BYTES).unwrap_or(false) {
-        let _ = std::fs::rename(log, "app.log.1");
-    }
-    fern::Dispatch::new()
-        .format(|out, message, record| {
-            out.finish(format_args!(
-                "{}[{}][{}] {}",
-                chrono::Local::now().format("[%Y-%m-%d][%H:%M:%S]"),
-                record.target(),
-                record.level(),
-                message
-            ))
-        })
-        .level(log::LevelFilter::Debug)
-        .chain(std::io::stdout())
-        .chain(fern::log_file("app.log")?)
-        .apply()?;
-    Ok(())
-}
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -55,27 +30,11 @@ fn greet(name: &str) -> String {
 }
 
 #[tauri::command]
-fn get_logs() -> Result<String, String> {
-    let path = std::path::Path::new("app.log");
-    if !path.exists() {
-        return Ok("No log file found.".to_string());
-    }
-    // Only the end of the file: the debug panel asks every 2s, and reading the whole log each
-    // time allocated its full size (tens of MB) just to keep the last 100 lines.
-    use std::io::{Read, Seek, SeekFrom};
-    const TAIL_BYTES: u64 = 64 * 1024;
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let len = file.metadata().map_err(|e| e.to_string())?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES))).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::with_capacity(TAIL_BYTES.min(len) as usize);
-    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    let content = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<&str> = content.lines().collect();
-    if len > TAIL_BYTES && !lines.is_empty() {
-        lines.remove(0); // the read began mid-line
-    }
-    let start = lines.len().saturating_sub(100);
-    Ok(lines[start..].join("\n"))
+async fn get_logs(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = app.state::<settings_cmd::AppDataDir>().0.clone();
+    tokio::task::spawn_blocking(move || comfy_core::logging::read_logs(&dir, 100))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// The mobile server alone, over one folder — see `src/bin/mobile-bench.rs`.
@@ -85,9 +44,6 @@ pub fn run_mobile_bench(folder: String, port: u16, html: Option<std::path::PathB
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = setup_logging();
-    log::info!("Starting ComfyView application...");
-
     let mobile_shared_state: mobile_server::SharedState = Arc::new(Mutex::new(mobile_server::GlobalMobileState {
         settings: mobile_server::MobileServerSettings {
             enabled: false,
@@ -117,16 +73,49 @@ pub fn run() {
         .manage(mobile_shared_state)
         .setup(|app| {
             let app_handle = app.handle();
-            let mut db_path = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
-            if !db_path.exists() {
-                std::fs::create_dir_all(&db_path).map_err(|e| e.to_string())?;
+            let app_data_dir = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
+            if !app_data_dir.exists() {
+                std::fs::create_dir_all(&app_data_dir).map_err(|e| e.to_string())?;
             }
-            db_path.push(".image_manager_v2.db");
-            
+
+            if let Err(e) = comfy_core::logging::init_logging(&app_data_dir) {
+                eprintln!("Failed to initialize logging: {}", e);
+            }
+            log::info!("Starting ComfyView application...");
+
+            app.manage(settings_cmd::AppDataDir(app_data_dir.clone()));
+
+            let secrets = Arc::new(comfy_core::secrets::SecretStore::os());
+            let mut resource_dirs = Vec::new();
+            if let Ok(cwd) = std::env::current_dir() {
+                resource_dirs.push(cwd);
+            }
+            if let Ok(res_dir) = app_handle.path().resource_dir() {
+                resource_dirs.push(res_dir);
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    resource_dirs.push(parent.to_path_buf());
+                }
+            }
+            let res_refs: Vec<&std::path::Path> = resource_dirs.iter().map(|p| p.as_path()).collect();
+            let settings_store = Arc::new(
+                comfy_core::settings::SettingsStore::load_or_init(
+                    &app_data_dir,
+                    &res_refs,
+                    &secrets,
+                )
+                .map_err(|e| e.to_string())?,
+            );
+            nas_client::init_stores(settings_store.clone(), secrets.clone());
+            app.manage(secrets);
+            app.manage(settings_store);
+
+            let db_path = app_data_dir.join(comfy_core::db::DB_FILE_NAME);
             let database = db::DB::open(&db_path).map_err(|e| e.to_string())?;
             let db_state = app.state::<db::DbState>();
             db_state.install(database);
-            
+
             Ok(())
         })
         // Originals of NAS folders, fetched from the server rather than through the network drive.
@@ -217,7 +206,11 @@ pub fn run() {
             v3gen::v3_retrain_run,
             v3gen::v3_retrain_rollback,
             v3gen::v3_comfy_status,
-            v3gen::v3_comfy_send
+            v3gen::v3_comfy_send,
+            settings_cmd::get_settings,
+            settings_cmd::update_settings,
+            settings_cmd::patch_settings,
+            settings_cmd::migrate_frontend_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

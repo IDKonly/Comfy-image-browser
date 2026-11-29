@@ -81,91 +81,9 @@ pub fn find_innermost_braces(s: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Removes unbalanced '{' or '}' from the edges of a tag string.
-/// For example, "best quality}" becomes "best quality".
-/// "{masterpiece" becomes "masterpiece".
-/// "{masterpiece}" remains "{masterpiece}".
-pub fn remove_unbalanced_braces(mut s: &str) -> String {
-    s = s.trim();
-    if s.is_empty() { return String::new(); }
-
-    let mut chars: Vec<char> = s.chars().collect();
-    
-    loop {
-        let open_count = chars.iter().filter(|&&c| c == '{').count();
-        let close_count = chars.iter().filter(|&&c| c == '}').count();
-        
-        if open_count == close_count {
-            break;
-        }
-        
-        let mut changed = false;
-        
-        if open_count > close_count && !chars.is_empty() && chars.first() == Some(&'{') {
-            chars.remove(0);
-            changed = true;
-        } else if close_count > open_count && !chars.is_empty() && chars.last() == Some(&'}') {
-            chars.pop();
-            changed = true;
-        }
-        
-        if !changed {
-            break;
-        }
-    }
-    
-    chars.into_iter().collect::<String>().trim().to_string()
-}
-
-/// Wrap every `<...>` group in commas so a later comma-split separates LoRA/embedding tokens
-/// (`<lora:name:1.0>`, `<embedding:...>`, …) from adjacent tags even when the source prompt
-/// omits a comma between them. Unbalanced `<`/`>` are tolerated.
-fn isolate_angle_tokens(s: &str) -> String {
-    if !s.contains('<') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len() + 8);
-    let mut inside = false;
-    for c in s.chars() {
-        match c {
-            '<' if !inside => { out.push(','); out.push('<'); inside = true; }
-            '>' if inside => { out.push('>'); out.push(','); inside = false; }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// Split a prompt string into individual tags.
-///
-/// LoRA / embedding tokens like `<lora:name:1.0>` are isolated as their own tags even when no
-/// comma separates them from a neighbouring tag. Without this, a prompt ending in
-/// `...white sports bra<lora:foo:1.0>` splits into one tag gluing the real tag to the LoRA, so
-/// a `contains`-based exclusion filter matching "lora" would drop the real tag along with it.
-/// Each resulting tag is brace-balanced via [`remove_unbalanced_braces`], trimmed, and empty
-/// tags are dropped.
-///
-/// Newlines separate tags exactly like commas do. A wildcard file is line-addressed — one
-/// prompt per line — so a tag may never carry a line break out of here, and multi-line sources
-/// are real: a `CLIPTextEncode` box wraps its text, and an enhancer's recorded output
-/// arrives as newline-separated sections.
-pub fn split_prompt_tags<S: AsRef<str>>(prompt: S) -> Vec<String> {
-    isolate_angle_tokens(prompt.as_ref())
-        .split(|c: char| c == ',' || c.is_control())
-        .map(remove_unbalanced_braces)
-        .filter(|s| !s.trim().is_empty())
-        .collect()
-}
-
-/// Whether a tag is generator syntax rather than a describing tag — `<lora:name:1.0>`,
-/// `<embedding:foo>`, and friends. These only exist to steer the sampler, so they are
-/// meaningless to any booru that indexes by content tag.
-///
-/// Both delimiters are required so the booru tag `<3` stays a tag.
-pub fn is_prompt_syntax_token(tag: &str) -> bool {
-    let t = tag.trim();
-    t.starts_with('<') && t.ends_with('>')
-}
+pub use comfy_core::paths::{
+    is_prompt_syntax_token, remove_unbalanced_braces, split_prompt_tags,
+};
 
 #[cfg(test)]
 mod split_tests {

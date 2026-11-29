@@ -30,7 +30,7 @@ pub fn index_folder_impl(db_state: &DbState, root: &Path, recursive: bool) -> Re
     if !root.is_dir() {
         return Err(format!("Not a folder: {}", root.display()));
     }
-    let root_str = root.to_string_lossy().replace('\\', "/");
+    let root_str = comfy_core::normalize_folder_scope(&root.to_string_lossy());
     let known = {
         db_state.read(|db| Ok(db.get_folder_stats(&root_str, recursive).unwrap_or_default()))
             .map_err(|_| "The library database is not open")?
@@ -48,7 +48,7 @@ pub fn index_folder_impl(db_state: &DbState, root: &Path, recursive: bool) -> Re
             }
             let meta = entry.metadata().ok()?;
             let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-            let path = entry.path().to_string_lossy().replace('\\', "/");
+            let path = comfy_core::normalize_path(&entry.path().to_string_lossy());
             if known.get(&path) == Some(&(mtime, meta.len())) {
                 return None;
             }
@@ -59,10 +59,7 @@ pub fn index_folder_impl(db_state: &DbState, root: &Path, recursive: bool) -> Re
     // lock is taken once per chunk so the app's own work isn't held up for the whole folder.
     for chunk in todo.chunks(24) {
         let read: Vec<_> = chunk.par_iter().map(|img| (img, read_metadata(&img.path).unwrap_or_default())).collect();
-        let mut state = db_state.0.lock().unwrap();
-        if let Some(db) = state.as_mut() {
-            db.insert_images_batch(read).map_err(|e| e.to_string())?;
-        }
+        db_state.write(|db| db.insert_images_batch(read).map_err(|e| e.to_string()))?;
     }
     Ok(todo.len())
 }

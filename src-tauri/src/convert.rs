@@ -318,11 +318,8 @@ fn convert_all(
 fn forget_deleted(app: &tauri::AppHandle, deleted: &[String]) {
     if deleted.is_empty() { return; }
     let state = app.state::<crate::db::DbState>();
-    let guard = state.0.lock().unwrap();
-    if let Some(db) = guard.as_ref() {
-        if let Err(e) = db.delete_images(deleted) {
-            log::warn!("Converted originals stayed in the index: {}", e);
-        }
+    if let Err(e) = state.write(|db| db.delete_images(deleted).map_err(|e| e.to_string())) {
+        log::warn!("Converted originals stayed in the index: {}", e);
     }
 }
 

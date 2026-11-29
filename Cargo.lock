@@ -843,6 +843,17 @@ dependencies = [
 [[package]]
 name = "comfy-core"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "fern",
+ "keyring",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "comfy-view"
@@ -852,6 +863,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "comfy-core",
  "fern",
  "flate2",
  "hmac",
@@ -3183,6 +3195,7 @@ name = "nas-feed"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "comfy-core",
  "env_logger",
  "flate2",
  "futures-util",

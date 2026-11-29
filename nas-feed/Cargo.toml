@@ -5,6 +5,7 @@ description = "ComfyView's mobile feed as a standalone server (Synology NAS / an
 edition = "2021"
 
 [dependencies]
+comfy-core = { path = "../crates/comfy-core" }
 axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }

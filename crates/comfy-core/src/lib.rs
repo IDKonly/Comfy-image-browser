@@ -1,20 +1,18 @@
 //! Shared domain core for ComfyView.
 //!
-//! Populated in Milestone 1.1 with unified settings, secrets, SQLite v3 DB,
-//! scanner, metadata parsing, thumbnails, and image operations.
+//! Populated in Milestone 1.1 with paths/tokens, logging, secrets, unified settings,
+//! SQLite v3 DB, scanner, metadata parsing, thumbnails, and image operations.
 
-/// Canonicalize path separators to forward slashes while preserving drive/UNC roots.
-pub fn normalize_path(path: &str) -> String {
-    path.replace('\\', "/")
-}
+pub mod db;
+pub mod logging;
+pub mod paths;
+pub mod secrets;
+pub mod settings;
+pub mod types;
 
-#[cfg(test)]
-mod tests {
-    use super::normalize_path;
-
-    #[test]
-    fn normalize_path_converts_backslashes() {
-        assert_eq!(normalize_path(r"C:\ComfyUI\output\a.png"), "C:/ComfyUI/output/a.png");
-        assert_eq!(normalize_path("//nas/share/img.webp"), "//nas/share/img.webp");
-    }
-}
+pub use paths::{
+    check_picked_file, check_under_root, is_prompt_syntax_token, is_root_scope,
+    normalize_folder_scope, normalize_path, parent_folder_scope, remove_unbalanced_braces,
+    resolve_even_if_missing, scope_bounds, split_prompt_tags, validate_path,
+};
+pub use types::{ImageInfo, ImageMetadata, SortMethod};
