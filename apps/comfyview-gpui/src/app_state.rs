@@ -172,6 +172,86 @@ pub enum SortMethod {
     NameDesc,
 }
 
+impl SortMethod {
+    pub const ALL: [SortMethod; 4] = [
+        SortMethod::NameAsc,
+        SortMethod::NameDesc,
+        SortMethod::Newest,
+        SortMethod::Oldest,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortMethod::NameAsc => "Name (A-Z)",
+            SortMethod::NameDesc => "Name (Z-A)",
+            SortMethod::Newest => "Newest",
+            SortMethod::Oldest => "Oldest",
+        }
+    }
+
+    pub fn as_setting_str(self) -> &'static str {
+        match self {
+            SortMethod::Newest => "Newest",
+            SortMethod::Oldest => "Oldest",
+            SortMethod::NameAsc => "NameAsc",
+            SortMethod::NameDesc => "NameDesc",
+        }
+    }
+
+    pub fn from_setting_str(raw: &str) -> Self {
+        match raw {
+            "Newest" => SortMethod::Newest,
+            "Oldest" => SortMethod::Oldest,
+            "NameDesc" => SortMethod::NameDesc,
+            _ => SortMethod::NameAsc,
+        }
+    }
+
+    pub fn to_core(self) -> comfy_core::types::SortMethod {
+        match self {
+            SortMethod::Newest => comfy_core::types::SortMethod::Newest,
+            SortMethod::Oldest => comfy_core::types::SortMethod::Oldest,
+            SortMethod::NameAsc => comfy_core::types::SortMethod::NameAsc,
+            SortMethod::NameDesc => comfy_core::types::SortMethod::NameDesc,
+        }
+    }
+
+    pub fn from_core(m: comfy_core::types::SortMethod) -> Self {
+        match m {
+            comfy_core::types::SortMethod::Newest => SortMethod::Newest,
+            comfy_core::types::SortMethod::Oldest => SortMethod::Oldest,
+            comfy_core::types::SortMethod::NameAsc => SortMethod::NameAsc,
+            comfy_core::types::SortMethod::NameDesc => SortMethod::NameDesc,
+        }
+    }
+}
+
+/// Isolate a file or folder path with Unicode LRI (`U+2066`) / PDI (`U+2069`)
+/// so Windows Bidi layout never visually reverses mixed RTL/CJK/ASCII segments or separators.
+pub fn bidi_ltr_path(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    let trimmed = path
+        .strip_prefix('\u{2066}')
+        .and_then(|s| s.strip_suffix('\u{2069}'))
+        .unwrap_or(path);
+    format!("\u{2066}{trimmed}\u{2069}")
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilterState {
+    pub query: String,
+    pub selected_model: String,
+    pub selected_sampler: String,
+    pub search_library_folders: bool,
+    pub available_models: Vec<String>,
+    pub available_samplers: Vec<String>,
+    pub suggestions: Vec<String>,
+    pub suggestion_index: usize,
+    pub suggestions_open: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveOverlay {
     None,
@@ -200,6 +280,23 @@ pub struct ImageItemDto {
 }
 
 impl ImageItemDto {
+    pub fn from_image_info(
+        info: &comfy_core::types::ImageInfo,
+        width: u32,
+        height: u32,
+        batch_key: u64,
+    ) -> Self {
+        Self {
+            path: info.path.clone(),
+            name: info.name.clone(),
+            mtime: info.mtime,
+            size: info.size,
+            width,
+            height,
+            batch_key,
+        }
+    }
+
     pub fn to_masonry_item(&self, id: u64, color_hint: u32) -> MasonryItem {
         let mut item = MasonryItem::new(
             id,
@@ -226,6 +323,22 @@ pub struct ImageMetadataDto {
     pub seed: Option<u64>,
     pub model: Option<String>,
     pub raw: String,
+}
+
+impl ImageMetadataDto {
+    pub fn from_core(meta: &comfy_core::types::ImageMetadata) -> Self {
+        Self {
+            prompt: meta.prompt.clone(),
+            enhanced_prompt: meta.enhanced_prompt.clone(),
+            negative_prompt: meta.negative_prompt.clone(),
+            steps: meta.steps,
+            sampler: meta.sampler.clone(),
+            cfg: meta.cfg,
+            seed: meta.seed,
+            model: meta.model.clone(),
+            raw: meta.raw.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +401,42 @@ impl SessionViewModel {
             ViewMode::Triage => self.triage_columns = clamped,
             ViewMode::Compare => {}
         }
+    }
+
+    pub fn columns_for(&self, mode: ViewMode) -> usize {
+        match mode {
+            ViewMode::Single => self.single_columns.clamp(1, 12),
+            ViewMode::Batch => self.batch_columns.clamp(1, 12),
+            ViewMode::Triage => self.triage_columns.clamp(1, 12),
+            ViewMode::Compare => 2,
+        }
+    }
+
+    pub fn sync_from_settings(&mut self, settings: &comfy_core::settings::AppSettings) {
+        self.folder_path = settings.session.folder_path.clone();
+        self.recent_folders = settings.session.recent_folders.clone();
+        self.favorite_folders = settings.session.favorite_folders.clone();
+        self.folder_positions = settings
+            .session
+            .folder_positions
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    FolderPositionDto {
+                        path: v.path.clone(),
+                        index: v.index,
+                    },
+                )
+            })
+            .collect();
+        self.recursive = settings.viewer.recursive;
+        self.sort_method = SortMethod::from_setting_str(&settings.viewer.sort_method);
+        self.single_sidebar_width = (settings.viewer.single_sidebar_width as f32).clamp(180.0, 800.0);
+        self.single_columns = (settings.viewer.single_columns as usize).clamp(1, 12);
+        self.batch_sidebar_width = (settings.viewer.batch_sidebar_width as f32).clamp(180.0, 800.0);
+        self.batch_columns = (settings.viewer.batch_columns as usize).clamp(1, 12);
+        self.triage_columns = (settings.viewer.peaking_columns as usize).clamp(1, 12);
     }
 }
 
@@ -634,6 +783,36 @@ pub fn normalize_key_to_gpui(raw: &str) -> Option<String> {
 }
 
 impl ShortcutsConfig {
+    pub fn from_core(s: &comfy_core::settings::Shortcuts) -> Self {
+        Self {
+            next: s.next.clone(),
+            prev: s.prev.clone(),
+            delete: s.delete.clone(),
+            keep: s.keep.clone(),
+            batch: s.batch.clone(),
+            peaking: s.peaking.clone(),
+            compare: s.compare.clone(),
+            check: s.check.clone(),
+            search: s.search.clone(),
+            random: s.random.clone(),
+        }
+    }
+
+    pub fn to_core(&self) -> comfy_core::settings::Shortcuts {
+        comfy_core::settings::Shortcuts {
+            next: self.next.clone(),
+            prev: self.prev.clone(),
+            delete: self.delete.clone(),
+            keep: self.keep.clone(),
+            batch: self.batch.clone(),
+            peaking: self.peaking.clone(),
+            compare: self.compare.clone(),
+            check: self.check.clone(),
+            search: self.search.clone(),
+            random: self.random.clone(),
+        }
+    }
+
     pub fn get(&self, slot: ShortcutSlot) -> &str {
         match slot {
             ShortcutSlot::Next => &self.next,
@@ -777,7 +956,10 @@ pub fn should_dispatch_viewer_shortcut(command: ViewerCommand, guard: &ShortcutG
         return false;
     }
     if command == ViewerCommand::EscapeTopLayer {
-        return true;
+        return !(guard.has_active_dialog
+            || guard.has_active_sheet
+            || guard.context_menu_open
+            || guard.dropdown_open);
     }
     if guard.has_focused_text_input {
         return false;
@@ -1444,5 +1626,75 @@ mod tests {
             assert_eq!(h.input_press_enter, 1);
             assert_eq!(h.parent_escape, 1);
         });
+    }
+
+    #[test]
+    fn test_shortcut_escape_yields_to_active_dialog_and_context_menu() {
+        let mut guard = ShortcutGuardInput::default();
+        assert!(should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
+
+        guard.overlay_open = true;
+        assert!(should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
+        guard.overlay_open = false;
+
+        guard.debug_panel_open = true;
+        assert!(should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
+        guard.debug_panel_open = false;
+
+        // Native gpui-component Dialog / Sheet / PopupMenu / Dropdown must receive Escape natively.
+        guard.has_active_dialog = true;
+        assert!(!should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
+        guard.has_active_dialog = false;
+
+        guard.has_active_sheet = true;
+        assert!(!should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
+        guard.has_active_sheet = false;
+
+        guard.context_menu_open = true;
+        assert!(!should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
+        guard.context_menu_open = false;
+
+        guard.dropdown_open = true;
+        assert!(!should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
+    }
+
+    #[test]
+    fn test_view_models_and_bidi_path_helpers() {
+        let bidi = bidi_ltr_path("C:/한글/2026_set/test.png");
+        assert!(bidi.starts_with('\u{2066}'));
+        assert!(bidi.ends_with('\u{2069}'));
+        assert_eq!(bidi_ltr_path(&bidi), bidi);
+        assert_eq!(bidi_ltr_path(""), "");
+
+        assert_eq!(SortMethod::from_setting_str("Newest"), SortMethod::Newest);
+        assert_eq!(
+            SortMethod::from_core(comfy_core::types::SortMethod::NameDesc),
+            SortMethod::NameDesc
+        );
+        assert_eq!(
+            SortMethod::Oldest.to_core(),
+            comfy_core::types::SortMethod::Oldest
+        );
     }
 }

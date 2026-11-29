@@ -8,13 +8,15 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::Sizable as _;
+use gpui_kit::component::{Sizable as _, StyledExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, fill, point, px, quad, relative, rgb, rgba, size, App, AppContext as _, BorderStyle,
     Bounds, ContentMask, Context, Corners, CursorStyle, Edges, Element, ElementId, Entity,
     GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, Interactivity,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, RenderImage, ScrollEvent, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    Point, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window,
 };
 
 use crate::elements::{
@@ -22,7 +24,7 @@ use crate::elements::{
     split_prompt_tags_pure, transformed_image_bounds, WHEEL_ZOOM_FACTOR,
 };
 use crate::selectable_text::{SelectableTextElement, SelectableTextState};
-use crate::theme::selectable_text_style_dark;
+use crate::theme::{selectable_text_style_dark, ComfyTheme};
 
 pub const COMPARE_SLOT_LABELS: [&str; 4] = ["A", "B", "C", "D"];
 pub const PAIR_THRESHOLDS: [f32; 3] = [0.4, 0.6, 0.9];
@@ -85,6 +87,116 @@ pub struct CompareFolderGroup {
     pub folder: String,
     pub label: String,
     pub count: usize,
+}
+
+impl CompareImageMeta {
+    pub fn from_core(meta: &comfy_core::types::ImageMetadata) -> Self {
+        Self {
+            prompt: meta.prompt.clone(),
+            enhanced_prompt: meta.enhanced_prompt.clone(),
+            negative_prompt: meta.negative_prompt.clone(),
+            steps: meta.steps,
+            sampler: meta.sampler.clone(),
+            cfg: meta.cfg,
+            seed: meta.seed,
+            model: meta.model.clone(),
+            raw: meta.raw.clone(),
+        }
+    }
+}
+
+impl CompareWorkflowNode {
+    pub fn from_core(node: &comfy_core::compare::WorkflowNode) -> Self {
+        Self {
+            id: node.id.clone(),
+            class_type: node.class_type.clone(),
+            title: node.title.clone(),
+            values: node.values.clone(),
+        }
+    }
+}
+
+impl CompareWorkflowSummary {
+    pub fn from_core(summary: &comfy_core::compare::WorkflowSummary) -> Self {
+        Self {
+            available: summary.available,
+            source: summary.source.clone(),
+            nodes: summary
+                .nodes
+                .iter()
+                .map(CompareWorkflowNode::from_core)
+                .collect(),
+        }
+    }
+
+    pub fn from_graph_json(raw: &str, source: &str) -> Option<Self> {
+        let nodes = comfy_core::compare::summarize_graph(raw)?;
+        Some(Self {
+            available: true,
+            source: source.to_string(),
+            nodes: nodes.iter().map(CompareWorkflowNode::from_core).collect(),
+        })
+    }
+}
+
+impl ComparePromptPair {
+    pub fn from_core(pair: &comfy_core::compare::PromptPair) -> Self {
+        Self {
+            a: pair.a.clone(),
+            b: pair.b.clone(),
+            score: pair.score,
+        }
+    }
+}
+
+impl ComparePairingState {
+    pub fn from_core(
+        origin: ComparePairingOrigin,
+        label: String,
+        res: &comfy_core::compare::PairingResult,
+    ) -> Self {
+        Self {
+            origin,
+            label,
+            pairs: res.pairs.iter().map(ComparePromptPair::from_core).collect(),
+            pair_index: 0,
+            unmatched_b: res.unmatched_b.len(),
+            without_prompt: res.without_prompt,
+            skipped_unindexed: res.skipped_unindexed,
+        }
+    }
+}
+
+pub fn format_slot_caption(meta: Option<&CompareImageMeta>) -> Option<String> {
+    let m = meta?;
+    let mut parts = Vec::new();
+    if let Some(model) = m.model.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(model.to_string());
+    }
+    if let Some(seed) = m.seed {
+        parts.push(format!("#{seed}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
+pub fn load_compare_metadata_and_workflow(
+    path: &str,
+) -> (Option<CompareImageMeta>, Option<CompareWorkflowSummary>) {
+    let meta = comfy_core::metadata::read_metadata(path)
+        .ok()
+        .map(|m| CompareImageMeta::from_core(&m));
+    let workflow = comfy_core::compare::get_workflow_summary(path)
+        .ok()
+        .map(|w| CompareWorkflowSummary::from_core(&w));
+    (meta, workflow)
+}
+
+pub fn normalize_compare_path_key(path: &str) -> String {
+    comfy_core::paths::normalize_path(path).to_ascii_lowercase()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -946,6 +1058,288 @@ impl CompareState {
         cx.notify();
     }
 
+    pub fn selectable_states(&self) -> [&Entity<SelectableTextState>; 2] {
+        [&self.diff_text_a, &self.diff_text_b]
+    }
+
+    pub fn any_selectable_focused(&self, window: &Window, cx: &App) -> bool {
+        use gpui_kit::Focusable as _;
+        self.diff_text_a.read(cx).focus_handle(cx).is_focused(window)
+            || self.diff_text_b.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    pub fn toggle_shared_tags(&mut self, cx: &mut Context<Self>) {
+        self.show_shared_tags = !self.show_shared_tags;
+        self.sync_diff_selectables(cx);
+        cx.notify();
+    }
+
+    pub fn set_threshold(&mut self, threshold: f32, cx: &mut Context<Self>) {
+        self.threshold = threshold.clamp(0.0, 1.0);
+        cx.notify();
+    }
+
+    pub fn set_follow_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.follow_enabled = enabled;
+        if !enabled {
+            self.follow_score = None;
+            self.follow_searching = false;
+        }
+        cx.notify();
+    }
+
+    pub fn set_follow_scope(&mut self, scope: Option<String>, cx: &mut Context<Self>) {
+        self.follow_scope = scope.filter(|s| !s.trim().is_empty());
+        cx.notify();
+    }
+
+    pub fn set_follow_result(
+        &mut self,
+        path_b: Option<String>,
+        mtime_b: u64,
+        score: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        self.follow_searching = false;
+        self.follow_score = path_b.as_ref().and(score);
+        match path_b {
+            Some(path) => {
+                self.set_slot_path(1, Some(path), mtime_b, cx);
+            }
+            None => {
+                self.set_slot_data(1, None, cx);
+                self.transforms[1] = PaneTransform::IDENTITY;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Collect candidate right-hand paths for Follow mode, excluding slots C & D.
+    pub fn follow_candidates(&self, all_image_paths: &[String]) -> Vec<String> {
+        if !self.follow_enabled {
+            return Vec::new();
+        }
+        let raw: Vec<String> = match self.follow_scope.as_deref() {
+            None => all_image_paths.to_vec(),
+            Some(scope) => {
+                let scope_key = normalize_compare_path_key(scope);
+                self.folder_groups
+                    .iter()
+                    .find(|g| normalize_compare_path_key(&g.folder) == scope_key)
+                    .map(|g| {
+                        all_image_paths
+                            .iter()
+                            .filter(|p| {
+                                let norm = comfy_core::paths::normalize_path(p);
+                                let folder = norm
+                                    .rsplit_once('/')
+                                    .map(|(dir, _)| dir)
+                                    .unwrap_or(norm.as_str());
+                                normalize_compare_path_key(folder) == normalize_compare_path_key(&g.folder)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        };
+
+        let pinned_cd: BTreeSet<String> = self.slots[2..4]
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .map(|s| normalize_compare_path_key(&s.path))
+            .collect();
+
+        if pinned_cd.is_empty() {
+            raw
+        } else {
+            raw.into_iter()
+                .filter(|p| !pinned_cd.contains(&normalize_compare_path_key(p)))
+                .collect()
+        }
+    }
+
+    pub fn set_folder_groups(&mut self, groups: Vec<CompareFolderGroup>, cx: &mut Context<Self>) {
+        let fallback_left = groups.first().map(|g| g.folder.clone());
+        let fallback_right = groups
+            .get(1)
+            .or_else(|| groups.first())
+            .map(|g| g.folder.clone());
+        let has_folder = |target: &str| groups.iter().any(|g| g.folder == target);
+        self.left_folder = self
+            .left_folder
+            .take()
+            .filter(|f| has_folder(f))
+            .or(fallback_left);
+        self.right_folder = self
+            .right_folder
+            .take()
+            .filter(|f| has_folder(f))
+            .or(fallback_right);
+        if let Some(scope) = self.follow_scope.as_deref() {
+            if !has_folder(scope) {
+                self.follow_scope = None;
+            }
+        }
+        self.folder_groups = groups;
+        cx.notify();
+    }
+
+    /// Assign a path into `slot` (preserving existing transform if same path, else resetting).
+    pub fn set_slot_path(
+        &mut self,
+        slot: usize,
+        path: Option<String>,
+        mtime: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if slot >= 4 {
+            return;
+        }
+        let Some(path) = path else {
+            self.clear_slot(slot, cx);
+            return;
+        };
+        let same_path = self.slots[slot]
+            .as_ref()
+            .is_some_and(|s| normalize_compare_path_key(&s.path) == normalize_compare_path_key(&path));
+        if same_path {
+            self.record_slot_touch(slot);
+            cx.notify();
+            return;
+        }
+        self.transforms[slot] = PaneTransform::IDENTITY;
+        self.set_slot_data(
+            slot,
+            Some(CompareSlotData {
+                path,
+                mtime,
+                loading_meta: true,
+                ..Default::default()
+            }),
+            cx,
+        );
+    }
+
+    /// Pin `path` into the next empty visible slot, or `active_slot` if all are full.
+    /// Returns `(target_slot, newly_assigned)` (`false` if already pinned).
+    pub fn pin_or_activate_path(
+        &mut self,
+        path: &str,
+        mtime: u64,
+        cx: &mut Context<Self>,
+    ) -> (usize, bool) {
+        let key = normalize_compare_path_key(path);
+        for i in 0..self.slot_count {
+            if self.slots[i]
+                .as_ref()
+                .is_some_and(|s| normalize_compare_path_key(&s.path) == key)
+            {
+                self.record_slot_touch(i);
+                cx.notify();
+                return (i, false);
+            }
+        }
+        let target = if self.active_slot < self.slot_count && self.slots[self.active_slot].is_none()
+        {
+            self.active_slot
+        } else if let Some(empty) = (0..self.slot_count).find(|&i| self.slots[i].is_none()) {
+            empty
+        } else {
+            self.active_slot.min(self.slot_count.saturating_sub(1))
+        };
+        self.set_slot_path(target, Some(path.to_string()), mtime, cx);
+        if let Some(next_empty) = (0..self.slot_count).find(|&i| self.slots[i].is_none()) {
+            self.active_slot = next_empty;
+        }
+        (target, true)
+    }
+
+    pub fn set_slot_preview(
+        &mut self,
+        slot: usize,
+        path: &str,
+        img: Arc<RenderImage>,
+        natural_size: Option<(u32, u32)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.slots.get_mut(slot).and_then(|o| o.as_mut()) {
+            if normalize_compare_path_key(&s.path) == normalize_compare_path_key(path) {
+                if let Some(old) = s.preview_image.replace(img) {
+                    self.pending_drops.push(old);
+                }
+                if natural_size.is_some() {
+                    s.natural_size = natural_size;
+                }
+                cx.notify();
+                return;
+            }
+        }
+        self.pending_drops.push(img);
+    }
+
+    pub fn set_slot_metadata_and_workflow(
+        &mut self,
+        slot: usize,
+        path: &str,
+        meta: Option<CompareImageMeta>,
+        workflow: Option<CompareWorkflowSummary>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.slots.get_mut(slot).and_then(|o| o.as_mut()) else {
+            return;
+        };
+        if normalize_compare_path_key(&s.path) != normalize_compare_path_key(path) {
+            return;
+        }
+        s.caption = format_slot_caption(meta.as_ref());
+        s.meta = meta;
+        s.workflow = workflow;
+        s.loading_meta = false;
+        self.sync_diff_selectables(cx);
+        cx.notify();
+    }
+
+    pub fn apply_pairing_result(
+        &mut self,
+        origin: ComparePairingOrigin,
+        label: String,
+        result: &comfy_core::compare::PairingResult,
+        cx: &mut Context<Self>,
+    ) {
+        let pairing = ComparePairingState::from_core(origin, label, result);
+        let first_pair = pairing.pairs.first().cloned();
+        self.pairing = Some(pairing);
+        self.pairing_in_flight = false;
+        self.follow_enabled = false;
+        self.follow_score = None;
+        if let Some(pair) = first_pair {
+            self.set_slot_path(0, Some(pair.a), 0, cx);
+            match pair.b {
+                Some(b) => self.set_slot_path(1, Some(b), 0, cx),
+                None => self.set_slot_data(1, None, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn drop_pairing(&mut self, cx: &mut Context<Self>) {
+        self.pairing = None;
+        self.pairing_in_flight = false;
+        cx.notify();
+    }
+
+    /// Resolve the next slot index for "Add to Compare" (empty slot if available, else `active_slot`).
+    pub fn next_compare_slot_target(&self) -> usize {
+        if self.active_slot < self.slot_count && self.slots[self.active_slot].is_none() {
+            self.active_slot
+        } else if let Some(empty) = (0..self.slot_count).find(|&i| self.slots[i].is_none()) {
+            empty
+        } else {
+            self.active_slot.min(self.slot_count.saturating_sub(1))
+        }
+    }
+
     fn sync_diff_selectables(&self, cx: &mut App) {
         let (sa, sb_opt) = self.diff_slot_pair();
         let meta_a = self.slots[sa].as_ref().and_then(|s| s.meta.as_ref());
@@ -1482,6 +1876,193 @@ pub fn render_compare_controls_bar(state: &Entity<CompareState>, cx: &App) -> gp
     bar
 }
 
+fn diff_chip(tag: &str, tone_b: bool) -> gpui_kit::Div {
+    let (bg, border, fg) = if tone_b {
+        (rgba(0x10b9811a), rgba(0x10b98133), rgb(0x6ee7b7))
+    } else {
+        (rgba(0xf59e0b1a), rgba(0xf59e0b33), rgb(0xfcd34d))
+    };
+    div()
+        .px_2()
+        .py_0p5()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_xs()
+        .text_color(fg)
+        .child(tag.to_string())
+}
+
+fn diff_section_title(title: impl Into<SharedString>, color: Hsla) -> gpui_kit::Div {
+    div()
+        .text_xs()
+        .font_semibold()
+        .text_color(color)
+        .child(title.into())
+}
+
+fn render_enhancement_card(label: &str, diff: &EnhancementDiff) -> gpui_kit::Div {
+    let mut card = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2p5()
+        .rounded_lg()
+        .border_1()
+        .border_color(ComfyTheme::border_subtle())
+        .bg(rgba(0xffffff05));
+
+    if !diff.available {
+        return card
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(ComfyTheme::text_secondary())
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(ComfyTheme::text_muted())
+                    .child("No enhancer output recorded."),
+            );
+    }
+
+    card = card.child(
+        div()
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(ComfyTheme::text_primary())
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(ComfyTheme::text_muted())
+                    .child(format!("{} → {} tags", diff.input_count, diff.enhanced_count)),
+            ),
+    );
+
+    let mut added_wrap = div().flex().flex_wrap().gap_1();
+    if diff.added.is_empty() {
+        added_wrap = added_wrap.child(
+            div()
+                .text_xs()
+                .text_color(ComfyTheme::text_muted())
+                .child("nothing added"),
+        );
+    } else {
+        for tag in diff.added.iter().take(48) {
+            added_wrap = added_wrap.child(diff_chip(tag, true));
+        }
+    }
+    card = card
+        .child(diff_section_title(
+            format!("+ Added by the enhancer ({})", diff.added.len()),
+            rgb(0x34d399).into(),
+        ))
+        .child(added_wrap);
+
+    if !diff.removed.is_empty() {
+        let mut removed_wrap = div().flex().flex_wrap().gap_1();
+        for tag in diff.removed.iter().take(48) {
+            removed_wrap = removed_wrap.child(diff_chip(tag, false));
+        }
+        card = card
+            .child(diff_section_title(
+                format!("− Dropped ({})", diff.removed.len()),
+                rgb(0xfbbf24).into(),
+            ))
+            .child(removed_wrap);
+    }
+
+    if !diff.prose.is_empty() {
+        card = card
+            .child(diff_section_title(
+                "Written description",
+                ComfyTheme::text_secondary(),
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(ComfyTheme::text_secondary())
+                    .child(diff.prose.join(", ")),
+            );
+    }
+
+    card
+}
+
+fn render_workflow_node_card(node: &CompareWorkflowNode, tone_b: bool) -> gpui_kit::Div {
+    let (border, bg, title_fg) = if tone_b {
+        (rgba(0x10b98133), rgba(0x10b9810d), rgb(0x34d399))
+    } else {
+        (rgba(0xf59e0b33), rgba(0xf59e0b0d), rgb(0xfbbf24))
+    };
+
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .rounded_lg()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(title_fg)
+                        .child(node.class_type.clone()),
+                )
+                .when(node.title != node.class_type, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(ComfyTheme::text_muted())
+                            .child(node.title.clone()),
+                    )
+                }),
+        );
+
+    for (field, val) in node.values.iter().take(12) {
+        card = card.child(
+            div()
+                .flex()
+                .gap_2()
+                .text_xs()
+                .child(
+                    div()
+                        .text_color(ComfyTheme::text_muted())
+                        .child(format!("{field}:")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(ComfyTheme::text_primary())
+                        .child(val.clone()),
+                ),
+        );
+    }
+    card
+}
+
 /// Render `CompareDiffPanel` with exact 4 tabs (`Prompt`, `Enhanced`, `Params`, `Workflow`)
 /// and `SelectableText` copyable diff readout.
 pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> gpui_kit::Div {
@@ -1489,19 +2070,39 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
         sa,
         sb_opt,
         diff_tab,
-        prompt_diffs,
-        enh_diffs,
-        param_diffs,
-        wf_diffs,
+        show_shared_tags,
+        loading_any,
+        has_prompt_a,
+        has_prompt_b,
+        pd,
+        ed_a,
+        ed_b,
+        enh_cross,
+        both_have_meta,
+        params,
+        wf,
+        wf_source_a,
+        wf_source_b,
         diff_text_a,
         diff_text_b,
     ) = {
         let s = state.read(cx);
         let (sa, sb_opt) = s.diff_slot_pair();
-        let meta_a = s.slots[sa].as_ref().and_then(|d| d.meta.as_ref());
-        let meta_b = sb_opt.and_then(|sb| s.slots[sb].as_ref().and_then(|d| d.meta.as_ref()));
-        let wf_a = s.slots[sa].as_ref().and_then(|d| d.workflow.as_ref());
-        let wf_b = sb_opt.and_then(|sb| s.slots[sb].as_ref().and_then(|d| d.workflow.as_ref()));
+        let slot_a = s.slots[sa].as_ref();
+        let slot_b = sb_opt.and_then(|sb| s.slots[sb].as_ref());
+        let loading_any =
+            slot_a.is_some_and(|d| d.loading_meta) || slot_b.is_some_and(|d| d.loading_meta);
+        let meta_a = slot_a.and_then(|d| d.meta.as_ref());
+        let meta_b = slot_b.and_then(|d| d.meta.as_ref());
+        let wf_a = slot_a.and_then(|d| d.workflow.as_ref());
+        let wf_b = slot_b.and_then(|d| d.workflow.as_ref());
+
+        let has_prompt_a = meta_a
+            .and_then(|m| m.prompt.as_deref())
+            .is_some_and(|p| !p.trim().is_empty());
+        let has_prompt_b = meta_b
+            .and_then(|m| m.prompt.as_deref())
+            .is_some_and(|p| !p.trim().is_empty());
 
         let pd = diff_prompts(
             meta_a.and_then(|m| m.prompt.as_deref()),
@@ -1515,27 +2116,11 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
             meta_b.and_then(|m| m.prompt.as_deref()),
             meta_b.and_then(|m| m.enhanced_prompt.as_deref()),
         );
-        let enh_count = if meta_a.is_some() && meta_b.is_some() {
-            let cross = diff_enhanced_prompts(
-                meta_a.and_then(|m| m.enhanced_prompt.as_deref()),
-                meta_b.and_then(|m| m.enhanced_prompt.as_deref()),
-            );
-            cross.only_a.len()
-                + cross.only_b.len()
-                + ed_a.added.len()
-                + ed_a.removed.len()
-                + ed_a.prose.len()
-                + ed_b.added.len()
-                + ed_b.removed.len()
-                + ed_b.prose.len()
-        } else {
-            ed_a.added.len()
-                + ed_a.removed.len()
-                + ed_a.prose.len()
-                + ed_b.added.len()
-                + ed_b.removed.len()
-                + ed_b.prose.len()
-        };
+        let both_have_meta = meta_a.is_some() && meta_b.is_some();
+        let enh_cross = diff_enhanced_prompts(
+            meta_a.and_then(|m| m.enhanced_prompt.as_deref()),
+            meta_b.and_then(|m| m.enhanced_prompt.as_deref()),
+        );
         let params = diff_params(meta_a, meta_b);
         let wf = diff_workflows(wf_a, wf_b);
 
@@ -1543,14 +2128,36 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
             sa,
             sb_opt,
             s.diff_tab,
-            pd.only_a.len() + pd.only_b.len(),
-            enh_count,
-            params.iter().filter(|r| !r.same).count(),
-            count_workflow_diffs(&wf),
+            s.show_shared_tags,
+            loading_any,
+            has_prompt_a,
+            has_prompt_b,
+            pd,
+            ed_a,
+            ed_b,
+            enh_cross,
+            both_have_meta,
+            params,
+            wf,
+            wf_a.map(|w| w.source.clone()).unwrap_or_default(),
+            wf_b.map(|w| w.source.clone()).unwrap_or_default(),
             s.diff_text_a.clone(),
             s.diff_text_b.clone(),
         )
     };
+
+    let prompt_diffs = pd.only_a.len() + pd.only_b.len();
+    let enh_diffs = ed_a.added.len()
+        + ed_a.removed.len()
+        + ed_b.added.len()
+        + ed_b.removed.len()
+        + if ed_a.available && ed_b.available {
+            enh_cross.only_a.len() + enh_cross.only_b.len()
+        } else {
+            0
+        };
+    let param_diffs = params.iter().filter(|r| !r.same).count();
+    let wf_diffs = count_workflow_diffs(&wf);
 
     let label_a = COMPARE_SLOT_LABELS.get(sa).copied().unwrap_or("A");
     let label_b = sb_opt
@@ -1576,14 +2183,438 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
         tab_bar = tab_bar.child(Tab::new().label(text));
     }
 
+    let body = if loading_any {
+        div()
+            .py_4()
+            .text_xs()
+            .text_color(ComfyTheme::text_muted())
+            .child("Reading metadata…")
+    } else {
+        match diff_tab {
+            CompareDiffTab::Prompt => {
+                if !has_prompt_a && !has_prompt_b {
+                    div().py_4().text_xs().text_color(ComfyTheme::text_muted()).child(
+                        "Neither image has a recorded prompt — it may not be indexed yet, or was saved without one.",
+                    )
+                } else if pd.identical {
+                    div().py_4().text_xs().text_color(ComfyTheme::text_muted()).child(
+                        "Both prompts carry the same tags — check the Workflow tab for what actually changed.",
+                    )
+                } else {
+                    let mut col_a = div().flex_1().min_w_0().flex().flex_col().gap_1p5().child(
+                        diff_section_title(
+                            format!("− Only in {label_a} ({})", pd.only_a.len()),
+                            rgb(0xfbbf24).into(),
+                        ),
+                    );
+                    let mut chips_a = div().flex().flex_wrap().gap_1();
+                    if pd.only_a.is_empty() {
+                        chips_a = chips_a.child(
+                            div()
+                                .text_xs()
+                                .text_color(ComfyTheme::text_muted())
+                                .child("nothing removed"),
+                        );
+                    } else {
+                        for tag in pd.only_a.iter().take(64) {
+                            chips_a = chips_a.child(diff_chip(tag, false));
+                        }
+                    }
+                    col_a = col_a.child(chips_a);
+
+                    let mut col_b = div().flex_1().min_w_0().flex().flex_col().gap_1p5().child(
+                        diff_section_title(
+                            format!("+ Only in {label_b} ({})", pd.only_b.len()),
+                            rgb(0x34d399).into(),
+                        ),
+                    );
+                    let mut chips_b = div().flex().flex_wrap().gap_1();
+                    if pd.only_b.is_empty() {
+                        chips_b = chips_b.child(
+                            div()
+                                .text_xs()
+                                .text_color(ComfyTheme::text_muted())
+                                .child("nothing added"),
+                        );
+                    } else {
+                        for tag in pd.only_b.iter().take(64) {
+                            chips_b = chips_b.child(diff_chip(tag, true));
+                        }
+                    }
+                    col_b = col_b.child(chips_b);
+
+                    let st_shared = state.clone();
+                    let mut shared_wrap = div().flex().flex_wrap().gap_1();
+                    if show_shared_tags {
+                        for tag in pd.shared.iter().take(96) {
+                            shared_wrap = shared_wrap.child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(rgba(0xffffff0a))
+                                    .text_xs()
+                                    .text_color(ComfyTheme::text_secondary())
+                                    .child(tag.clone()),
+                            );
+                        }
+                    }
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when(!has_prompt_a || !has_prompt_b, |this| {
+                            let missing = if has_prompt_a { label_b } else { label_a };
+                            this.child(
+                                div().text_xs().text_color(rgb(0xfbbf24)).child(format!(
+                                    "{missing} has no recorded prompt, so every tag of the other shows up as a difference."
+                                )),
+                            )
+                        })
+                        .child(div().flex().gap_3().child(col_a).child(col_b))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("cmp-toggle-shared-tags")
+                                        .xsmall()
+                                        .ghost()
+                                        .label(format!(
+                                            "{} Shared tags ({})",
+                                            if show_shared_tags { "−" } else { "+" },
+                                            pd.shared.len()
+                                        ))
+                                        .on_click(move |_, _, cx| {
+                                            st_shared.update(cx, |s, cx| s.toggle_shared_tags(cx));
+                                        }),
+                                )
+                                .when(show_shared_tags, |this| this.child(shared_wrap)),
+                        )
+                }
+            }
+            CompareDiffTab::Enhanced => {
+                if !ed_a.available && !ed_b.available {
+                    div().py_4().text_xs().text_color(ComfyTheme::text_muted()).child(
+                        "Neither image records what its prompt enhancer produced.",
+                    )
+                } else {
+                    let mut root = div().flex().flex_col().gap_3().child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(render_enhancement_card(label_a, &ed_a))
+                            .child(render_enhancement_card(label_b, &ed_b)),
+                    );
+
+                    if both_have_meta && ed_a.available && ed_b.available {
+                        let cross_section = if enh_cross.identical {
+                            div()
+                                .text_xs()
+                                .text_color(ComfyTheme::text_muted())
+                                .child("Both enhancers produced the same tags.")
+                        } else {
+                            let mut ca = div().flex().flex_wrap().gap_1();
+                            for tag in enh_cross.only_a.iter().take(48) {
+                                ca = ca.child(diff_chip(tag, false));
+                            }
+                            let mut cb = div().flex().flex_wrap().gap_1();
+                            for tag in enh_cross.only_b.iter().take(48) {
+                                cb = cb.child(diff_chip(tag, true));
+                            }
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(diff_section_title(
+                                            format!(
+                                                "− Only in {label_a} ({})",
+                                                enh_cross.only_a.len()
+                                            ),
+                                            rgb(0xfbbf24).into(),
+                                        ))
+                                        .child(ca),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(diff_section_title(
+                                            format!(
+                                                "+ Only in {label_b} ({})",
+                                                enh_cross.only_b.len()
+                                            ),
+                                            rgb(0x34d399).into(),
+                                        ))
+                                        .child(cb),
+                                )
+                        };
+                        root = root.child(
+                            div()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(ComfyTheme::border_subtle())
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(diff_section_title(
+                                    format!("What the sampler saw — {label_a} → {label_b}"),
+                                    ComfyTheme::text_secondary(),
+                                ))
+                                .child(cross_section),
+                        );
+                    }
+                    root
+                }
+            }
+            CompareDiffTab::Params => {
+                if params.is_empty() {
+                    div()
+                        .py_4()
+                        .text_xs()
+                        .text_color(ComfyTheme::text_muted())
+                        .child("No generation parameters were recorded for either image.")
+                } else {
+                    let mut table = div().flex().flex_col().gap_1();
+                    for row in &params {
+                        let (border, bg, fg_a, fg_b) = if row.same {
+                            (
+                                rgba(0x00000000),
+                                rgba(0xffffff05),
+                                ComfyTheme::text_secondary(),
+                                ComfyTheme::text_secondary(),
+                            )
+                        } else {
+                            (
+                                rgba(0x3b82f633),
+                                rgba(0x3b82f60d),
+                                rgb(0xfcd34d).into(),
+                                rgb(0x6ee7b7).into(),
+                            )
+                        };
+                        table = table.child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_3()
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(border)
+                                .bg(bg)
+                                .child(
+                                    div()
+                                        .w(px(78.))
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(ComfyTheme::text_muted())
+                                        .child(row.label),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(fg_a)
+                                        .child(row.a.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(fg_b)
+                                        .child(row.b.clone()),
+                                ),
+                        );
+                    }
+                    table
+                }
+            }
+            CompareDiffTab::Workflow => {
+                if !wf.comparable {
+                    div().py_4().text_xs().text_color(ComfyTheme::text_muted()).child(
+                        "No embedded workflow on one or both sides. Only images saved with their ComfyUI graph can be compared at the node level.",
+                    )
+                } else if wf_diffs == 0 {
+                    div().py_4().text_xs().text_color(ComfyTheme::text_muted()).child(format!(
+                        "Both images ran the same {} nodes with identical settings.",
+                        wf.matched
+                    ))
+                } else {
+                    let mut root = div().flex().flex_col().gap_3();
+                    if !wf.only_a.is_empty() || !wf.only_b.is_empty() {
+                        let mut col_a = div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(diff_section_title(
+                                format!("Nodes only in {label_a} ({})", wf.only_a.len()),
+                                rgb(0xfbbf24).into(),
+                            ));
+                        if wf.only_a.is_empty() {
+                            col_a = col_a.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ComfyTheme::text_muted())
+                                    .child("none"),
+                            );
+                        } else {
+                            for n in wf.only_a.iter().take(16) {
+                                col_a = col_a.child(render_workflow_node_card(n, false));
+                            }
+                        }
+
+                        let mut col_b = div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(diff_section_title(
+                                format!("Nodes only in {label_b} ({})", wf.only_b.len()),
+                                rgb(0x34d399).into(),
+                            ));
+                        if wf.only_b.is_empty() {
+                            col_b = col_b.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ComfyTheme::text_muted())
+                                    .child("none"),
+                            );
+                        } else {
+                            for n in wf.only_b.iter().take(16) {
+                                col_b = col_b.child(render_workflow_node_card(n, true));
+                            }
+                        }
+
+                        root = root.child(div().flex().gap_3().child(col_a).child(col_b));
+                    }
+
+                    if !wf.changed.is_empty() {
+                        let mut changed_box = div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(diff_section_title(
+                                format!("Changed settings ({})", wf.changed.len()),
+                                ComfyTheme::text_secondary(),
+                            ));
+                        for d in wf.changed.iter().take(32) {
+                            changed_box = changed_box.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .p_2()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(ComfyTheme::border_subtle())
+                                    .bg(rgba(0xffffff05))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_baseline()
+                                            .gap_2()
+                                            .text_xs()
+                                            .child(
+                                                div()
+                                                    .font_semibold()
+                                                    .text_color(ComfyTheme::text_primary())
+                                                    .child(d.class_type.clone()),
+                                            )
+                                            .when(d.title != d.class_type, |this| {
+                                                this.child(
+                                                    div()
+                                                        .text_color(ComfyTheme::text_muted())
+                                                        .child(d.title.clone()),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_color(ComfyTheme::accent_blue_text())
+                                                    .child(format!("· {}", d.field)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_3()
+                                            .text_xs()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_color(rgb(0xfcd34d))
+                                                    .child(
+                                                        d.a.clone()
+                                                            .unwrap_or_else(|| "not set".into()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_color(rgb(0x6ee7b7))
+                                                    .child(
+                                                        d.b.clone()
+                                                            .unwrap_or_else(|| "not set".into()),
+                                                    ),
+                                            ),
+                                    ),
+                            );
+                        }
+                        root = root.child(changed_box);
+                    }
+
+                    root.child(
+                        div()
+                            .text_xs()
+                            .text_color(ComfyTheme::text_muted())
+                            .child(format!(
+                                "{} matched node{} · source: {} / {}",
+                                wf.matched,
+                                if wf.matched == 1 { "" } else { "s" },
+                                if wf_source_a.is_empty() {
+                                    "—"
+                                } else {
+                                    wf_source_a.as_str()
+                                },
+                                if wf_source_b.is_empty() {
+                                    "—"
+                                } else {
+                                    wf_source_b.as_str()
+                                },
+                            )),
+                    )
+                }
+            }
+        }
+    };
+
     div()
         .flex()
         .flex_col()
         .gap_2()
         .p_3()
-        .bg(rgb(0x181818))
+        .bg(ComfyTheme::solid_panel())
         .border_t_1()
-        .border_color(rgba(0xffffff0d))
+        .border_color(ComfyTheme::border_subtle())
         .child(
             div()
                 .flex()
@@ -1593,29 +2624,41 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(0xa3a3a3))
-                        .child(format!("{label_a} ↔ {label_b}")),
+                        .text_color(ComfyTheme::text_secondary())
+                        .child(format!("{label_a} → {label_b}")),
                 ),
         )
         .child(
             div()
+                .id("compare-diff-scroll")
+                .max_h(px(220.))
+                .overflow_y_scroll()
                 .flex()
-                .gap_3()
+                .flex_col()
+                .gap_2()
+                .child(body)
                 .child(
                     div()
-                        .flex_1()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(0x0a0a0a))
-                        .child(SelectableTextElement::new(diff_text_a)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(0x0a0a0a))
-                        .child(SelectableTextElement::new(diff_text_b)),
+                        .flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .p_2()
+                                .rounded_md()
+                                .bg(ComfyTheme::solid_base())
+                                .child(SelectableTextElement::new(diff_text_a)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .p_2()
+                                .rounded_md()
+                                .bg(ComfyTheme::solid_base())
+                                .child(SelectableTextElement::new(diff_text_b)),
+                        ),
                 ),
         )
 }

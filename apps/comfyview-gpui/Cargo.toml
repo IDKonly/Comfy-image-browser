@@ -6,6 +6,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+# Shared ComfyView backend crates
+comfy-core = { path = "../../crates/comfy-core" }
+prompt-engine = { path = "../../crates/prompt-engine" }
+mobile-core = { path = "../../crates/mobile-core" }
+
 # Unified GPUI + GPUI Base + GPUI Component 0.11.0 stack (pins gpui-pre 0.3.14)
 gpui-kit = "0.11.0"
 
@@ -16,6 +21,7 @@ rayon = "1.11.0"
 
 # Async HTTP server coexistence: smol (GPUI) + tokio + axum (Item 4)
 tokio = { version = "1.49.0", features = ["full"] }
+tokio-util = "0.7"
 axum = { version = "0.7.9", features = ["macros"] }
 async-channel = "2.5"
 reqwest = { version = "0.12.28", features = ["json"] }
@@ -25,6 +31,8 @@ rfd = "0.18.0"
 raw-window-handle = "0.6"
 
 # Diagnostics, layout & text utilities
+chrono = "0.4"
+dirs = "6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"

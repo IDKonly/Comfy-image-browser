@@ -1,12 +1,16 @@
 use serde::{Deserialize, Serialize};
 
 pub mod app_state;
+pub mod cli;
 pub mod elements;
 pub mod ime;
 pub mod masonry;
+pub mod mobile_host;
 pub mod selectable_text;
+pub mod startup;
 pub mod theme;
 pub mod tokio_bridge;
+pub mod views;
 pub mod win32_shell;
 
 /// Outcome record for a single Milestone 2.0 GPUI PoC verification item.
@@ -392,5 +396,32 @@ mod api_verify_tests {
             serde_json::json!({ "ok": true }),
         )]);
         assert!(report.all_passed);
+    }
+
+    #[test]
+    fn poc_verify_report_aggregates_all_items_and_json_roundtrip() {
+        let empty = PocVerifyReport::from_items(Vec::new());
+        assert!(!empty.all_passed);
+
+        let partial_fail = PocVerifyReport::from_items(vec![
+            PocItemStatus::pass(1, "ime", "ok", serde_json::json!({})),
+            PocItemStatus::fail(2, "selectable_text", "failed", serde_json::json!({"reason": "test"})),
+        ]);
+        assert!(!partial_fail.all_passed);
+
+        let all_ok = PocVerifyReport::from_items(vec![
+            PocItemStatus::pass(1, "ime", "ok", serde_json::json!({})),
+            PocItemStatus::pass(2, "selectable_text", "ok", serde_json::json!({})),
+            PocItemStatus::pass(3, "masonry", "ok", serde_json::json!({})),
+            PocItemStatus::pass(4, "tokio_bridge", "ok", serde_json::json!({})),
+            PocItemStatus::pass(5, "win32_shell", "ok", serde_json::json!({})),
+        ]);
+        assert!(all_ok.all_passed);
+        assert_eq!(all_ok.items.len(), 5);
+
+        let json = serde_json::to_string(&all_ok).expect("serialize PocVerifyReport");
+        let parsed: PocVerifyReport =
+            serde_json::from_str(&json).expect("deserialize PocVerifyReport");
+        assert_eq!(parsed, all_ok);
     }
 }

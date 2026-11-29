@@ -1,6 +1,7 @@
 //! PoC Item 3: 10,000+ Virtualized Masonry `Element` + bounded `RenderImage` GPU texture LRU.
 
 use crate::PocItemStatus;
+use comfy_core::thumbnails::{RgbaThumbnail, ThumbCancelToken};
 use fast_image_resize::{
     images::{Image as FirImage, ImageRef as FirImageRef},
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
@@ -737,6 +738,14 @@ pub fn decode_and_resize_to_render_image(
     Ok(Some((render_img, byte_len)))
 }
 
+/// Convert a decoded [`comfy_core::thumbnails::RgbaThumbnail`] into a DX11-swizzled
+/// BGRA `Arc<RenderImage>` and its byte size via [`rgba_buffer_to_render_image`].
+pub fn rgba_thumbnail_to_render_image(
+    thumb: RgbaThumbnail,
+) -> anyhow::Result<(Arc<RenderImage>, usize)> {
+    rgba_buffer_to_render_image(thumb.width, thumb.height, thumb.pixels)
+}
+
 /// Default bounded concurrent decode count: `(available_parallelism / 2).clamp(2, 4)`.
 pub fn max_decodes() -> usize {
     std::thread::available_parallelism()
@@ -833,10 +842,19 @@ impl Drop for DecodePermitGuard {
     }
 }
 
-/// Deduplicates in-flight tile decodes and cancels tasks that scrolled off-screen.
-#[derive(Debug, Default)]
+/// Deduplicates in-flight tile decodes and cancels tasks that scrolled off-screen,
+/// pairing an [`AtomicBool`] with [`comfy_core::thumbnails::ThumbCancelToken`].
+#[derive(Default)]
 pub struct DecodeCoordinator {
-    in_flight: HashMap<TextureKey, Arc<AtomicBool>>,
+    in_flight: HashMap<TextureKey, (Arc<AtomicBool>, ThumbCancelToken)>,
+}
+
+impl std::fmt::Debug for DecodeCoordinator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodeCoordinator")
+            .field("in_flight_len", &self.in_flight.len())
+            .finish()
+    }
 }
 
 impl DecodeCoordinator {
@@ -848,14 +866,24 @@ impl DecodeCoordinator {
         self.in_flight.len()
     }
 
-    /// Register an in-flight decode, returning its cancellation token or `None` if already running.
-    pub fn register(&mut self, key: TextureKey) -> Option<Arc<AtomicBool>> {
+    /// Register an in-flight decode, returning `(AtomicBool, ThumbCancelToken)` or `None` if already running.
+    pub fn register_paired(
+        &mut self,
+        key: TextureKey,
+    ) -> Option<(Arc<AtomicBool>, ThumbCancelToken)> {
         if self.in_flight.contains_key(&key) {
             return None;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.in_flight.insert(key, Arc::clone(&cancel));
-        Some(cancel)
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_token = ThumbCancelToken::new();
+        self.in_flight
+            .insert(key, (Arc::clone(&cancel_flag), cancel_token.clone()));
+        Some((cancel_flag, cancel_token))
+    }
+
+    /// Register an in-flight decode, returning its cancellation flag or `None` if already running.
+    pub fn register(&mut self, key: TextureKey) -> Option<Arc<AtomicBool>> {
+        self.register_paired(key).map(|(flag, _)| flag)
     }
 
     /// Mark an in-flight decode as finished.
@@ -863,14 +891,16 @@ impl DecodeCoordinator {
         self.in_flight.remove(key);
     }
 
-    /// Cancel and remove any in-flight decode whose key is not in `keep_keys`.
+    /// Cancel and remove any in-flight decode whose key is not in `keep_keys`,
+    /// signalling both the [`AtomicBool`] and [`ThumbCancelToken`].
     pub fn cancel_outside(&mut self, keep_keys: &HashSet<TextureKey>) -> usize {
         let mut cancelled = 0usize;
-        self.in_flight.retain(|key, flag| {
+        self.in_flight.retain(|key, (flag, token)| {
             if keep_keys.contains(key) {
                 true
             } else {
                 flag.store(true, Ordering::Release);
+                token.cancel();
                 cancelled += 1;
                 false
             }
@@ -1942,5 +1972,52 @@ mod tests {
             (off_after - off_before).abs() < 1.0,
             "expected sticky anchor offset preserved (< 1.0px drift): anchor_idx={anchor_idx}, scroll_before={scroll_before}, scroll_after={scroll_after}, y_after={y_after}, off_before={off_before}, off_after={off_after}"
         );
+    }
+
+    #[test]
+    fn test_masonry_decode_coordinator_pairs_thumb_cancel_and_swizzles_rgba() {
+        let mut coord = DecodeCoordinator::new();
+        let k1 = TextureKey {
+            id: 1,
+            mtime: 10,
+            target_size: 256,
+        };
+        let k2 = TextureKey {
+            id: 2,
+            mtime: 20,
+            target_size: 256,
+        };
+        let (flag1, tok1) = coord.register_paired(k1).expect("register k1");
+        let (flag2, tok2) = coord.register_paired(k2).expect("register k2");
+        assert!(coord.register_paired(k1).is_none());
+        assert_eq!(coord.in_flight_len(), 2);
+
+        let keep: HashSet<TextureKey> = [k1].into_iter().collect();
+        let cancelled = coord.cancel_outside(&keep);
+        assert_eq!(cancelled, 1);
+        assert!(!flag1.load(Ordering::Acquire));
+        assert!(!tok1.is_cancelled());
+        assert!(flag2.load(Ordering::Acquire));
+        assert!(tok2.is_cancelled());
+        assert_eq!(coord.in_flight_len(), 1);
+        coord.finish(&k1);
+        assert_eq!(coord.in_flight_len(), 0);
+
+        let thumb = RgbaThumbnail {
+            width: 2,
+            height: 2,
+            pixels: vec![
+                250, 10, 20, 255, // pixel 0: R=250, G=10, B=20, A=255
+                250, 10, 20, 255,
+                250, 10, 20, 255,
+                250, 10, 20, 255,
+            ],
+            cache_path: None,
+        };
+        let (render_img, byte_len) =
+            rgba_thumbnail_to_render_image(thumb).expect("swizzle RgbaThumbnail");
+        assert_eq!(byte_len, 16);
+        let bytes = render_img.as_bytes(0).expect("frame bytes");
+        assert_eq!(&bytes[0..4], &[20, 10, 250, 255]);
     }
 }
