@@ -16,7 +16,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
-sys.path[:0] = [os.path.join(TOOLS, "multicast")]
+sys.path[:0] = [os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast"))]
 from genders import DOWNLOADER, dan_name, danbooru_dict  # noqa: E402
 
 DATA = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "v3")

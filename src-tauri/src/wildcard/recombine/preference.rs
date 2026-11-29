@@ -1219,7 +1219,7 @@ fn cell_text(scene: &Observation, add: &[&str]) -> (String, String) {
 /// The arm-by-arm round the lab no longer builds — pairs are asked by a factorial round's
 /// crosses, or by [`super::screen::screen_trial`] in stage 1 — but still reads back. Tests
 /// build one to check that reading.
-#[cfg(test)]
+#[doc(hidden)]
 pub fn pair_trial(ledger: &Ledger, a: &str, b: &str, blocks: usize) -> Vec<Cell> {
     let unit = format!("{a} \u{d7} {b}");
     let mut cells = Vec::new();

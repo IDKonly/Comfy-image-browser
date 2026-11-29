@@ -36,7 +36,7 @@ from factor_screen import SOLO, clogit, lexicon, rows_of, tags_of  # noqa: E402
 from library_conflicts import someone_else  # noqa: E402
 from modifier_screen import EYE_COLOURS, ORPHANS  # noqa: E402
 
-LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "target", "release", "preference-lab.exe")
+LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "preference-lab", "target", "release", "preference-lab.exe")
 COMPONENTS = ["clothing", "expression", "pose", "action", "accessory", "exposure", "composition", "concept"]
 PRESET_P = ["1girl", "black hair", "black eyes", "empty eyes", "long hair", "blunt bangs", "glasses", "large breasts",
             "bags under eyes", "ringed eyes"]

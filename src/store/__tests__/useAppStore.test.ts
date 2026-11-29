@@ -33,4 +33,20 @@ describe('useAppStore Settings Persistence', () => {
     // @ts-ignore - field intentionally removed
     expect(useAppStore.getState().classifierSettings).toBeUndefined();
   });
+
+  it('migrates persisted v9 store to v10 by stripping twitterSettings and shortcuts.twitter', async () => {
+    const migrate = useAppStore.persist.getOptions().migrate;
+    expect(migrate).toBeDefined();
+    const migrated = await migrate!(
+      {
+        shortcuts: { next: 'ArrowRight', twitter: 't', random: 'q' },
+        twitterSettings: { template: 'x', phrasesToPick: ['a'], autoCopyImage: true, apiKey: '', apiSecret: '', accessToken: '', accessSecret: '' },
+        mobileServerSettings: { enabled: false, port: 4882, localOnly: true, authorizedFolders: [] },
+      },
+      9
+    ) as Record<string, any>;
+    expect(migrated.twitterSettings).toBeUndefined();
+    expect(migrated.shortcuts.twitter).toBeUndefined();
+    expect(migrated.shortcuts.random).toBe('q');
+  });
 });

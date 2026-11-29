@@ -15,15 +15,6 @@ export const createSettingsSlice: AppSliceCreator<SettingsSlice> = (set) => ({
   batchSidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   batchColumns: 2,
   graphMetadataFallback: true,
-  twitterSettings: {
-    template: "{hashtags}\n\n{phrases}\n\n#AIArt #StableDiffusion #ComfyUI",
-    phrasesToPick: ["1girl", "masterpiece", "solo", "ultra detailed"],
-    autoCopyImage: true,
-    apiKey: "",
-    apiSecret: "",
-    accessToken: "",
-    accessSecret: "",
-  },
   mobileServerSettings: {
     enabled: false,
     port: 4882,
@@ -33,7 +24,6 @@ export const createSettingsSlice: AppSliceCreator<SettingsSlice> = (set) => ({
   },
 
   setShortcuts: (shortcuts) => set({ shortcuts }),
-  setTwitterSettings: (twitterSettings) => set({ twitterSettings }),
   setMobileServerSettings: (mobileServerSettings) => set({
     mobileServerSettings: {
       ...mobileServerSettings,

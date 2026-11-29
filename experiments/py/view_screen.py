@@ -55,7 +55,7 @@ from factor_screen import SOLO, rows_of, tags_of  # noqa: E402
 from library_conflicts import someone_else  # noqa: E402
 
 factor_screen.np = np
-LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "target", "release", "preference-lab.exe")
+LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "preference-lab", "target", "release", "preference-lab.exe")
 VIEW = {"from behind", "facing away"}
 TERMS = ["view", "place", "looking back", "placebo", "view x place", "looking back x place", "view x looking back"]
 

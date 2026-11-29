@@ -48,8 +48,8 @@ function App() {
   // entire layout on every change anywhere in it — each indexing-progress tick included, a few
   // times a second for as long as a folder indexes. The footer reads the progress itself.
   const {
-    folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, twitterSettings, mobileServerSettings, recursive, sortMethod, imageCacheSize,
-    setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setTwitterSettings, setRecursive,
+    folderPath, recentFolders, images, currentIndex, currentMetadata, shortcuts, viewMode, batchMode, mobileServerSettings, recursive, sortMethod, imageCacheSize,
+    setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, removeImages, setShortcuts, setViewMode, setRecursive,
     setWorkshopTargetPaths, workshopFilter, setWorkshopFilter, batchRange, setBatchRange, batchMap,
     batchSubMode, setBatchSubMode, comparePairing, stepComparePair,
     checkedIndices, clearChecks, sidebarWidth, singleSidebarWidth, setSingleSidebarWidth, batchSidebarWidth, setBatchSidebarWidth, toggleCheck,
@@ -57,11 +57,11 @@ function App() {
   } = useAppStore(useShallow(s => ({
     folderPath: s.folderPath, recentFolders: s.recentFolders, images: s.images, currentIndex: s.currentIndex,
     currentMetadata: s.currentMetadata, shortcuts: s.shortcuts, viewMode: s.viewMode, batchMode: s.batchMode,
-    twitterSettings: s.twitterSettings, mobileServerSettings: s.mobileServerSettings, recursive: s.recursive,
+    mobileServerSettings: s.mobileServerSettings, recursive: s.recursive,
     sortMethod: s.sortMethod, imageCacheSize: s.imageCacheSize,
     setFolderPath: s.setFolderPath, setImages: s.setImages, setCurrentIndex: s.setCurrentIndex,
     setCurrentMetadata: s.setCurrentMetadata, removeImages: s.removeImages, setShortcuts: s.setShortcuts,
-    setViewMode: s.setViewMode, setTwitterSettings: s.setTwitterSettings,
+    setViewMode: s.setViewMode,
     setRecursive: s.setRecursive, setWorkshopTargetPaths: s.setWorkshopTargetPaths, workshopFilter: s.workshopFilter,
     setWorkshopFilter: s.setWorkshopFilter, batchRange: s.batchRange, setBatchRange: s.setBatchRange,
     batchMap: s.batchMap, batchSubMode: s.batchSubMode, setBatchSubMode: s.setBatchSubMode,
@@ -118,21 +118,6 @@ function App() {
   const isOperating = useRef(false);
 
   // Handlers
-  const handleTwitterUpload = useCallback(async () => {
-    if (images.length === 0 || !images[currentIndex]) return;
-    try {
-      showToast("Preparing X upload...", "info");
-      const method = await api.twitterUpload(images[currentIndex].path, twitterSettings);
-      if (method === "api") {
-        showToast("Directly Uploaded to X", "success");
-      } else {
-        showToast("Copied Image! Press Ctrl+V in browser", "success");
-      }
-    } catch (e: any) {
-      showToast(e.toString(), "error");
-    }
-  }, [images, currentIndex, twitterSettings, showToast]);
-
   const loadFolder = useCallback(async (path: string) => {
     try {
       const result = await api.scanDirectory(path, sortMethod, recursive);
@@ -570,7 +555,6 @@ function App() {
       else { setViewMode('Batch'); setBatchSubMode('compare'); }
     }
     else if (key === s.check.toLowerCase()) { e.preventDefault(); toggleCheck(currentIndex); }
-    else if (key === s.twitter.toLowerCase()) handleTwitterUpload();
     else if (key === s.random.toLowerCase()) handleRandom();
     else if (key === s.search.toLowerCase()) { e.preventDefault(); document.getElementById('search-input')?.focus(); }
     else handled = false;
@@ -704,8 +688,7 @@ function App() {
         {viewMode !== 'Peaking' && (
           <ErrorBoundary name="Inspector" inline inlineClassName="w-80 shrink-0 border-l border-white/5 bg-solid-panel">
             <Inspector
-              currentMetadata={currentMetadata} handleTwitterUpload={handleTwitterUpload}
-              shortcuts={shortcuts} showToast={showToast}
+              currentMetadata={currentMetadata} showToast={showToast}
               onSimilaritySearch={handleSimilaritySearch}
               onClearSimilaritySearch={handleClearSimilaritySearch}
             />
@@ -717,7 +700,6 @@ function App() {
         <SettingsModal
           show={showSettings} onClose={() => setShowSettings(false)}
           shortcuts={shortcuts} setShortcuts={setShortcuts}
-          twitterSettings={twitterSettings} setTwitterSettings={setTwitterSettings}
           folderPath={folderPath} sortMethod={sortMethod} recursive={recursive}
           setImages={setImages} showToast={showToast}
         />

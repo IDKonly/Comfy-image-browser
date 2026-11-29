@@ -42,7 +42,7 @@ OUT = os.path.join(DATA, "tags", "character_features.json")
 FOUND = os.path.join(DATA, "tags", "character_features_danbooru.jsonl")
 CACHE = os.path.join(DATA, "tags", "danbooru_cache")
 SCREENING = r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\tag screening"
-LAB = os.path.join(HERE, "..", "target", "release", "preference-lab.exe")
+LAB = os.path.join(HERE, "..", "preference-lab", "target", "release", "preference-lab.exe")
 DOWNLOADER = r"E:\GEMINI workspace\lora dataset downloader"
 
 

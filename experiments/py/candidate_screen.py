@@ -62,7 +62,7 @@ from factor_screen import SOLO, clogit, lexicon, rows_of, tags_of  # noqa: E402
 from library_conflicts import someone_else  # noqa: E402
 
 factor_screen.np = np
-LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "target", "release", "preference-lab.exe")
+LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "preference-lab", "target", "release", "preference-lab.exe")
 REQUESTS = os.path.join(os.environ.get("APPDATA", ""), "com.kill9.comfyview", "preference-lab", "solo", "requests.jsonl")
 
 FRONT = ("cleavage", "collarbone", "navel", "stomach", "midriff")

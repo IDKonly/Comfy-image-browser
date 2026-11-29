@@ -1,19 +1,16 @@
-mod scanner;
-mod metadata;
+pub mod scanner;
+pub mod metadata;
 mod file_ops;
 mod folder_index;
-mod db;
+pub mod db;
 mod thumbnails;
-mod wildcard;
-mod twitter;
+pub mod wildcard;
 mod crop;
 mod mobile_server;
 mod mobile_auth;
-mod preference_lab;
 mod nas_client;
 mod nas_assist;
 mod folder_browser;
-mod secrets;
 mod nsfw;
 mod clipboard;
 mod convert;
@@ -81,19 +78,10 @@ fn get_logs() -> Result<String, String> {
     Ok(lines[start..].join("\n"))
 }
 
-/// The keep/drop study's local page. See the `preference-lab` binary.
-pub fn run_preference_lab() {
-    preference_lab::run()
-}
-
 /// The mobile server alone, over one folder — see `src/bin/mobile-bench.rs`.
 pub fn run_mobile_bench(folder: String, port: u16, html: Option<std::path::PathBuf>) {
     mobile_server::run_bench(folder, port, html)
 }
-
-// The preference lab's subcommands (index, export, recombine, ...): see lab_cli.rs.
-mod lab_cli;
-pub use lab_cli::*;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -201,8 +189,6 @@ pub fn run() {
             wildcard::classify_prompts_command,
             wildcard::classify_nsfw_lines,
             wildcard::classify_registers_command,
-            wildcard::generate_prompts,
-            wildcard::bundles::generate_bundle_prompts,
             wildcard::recombine::commands::recombine_lexicon_catalog,
             wildcard::recombine::commands::recombine_decompose,
             wildcard::recombine::commands::recombine_conflict_rules,
@@ -211,11 +197,6 @@ pub fn run() {
             wildcard::recombine::commands::recombine_workflow_injections,
             wildcard::recombine::commands::recombine_export_rules,
             wildcard::recombine::commands::recombine_benchmark_build,
-            twitter::twitter_upload,
-            secrets::save_twitter_secrets,
-            secrets::load_twitter_secrets,
-            secrets::has_twitter_secrets,
-            secrets::delete_twitter_secrets,
             crop::process_batch_crop,
             mobile_server::update_mobile_server,
             mobile_server::get_local_ip,

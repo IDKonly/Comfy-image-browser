@@ -35,7 +35,7 @@ from math import comb
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
-sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "autoloop")]
+sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
 from v3.evalround import folder  # noqa: E402
 from v3.jobs import WEIGHTED, enqueue  # noqa: E402
 from v3.store import DATA, batch, connect, sha1, tags_of  # noqa: E402

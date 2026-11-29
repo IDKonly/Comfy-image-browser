@@ -41,10 +41,9 @@ base64 = "0.22.1"
 log = "0.4"
 fern = "0.7"
 arboard = "3.6.1"
-reqwest = { version = "0.12", features = ["json", "multipart", "blocking"] }
+reqwest = { version = "0.12", features = ["json", "multipart"] }
 percent-encoding = "2.3.2"
 hmac = "0.12.1"
-sha1 = "0.10.6"
 sha2 = "0.10"
 regex = "1.11.1"
 notify = "8.2.0"

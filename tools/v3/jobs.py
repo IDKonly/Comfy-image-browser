@@ -127,7 +127,8 @@ def work_render(con, flying_max=4):
     so a stop at any point loses nothing but the pictures in flight, which are drawn again."""
     from v3.store import add_render
     tools = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sys.path[:0] = [os.path.join(tools, "autoloop")]
+    exp = os.path.normpath(os.path.join(tools, "..", "experiments"))
+    sys.path[:0] = [os.path.join(exp, "autoloop"), os.path.join(exp, "py")]
     from autoloop_real import OUTPUT, RUNS, URL, WIDTH, HEIGHT
     import auto_screen
     run = os.path.join(RUNS, "week1")

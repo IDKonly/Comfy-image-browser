@@ -45,7 +45,7 @@ import urllib.error
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.normpath(os.path.join(HERE, "..", "..", "src-tauri", "src"))
+SRC = os.path.normpath(os.path.join(HERE, "..", "py"))
 sys.path.insert(0, HERE)
 sys.path.insert(0, SRC)
 import auto_screen  # noqa: E402
@@ -62,7 +62,9 @@ RUNS = os.path.join(LAB_ROOT, "autoloop")
 COMFY = r"E:\ComfyUI_windows_portable_nvidia"
 OUTPUT = os.path.join(COMFY, "ComfyUI", "output")
 URL = "http://127.0.0.1:8188"
-LAB = os.path.normpath(os.path.join(SRC, "..", "target", "release", "preference-lab.exe"))
+_LAB_NEW = os.path.normpath(os.path.join(SRC, "..", "preference-lab", "target", "release", "preference-lab.exe"))
+_LAB_TEST = os.path.normpath(os.path.join(SRC, "..", "..", "target_test", "release", "preference-lab.exe"))
+LAB = _LAB_NEW if os.path.exists(_LAB_NEW) else (_LAB_TEST if os.path.exists(_LAB_TEST) else _LAB_NEW)
 TAGGER_CSV = os.path.join(COMFY, "ComfyUI", "custom_nodes", "comfyui-wd14-tagger", "models",
                           "wd-eva02-large-tagger-v3.csv")
 # The template every screening round has rendered with since 2026-10-03.

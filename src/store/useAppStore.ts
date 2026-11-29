@@ -20,7 +20,7 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'comfy-image-browser-storage',
-      version: 9,
+      version: 10,
       storage: createJSONStorage(() => localStorage),
       migrate: (persistedState: any, version: number) => {
         if (version < 1) {
@@ -109,6 +109,17 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        // v10: Twitter (X) integration removed; strip dead twitterSettings and shortcuts.twitter
+        // from existing persisted stores so SettingsModal doesn't render a dead shortcut row.
+        if (version < 10) {
+          if (persistedState) {
+            delete persistedState.twitterSettings;
+            if (persistedState.shortcuts) {
+              delete persistedState.shortcuts.twitter;
+            }
+          }
+        }
+
         return persistedState;
       },
       partialize: (state) => ({
@@ -121,14 +132,6 @@ export const useAppStore = create<AppState>()(
         viewMode: state.viewMode,
         batchMode: state.batchMode,
         batchSubMode: state.batchSubMode,
-        // Secrets (API keys/tokens) live in the OS keychain, never in localStorage.
-        twitterSettings: {
-          ...state.twitterSettings,
-          apiKey: '',
-          apiSecret: '',
-          accessToken: '',
-          accessSecret: '',
-        },
         mobileServerSettings: state.mobileServerSettings,
         recursive: state.recursive,
         sortMethod: state.sortMethod,

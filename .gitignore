@@ -35,6 +35,9 @@ dist-ssr
 temp_sidebar_log.txt
 src-tauri/target_test/
 target_test/
+/target/
+experiments/preference-lab/target/
+*.tsbuildinfo
 
 # agent.md
 gemini.md

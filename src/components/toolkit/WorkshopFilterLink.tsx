@@ -9,7 +9,7 @@ import { LABEL } from '../ui/tokens';
  * The Workshop's exclusion filter, as the other prompt tools can use it.
  *
  * The Workshop is where exclusions are kept (the viewer's Refine edits the same filter). Pipeline
- * and Generator always applied it but never said so; Recombiner and v3 kept lists of their own.
+ * always applied it but never said so; Recombiner and v3 kept lists of their own.
  * This shows what the filter holds wherever it is applied, and lets the tools with their own
  * lists add it to them.
  */

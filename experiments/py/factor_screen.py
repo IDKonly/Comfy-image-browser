@@ -49,7 +49,7 @@ from outfits import split as split_outfits  # noqa: E402
 from solo_screen import PLACES, SHEET_NEGATIVE, backdrop_of  # noqa: E402
 
 SOLO = 0.5
-LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "target", "release", "preference-lab.exe")
+LAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "preference-lab", "target", "release", "preference-lab.exe")
 CORE = {"bags under eyes", "black eyes", "black hair", "blunt bangs", "empty eyes", "ringed eyes"}   # preset P
 # What only a front view shows: beside `from behind` these failed 41% against 6% for `from behind` alone.
 FRONT = {"cleavage", "collarbone", "navel", "stomach", "midriff", "underboob", "nipples", "covered nipples", "abs",

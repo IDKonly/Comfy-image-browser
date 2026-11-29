@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
-import { Wrench, GitMerge, Sparkles, ArrowLeftRight, Shuffle, Minimize2, Wand2 } from 'lucide-react';
+import { Wrench, GitMerge, ArrowLeftRight, Shuffle, Minimize2, Wand2 } from 'lucide-react';
 import { ToolShell } from '../ui';
 import { PipelinePanel } from './PipelinePanel';
-import { GeneratorPanel } from './GeneratorPanel';
 import { ConverterPanel } from './ConverterPanel';
 import { RecombinerPanel } from './RecombinerPanel';
 import { ShrinkPanel } from './ShrinkPanel';
 import { V3Panel } from './V3Panel';
 
-export type ToolkitTab = 'pipeline' | 'generator' | 'recombiner' | 'v3' | 'converter' | 'shrink';
+export type ToolkitTab = 'pipeline' | 'recombiner' | 'v3' | 'converter' | 'shrink';
 
 interface ToolkitPanelProps {
   onClose: () => void;
@@ -18,7 +17,6 @@ interface ToolkitPanelProps {
 
 const TABS = [
   { key: 'pipeline' as const, label: 'Pipeline', icon: GitMerge, blurb: 'Extract → clean → classify → save' },
-  { key: 'generator' as const, label: 'Generator', icon: Sparkles, blurb: 'Sample coherent prompts from your library' },
   { key: 'recombiner' as const, label: 'Recombiner', icon: Shuffle, blurb: 'Split a prompt into its parts, then change one at a time' },
   { key: 'v3' as const, label: 'v3', icon: Wand2, blurb: 'Scene-compiled prompts from the v3 generator (a Python process, CPU only)' },
   { key: 'converter' as const, label: 'Converter', icon: ArrowLeftRight, blurb: 'PNG ↔ WebP, ComfyUI metadata preserved' },
@@ -28,7 +26,7 @@ const TABS = [
 /**
  * Home for the batch tools that each need only a handful of inputs.
  *
- * Pipeline and Generator used to be tabs inside Wildcard Workshop — which meant a modal
+ * Pipeline used to be a tab inside Wildcard Workshop — which meant a modal
  * sized for the Workshop's image/text/results layout, and two thirds of its chrome unused.
  * Converter was its own `max-w-xl` modal. Grouping them here lets each keep a two-column
  * config/output layout at a size that matches how much they actually have to show.
@@ -77,7 +75,6 @@ export const ToolkitPanel = ({ onClose, initialTab = 'pipeline' }: ToolkitPanelP
       status={<span className="truncate">{active.blurb}</span>}
     >
       {panel('pipeline', <PipelinePanel />)}
-      {panel('generator', <GeneratorPanel />)}
       {panel('recombiner', <RecombinerPanel />)}
       {panel('v3', <V3Panel />)}
       {panel('converter', <ConverterPanel />)}

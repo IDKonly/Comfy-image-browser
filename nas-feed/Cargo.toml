@@ -4,10 +4,6 @@ version = "0.1.0"
 description = "ComfyView's mobile feed as a standalone server (Synology NAS / any Linux box)"
 edition = "2021"
 
-# Not part of a workspace: src-tauri is its own crate, and this one only borrows its
-# Tauri-free modules by path (see src/main.rs).
-[workspace]
-
 [dependencies]
 axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
@@ -31,8 +27,3 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3.25.0"
-
-[profile.release]
-lto = "thin"
-codegen-units = 4
-strip = true

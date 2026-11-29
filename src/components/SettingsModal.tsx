@@ -20,8 +20,6 @@ interface SettingsModalProps {
   onClose: () => void;
   shortcuts: Shortcuts;
   setShortcuts: (s: Shortcuts) => void;
-  twitterSettings: any;
-  setTwitterSettings: (s: any) => void;
   folderPath: string | null;
   sortMethod: string;
   recursive: boolean;
@@ -34,8 +32,6 @@ export const SettingsModal = ({
   onClose,
   shortcuts,
   setShortcuts,
-  twitterSettings,
-  setTwitterSettings,
   folderPath,
   sortMethod,
   recursive,
@@ -53,33 +49,26 @@ export const SettingsModal = ({
   })));
   const [localIp, setLocalIp] = useState<string | null>(null);
 
-  // Twitter/X credentials live in the OS keychain, not in the persisted store.
-  const [twitterSecrets, setTwitterSecrets] = useState({ apiKey: '', apiSecret: '', accessToken: '', accessSecret: '' });
-
   // Raw text buffer for the NSFW keyword editor. Binding the textarea to the parsed array
   // would strip a trailing comma on every keystroke and re-sync the mobile server per
   // character; instead we edit raw text and commit (parse + store) only on blur.
   const [nsfwText, setNsfwText] = useState('');
 
-  // The same raw-text treatment for the other free-text fields. "Phrases to Pick" re-joined its
-  // parsed list on every keystroke, so a typed comma (and the space after it) vanished and the
-  // next phrase was glued onto the previous one. The port was committed per keystroke: typing
-  // 5000 restarted the mobile server on 5, 50 and 500 first, and clearing the box snapped it
+  // The same raw-text treatment for the port field: committing per keystroke would restart the
+  // mobile server on 5, 50 and 500 first when typing 5000, and clearing the box would snap it
   // back to 4882 mid-edit.
-  const [phrasesText, setPhrasesText] = useState('');
   const [portText, setPortText] = useState('');
 
   // Seed the buffers from the store each time the modal opens (and on external resets).
   useEffect(() => {
     if (show) {
       setNsfwText((mobileServerSettings.nsfwTags || []).join(', '));
-      setPhrasesText(twitterSettings.phrasesToPick.join(', '));
       setPortText(String(mobileServerSettings.port));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [show]);
 
-  // Each commit reads the store fresh (closing commits all three in one go, and each must build
+  // Each commit reads the store fresh (closing commits all fields in one go, and each must build
   // on the one before) and is a no-op when nothing changed: every settings write re-syncs the
   // mobile server, and the close button commits again right after the field's own blur did.
   const commitNsfwTags = () => {
@@ -90,15 +79,6 @@ export const SettingsModal = ({
       setMobileServerSettings({ ...current, nsfwTags: unique });
     }
     setNsfwText(unique.join(', '));
-  };
-
-  const commitPhrases = () => {
-    const current = useAppStore.getState().twitterSettings;
-    const phrases = phrasesText.split(',').map(s => s.trim()).filter(Boolean);
-    if (!sameTags(phrases, current.phrasesToPick)) {
-      setTwitterSettings({ ...current, phrasesToPick: phrases });
-    }
-    setPhrasesText(phrases.join(', '));
   };
 
   const commitPort = () => {
@@ -118,7 +98,6 @@ export const SettingsModal = ({
   /** Close, keeping whatever is still being typed: a field's blur cannot be relied on once it unmounts. */
   const handleClose = () => {
     commitNsfwTags();
-    commitPhrases();
     commitPort();
     onClose();
   };
@@ -169,16 +148,6 @@ export const SettingsModal = ({
     }
   };
 
-  useEffect(() => {
-    if (show) {
-      // Merged over blanks: a missing entry (or no keychain answer at all) left a null here,
-      // and the inputs below then threw on render and blanked the whole window.
-      api.loadTwitterSecrets()
-        .then(s => setTwitterSecrets(prev => ({ ...prev, ...(s ?? {}) })))
-        .catch(() => {});
-    }
-  }, [show]);
-
   if (!show) return null;
 
   const mobileUrl = `http://${localIp || 'loading...'}:${mobileServerSettings.port}`;
@@ -186,7 +155,7 @@ export const SettingsModal = ({
   // Bindings the viewer cannot honour as shown. A key bound twice only runs the action the
   // viewer checks first (this order mirrors the shortcut handler in App.tsx); a bare R used to
   // reload instead, and now replaces reload for whatever it is assigned to.
-  const SHORTCUT_PRIORITY: (keyof Shortcuts)[] = ['next', 'prev', 'delete', 'keep', 'batch', 'peaking', 'compare', 'check', 'twitter', 'random', 'search'];
+  const SHORTCUT_PRIORITY: (keyof Shortcuts)[] = ['next', 'prev', 'delete', 'keep', 'batch', 'peaking', 'compare', 'check', 'random', 'search'];
   const shortcutNotes: Partial<Record<keyof Shortcuts, string>> = {};
   const boundTo = new Map<string, keyof Shortcuts>();
   for (const action of SHORTCUT_PRIORITY) {
@@ -498,76 +467,6 @@ export const SettingsModal = ({
                 )}
               </div>
             ))}
-          </div>
-
-          <div className="space-y-4 pt-6 border-t border-white/5">
-            <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-500">Twitter (X) Integration</h4>
-            <p className="text-[9px] text-neutral-500 italic mb-4 leading-relaxed">
-                Leave API keys empty to use the **Clipboard + Browser** method.
-                Fill them in for **Standard API Direct Upload**.
-                Keys are stored securely in your OS keychain (Windows Credential Manager), not in plain text.
-            </p>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <label className="text-[8px] font-black uppercase text-neutral-600 block tracking-widest">API Key</label>
-                <input type="password" autoComplete="off" value={twitterSecrets.apiKey} onChange={e => setTwitterSecrets({...twitterSecrets, apiKey: e.target.value})} className="w-full bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
-              </div>
-              <div className="space-y-2">
-                <label className="text-[8px] font-black uppercase text-neutral-600 block tracking-widest">API Secret</label>
-                <input type="password" autoComplete="off" value={twitterSecrets.apiSecret} onChange={e => setTwitterSecrets({...twitterSecrets, apiSecret: e.target.value})} className="w-full bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
-              </div>
-              <div className="space-y-2">
-                <label className="text-[8px] font-black uppercase text-neutral-600 block tracking-widest">Access Token</label>
-                <input type="password" autoComplete="off" value={twitterSecrets.accessToken} onChange={e => setTwitterSecrets({...twitterSecrets, accessToken: e.target.value})} className="w-full bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
-              </div>
-              <div className="space-y-2">
-                <label className="text-[8px] font-black uppercase text-neutral-600 block tracking-widest">Access Secret</label>
-                <input type="password" autoComplete="off" value={twitterSecrets.accessSecret} onChange={e => setTwitterSecrets({...twitterSecrets, accessSecret: e.target.value})} className="w-full bg-solid-base border border-white/5 rounded-xl px-3 py-2 text-[10px] focus:outline-none focus:border-blue-500/50" />
-              </div>
-            </div>
-            <button
-              onClick={async () => {
-                try {
-                  await api.saveTwitterSecrets(twitterSecrets);
-                  const cleared = !twitterSecrets.apiKey && !twitterSecrets.apiSecret && !twitterSecrets.accessToken && !twitterSecrets.accessSecret;
-                  showToast(cleared ? "API keys cleared from secure storage" : "API keys saved to secure storage", "success");
-                } catch (e: any) {
-                  showToast(`Failed to save keys: ${e}`, "error");
-                }
-              }}
-              className="w-full py-2.5 bg-blue-950/10 hover:bg-blue-600 border border-blue-500/20 hover:border-blue-500 rounded-xl text-[10px] font-black uppercase tracking-widest text-blue-500 hover:text-white transition-all"
-            >
-              Save Keys to Secure Storage
-            </button>
-            <div className="space-y-3 pt-2">
-              <label className="text-[9px] font-bold uppercase text-neutral-500">Post Template</label>
-              <textarea 
-                value={twitterSettings.template} 
-                onChange={e => setTwitterSettings({...twitterSettings, template: e.target.value})}
-                className="w-full h-24 bg-solid-base border border-white/5 rounded-xl p-3 text-[11px] focus:outline-none focus:border-blue-500/50 resize-none scrollbar-thin"
-                placeholder="{phrases} #AIart"
-              />
-              <p className="text-[8px] text-neutral-600 italic">Use {"{phrases}"} to insert picked tags.</p>
-            </div>
-            <div className="space-y-3">
-              <label className="text-[9px] font-bold uppercase text-neutral-500">Phrases to Pick (Comma separated)</label>
-              <input
-                type="text"
-                value={phrasesText}
-                onChange={e => setPhrasesText(e.target.value)}
-                onBlur={commitPhrases}
-                className="w-full bg-solid-base border border-white/5 rounded-xl px-4 py-2 text-[11px] focus:outline-none focus:border-blue-500/50"
-              />
-            </div>
-            <label className="flex items-center justify-between group cursor-pointer">
-              <span className="text-[10px] font-black uppercase tracking-widest text-neutral-500 group-hover:text-neutral-300">Auto-copy Image</span>
-              <input 
-                type="checkbox" 
-                checked={twitterSettings.autoCopyImage} 
-                onChange={e => setTwitterSettings({...twitterSettings, autoCopyImage: e.target.checked})}
-                className="w-4 h-4 accent-blue-600"
-              />
-            </label>
           </div>
 
           <div className="space-y-4 pt-6 border-t border-white/5">

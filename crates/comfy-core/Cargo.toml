@@ -1,0 +1,5 @@
+[package]
+name = "comfy-core"
+version = "0.1.0"
+edition = "2021"
+description = "Shared domain core for ComfyView (settings, secrets, DB, scanner, metadata, thumbnails, image ops)"

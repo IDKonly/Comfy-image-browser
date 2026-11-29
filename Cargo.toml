@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/comfy-core",
+    "crates/prompt-engine",
+    "crates/mobile-core",
+    "src-tauri",
+    "nas-feed",
+]
+exclude = [
+    "experiments/preference-lab",
+]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

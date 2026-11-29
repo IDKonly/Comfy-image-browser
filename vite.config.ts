@@ -1,33 +1,61 @@
+/// <reference types="vitest" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 // https://vitejs.dev/config/
-export default defineConfig(async () => ({
-  plugins: [react()],
+export default defineConfig(async ({ mode }) => {
+  const isTest =
+    mode === "test" ||
+    Boolean(
+      (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.VITEST
+    );
 
-  test: {
-    globals: true,
-    environment: "jsdom",
-    setupFiles: "./src/test/setup.ts",
-  },
+  return {
+    plugins: [react()],
 
-  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-  //
-  // 1. prevent vite from obscuring rust errors
-  clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available
-  server: {
-    port: 1420,
-    strictPort: true,
-    host: true,
-    hmr: {
-      protocol: "ws",
-      host: "localhost",
-      port: 1421,
+    test: {
+      globals: true,
+      environment: "jsdom",
+      setupFiles: "./src/test/setup.ts",
+      include: ["src/**/*.{test,spec}.{ts,tsx}"],
+      exclude: [
+        "**/node_modules/**",
+        "**/dist/**",
+        "**/src-tauri/**",
+        "**/target/**",
+        "**/target_test/**",
+        "**/chartags_cache/**",
+        "**/tools/**",
+        "**/experiments/**",
+        "**/nas-feed/**",
+        "**/crates/**",
+        "**/apps/**",
+        "**/tests/**",
+      ],
     },
-    watch: {
-      // 3. tell vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+
+    // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
+    //
+    // 1. prevent vite from obscuring rust errors
+    clearScreen: false,
+    // 2. tauri expects a fixed port in dev, fail if that port is not available (omitted in Vitest)
+    server: {
+      ...(isTest
+        ? {}
+        : {
+            port: 1420,
+            strictPort: true,
+            host: true,
+            hmr: {
+              protocol: "ws",
+              host: "localhost",
+              port: 1421,
+            },
+          }),
+      watch: {
+        // 3. tell vite to ignore watching Rust/build dirs
+        ignored: ["**/src-tauri/**", "**/target/**", "**/target_test/**"],
+      },
     },
-  },
-}));
+  };
+});

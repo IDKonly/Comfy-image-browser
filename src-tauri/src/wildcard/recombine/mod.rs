@@ -1,9 +1,8 @@
-//! Mechanical prompt recombination — the counterpart to [`super::bundles`].
+//! Mechanical prompt recombination.
 //!
-//! `bundles` samples statistically: it finds the corpus lines nearest a seed line and draws a
-//! fragment per slot. That produces coherent prompts, but there is nowhere for the user to
-//! stand — "change only the character", "take the colours out of the outfit" are not things
-//! it can be asked, because it does not know what its fragments mean.
+//! Statistical bundle sampling only sees surface co-occurrence, so there is nowhere for the
+//! user to stand — "change only the character", "take the colours out of the outfit" are not
+//! things it can be asked, because it does not know what its fragments mean.
 //!
 //! This module knows. It runs a prompt through named stages, each a pure function over a tag
 //! list that records what it changed:
@@ -35,6 +34,7 @@ pub mod benchmark;
 pub mod avoid;
 pub mod boilerplate;
 pub mod colour;
+pub mod cooc;
 pub mod palette;
 pub mod preference;
 pub mod screen;

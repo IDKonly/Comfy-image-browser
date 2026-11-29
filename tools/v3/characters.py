@@ -32,11 +32,12 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
-sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast")]
+EXP_MULTICAST = os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast"))
+sys.path[:0] = [TOOLS, EXP_MULTICAST]
 from v3.char_fetch import OUT as DANBOORU_JSON, PREMADE, REQUESTS  # noqa: E402
 
 KB = os.path.join(HERE, "kb", "characters.json")
-LEXICON = os.path.join(TOOLS, "multicast", "lexicon.json")
+LEXICON = os.path.join(EXP_MULTICAST, "lexicon.json")
 K = 4               # a block is grown from 4-tag runs seen in at least MIN_LINES prompts
 MIN_LINES = 5
 MIN_LOOK = 3

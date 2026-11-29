@@ -43,7 +43,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
-sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "autoloop")]
+EXP = os.path.normpath(os.path.join(TOOLS, "..", "experiments"))
+sys.path[:0] = [TOOLS, os.path.join(EXP, "multicast"), os.path.join(EXP, "autoloop")]
 from v3.store import DATA, batch, connect, sha1, tags_of  # noqa: E402
 from v3.jobs import enqueue  # noqa: E402
 
@@ -51,7 +52,9 @@ OUT = r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output"
 N_CANDIDATES = 8
 DUAL = 0.5           # v3d's price weight (a2_select: 0.5 kept TV 0.010-0.015 at fail .026-.030)
 RECENT = 30          # a character used within this many slots of an arm counts against a candidate
-LAB = r"E:\GEMINI workspace\Comfy image browser\src-tauri\target\release\preference-lab.exe"
+_LAB_NEW = os.path.normpath(os.path.join(EXP, "preference-lab", "target", "release", "preference-lab.exe"))
+_LAB_TEST = os.path.normpath(os.path.join(TOOLS, "..", "target_test", "release", "preference-lab.exe"))
+LAB = _LAB_NEW if os.path.exists(_LAB_NEW) else (_LAB_TEST if os.path.exists(_LAB_TEST) else _LAB_NEW)
 
 
 def folder(rnd):

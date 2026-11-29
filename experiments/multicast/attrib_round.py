@@ -33,7 +33,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "autoloop"))
-sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "..", "src-tauri", "src")))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "py")))
 import auto_screen  # noqa: E402
 from autoloop_real import COMFY, OUTPUT, RUNS, URL, WIDTH, HEIGHT  # noqa: E402
 

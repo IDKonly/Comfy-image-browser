@@ -49,7 +49,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "autoloop"))
-sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "..", "src-tauri", "src")))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "py")))
 from autoloop_real import VIEWS, LAB, REQUESTS, DISLIKE_WORDS, DANBOORU_CSV, descriptive, tags_of  # noqa: E402
 from library_conflicts import someone_else  # noqa: E402
 from genders import danbooru_dict, dan_name  # noqa: E402

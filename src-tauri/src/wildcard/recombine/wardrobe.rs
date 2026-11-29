@@ -34,7 +34,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::super::generator::CoocIndex;
+use super::cooc::CoocIndex;
 use super::super::utils::Rng;
 use super::conflicts::Edit;
 use super::decompose::PlacedTag;

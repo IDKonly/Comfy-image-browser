@@ -1,0 +1,8 @@
+[package]
+name = "prompt-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Prompt wildcard, recombine, taxonomy, ComfyUI HTTP, and ML worker bridge for ComfyView"
+
+[dependencies]
+comfy-core = { path = "../comfy-core" }

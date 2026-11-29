@@ -28,7 +28,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
-sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "autoloop")]
+EXP = os.path.normpath(os.path.join(TOOLS, "..", "experiments"))
+sys.path[:0] = [TOOLS, os.path.join(EXP, "multicast"), os.path.join(EXP, "autoloop")]
 
 from v3.evalround import LAB as LAB_RELEASE  # noqa: E402
 from v3.lm import CAST_TAGS, GIVEN, SPECIAL, encode, refine_facets, save_atomic, under  # noqa: E402
@@ -46,8 +47,7 @@ APP_DATA_ROOT = os.path.dirname(os.path.dirname(DATA))
 COMFYVIEW_DB = os.path.join(APP_DATA_ROOT, ".image_manager_v2.db")
 EXCLUDED_TOP = {"_keep", "_trash", "tag screening", "auto screening"}
 
-LABS = [os.path.join(os.path.dirname(os.path.dirname(LAB_RELEASE)), "..", "..", "target_test", "release",
-                     "preference-lab.exe"), LAB_RELEASE]
+LABS = [os.path.normpath(os.path.join(TOOLS, "..", "target_test", "release", "preference-lab.exe")), LAB_RELEASE]
 TASKS = {
     "ts": ({"ts": 1.0, "keep": 0.0, "fail": 0.0}, 20, 1.5e-3, False),
     "keep": ({"ts": 0.0, "keep": 1.0, "fail": 0.0}, 20, 1.5e-3, False),
@@ -75,7 +75,7 @@ def lab():
     newest = max(have, key=os.path.getmtime)
     if os.path.getmtime(newest) < datetime.datetime(2026, 10, 17).timestamp():
         sys.exit(f"{newest} predates the database's schema versioning: build preference-lab again "
-                 "(src-tauri: set CARGO_TARGET_DIR=..\\target_test & cargo build --release --bin preference-lab)")
+                 "(experiments/preference-lab: cargo build --release --bin preference-lab)")
     return newest
 
 

@@ -20,24 +20,24 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::wildcard::recombine::avoid::{self, Avoided};
-use crate::wildcard::recombine::boilerplate::Boilerplate;
-use crate::wildcard::recombine::preference::{self, Effect, Ledger, Observation, Outcome, Trial, Verdict};
-use crate::wildcard::recombine::screen::{self, Candidate};
-use crate::wildcard::recombine::solo;
-use crate::wildcard::tagdict::TagDict;
-use crate::wildcard::types::WildcardFilter;
+use tauri_app_lib::wildcard::recombine::avoid::{self, Avoided};
+use tauri_app_lib::wildcard::recombine::boilerplate::Boilerplate;
+use tauri_app_lib::wildcard::recombine::preference::{self, Effect, Ledger, Observation, Outcome, Trial, Verdict};
+use tauri_app_lib::wildcard::recombine::screen::{self, Candidate};
+use tauri_app_lib::wildcard::recombine::solo;
+use tauri_app_lib::wildcard::tagdict::TagDict;
+use tauri_app_lib::wildcard::types::WildcardFilter;
 
 const PAGE: &str = include_str!("preference_lab.html");
 /// What renders an automatic round and has the tagger judge it. Written out next to the rounds
 /// when a run starts, so the script that runs is always the one this build was made with.
-const RUNNER: &str = include_str!("auto_screen.py");
+const RUNNER: &str = include_str!("../../py/auto_screen.py");
 /// Stage 0 of the conflict screen: the library, tagged and read, with no rendering. The same
 /// way as the runner, written out when a run starts.
 const SCREENER: &[(&str, &str)] = &[
-    ("library_screen.py", include_str!("library_screen.py")),
-    ("library_tag.py", include_str!("library_tag.py")),
-    ("library_conflicts.py", include_str!("library_conflicts.py")),
+    ("library_screen.py", include_str!("../../py/library_screen.py")),
+    ("library_tag.py", include_str!("../../py/library_tag.py")),
+    ("library_conflicts.py", include_str!("../../py/library_conflicts.py")),
 ];
 /// ComfyUI's address. The lab queues automatic rounds there directly.
 const COMFY_URL: &str = "http://127.0.0.1:8188";
@@ -153,7 +153,7 @@ pub fn run() {
     let mut paths = Paths::locate();
     if args.iter().any(|a| a == "--index") {
         let roots = output_roots(&paths.db);
-        match crate::index_library(&paths.db, &roots) {
+        match crate::lab_cli::index_library(&paths.db, &roots) {
             Ok((on_disk, indexed)) => println!("{on_disk} pictures on disk, {indexed} indexed now"),
             Err(e) => {
                 eprintln!("{e}");
@@ -167,7 +167,7 @@ pub fn run() {
             eprintln!("--export <file>");
             std::process::exit(2);
         };
-        match crate::export_library_requests(&paths.db, &paths.dict, Path::new(out)) {
+        match crate::lab_cli::export_library_requests(&paths.db, &paths.dict, Path::new(out)) {
             Ok(n) => println!("{n} pictures"),
             Err(e) => {
                 eprintln!("{e}");
@@ -181,7 +181,7 @@ pub fn run() {
             eprintln!("--recombine <corpus.txt> <options.json> <out.jsonl>");
             std::process::exit(2);
         };
-        match crate::recombine_file(Path::new(corpus), Path::new(options), &paths.dict, Path::new(out)) {
+        match crate::lab_cli::recombine_file(Path::new(corpus), Path::new(options), &paths.dict, Path::new(out)) {
             Ok(n) => println!("{n} prompts"),
             Err(e) => {
                 eprintln!("{e}");
@@ -195,7 +195,7 @@ pub fn run() {
             eprintln!("--export-rules <out.txt> [--compact]");
             std::process::exit(2);
         };
-        match crate::export_rules_file(&paths.dict, args.iter().any(|a| a == "--compact"), Path::new(out)) {
+        match crate::lab_cli::export_rules_file(&paths.dict, args.iter().any(|a| a == "--compact"), Path::new(out)) {
             Ok(n) => println!("{n} rules"),
             Err(e) => {
                 eprintln!("{e}");
@@ -209,7 +209,7 @@ pub fn run() {
             eprintln!("--lexicon <tags.txt> <out.jsonl>");
             std::process::exit(2);
         };
-        match crate::classify_tags(Path::new(input), &paths.dict, Path::new(out)) {
+        match crate::lab_cli::classify_tags(Path::new(input), &paths.dict, Path::new(out)) {
             Ok(n) => println!("{n} tags"),
             Err(e) => {
                 eprintln!("{e}");
@@ -228,7 +228,7 @@ pub fn run() {
             .position(|a| a == "--rules")
             .and_then(|i| args.get(i + 1))
             .map(|s| s.split(',').map(|x| x.trim().to_string()).collect());
-        match crate::resolve_lines(Path::new(input), Path::new(out), only.as_deref()) {
+        match crate::lab_cli::resolve_lines(Path::new(input), Path::new(out), only.as_deref()) {
             Ok(n) => println!("{n} prompts"),
             Err(e) => {
                 eprintln!("{e}");
@@ -1490,7 +1490,7 @@ fn list_rounds(rounds: &Path) -> Vec<RoundInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wildcard::recombine::preference::{from_prompt, pair_trial, Arm, Verdict};
+    use tauri_app_lib::wildcard::recombine::preference::{from_prompt, pair_trial, Arm, Verdict};
 
     fn png(path: &Path, parameters: &str) {
         fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
@@ -1604,8 +1604,8 @@ mod tests {
 
     #[test]
     fn an_automatic_round_is_read_from_the_taggers_verdicts() {
-        use crate::wildcard::recombine::preference::{factorial_trial, Factor};
-        use crate::wildcard::recombine::avoid::Avoided;
+        use tauri_app_lib::wildcard::recombine::preference::{factorial_trial, Factor};
+        use tauri_app_lib::wildcard::recombine::avoid::Avoided;
         let root = tempfile::tempdir().unwrap();
         let lab = fresh(&root.path().join("lab"));
 

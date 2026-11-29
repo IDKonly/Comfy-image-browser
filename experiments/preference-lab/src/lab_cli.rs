@@ -2,7 +2,7 @@
 //! screening scripts they feed — kept out of the app's entry point. Each reads and writes files
 //! with the same code the app uses, so what they produce matches what the app would.
 
-use crate::{db, metadata, scanner, wildcard};
+use tauri_app_lib::{db, metadata, scanner, wildcard};
 
 /// Every picture's prompt as the preference lab reads it — the workflow's block and artist tags
 /// set aside, the character block marked — one JSON line per picture, for the conflict screen's

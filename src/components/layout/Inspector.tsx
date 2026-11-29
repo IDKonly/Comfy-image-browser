@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { Twitter, ExternalLink, Sparkles } from "lucide-react";
+import { ExternalLink, Sparkles } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ImageMetadata, useAppStore } from "../../store/useAppStore";
 import { api } from "../../api";
@@ -8,8 +8,6 @@ import { diffEnhancement } from "../compare/utils";
 
 interface InspectorProps {
   currentMetadata: ImageMetadata | null;
-  handleTwitterUpload: () => void;
-  shortcuts: any;
   showToast: (msg: string, type: "success" | "error" | "info") => void;
   onSimilaritySearch: (numTags: number) => void;
   onClearSimilaritySearch: () => void;
@@ -17,8 +15,6 @@ interface InspectorProps {
 
 export const Inspector = React.memo(({
   currentMetadata,
-  handleTwitterUpload,
-  shortcuts,
   showToast,
   onSimilaritySearch,
   onClearSimilaritySearch
@@ -97,14 +93,6 @@ export const Inspector = React.memo(({
         <div className="flex gap-3 items-center">
           {currentMetadata && (
             <>
-              <button 
-                onClick={handleTwitterUpload} 
-                className="p-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 rounded-lg transition-all" 
-                title={`Share on X (${shortcuts.twitter})`}
-              >
-                <Twitter className="w-3.5 h-3.5" />
-              </button>
-
               <button 
                 onClick={handleDanbooruSearch} 
                 className="p-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 rounded-lg transition-all" 

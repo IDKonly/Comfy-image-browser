@@ -17,7 +17,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
-sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast")]
+sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast"))]
 DATA = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "v3")
 POOL = os.path.join(DATA, "danbooru_pool.jsonl")
 # one girl alone, and a girl with a boy; score keeps to pictures people rated (a quality floor, cheap)

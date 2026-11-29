@@ -38,10 +38,4 @@ describe('api service layer', () => {
       recursive: false,
     });
   });
-
-  it('saveTwitterSecrets wraps the payload under the `secrets` key', async () => {
-    const secrets = { apiKey: 'k', apiSecret: 's', accessToken: 't', accessSecret: 'x' };
-    await api.saveTwitterSecrets(secrets);
-    expect(invoke).toHaveBeenCalledWith('save_twitter_secrets', { secrets });
-  });
 });

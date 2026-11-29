@@ -19,7 +19,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
-sys.path[:0] = [TOOLS, os.path.join(TOOLS, "multicast"), os.path.join(TOOLS, "autoloop")]
+EXP = os.path.normpath(os.path.join(TOOLS, "..", "experiments"))
+sys.path[:0] = [TOOLS, os.path.join(EXP, "multicast"), os.path.join(EXP, "autoloop")]
 KB = os.path.join(HERE, "kb")
 
 
@@ -41,7 +42,7 @@ def main():
     from hand_load import load_of
     from plausible import is_place
     V = vocabulary()
-    roles = json.load(open(os.path.join(TOOLS, "multicast", "roles.json"), encoding="utf-8"))["roles"]
+    roles = json.load(open(os.path.join(EXP, "multicast", "roles.json"), encoding="utf-8"))["roles"]
     tags = {}
     for t in V:
         parts = dict(body.EXACT.get(t, {}))
@@ -105,7 +106,7 @@ def main():
         "tags": tags,
     }
     facets = {}
-    groups = json.load(open(os.path.join(TOOLS, "multicast", "groups.json"), encoding="utf-8"))["tags"]
+    groups = json.load(open(os.path.join(EXP, "multicast", "groups.json"), encoding="utf-8"))["tags"]
     for t in V:
         f = {}
         r = roles.get(t)

@@ -5,8 +5,6 @@ import type {
   ImageMetadata,
   SortMethod,
   FilterState,
-  TwitterSettings,
-  BundleStats,
   MobileServerSettings,
   RuleCatalog,
   TagDictStatus,
@@ -144,13 +142,6 @@ export interface AutoClassifyResult {
 export interface NsfwClassifyResult {
   moved: number;
   scanned: number;
-}
-
-export interface TwitterSecrets {
-  apiKey: string;
-  apiSecret: string;
-  accessToken: string;
-  accessSecret: string;
 }
 
 export interface CropRect {
@@ -379,23 +370,6 @@ export const api = {
   getTagCounts: (paths: string[]) =>
     invoke<Record<string, number>>("get_tag_counts", { paths: toBackendPaths(paths) }),
 
-  /**
-   * Bundle sampler: whole prompts drawn from one neighbourhood of the corpus, with the
-   * statistics describing what the batch actually is.
-   */
-  generateBundlePrompts: (args: {
-    corpusLines: string[];
-    fragmentSets: { register: string; fragments: { subsetId: number; tags: string[] }[] }[];
-    subsetOrder: number[];
-    options: {
-      count: number; k: number; seed: number; dedupeCorpus: boolean;
-      registerWeights: { name: string; weight: number }[];
-      mustInclude: string[];
-    };
-  }) =>
-    invoke<{ prompts: { text: string; score: number }[]; stats: BundleStats }>(
-      "generate_bundle_prompts", args),
-
   generateWildcards: (args: { paths: string[]; prompts: string[]; threshold: number; filter: FilterState }) =>
     invoke<string[]>("generate_wildcards", {
       paths: toBackendPaths(args.paths),
@@ -471,30 +445,6 @@ export const api = {
       recolour: { enabled: boolean; donorRatio: number; minTagCount: number };
     };
   }) => invoke<RecombineRunResult>("recombine_run", args),
-
-  generatePrompts: (args: {
-    corpusLines: string[];
-    fragmentSets: { register: string; fragments: { subsetId: number; tags: string[] }[] }[];
-    subsetOrder: number[];
-    options: { count: number; mustInclude: string[]; minScore: number; register: string; seed: number };
-  }) =>
-    invoke<{ text: string; score: number }[]>("generate_prompts", args),
-
-  // Twitter / X
-  twitterUpload: (path: string, settings: TwitterSettings) =>
-    invoke<string>("twitter_upload", { path: toBackendPath(path), settings }),
-
-  saveTwitterSecrets: (secrets: TwitterSecrets) =>
-    invoke<void>("save_twitter_secrets", { secrets }),
-
-  loadTwitterSecrets: () =>
-    invoke<TwitterSecrets>("load_twitter_secrets"),
-
-  hasTwitterSecrets: () =>
-    invoke<boolean>("has_twitter_secrets"),
-
-  deleteTwitterSecrets: () =>
-    invoke<void>("delete_twitter_secrets"),
 
   // Mobile server
   updateMobileServer: (settings: MobileServerSettings, recentFolders: string[]) =>

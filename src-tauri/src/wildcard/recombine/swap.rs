@@ -12,7 +12,7 @@
 //! swap    1girl, black hair, red eyes, smile, white shirt, classroom
 //! ```
 //!
-//! Contrast [`super::super::bundles`], which draws every slot from a neighbourhood and has no
+//! Contrast statistical bundle sampling, which draws every slot from a neighbourhood and has no
 //! way to be asked for one specific change. The cost is the mirror image: this cannot invent
 //! a combination the corpus never contained unless several components vary at once, and once
 //! they do it faces the same incoherence problem. Two things keep that in check.
@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::super::generator::CoocIndex;
+use super::cooc::CoocIndex;
 use super::super::tagdict::TagDict;
 use super::super::utils::Rng;
 use super::colour::{self, ColourStats, DecolourOptions, RecolourOptions};

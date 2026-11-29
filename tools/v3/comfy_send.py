@@ -18,8 +18,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
-SRC_TAURI = os.path.normpath(os.path.join(TOOLS, "..", "src-tauri", "src"))
-for _p in (TOOLS, SRC_TAURI):
+EXP_PY = os.path.normpath(os.path.join(TOOLS, "..", "experiments", "py"))
+for _p in (TOOLS, EXP_PY):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 

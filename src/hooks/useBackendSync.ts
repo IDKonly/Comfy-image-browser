@@ -8,14 +8,12 @@ type ShowToast = (message: string, type?: 'success' | 'error' | 'info') => void;
 
 /**
  * Settings the backend (or `.settings.json`) keeps a copy of, pushed down whenever they change:
- * the mobile server's, the Workshop filter, the metadata-graph preference, and the one-time move
- * of old Twitter/X keys into the keychain.
+ * the mobile server's, the Workshop filter, and the metadata-graph preference.
  */
 export const useBackendSync = (showToast: ShowToast) => {
   const mobileServerSettings = useAppStore(s => s.mobileServerSettings);
   const recentFolders = useAppStore(s => s.recentFolders);
   const graphMetadataFallback = useAppStore(s => s.graphMetadataFallback);
-  const setTwitterSettings = useAppStore(s => s.setTwitterSettings);
 
   // Mobile Server Sync — push settings + recent folders to the backend whenever
   // either changes. Only surface a success toast when the user actually changed the
@@ -56,23 +54,4 @@ export const useBackendSync = (showToast: ShowToast) => {
       console.error("Failed to apply metadata fallback setting:", e)
     );
   }, [graphMetadataFallback]);
-
-  // One-time migration: move any legacy plaintext Twitter/X keys that were persisted in
-  // localStorage into the OS keychain, then clear them from the store.
-  useEffect(() => {
-    const s = useAppStore.getState().twitterSettings;
-    if (s.apiKey || s.apiSecret || s.accessToken || s.accessSecret) {
-      api.saveTwitterSecrets({
-        apiKey: s.apiKey,
-        apiSecret: s.apiSecret,
-        accessToken: s.accessToken,
-        accessSecret: s.accessSecret,
-      })
-        .then(() => {
-          setTwitterSettings({ ...s, apiKey: '', apiSecret: '', accessToken: '', accessSecret: '' });
-          console.info("Migrated Twitter/X keys to secure OS keychain storage.");
-        })
-        .catch(e => console.error("Twitter key migration failed:", e));
-    }
-  }, []);
 };
