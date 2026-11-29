@@ -1,11 +1,9 @@
-import { BaseDirectory } from "@tauri-apps/plugin-fs";
-import { classifierStore, fsExists, fsReadDir, fsReadTextFile } from "./browserFallback";
+import { api } from "../../api";
 import type { Subset, WordGroup, Register } from "./types";
 
-// Single home for the classifier-preset storage conventions ('default' = live
-// classifierStore keys, anything else = classifier_presets/<name>.json in
-// AppData). The pipeline, the prompt generator, and both tool panels all load
-// presets through here so a schema or location change is a one-file edit.
+// Single home for the Tag Taxonomy preset storage conventions in unified `settings.json`
+// (`classifier.subsets/wordGroups/registers` for `'default'`, `classifier.presets[name]` for
+// named presets). Both Tag Taxonomy and Workshop Batch read presets through here.
 
 export interface ClassifierPreset {
   subsets: Subset[];
@@ -14,37 +12,34 @@ export interface ClassifierPreset {
 }
 
 /**
- * Load a TagClassifier preset by name. Fields added after a preset was saved
+ * Load a Tag Taxonomy preset by name. Fields added after a preset was saved
  * (e.g. `registers`) fall back to empty. Throws if a named preset is missing.
  */
 export async function loadClassifierPreset(presetName: string): Promise<ClassifierPreset> {
+  const s = await api.getSettings();
+  const cls = s?.classifier;
   if (presetName === 'default') {
     return {
-      subsets: ((await classifierStore.get('subsets')) as Subset[] | null) ?? [
+      subsets: cls?.subsets?.length ? cls.subsets : [
         { id: 1, name: 'Tags', keywords: [], excludeKeywords: [] },
       ],
-      wordGroups: ((await classifierStore.get('wordGroups')) as WordGroup[] | null) ?? [],
-      registers: ((await classifierStore.get('registers')) as Register[] | null) ?? [],
+      wordGroups: cls?.wordGroups ?? [],
+      registers: cls?.registers ?? [],
     };
   }
-  const filePath = `classifier_presets/${presetName}.json`;
-  if (!(await fsExists(filePath, { baseDir: BaseDirectory.AppData }))) {
-    throw new Error(`Preset '${presetName}' not found in AppData.`);
+  const found = cls?.presets?.[presetName];
+  if (!found) {
+    throw new Error(`Preset '${presetName}' not found.`);
   }
-  const parsed = JSON.parse(await fsReadTextFile(filePath, { baseDir: BaseDirectory.AppData }));
   return {
-    subsets: parsed.subsets ?? [],
-    wordGroups: parsed.wordGroups ?? [],
-    registers: parsed.registers ?? [],
+    subsets: found.subsets ?? [],
+    wordGroups: found.wordGroups ?? [],
+    registers: found.registers ?? [],
   };
 }
 
-/** Names of the saved presets in `classifier_presets/` (without `.json`). */
+/** Names of the saved presets in `settings.json`. */
 export async function listClassifierPresets(): Promise<string[]> {
-  const subDir = 'classifier_presets';
-  if (!(await fsExists(subDir, { baseDir: BaseDirectory.AppData }))) return [];
-  const entries = await fsReadDir(subDir, { baseDir: BaseDirectory.AppData });
-  return entries
-    .filter((e: any) => e.name?.endsWith('.json'))
-    .map((e: any) => e.name.replace('.json', '') as string);
+  const s = await api.getSettings();
+  return Object.keys(s?.classifier?.presets ?? {}).sort();
 }

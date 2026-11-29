@@ -1,98 +1,143 @@
-//! The v3 prompt generator (`tools/v3/produce.py`), run from the app.
+//! Thin async Tauri command wrappers over `prompt_engine::AiComposerService`.
 //!
-//! The generator is a small language model inside a scene compiler, chosen over three blind rounds
-//! the user sorted (2026-10-13..15). Rewriting it in Rust would mean a second implementation to
-//! keep in step with the one that was measured, so the app runs the measured one: a Python
-//! process, CPU only (it must not take video memory from ComfyUI), writing one prompt a line to a
-//! temp file. Its progress lines (`k/n` on stderr) become `v3-produce-progress` events.
+//! Pure-Rust store/monitor/ComfyUI HTTP calls incur zero Python startup; GPU ML inference
+//! and retraining share the resident JSON-RPC worker with idle VRAM unload and Job Object
+//! cancellation.
 
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
+use prompt_engine::traits::ProgressSink;
+use prompt_engine::{
+    AiComposerService, ComfySendRequest, ComfySendResult, ComfyStatus, ComposerConfig,
+    ComposerMonitorSnapshot, ProduceRequest, RetrainStatus, RollbackResult,
+    SortedFolderMarkResult,
+};
 use serde::Serialize;
-use tauri::{Emitter, Window};
-
-/// The generator's scripts: `COMFYVIEW_TOOLS_DIR` when set, else a `tools` folder beside the
-/// executable (an installed copy), else the source tree's own (a dev build).
-fn tools_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("COMFYVIEW_TOOLS_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    let beside_exe = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join("tools")));
-    match beside_exe {
-        Some(dir) if dir.join("v3").join("produce.py").exists() => dir,
-        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("tools"),
-    }
-}
-
-/// A virtual environment's interpreter, on Windows or elsewhere.
-fn venv_python(venv: &Path) -> Option<PathBuf> {
-    [venv.join("Scripts").join("python.exe"), venv.join("bin").join("python")]
-        .into_iter()
-        .find(|p| p.is_file())
-}
-
-/// The Python to run the generator with (it needs torch and numpy). The one set in the v3 tab
-/// wins and must exist; then `COMFYVIEW_PYTHON`; then a `.venv` / `venv` in `tools/v3`, `tools`
-/// or the folder above it; then `python` on the PATH.
-fn find_python(chosen: Option<&str>, tools: &Path) -> Result<PathBuf, String> {
-    if let Some(chosen) = chosen.map(str::trim).filter(|c| !c.is_empty()) {
-        let path = PathBuf::from(chosen);
-        if path.is_dir() {
-            return venv_python(&path).ok_or_else(|| format!("no Python found in the environment {chosen}"));
-        }
-        return if path.is_file() {
-            Ok(path)
-        } else {
-            Err(format!("the Python set in the v3 tab does not exist: {chosen}"))
-        };
-    }
-    if let Some(env) = std::env::var_os("COMFYVIEW_PYTHON").filter(|p| !p.is_empty()) {
-        return Ok(PathBuf::from(env));
-    }
-    let homes = [tools.join("v3"), tools.to_path_buf(), tools.join("..")];
-    homes
-        .iter()
-        .flat_map(|home| [home.join(".venv"), home.join("venv")])
-        .find_map(|venv| venv_python(&venv))
-        .map_or_else(|| Ok(PathBuf::from("python")), Ok)
-}
-
-/// A temp file no other run (in this process or another) writes to.
-fn temp_file(prefix: &str) -> PathBuf {
-    static RUNS: AtomicU64 = AtomicU64::new(0);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!(
-        "{prefix}_{}_{}_{stamp}.txt",
-        std::process::id(),
-        RUNS.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-fn output_file() -> PathBuf {
-    temp_file("v3_produce")
-}
-
-fn prompts_temp_file() -> PathBuf {
-    temp_file("v3_comfy_prompts")
-}
+use serde_json::Value;
+use tauri::{Emitter, State, Window};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Serialize)]
-struct RetrainProgressPayload {
+struct StageProgressPayload {
     pct: f64,
     stage: String,
+}
+
+struct TauriComposerProgress(Window);
+
+impl ProgressSink for TauriComposerProgress {
+    fn emit_progress(&self, event: &str, pct: f64, stage: &str) {
+        if event == "v3-produce-progress" {
+            if let Some(dev) = stage.strip_prefix("DEVICE ") {
+                let dev = dev.trim();
+                if !dev.is_empty() {
+                    let _ = self.0.emit("v3-produce-device", dev);
+                }
+            } else {
+                let _ = self.0.emit("v3-produce-progress", pct);
+            }
+        } else {
+            let _ = self.0.emit(
+                event,
+                StageProgressPayload {
+                    pct,
+                    stage: stage.to_string(),
+                },
+            );
+        }
+    }
+}
+
+pub struct AiComposerState {
+    app_data_dir: PathBuf,
+    inner: tokio::sync::Mutex<(Option<String>, Arc<AiComposerService>)>,
+    active_tokens: Mutex<Vec<(u64, CancellationToken)>>,
+    next_token_id: AtomicU64,
+}
+
+struct ActiveCancelGuard<'a> {
+    state: &'a AiComposerState,
+    id: u64,
+}
+
+impl Drop for ActiveCancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut tokens) = self.state.active_tokens.lock() {
+            tokens.retain(|(id, _)| *id != self.id);
+        }
+    }
+}
+
+fn normalize_python(python: Option<String>) -> Option<String> {
+    python
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+impl AiComposerState {
+    pub fn new(app_data_dir: PathBuf) -> Self {
+        let initial = Arc::new(AiComposerService::new(ComposerConfig {
+            app_data_dir: app_data_dir.clone(),
+            ..Default::default()
+        }));
+        Self {
+            app_data_dir,
+            inner: tokio::sync::Mutex::new((None, initial)),
+            active_tokens: Mutex::new(Vec::new()),
+            next_token_id: AtomicU64::new(1),
+        }
+    }
+
+    pub async fn current_service(&self) -> Arc<AiComposerService> {
+        let guard = self.inner.lock().await;
+        Arc::clone(&guard.1)
+    }
+
+    pub async fn service_for(&self, python: Option<String>) -> Arc<AiComposerService> {
+        let norm = normalize_python(python);
+        let (old, current) = {
+            let mut guard = self.inner.lock().await;
+            if guard.0 == norm {
+                return Arc::clone(&guard.1);
+            }
+            let next = Arc::new(AiComposerService::new(ComposerConfig {
+                app_data_dir: self.app_data_dir.clone(),
+                python_override: norm.clone(),
+                ..Default::default()
+            }));
+            let old = std::mem::replace(&mut guard.1, Arc::clone(&next));
+            guard.0 = norm;
+            (old, next)
+        };
+        let _ = old.shutdown_ml().await;
+        current
+    }
+
+    fn begin_cancel(&self) -> (CancellationToken, ActiveCancelGuard<'_>) {
+        let id = self.next_token_id.fetch_add(1, Ordering::Relaxed);
+        let token = CancellationToken::new();
+        if let Ok(mut tokens) = self.active_tokens.lock() {
+            tokens.push((id, token.clone()));
+        }
+        (token, ActiveCancelGuard { state: self, id })
+    }
+
+    fn cancel_all_tokens(&self) {
+        if let Ok(mut tokens) = self.active_tokens.lock() {
+            for (_, tok) in tokens.drain(..) {
+                tok.cancel();
+            }
+        }
+    }
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn v3_produce(
     window: Window,
+    state: State<'_, AiComposerState>,
     count: u32,
     pair_share: f64,
     explore: Option<f64>,
@@ -103,120 +148,108 @@ pub async fn v3_produce(
     boost: Option<String>,
     python: Option<String>,
 ) -> Result<Vec<String>, String> {
-    let control = Control {
+    let service = state.service_for(python).await;
+    let (cancel, _guard) = state.begin_cancel();
+    let sink = TauriComposerProgress(window);
+    let req = ProduceRequest {
+        count: count.max(1) as usize,
+        pair_share: pair_share.clamp(0.0, 1.0),
+        explore: explore.unwrap_or(0.15).clamp(0.0, 0.5),
+        anti_near: anti_near.unwrap_or(true),
         character: character.unwrap_or_default(),
         must: must.unwrap_or_default(),
         ban: ban.unwrap_or_default(),
         boost: boost.unwrap_or_default(),
+        ..Default::default()
     };
-    let explore_val = explore.unwrap_or(0.15).clamp(0.0, 0.5);
-    let anti_near_val = anti_near.unwrap_or(true);
-    tauri::async_runtime::spawn_blocking(move || {
-        produce(
-            count,
-            pair_share,
-            explore_val,
-            anti_near_val,
-            &control,
-            python.as_deref(),
-            |pct| {
-                let _ = window.emit("v3-produce-progress", pct);
-            },
-            |dev| {
-                let _ = window.emit("v3-produce-device", dev);
-            },
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let res = service
+        .produce(req, Some(&sink), cancel)
+        .await
+        .map_err(String::from)?;
+    Ok(res.prompts)
 }
 
 #[tauri::command]
-pub async fn v3_retrain_status(python: Option<String>) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let args = ["-m", "v3.lora_retrain", "folders", "--json"];
-        run_python_json(python.as_deref(), &args, |_, _| {})
-    })
-    .await
-    .map_err(|e| e.to_string())?
+pub async fn v3_retrain_status(
+    state: State<'_, AiComposerState>,
+    python: Option<String>,
+) -> Result<RetrainStatus, String> {
+    let _ = python;
+    state
+        .current_service()
+        .await
+        .retrain_status()
+        .await
+        .map_err(String::from)
 }
 
 #[tauri::command]
 pub async fn v3_mark_sorted_folder(
+    state: State<'_, AiComposerState>,
     folder: String,
     done: bool,
     python: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let flag = if done { "--done" } else { "--undone" };
-        let args = ["-m", "v3.lora_retrain", "mark", "--folder", &folder, flag, "--json"];
-        run_python_json(python.as_deref(), &args, |_, _| {})
-    })
-    .await
-    .map_err(|e| e.to_string())?
+) -> Result<SortedFolderMarkResult, String> {
+    let _ = python;
+    state
+        .current_service()
+        .await
+        .mark_sorted_folder(&folder, done)
+        .await
+        .map_err(String::from)
 }
 
 #[tauri::command]
 pub async fn v3_retrain_run(
     window: Window,
+    state: State<'_, AiComposerState>,
     device: Option<String>,
     python: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let dev = match device.as_deref().map(str::trim) {
-            Some("cpu") => "cpu",
-            Some("cuda") => "cuda",
-            _ => "auto",
-        };
-        let args = ["-m", "v3.lora_retrain", "train", "--json-progress", "--device", dev];
-        run_python_json(python.as_deref(), &args, |pct, stage| {
-            let _ = window.emit("v3-retrain-progress", RetrainProgressPayload { pct, stage });
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+) -> Result<Value, String> {
+    let service = state.service_for(python).await;
+    let (cancel, _guard) = state.begin_cancel();
+    let sink = TauriComposerProgress(window);
+    service
+        .retrain_run(device.as_deref().unwrap_or("auto"), Some(&sink), cancel)
+        .await
+        .map_err(String::from)
 }
 
 #[tauri::command]
 pub async fn v3_retrain_rollback(
+    state: State<'_, AiComposerState>,
     snapshot: String,
     python: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let args = ["-m", "v3.lora_retrain", "rollback", "--snapshot", &snapshot, "--json"];
-        run_python_json(python.as_deref(), &args, |_, _| {})
-    })
-    .await
-    .map_err(|e| e.to_string())?
+) -> Result<RollbackResult, String> {
+    let _ = python;
+    state
+        .current_service()
+        .await
+        .retrain_rollback(&snapshot)
+        .await
+        .map_err(String::from)
 }
 
 #[tauri::command]
 pub async fn v3_comfy_status(
+    state: State<'_, AiComposerState>,
     url: Option<String>,
     python: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut args: Vec<String> = vec![
-            "-m".into(),
-            "v3.comfy_send".into(),
-            "status".into(),
-            "--json".into(),
-        ];
-        if let Some(u) = url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            args.push("--url".into());
-            args.push(u.to_string());
-        }
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_python_json(python.as_deref(), &refs, |_, _| {})
-    })
-    .await
-    .map_err(|e| e.to_string())?
+) -> Result<ComfyStatus, String> {
+    let _ = python;
+    state
+        .current_service()
+        .await
+        .comfy_status(url.as_deref().unwrap_or(""))
+        .await
+        .map_err(String::from)
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn v3_comfy_send(
     window: Window,
+    state: State<'_, AiComposerState>,
     prompts: Vec<String>,
     url: Option<String>,
     template: Option<String>,
@@ -224,364 +257,104 @@ pub async fn v3_comfy_send(
     width: Option<u32>,
     height: Option<u32>,
     python: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cleaned: Vec<&str> = prompts
-            .iter()
-            .map(|s| s.trim())
+) -> Result<ComfySendResult, String> {
+    let _ = python;
+    let service = state.current_service().await;
+    let (cancel, _guard) = state.begin_cancel();
+    let sink = TauriComposerProgress(window);
+    let req = ComfySendRequest {
+        prompts,
+        url: url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        template: template
+            .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .collect();
-        if cleaned.is_empty() {
-            return Err("No prompts to send to ComfyUI".to_string());
-        }
-        let tmp = prompts_temp_file();
-        std::fs::write(&tmp, cleaned.join("\n"))
-            .map_err(|e| format!("failed to write temporary prompts file: {e}"))?;
-        let args = build_comfy_send_args(
-            &tmp,
-            url.as_deref(),
-            template.as_deref(),
-            subfolder.as_deref(),
-            width,
-            height,
-        );
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let res = run_python_json(python.as_deref(), &refs, |pct, stage| {
-            let _ = window.emit("v3-comfy-progress", RetrainProgressPayload { pct, stage });
-        });
-        let _ = std::fs::remove_file(&tmp);
-        res
-    })
-    .await
-    .map_err(|e| e.to_string())?
+            .map(PathBuf::from),
+        subfolder: subfolder
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        width: width.filter(|&w| w > 0),
+        height: height.filter(|&h| h > 0),
+        seed_base: None,
+        unload_ml_vram: None,
+    };
+    service
+        .comfy_send(req, Some(&sink), cancel)
+        .await
+        .map_err(String::from)
 }
 
-/// Tags fixed as character lock, carried by every prompt, never chosen, and boosted (comma separated).
-#[derive(Default)]
-struct Control {
-    character: String,
-    must: String,
-    ban: String,
-    boost: String,
+#[tauri::command]
+pub async fn v3_cancel(state: State<'_, AiComposerState>) -> Result<(), String> {
+    state.cancel_all_tokens();
+    state
+        .current_service()
+        .await
+        .cancel_active_ml()
+        .await
+        .map_err(String::from)
 }
 
-fn require_tools_and_python(python: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
-    let tools = tools_dir();
-    if !tools.join("v3").join("produce.py").exists() {
-        return Err(format!(
-            "v3 generator not found under {} (set COMFYVIEW_TOOLS_DIR to the folder holding v3/)",
-            tools.display()
-        ));
-    }
-    let py = find_python(python, &tools)?;
-    Ok((tools, py))
+#[tauri::command]
+pub async fn v3_unload_vram(state: State<'_, AiComposerState>) -> Result<Value, String> {
+    state
+        .current_service()
+        .await
+        .unload_vram()
+        .await
+        .map_err(String::from)
 }
 
-fn hide_window(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    #[cfg(not(windows))]
-    let _ = command;
+#[tauri::command]
+pub async fn v3_ml_status(state: State<'_, AiComposerState>) -> Result<Value, String> {
+    state
+        .current_service()
+        .await
+        .ml_status()
+        .await
+        .map_err(String::from)
 }
 
-fn parse_progress_line(line: &str) -> Option<(f64, String)> {
-    let rest = line.trim().strip_prefix("PROGRESS ")?;
-    let mut parts = rest.splitn(2, char::is_whitespace);
-    let pct = parts.next()?.trim().parse::<f64>().ok()?;
-    let stage = parts.next().unwrap_or("").trim().to_string();
-    Some((pct.clamp(0.0, 100.0), stage))
-}
-
-fn build_produce_args(
-    count: u32,
-    pair_share: f64,
-    explore: f64,
-    anti_near: bool,
-    control: &Control,
-) -> Vec<String> {
-    let mut args = vec![
-        "-X".into(),
-        "utf8".into(),
-        "-W".into(),
-        "ignore".into(),
-        "-m".into(),
-        "v3.produce".into(),
-        "--n".into(),
-        count.max(1).to_string(),
-        "--pair".into(),
-        pair_share.clamp(0.0, 1.0).to_string(),
-        "--explore".into(),
-        explore.clamp(0.0, 0.5).to_string(),
-    ];
-    if !anti_near {
-        args.push("--no-near-penalty".into());
-    }
-    for (flag, value) in [
-        ("--character", &control.character),
-        ("--must", &control.must),
-        ("--ban", &control.ban),
-        ("--boost", &control.boost),
-    ] {
-        if !value.trim().is_empty() {
-            args.push(flag.into());
-            args.push(value.trim().to_string());
-        }
-    }
-    args
-}
-
-fn build_comfy_send_args(
-    prompts_file: &Path,
-    url: Option<&str>,
-    template: Option<&str>,
-    subfolder: Option<&str>,
-    width: Option<u32>,
-    height: Option<u32>,
-) -> Vec<String> {
-    let mut args = vec![
-        "-m".into(),
-        "v3.comfy_send".into(),
-        "send".into(),
-        "--prompts-file".into(),
-        prompts_file.to_string_lossy().into_owned(),
-        "--json".into(),
-        "--json-progress".into(),
-    ];
-    for (flag, opt) in [
-        ("--url", url),
-        ("--template", template),
-        ("--subfolder", subfolder),
-    ] {
-        if let Some(v) = opt.map(str::trim).filter(|s| !s.is_empty()) {
-            args.push(flag.into());
-            args.push(v.to_string());
-        }
-    }
-    if let (Some(w), Some(h)) = (width.filter(|&v| v > 0), height.filter(|&v| v > 0)) {
-        args.push("--width".into());
-        args.push(w.to_string());
-        args.push("--height".into());
-        args.push(h.to_string());
-    }
-    args
-}
-
-fn run_python_json(
-    python: Option<&str>,
-    module_args: &[&str],
-    progress: impl Fn(f64, String) + Send + Sync,
-) -> Result<serde_json::Value, String> {
-    let (tools, py) = require_tools_and_python(python)?;
-    let mut command = Command::new(&py);
-    command
-        .current_dir(&tools)
-        .args(["-X", "utf8", "-u", "-W", "ignore"])
-        .args(module_args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_window(&mut command);
-
-    let mut child = command.spawn().map_err(|e| {
-        format!(
-            "could not start {}: {e} — set the Python in the v3 tab",
-            py.display()
-        )
-    })?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let (stdout_text, tail) = std::thread::scope(|s| {
-        let out_handle = s.spawn(|| {
-            let mut buf = String::new();
-            if let Some(mut out) = stdout_pipe {
-                let _ = out.read_to_string(&mut buf);
-            }
-            buf
-        });
-        let mut tail: Vec<String> = Vec::new();
-        if let Some(err) = stderr_pipe {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if let Some((pct, stage)) = parse_progress_line(&line) {
-                    progress(pct, stage);
-                    continue;
-                }
-                tail.push(line);
-                if tail.len() > 25 {
-                    tail.remove(0);
-                }
-            }
-        }
-        (out_handle.join().unwrap_or_default(), tail)
-    });
-
-    let status = child.wait().map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("v3 command failed ({status}): {}", tail.join("\n")));
-    }
-    serde_json::from_str(stdout_text.trim())
-        .map_err(|e| format!("invalid JSON from v3 tool: {e}\n{stdout_text}"))
-}
-
-fn produce(
-    count: u32,
-    pair_share: f64,
-    explore: f64,
-    anti_near: bool,
-    control: &Control,
-    python: Option<&str>,
-    progress: impl Fn(f64),
-    on_device: impl Fn(String),
-) -> Result<Vec<String>, String> {
-    let (tools, python) = require_tools_and_python(python)?;
-    let out = output_file();
-    let mut command = Command::new(&python);
-    command
-        .current_dir(&tools)
-        .args(build_produce_args(count, pair_share, explore, anti_near, control))
-        .arg("--out")
-        .arg(&out)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    hide_window(&mut command);
-    let mut child = command.spawn().map_err(|e| format!("could not start {}: {e} — set the Python in the v3 tab", python.display()))?;
-    let mut tail: Vec<String> = Vec::new();
-    if let Some(err) = child.stderr.take() {
-        for line in BufReader::new(err).lines().map_while(Result::ok) {
-            if let Some(dev) = line.trim().strip_prefix("DEVICE ") {
-                on_device(dev.trim().to_string());
-                continue;
-            }
-            if let Some((done, total)) = line.trim().split_once('/') {
-                if let (Ok(d), Ok(t)) = (done.parse::<f64>(), total.parse::<f64>()) {
-                    progress((d / t.max(1.0) * 100.0).round());
-                    continue;
-                }
-            }
-            tail.push(line);
-            if tail.len() > 20 {
-                tail.remove(0);
-            }
-        }
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    let text = std::fs::read_to_string(&out).unwrap_or_default();
-    let _ = std::fs::remove_file(&out);
-    if !status.success() {
-        return Err(format!("the generator stopped ({status}): {}", tail.join("\n")));
-    }
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect())
+#[tauri::command]
+pub async fn v3_monitor_snapshot(
+    state: State<'_, AiComposerState>,
+) -> Result<ComposerMonitorSnapshot, String> {
+    state
+        .current_service()
+        .await
+        .monitor_snapshot()
+        .await
+        .map_err(String::from)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_python_set_in_the_tab_wins_and_must_exist() {
+    #[tokio::test]
+    async fn composer_state_caches_by_normalized_python_and_cancels_cleanly() {
         let dir = tempfile::tempdir().unwrap();
-        let venv = dir.path().join("env");
-        std::fs::create_dir_all(venv.join("Scripts")).unwrap();
-        let exe = venv.join("Scripts").join("python.exe");
-        std::fs::write(&exe, b"").unwrap();
-        assert_eq!(find_python(Some(exe.to_str().unwrap()), dir.path()).unwrap(), exe);
-        // The environment's folder is enough.
-        assert_eq!(find_python(Some(venv.to_str().unwrap()), dir.path()).unwrap(), exe);
-        assert!(find_python(Some(r"Z:\nowhere\python.exe"), dir.path()).is_err());
-    }
+        let state = AiComposerState::new(dir.path().to_path_buf());
 
-    #[test]
-    fn a_venv_beside_the_tools_is_found() {
-        let dir = tempfile::tempdir().unwrap();
-        let tools = dir.path().join("tools");
-        let exe = tools.join("v3").join(".venv").join("bin").join("python");
-        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::write(&exe, b"").unwrap();
-        if std::env::var_os("COMFYVIEW_PYTHON").is_none() {
-            assert_eq!(find_python(None, &tools).unwrap(), exe);
-            assert_eq!(find_python(Some("  "), &tools).unwrap(), exe);
-        }
-    }
+        let s_default = state.current_service().await;
+        let s_blank = state.service_for(Some("   ".into())).await;
+        assert!(Arc::ptr_eq(&s_default, &s_blank));
 
-    #[test]
-    fn every_run_writes_its_own_file() {
-        assert_ne!(output_file(), output_file());
-    }
-
-    #[test]
-    fn parses_retrain_progress_lines() {
+        let s_custom = state.service_for(Some(" C:/py/python.exe ".into())).await;
+        assert!(!Arc::ptr_eq(&s_default, &s_custom));
         assert_eq!(
-            parse_progress_line("PROGRESS 45 Refining LoRA_keep (DPO)"),
-            Some((45.0, "Refining LoRA_keep (DPO)".to_string()))
+            s_custom.config().python_override.as_deref(),
+            Some("C:/py/python.exe")
         );
-        assert_eq!(parse_progress_line("PROGRESS 120 Clamped"), Some((100.0, "Clamped".to_string())));
-        assert_eq!(parse_progress_line("[LoRA_keep] ep 1: train 3.9"), None);
-    }
 
-    #[test]
-    fn builds_produce_args_with_character_and_explore() {
-        let control = Control {
-            character: "hatsune miku, aqua hair".into(),
-            must: "classroom".into(),
-            ban: "glasses".into(),
-            boost: "smile".into(),
-        };
-        let args = build_produce_args(100, 0.5, 0.2, false, &control);
-        assert!(args.windows(2).any(|w| w == ["--character", "hatsune miku, aqua hair"]));
-        assert!(args.windows(2).any(|w| w == ["--explore", "0.2"]));
-        assert!(args.contains(&"--no-near-penalty".to_string()));
-        assert!(args.windows(2).any(|w| w == ["--must", "classroom"]));
-    }
+        let (tok, guard) = state.begin_cancel();
+        assert!(!tok.is_cancelled());
+        state.cancel_all_tokens();
+        assert!(tok.is_cancelled());
+        drop(guard);
 
-    #[test]
-    fn builds_comfy_send_args() {
-        let p = Path::new("prompts.txt");
-        let args = build_comfy_send_args(
-            p,
-            Some("http://127.0.0.1:8188"),
-            Some("C:\\tpl\\sample.png"),
-            Some("auto screening/v3auto/{date}"),
-            Some(896),
-            Some(1152),
-        );
-        assert!(args.windows(2).any(|w| w == ["--prompts-file", "prompts.txt"]));
-        assert!(args.windows(2).any(|w| w == ["--url", "http://127.0.0.1:8188"]));
-        assert!(args.windows(2).any(|w| w == ["--template", "C:\\tpl\\sample.png"]));
-        assert!(args.windows(2).any(|w| w == ["--subfolder", "auto screening/v3auto/{date}"]));
-        assert!(args.windows(2).any(|w| w == ["--width", "896"]));
-        assert!(args.windows(2).any(|w| w == ["--height", "1152"]));
-        assert!(args.contains(&"--json-progress".to_string()));
-    }
-
-    /// Runs the real generator (about half a minute): `cargo test v3gen -- --ignored`.
-    #[test]
-    #[ignore]
-    fn produces_one_prompt_a_line() {
-        let seen = std::cell::Cell::new(0.0);
-        let lines = produce(10, 0.5, 0.15, true, &Control::default(), None, |p| seen.set(p), |_| {}).expect("generator ran");
-        assert_eq!(lines.len(), 10);
-        assert!(lines.iter().all(|l| l.starts_with("1girl")));
-        assert!(lines.iter().any(|l| l.contains("1boy")));
-    }
-
-    #[test]
-    #[ignore]
-    fn required_tags_are_in_every_prompt() {
-        let control = Control {
-            character: String::new(),
-            must: "classroom".into(),
-            ban: "glasses".into(),
-            boost: String::new(),
-        };
-        let lines = produce(4, 0.0, 0.15, true, &control, None, |_| {}, |_| {}).expect("generator ran");
-        assert!(lines.iter().all(|l| l.split(", ").any(|t| t == "classroom")));
-        assert!(lines.iter().all(|l| !l.split(", ").any(|t| t == "glasses")));
+        let ml = state.current_service().await.ml_status().await.unwrap();
+        assert_eq!(ml["running"], false);
+        let unloaded = state.current_service().await.unload_vram().await.unwrap();
+        assert_eq!(unloaded["unloaded"], true);
     }
 }

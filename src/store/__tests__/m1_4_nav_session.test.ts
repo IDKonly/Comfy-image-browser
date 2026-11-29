@@ -2,18 +2,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComparePairing, ImageInfo } from '../types';
 
 const settingsFile = vi.hoisted(() => ({
-  data: {} as Record<string, unknown>,
+  workshop: {
+    filter: undefined as any,
+    filterSavedAt: 0,
+  },
   saveCalls: 0,
 }));
 
-vi.mock('../../api/settings', () => ({
-  settingsStore: {
-    get: async (key: string) => settingsFile.data[key],
-    set: async (key: string, value: unknown) => {
-      settingsFile.data[key] = value;
-    },
-    save: async () => {
+vi.mock('../../api', () => ({
+  api: {
+    getSettings: async () => ({ workshop: settingsFile.workshop }),
+    patchSettings: async (patch: any) => {
+      if (patch?.workshop) {
+        if (patch.workshop.filter !== undefined) settingsFile.workshop.filter = patch.workshop.filter;
+        if (patch.workshop.filterSavedAt !== undefined) {
+          settingsFile.workshop.filterSavedAt = patch.workshop.filterSavedAt;
+        }
+      }
       settingsFile.saveCalls += 1;
+      return { workshop: settingsFile.workshop };
     },
   },
 }));
@@ -39,7 +46,7 @@ const makePairing = (pairs: { a: string; b: string | null; score: number }[]): C
 describe('M1.4 navigationSlice & sessionSlice hotfixes', () => {
   beforeEach(() => {
     localStorage.clear();
-    settingsFile.data = {};
+    settingsFile.workshop = { filter: undefined, filterSavedAt: 0 };
     settingsFile.saveCalls = 0;
     useAppStore.setState(useAppStore.getInitialState(), true);
   });
@@ -183,7 +190,7 @@ describe('M1.4 navigationSlice & sessionSlice hotfixes', () => {
     window.dispatchEvent(new Event('pagehide'));
     await Promise.resolve();
     await Promise.resolve();
-    expect((settingsFile.data.workshop_filter as any).exact_match).toEqual(['pagehide-flush']);
+    expect(settingsFile.workshop.filter.exact_match).toEqual(['pagehide-flush']);
 
     // Pending write flushed on unmount cleanup stop()
     freshStore.getState().setWorkshopFilter({
@@ -193,6 +200,6 @@ describe('M1.4 navigationSlice & sessionSlice hotfixes', () => {
     stop();
     await Promise.resolve();
     await Promise.resolve();
-    expect((settingsFile.data.workshop_filter as any).exact_match).toEqual(['unmount-flush']);
+    expect(settingsFile.workshop.filter.exact_match).toEqual(['unmount-flush']);
   });
 });

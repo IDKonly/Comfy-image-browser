@@ -1,12 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// `.settings.json`, in memory.
-const file = vi.hoisted(() => ({ data: {} as Record<string, unknown> }));
-vi.mock('../../api/settings', () => ({
-  settingsStore: {
-    get: async (key: string) => file.data[key],
-    set: async (key: string, value: unknown) => { file.data[key] = value; },
-    save: async () => {},
+// Unified `settings.json`, in memory.
+const file = vi.hoisted(() => ({
+  workshop: {
+    filter: undefined as any,
+    filterSavedAt: 0,
+  },
+}));
+
+vi.mock('../../api', () => ({
+  api: {
+    getSettings: async () => ({
+      workshop: {
+        filter: file.workshop.filter,
+        filterSavedAt: file.workshop.filterSavedAt,
+      },
+    }),
+    patchSettings: async (patch: any) => {
+      if (patch?.workshop) {
+        if (patch.workshop.filter !== undefined) file.workshop.filter = patch.workshop.filter;
+        if (patch.workshop.filterSavedAt !== undefined) file.workshop.filterSavedAt = patch.workshop.filterSavedAt;
+      }
+      return { workshop: file.workshop };
+    },
   },
 }));
 
@@ -22,7 +38,7 @@ const load = async () => {
 
 beforeEach(() => {
   localStorage.clear();
-  file.data = {};
+  file.workshop = { filter: undefined, filterSavedAt: 0 };
 });
 
 afterEach(() => {
@@ -35,14 +51,14 @@ describe('workshop filter sync', () => {
     const { useAppStore, startWorkshopFilterSync } = await load();
     const s = useAppStore.getState();
     s.setWorkshopFilter({ ...s.workshopFilter, exact_match: ['old'] });
-    file.data.workshop_filter = { ...s.workshopFilter, exact_match: ['old'] };
-    file.data.workshop_filter_saved_at = useAppStore.getState().workshopFilterSavedAt;
+    file.workshop.filter = { ...s.workshopFilter, exact_match: ['old'] };
+    file.workshop.filterSavedAt = useAppStore.getState().workshopFilterSavedAt;
     // The viewer's Refine writes only the store.
     useAppStore.getState().setWorkshopFilter({ ...useAppStore.getState().workshopFilter, exact_match: ['old', 'from viewer'] });
 
     const stop = await startWorkshopFilterSync();
     expect(useAppStore.getState().workshopFilter.exact_match).toEqual(['old', 'from viewer']);
-    expect((file.data.workshop_filter as any).exact_match).toEqual(['old', 'from viewer']);
+    expect(file.workshop.filter.exact_match).toEqual(['old', 'from viewer']);
     stop();
   });
 
@@ -53,15 +69,15 @@ describe('workshop filter sync', () => {
     useAppStore.getState().setWorkshopFilter({ ...useAppStore.getState().workshopFilter, exact_match: ['a'] });
     useAppStore.getState().setWorkshopFilter({ ...useAppStore.getState().workshopFilter, exact_match: ['a', 'b'] });
     await vi.advanceTimersByTimeAsync(400);
-    expect((file.data.workshop_filter as any).exact_match).toEqual(['a', 'b']);
-    expect(file.data.workshop_filter_saved_at).toBe(useAppStore.getState().workshopFilterSavedAt);
+    expect(file.workshop.filter.exact_match).toEqual(['a', 'b']);
+    expect(file.workshop.filterSavedAt).toBe(useAppStore.getState().workshopFilterSavedAt);
     stop();
   });
 
   it('restores the filter from the settings file when the store lost it', async () => {
     const { useAppStore, startWorkshopFilterSync, hasSavedWorkshopFilter } = await load();
     expect(useAppStore.getState().workshopFilterSavedAt).toBe(0);
-    file.data.workshop_filter = { exact_match: ['kept in the file'], max_words: 7 };
+    file.workshop.filter = { exact_match: ['kept in the file'], max_words: 7 };
     expect(await hasSavedWorkshopFilter()).toBe(true);
 
     const stop = await startWorkshopFilterSync();
@@ -77,8 +93,8 @@ describe('workshop filter sync', () => {
   it('takes the settings file when it is the newer copy', async () => {
     const { useAppStore, startWorkshopFilterSync } = await load();
     useAppStore.getState().setWorkshopFilter({ ...useAppStore.getState().workshopFilter, exact_match: ['store'] });
-    file.data.workshop_filter = { ...useAppStore.getState().workshopFilter, exact_match: ['file'] };
-    file.data.workshop_filter_saved_at = useAppStore.getState().workshopFilterSavedAt + 1000;
+    file.workshop.filter = { ...useAppStore.getState().workshopFilter, exact_match: ['file'] };
+    file.workshop.filterSavedAt = useAppStore.getState().workshopFilterSavedAt + 1000;
 
     const stop = await startWorkshopFilterSync();
     expect(useAppStore.getState().workshopFilter.exact_match).toEqual(['file']);

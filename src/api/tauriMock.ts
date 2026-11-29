@@ -1,4 +1,98 @@
 import { mockIPC, mockWindows, mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { computeReach } from "../components/ui/tagReach";
+import {
+  DEFAULT_NSFW_TAGS,
+  DEFAULT_PIPELINE_SETTINGS,
+  DEFAULT_RECOMBINER_SETTINGS,
+  DEFAULT_SHORTCUTS,
+} from "../store/types";
+import { DEFAULT_WORKSHOP_FILTER } from "../store/slices/workshopSlice";
+import type { AppSettings } from "./index";
+
+const createDefaultMockSettings = (): AppSettings => ({
+  version: 1,
+  migratedSources: { backendLegacyV1: true, frontendLocalstorageV1: false },
+  session: {
+    folderPath: null,
+    recentFolders: [],
+    favoriteFolders: [],
+    folderPositions: {},
+    currentIndex: 0,
+  },
+  viewer: {
+    shortcuts: { ...DEFAULT_SHORTCUTS },
+    viewMode: "Single",
+    batchMode: false,
+    batchSubMode: "grid",
+    compareFollow: false,
+    recursive: false,
+    sortMethod: "NameAsc",
+    imageCacheSize: 5,
+    sidebarWidth: 288,
+    peakingColumns: 4,
+    singleSidebarWidth: 288,
+    singleColumns: 2,
+    batchSidebarWidth: 288,
+    batchColumns: 2,
+    graphMetadataFallback: true,
+  },
+  mobileServer: {
+    enabled: false,
+    port: 4882,
+    localOnly: true,
+    authorizedFolders: [],
+    nsfwTags: [...DEFAULT_NSFW_TAGS],
+  },
+  nas: { url: "", localRoot: "", remoteRoot: "", lastFolder: "", deleteLocal: false },
+  workshop: {
+    filter: structuredClone(DEFAULT_WORKSHOP_FILTER),
+    filterSavedAt: 0,
+    threshold: 0.5,
+    recursive: false,
+    similaritySearchNumTags: 2,
+    searchAuthFolders: false,
+  },
+  classifier: {
+    subsets: [],
+    wordGroups: [],
+    registers: [],
+    lastPreset: "",
+    tagFontSize: 12,
+    presets: {},
+  },
+  pipeline: { ...DEFAULT_PIPELINE_SETTINGS },
+  recombiner: { ...DEFAULT_RECOMBINER_SETTINGS },
+  aiComposer: {
+    count: 200,
+    pairShare: 0.5,
+    explore: 0.15,
+    antiNear: true,
+    character: "",
+    must: "",
+    ban: "",
+    boost: "",
+    python: "",
+    useWorkshopFilter: false,
+    comfyUrl: "http://127.0.0.1:8188",
+    comfyTemplate: "",
+    comfySubfolder: "auto screening/v3auto/{date}",
+    comfySize: "template",
+    autoSendComfy: false,
+  },
+  batchCrop: { recentGrids: [], recentRatios: [] },
+});
+
+const isPlainObj = (v: unknown): v is Record<string, any> =>
+  Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+const deepMergeMock = (dst: any, src: any): any => {
+  if (!isPlainObj(dst) || !isPlainObj(src)) return src;
+  const out: Record<string, any> = { ...dst };
+  for (const [k, v] of Object.entries(src)) {
+    out[k] = isPlainObj(out[k]) && isPlainObj(v) ? deepMergeMock(out[k], v) : structuredClone(v);
+  }
+  return out;
+};
 
 // Inject Tauri API mocks in browser environment (e.g. Playwright audit or standard web browser)
 if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
@@ -36,37 +130,35 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
     };
   }
   
+  let mockSettings = createDefaultMockSettings();
+
   mockIPC((cmd, args: any) => {
     console.log(`[Mock IPC] Command: ${cmd}`, args);
-    
-    // Tauri Store Plugin Mocking (v2 uses array [value, exists] for internal IPC returns)
-    if (cmd === "plugin:store|get") {
-      const key = args?.key;
-      const storePath = args?.path;
-      
-      if (storePath?.includes(".settings.json")) {
-        if (key === "workshop_threshold") return [0.5, true];
-        if (key === "workshop_max_words") return [5, true];
-        if (key === "workshop_min_tags") return [1, true];
-        if (key === "workshop_max_depth") return [5, true];
-        if (key === "workshop_recursive") return [false, true];
-        if (key === "workshop_simple_mode") return [false, true];
-        if (key === "workshop_filter") return [null, true];
-      }
-      
-      if (storePath?.includes(".tag_classifier.json")) {
-        if (key === "last_preset") return ["default", true];
-        if (key === "subsets") return [[{ id: 1, name: "Characters", keywords: [], excludeKeywords: [] }], true];
-        if (key === "wordGroups") return [[], true];
-      }
 
-      return [undefined, false];
+    // Unified settings.json commands
+    if (cmd === "get_settings") {
+      return structuredClone(mockSettings);
     }
-    
-    if (cmd === "plugin:store|load") return 1;
-    if (cmd === "plugin:store|get_store") return null;
-    if (cmd === "plugin:store|set") return null;
-    if (cmd === "plugin:store|save") return null;
+    if (cmd === "update_settings") {
+      mockSettings = structuredClone(args?.settings ?? mockSettings);
+      return structuredClone(mockSettings);
+    }
+    if (cmd === "patch_settings") {
+      mockSettings = deepMergeMock(mockSettings, args?.patch ?? {});
+      return structuredClone(mockSettings);
+    }
+    if (cmd === "migrate_frontend_settings") {
+      mockSettings.migratedSources.frontendLocalstorageV1 = true;
+      return structuredClone(mockSettings);
+    }
+
+    // Workshop batch & reach
+    if (cmd === "run_workshop_batch") {
+      return { totalLines: 0, cleanedLines: 0, savedFiles: [], laneCounts: null, registerCounts: null };
+    }
+    if (cmd === "compute_reach") {
+      return Object.fromEntries(computeReach(args?.uniqueTags ?? []));
+    }
     
     // Tauri File System Plugin Mocking
     // A browser has no native file picker, so the Toolkit's Files/Folder buttons would be
@@ -258,11 +350,26 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
     }
 
     // Remaining api/index.ts commands (non-crashing browser defaults)
-    if (cmd === "update_scan_focus" || cmd === "set_graph_metadata_fallback" || cmd === "delete_to_trash"
-        || cmd === "move_to_keep" || cmd === "move_files_to_folder" || cmd === "copy_image_to_clipboard"
+    if (cmd === "update_scan_focus" || cmd === "set_graph_metadata_fallback" || cmd === "copy_image_to_clipboard"
         || cmd === "clear_database" || cmd === "write_filter_file" || cmd === "save_to_file"
-        || cmd === "pipeline_save_file" || cmd === "update_mobile_server" || cmd === "nas_save_config") {
+        || cmd === "pipeline_save_file" || cmd === "nas_save_config") {
       return null;
+    }
+    if (cmd === "delete_to_trash" || cmd === "move_to_keep" || cmd === "move_files_to_folder") {
+      return {
+        moved: (args?.paths ?? []).map((p: string) => ({ from: p, to: p })),
+        failed: [],
+      };
+    }
+    if (cmd === "update_mobile_server") {
+      const enabled = Boolean(args?.settings?.enabled);
+      return {
+        running: enabled,
+        boundPort: enabled ? (args?.settings?.port ?? 4882) : null,
+        localOnly: Boolean(args?.settings?.localOnly ?? true),
+        url: null,
+        lastError: null,
+      };
     }
     if (cmd === "search_advanced_images") return [];
     if (cmd === "search_similar_images") return { images: [], matched_tags: [] };
@@ -314,6 +421,8 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
 
     // api/v3.ts commands
     if (cmd === "v3_produce") return [];
+    if (cmd === "v3_cancel") return null;
+    if (cmd === "v3_unload_vram") return { unloaded: true };
     if (cmd === "v3_retrain_status") {
       return {
         active_model: { loras: [], corpus: "" },

@@ -36,6 +36,8 @@ vi.mock('../../api', () => ({
     folderTree: vi.fn().mockResolvedValue([{ path: 'C:\\', name: 'C:\\', images: -1, hasChildren: true }]),
     getDbStatus: vi.fn().mockResolvedValue({ total_images: 5, folder_images: 2, samples: [], db_path: undefined }),
     getLogs: vi.fn().mockResolvedValue('backend log line 1'),
+    getSettings: vi.fn().mockResolvedValue(null),
+    patchSettings: vi.fn().mockResolvedValue({}),
   },
 }));
 
@@ -230,11 +232,12 @@ describe('M1.4 Dialogs, Settings, and Layout regressions', () => {
       expect(screen.getByText('http://unavailable:4882')).toBeInTheDocument();
     });
 
-    // Force Sync failure renders error text
+    // Force Sync failure renders error text and hides Access URL
     fireEvent.click(screen.getByText('Force Sync'));
     await waitFor(() => {
       expect(screen.getByText(/Sync failed:/)).toBeInTheDocument();
     });
+    expect(screen.queryByText('http://unavailable:4882')).toBeNull();
 
     // Invalid port blocks closing
     const portInput = screen.getByTitle('Applied when you leave the box or press Enter');
@@ -314,7 +317,7 @@ describe('M1.4 Dialogs, Settings, and Layout regressions', () => {
     expect(screen.getByText('This PC')).toBeInTheDocument();
   });
 
-  it('NasMoveDialog keeps trailing-slash drive/POSIX root selected in subfolders and restores from localStorage', async () => {
+  it('NasMoveDialog keeps trailing-slash drive/POSIX root selected in subfolders and restores from settings.json', async () => {
     vi.mocked(api.nasRoots).mockResolvedValueOnce(['E:\\', 'D:\\']);
     vi.mocked(api.nasSubfolders).mockImplementation(async (dir: string) => {
       if (dir === 'D:\\') return [{ path: 'D:/sub', name: 'sub' }];
@@ -338,22 +341,20 @@ describe('M1.4 Dialogs, Settings, and Layout regressions', () => {
     unmount();
 
     // Reopening with saved subfolder under trailing-slash root restores D:/sub and keeps root D:\
-    localStorage.setItem('cv_nas_folder', 'D:/sub');
-    try {
-      vi.mocked(api.nasRoots).mockResolvedValueOnce(['E:\\', 'D:\\']);
-      const second = render(<NasMoveDialog showToast={vi.fn()} />);
-      await act(async () => {
-        openNasMove(['C:/a.png']);
-      });
-      await waitFor(() => {
-        expect(screen.getByTitle('D:/sub')).toBeInTheDocument();
-      });
-      expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('D:\\');
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-      second.unmount();
-    } finally {
-      localStorage.removeItem('cv_nas_folder');
-    }
+    vi.mocked(api.getSettings).mockResolvedValueOnce({
+      nas: { url: '', localRoot: '', remoteRoot: '', lastFolder: 'D:/sub', deleteLocal: true },
+    } as any);
+    vi.mocked(api.nasRoots).mockResolvedValueOnce(['E:\\', 'D:\\']);
+    const second = render(<NasMoveDialog showToast={vi.fn()} />);
+    await act(async () => {
+      openNasMove(['C:/a.png']);
+    });
+    await waitFor(() => {
+      expect(screen.getByTitle('D:/sub')).toBeInTheDocument();
+    });
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('D:\\');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    second.unmount();
 
     // POSIX root "/" edge case
     vi.mocked(api.nasRoots).mockResolvedValueOnce(['/other', '/']);

@@ -35,8 +35,7 @@ describe('M1.4 api/index.ts & tauriMock.ts fixes', () => {
     });
   });
 
-  it('tauriMock aligns Workshop defaults, un-gates MOCK_N === 0 commands, and mocks api/index & api/v3 commands', async () => {
-    // Capture the mock IPC callback installed when __TAURI_INTERNALS__ is absent
+  it('tauriMock aligns unified settings, WorkshopBatch, computeReach, MoveBatchResult, MobileServerStatus & v3 commands', async () => {
     vi.resetModules();
     const origInternals = (window as any).__TAURI_INTERNALS__;
     delete (window as any).__TAURI_INTERNALS__;
@@ -52,10 +51,51 @@ describe('M1.4 api/index.ts & tauriMock.ts fixes', () => {
       expect(handler).not.toBeNull();
       const call = (cmd: string, args: any = {}) => handler!(cmd, args);
 
-      // Aligned Workshop defaults
-      expect(call('plugin:store|get', { path: '.settings.json', key: 'workshop_max_words' })).toEqual([5, true]);
-      expect(call('plugin:store|get', { path: '.settings.json', key: 'workshop_min_tags' })).toEqual([1, true]);
-      expect(call('plugin:store|get', { path: '.settings.json', key: 'workshop_max_depth' })).toEqual([5, true]);
+      // Unified settings.json mocks
+      const initialSettings = call('get_settings');
+      expect(initialSettings.version).toBe(1);
+      expect(initialSettings.workshop.filter.max_words).toBe(5);
+      expect(initialSettings.workshop.filter.min_tags).toBe(1);
+      expect(initialSettings.workshop.filter.max_depth).toBe(5);
+      expect(initialSettings.migratedSources.frontendLocalstorageV1).toBe(false);
+
+      const patched = call('patch_settings', { patch: { workshop: { threshold: 0.75 } } });
+      expect(patched.workshop.threshold).toBe(0.75);
+      expect(call('get_settings').workshop.threshold).toBe(0.75);
+
+      const migrated = call('migrate_frontend_settings', { payload: {} });
+      expect(migrated.migratedSources.frontendLocalstorageV1).toBe(true);
+
+      // Workshop batch & computeReach
+      expect(call('run_workshop_batch')).toEqual({
+        totalLines: 0, cleanedLines: 0, savedFiles: [], laneCounts: null, registerCounts: null,
+      });
+      expect(call('compute_reach', { uniqueTags: ['hair', 'long hair', 'smile'] })).toEqual({
+        hair: 2,
+        'long hair': 1,
+        smile: 1,
+      });
+
+      // MoveBatchResult & MobileServerStatus
+      expect(call('delete_to_trash', { paths: ['E:/a/1.png'] })).toEqual({
+        moved: [{ from: 'E:/a/1.png', to: 'E:/a/1.png' }],
+        failed: [],
+      });
+      expect(call('move_to_keep', { paths: ['E:/a/2.png'] })).toEqual({
+        moved: [{ from: 'E:/a/2.png', to: 'E:/a/2.png' }],
+        failed: [],
+      });
+      expect(call('move_files_to_folder', { paths: ['E:/a/3.png'], folderName: 'sub' })).toEqual({
+        moved: [{ from: 'E:/a/3.png', to: 'E:/a/3.png' }],
+        failed: [],
+      });
+      expect(call('update_mobile_server', { settings: { enabled: true, port: 4882, localOnly: true } })).toEqual({
+        running: true,
+        boundPort: 4882,
+        localOnly: true,
+        url: null,
+        lastError: null,
+      });
 
       // Un-gated when MOCK_N === 0
       expect(call('get_thumbnail', { path: 'E:\\a\\img.png' })).toBe('E:/a/img.png');
@@ -63,7 +103,7 @@ describe('M1.4 api/index.ts & tauriMock.ts fixes', () => {
       expect(call('get_batch_keys', { paths: ['E:/a/img.png'] })).toEqual([0]);
       expect(call('get_prompts_map_by_paths', { paths: ['E:/a/img.png'] })).toEqual({ 'E:/a/img.png': null });
 
-      // Previously-null commands
+      // Existing commands
       expect(call('convert_to_webp', { paths: ['E:/a/1.png'] })).toEqual({
         converted: ['E:/a/1.webp'], skipped: [], errors: [],
       });
@@ -94,6 +134,8 @@ describe('M1.4 api/index.ts & tauriMock.ts fixes', () => {
 
       // v3 commands
       expect(call('v3_produce')).toEqual([]);
+      expect(call('v3_cancel')).toBeNull();
+      expect(call('v3_unload_vram')).toEqual({ unloaded: true });
       expect(call('v3_retrain_status')).toMatchObject({ folders: [], snapshots: [] });
       expect(call('v3_mark_sorted_folder', { folder: 'E:/a', done: true })).toEqual({ path: 'E:/a', done: true });
       expect(call('v3_retrain_run')).toMatchObject({ status: 'rejected' });

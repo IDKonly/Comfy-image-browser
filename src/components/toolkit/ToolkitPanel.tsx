@@ -1,13 +1,12 @@
 import React, { useState } from 'react';
-import { Wrench, GitMerge, ArrowLeftRight, Shuffle, Minimize2, Wand2 } from 'lucide-react';
+import { Wrench, ArrowLeftRight, Shuffle, Minimize2, Wand2 } from 'lucide-react';
 import { ToolShell } from '../ui';
-import { PipelinePanel } from './PipelinePanel';
 import { ConverterPanel } from './ConverterPanel';
 import { RecombinerPanel } from './RecombinerPanel';
 import { ShrinkPanel } from './ShrinkPanel';
 import { V3Panel } from './V3Panel';
 
-export type ToolkitTab = 'pipeline' | 'recombiner' | 'v3' | 'converter' | 'shrink';
+export type ToolkitTab = 'recombiner' | 'v3' | 'converter' | 'shrink';
 
 interface ToolkitPanelProps {
   onClose: () => void;
@@ -16,22 +15,16 @@ interface ToolkitPanelProps {
 }
 
 const TABS = [
-  { key: 'pipeline' as const, label: 'Pipeline', icon: GitMerge, blurb: 'Extract → clean → classify → save' },
   { key: 'recombiner' as const, label: 'Recombiner', icon: Shuffle, blurb: 'Split a prompt into its parts, then change one at a time' },
-  { key: 'v3' as const, label: 'v3', icon: Wand2, blurb: 'Scene-compiled prompts from the v3 generator (a Python process, CPU only)' },
+  { key: 'v3' as const, label: 'AI Composer', icon: Wand2, blurb: 'Scene-compiled prompts from the resident AI Composer ML worker' },
   { key: 'converter' as const, label: 'Converter', icon: ArrowLeftRight, blurb: 'PNG ↔ WebP, ComfyUI metadata preserved' },
   { key: 'shrink' as const, label: 'Shrink', icon: Minimize2, blurb: 'Drop the duplicated batch queue from PNG metadata' },
 ];
 
 /**
  * Home for the batch tools that each need only a handful of inputs.
- *
- * Pipeline used to be a tab inside Wildcard Workshop — which meant a modal
- * sized for the Workshop's image/text/results layout, and two thirds of its chrome unused.
- * Converter was its own `max-w-xl` modal. Grouping them here lets each keep a two-column
- * config/output layout at a size that matches how much they actually have to show.
  */
-export const ToolkitPanel = ({ onClose, initialTab = 'pipeline' }: ToolkitPanelProps) => {
+export const ToolkitPanel = ({ onClose, initialTab = 'recombiner' }: ToolkitPanelProps) => {
   const [tab, setTab] = useState(initialTab as ToolkitTab);
   const active = TABS.find(t => t.key === tab)!;
 
@@ -74,7 +67,6 @@ export const ToolkitPanel = ({ onClose, initialTab = 'pipeline' }: ToolkitPanelP
       }
       status={<span className="truncate">{active.blurb}</span>}
     >
-      {panel('pipeline', <PipelinePanel />)}
       {panel('recombiner', <RecombinerPanel />)}
       {panel('v3', <V3Panel />)}
       {panel('converter', <ConverterPanel />)}

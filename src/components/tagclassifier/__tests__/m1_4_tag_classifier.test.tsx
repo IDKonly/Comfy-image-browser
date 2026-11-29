@@ -7,47 +7,25 @@ import { TagClassifier } from '../../TagClassifier';
 import { Subset, WordGroup } from '../types';
 
 const mocks = vi.hoisted(() => ({
-  storeGet: vi.fn(),
-  storeSet: vi.fn(),
-  storeSave: vi.fn(),
+  getSettings: vi.fn(),
+  patchSettings: vi.fn(),
+  updateSettings: vi.fn(),
+  computeReach: vi.fn(),
   dialogConfirm: vi.fn(),
   dialogSave: vi.fn(),
-  fsExists: vi.fn(),
-  fsReadDir: vi.fn(),
   fsReadTextFile: vi.fn(),
   fsWriteTextFile: vi.fn(),
   showToast: vi.fn(),
 }));
 
-vi.mock('@tauri-apps/plugin-fs', () => ({
-  BaseDirectory: { AppData: 1 },
-  exists: vi.fn(),
-  mkdir: vi.fn(),
-  readDir: vi.fn().mockResolvedValue([]),
-  readTextFile: vi.fn(),
-  writeTextFile: vi.fn(),
-  remove: vi.fn(),
-}));
-
 vi.mock('../browserFallback', () => ({
   isTauri: false,
-  classifierStore: {
-    get: mocks.storeGet,
-    set: mocks.storeSet,
-    save: mocks.storeSave,
-  },
   dialogOpen: vi.fn(),
   dialogSave: mocks.dialogSave,
   dialogConfirm: mocks.dialogConfirm,
-  fsExists: mocks.fsExists,
-  fsMkdir: vi.fn(),
-  fsReadDir: mocks.fsReadDir,
   fsReadTextFile: mocks.fsReadTextFile,
   fsWriteTextFile: mocks.fsWriteTextFile,
-  fsRemove: vi.fn(),
   tauriInvokeMock: vi.fn(),
-  migrateClassifierSettings: vi.fn().mockResolvedValue(undefined),
-  rescueStrandedBrowserConfig: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
@@ -63,6 +41,10 @@ vi.mock('../../../api', () => ({
   api: {
     classifyPromptsCommand: vi.fn().mockResolvedValue([]),
     classifyRegistersCommand: vi.fn().mockResolvedValue([]),
+    getSettings: mocks.getSettings,
+    patchSettings: mocks.patchSettings,
+    updateSettings: mocks.updateSettings,
+    computeReach: mocks.computeReach,
   },
 }));
 
@@ -70,30 +52,34 @@ vi.mock('../../Toast', () => ({
   useToast: () => ({ showToast: mocks.showToast }),
 }));
 
-describe('M1.4 TagClassifier, LibraryView, classify & OutputPanel fixes', () => {
+describe('M1.4 TagClassifier (Tag Taxonomy), LibraryView, classify & OutputPanel fixes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.dialogConfirm.mockResolvedValue(true);
     mocks.dialogSave.mockResolvedValue('out.txt');
-    mocks.fsExists.mockResolvedValue(true);
-    mocks.fsReadDir.mockResolvedValue([{ name: 'custom.json' }]);
-    mocks.fsReadTextFile.mockResolvedValue(JSON.stringify({
-      subsets: [{ id: 10, name: 'CustomGroup', keywords: ['dress'], excludeKeywords: [] }],
-      wordGroups: [],
-      registers: [],
-    }));
-    mocks.storeGet.mockImplementation(async (k: string) => {
-      if (k === 'subsets') {
-        return [
+    mocks.computeReach.mockResolvedValue(null);
+    const defaultSettings = {
+      classifier: {
+        subsets: [
           { id: 1, name: 'First', keywords: ['solo'], excludeKeywords: [] },
           { id: 2, name: 'Second', keywords: [], excludeKeywords: [] },
-        ];
-      }
-      if (k === 'wordGroups') return [];
-      if (k === 'registers') return [];
-      if (k === 'last_preset') return 'default';
-      return null;
-    });
+        ],
+        wordGroups: [],
+        registers: [],
+        lastPreset: 'default',
+        tagFontSize: 12,
+        presets: {
+          custom: {
+            subsets: [{ id: 10, name: 'CustomGroup', keywords: ['dress'], excludeKeywords: [] }],
+            wordGroups: [],
+            registers: [],
+          },
+        },
+      },
+    };
+    mocks.getSettings.mockResolvedValue(defaultSettings);
+    mocks.patchSettings.mockResolvedValue(defaultSettings);
+    mocks.updateSettings.mockResolvedValue(defaultSettings);
   });
 
   it('LibraryView varStem does not let {color} light up unrelated tags and checks claimedUpstream case-insensitively', () => {
@@ -162,8 +148,9 @@ describe('M1.4 TagClassifier, LibraryView, classify & OutputPanel fixes', () => 
     expect(onToggle).toHaveBeenCalledWith(1);
   });
 
-  it('TagClassifier resets dictActiveSubsetId on active subset deletion and does not crash on Library tag click', async () => {
+  it('TagClassifier (Tag Taxonomy) resets dictActiveSubsetId on active subset deletion and does not crash on Library tag click', async () => {
     render(<TagClassifier onClose={vi.fn()} initialData="1girl, smile" />);
+    expect(await screen.findByText('Tag Taxonomy')).toBeInTheDocument();
     await screen.findByText('First');
 
     // Delete the active subset ('First')
@@ -173,13 +160,16 @@ describe('M1.4 TagClassifier, LibraryView, classify & OutputPanel fixes', () => 
     fireEvent.click(screen.getByRole('button', { name: /Library/i }));
     fireEvent.click(screen.getByRole('button', { name: /Toggle tag smile/i }));
 
-    expect(mocks.storeSet).toHaveBeenCalledWith(
-      'subsets',
-      expect.arrayContaining([expect.objectContaining({ id: 2, keywords: ['smile'] })]),
-    );
+    await waitFor(() => {
+      expect(mocks.patchSettings).toHaveBeenCalledWith({
+        classifier: expect.objectContaining({
+          subsets: expect.arrayContaining([expect.objectContaining({ id: 2, keywords: ['smile'] })]),
+        }),
+      });
+    });
   });
 
-  it('TagClassifier clamps currentIndex on empty initialData insert/edit and confirms dirty preset switch', async () => {
+  it('TagClassifier clamps currentIndex on empty initialData insert/edit, confirms dirty preset switch, and deletes presets via updateSettings', async () => {
     render(<TagClassifier onClose={vi.fn()} initialData="" />);
     const textarea = await screen.findByLabelText('Active prompt line') as HTMLTextAreaElement;
 
@@ -197,27 +187,40 @@ describe('M1.4 TagClassifier, LibraryView, classify & OutputPanel fixes', () => 
     await waitFor(() => expect(mocks.dialogConfirm).toHaveBeenCalled());
     expect(select.value).toBe('default');
 
-    // Confirm switch -> loads custom without overwriting default in classifierStore
-    mocks.storeSet.mockClear();
+    // Confirm switch -> loads custom without overwriting default in settings.json
+    mocks.patchSettings.mockClear();
     mocks.dialogConfirm.mockResolvedValueOnce(true);
     fireEvent.change(select, { target: { value: 'custom' } });
     await waitFor(() => expect(select.value).toBe('custom'));
-    expect(mocks.storeSet).not.toHaveBeenCalledWith(
-      'subsets',
-      expect.arrayContaining([expect.objectContaining({ name: 'CustomGroup' })]),
-    );
+    expect(mocks.patchSettings).not.toHaveBeenCalledWith({
+      classifier: expect.objectContaining({
+        subsets: expect.arrayContaining([expect.objectContaining({ name: 'CustomGroup' })]),
+      }),
+    });
+
+    // Delete active preset 'custom' -> uses updateSettings without 'custom' in presets map
+    mocks.dialogConfirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByLabelText('Delete preset'));
+    await waitFor(() => {
+      expect(mocks.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          classifier: expect.objectContaining({
+            lastPreset: 'default',
+            presets: {},
+          }),
+        }),
+      );
+    });
   });
 
   it('TagClassifier filters blank lines on export even when removeDuplicates is false', async () => {
     render(<TagClassifier onClose={vi.fn()} initialData={'1girl\nblue sky'} />);
     await screen.findByLabelText('Active prompt line');
 
-    // Run compilation (line 1 matches First via '1girl' if keyword added, or goes to Unclassified)
     fireEvent.click(screen.getByRole('button', { name: /Compile/i }));
     await waitFor(() => expect(mocks.fsWriteTextFile).not.toHaveBeenCalled());
     await screen.findByText('2 records');
 
-    // Export First (neither line matches 'solo', so all lines are blank -> exported file should be empty)
     fireEvent.click(screen.getByRole('button', { name: 'Export group First' }));
     await waitFor(() => expect(mocks.fsWriteTextFile).toHaveBeenCalledWith('out.txt', ''));
   });

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { Search, XCircle, CheckCircle } from "lucide-react";
 import { LABEL, FIELD, SEGMENT, SEGMENT_BTN, TAG_TEXT } from "./tokens";
-import { computeReach, filterAndSortTags, TagSortMode } from "./tagReach";
+import { useTagReach, filterAndSortTags, TagSortMode } from "./tagReach";
 
 /**
  * How a tag currently relates to the list being edited.
@@ -110,8 +110,9 @@ interface TagPickerGridProps {
 export const TagPickerGrid = ({
   tags, query, sortMode, reach: reachProp, resolve, onToggle, emptyMessage,
 }: TagPickerGridProps) => {
-  const localReach = useMemo(() => (reachProp ? null : computeReach(tags)), [reachProp, tags]);
-  const reach = reachProp ?? localReach!;
+  const emptyTags = useMemo(() => [] as string[], []);
+  const localReach = useTagReach(reachProp ? emptyTags : tags);
+  const reach = reachProp ?? localReach;
   const filtered = useMemo(
     () => filterAndSortTags(tags, query, sortMode, reach),
     [tags, query, sortMode, reach]

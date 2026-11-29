@@ -2,14 +2,11 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { MutableRefObject } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useShallow } from 'zustand/react/shallow';
-import { api, listingChecksum } from '../api';
+import { api, listingChecksum, toBackendPath } from '../api';
 import type { FolderDelta } from '../api';
-import { settingsStore } from '../api/settings';
-import { runWildcardPipeline } from '../api/wildcardPipeline';
 import { useAppStore } from '../store/useAppStore';
 import { folderKey } from '../store/slices/sessionSlice';
-import { DEFAULT_PIPELINE_SETTINGS } from '../store/types';
-import type { ImageInfo, WildcardPipelineSettings } from '../store/types';
+import type { ImageInfo } from '../store/types';
 
 const normPath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
 
@@ -110,22 +107,29 @@ export const useFolderEvents = ({ isOperating, isSearchingRef, handleSearchRef, 
       prevIsIndexing.current = payload.is_indexing;
       setIndexProgress(payload);
 
-      // Mode B: auto-run pipeline when scan transitions from running → complete
+      // Mode B: auto-run batch pipeline when scan transitions from running → complete
       if (wasIndexing && !payload.is_indexing) {
         try {
-          const pipelineCfg = await settingsStore.get<WildcardPipelineSettings>('pipeline_settings');
+          const settings = typeof api?.getSettings === 'function' ? await api.getSettings() : null;
+          const pipelineCfg = settings?.pipeline;
           if (pipelineCfg?.autoRunOnScan && pipelineCfg.sourceFolder && pipelineCfg.outputFolder) {
             const state = useAppStore.getState();
             showToast('Auto Pipeline: starting...', 'info');
-            runWildcardPipeline(
-              {
-                ...DEFAULT_PIPELINE_SETTINGS,
-                ...pipelineCfg,
-                workshopFilter: state.workshopFilter,
-                nsfwTags: state.mobileServerSettings.nsfwTags,
-              },
-              () => {}
-            )
+            api.runWorkshopBatch({
+              sourceFolder: toBackendPath(pipelineCfg.sourceFolder),
+              outputFolder: toBackendPath(pipelineCfg.outputFolder),
+              recursive: pipelineCfg.recursive,
+              presetName: pipelineCfg.presetName,
+              preset: null,
+              prompts: null,
+              workshopThreshold: pipelineCfg.workshopThreshold,
+              workshopFilter: state.workshopFilter,
+              removeDuplicates: pipelineCfg.removeDuplicates,
+              separationMode: pipelineCfg.separationMode,
+              nsfwTags: state.mobileServerSettings.nsfwTags,
+              saveRaw: pipelineCfg.saveRaw,
+              datePrefix: pipelineCfg.datePrefix,
+            })
               .then(r => showToast(`Auto Pipeline: ${r.savedFiles.length} file(s) saved`, 'success'))
               .catch(e => showToast(`Auto Pipeline failed: ${e?.message ?? e}`, 'error'));
           }

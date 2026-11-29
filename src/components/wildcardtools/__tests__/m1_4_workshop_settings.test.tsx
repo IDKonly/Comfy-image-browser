@@ -13,12 +13,12 @@ const mocks = vi.hoisted(() => ({
   scanPaths: vi.fn(),
   readFilterFile: vi.fn(),
   writeFilterFile: vi.fn(),
+  getSettings: vi.fn(),
+  patchSettings: vi.fn(),
+  computeReach: vi.fn(),
   listen: vi.fn(),
   dialogOpen: vi.fn(),
   showToast: vi.fn(),
-  settingsGet: vi.fn(),
-  settingsSet: vi.fn(),
-  settingsSave: vi.fn(),
   targetPaths: [] as string[],
   filter: null as any,
   setTargetPaths: vi.fn(),
@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../api', () => ({
+  toBackendPath: (p: string) => p.replace(/\\/g, '/'),
   api: {
     getTagCounts: mocks.getTagCounts,
     tagDictStatus: mocks.tagDictStatus,
@@ -34,22 +35,14 @@ vi.mock('../../../api', () => ({
     scanPaths: mocks.scanPaths,
     readFilterFile: mocks.readFilterFile,
     writeFilterFile: mocks.writeFilterFile,
+    getSettings: mocks.getSettings,
+    patchSettings: mocks.patchSettings,
+    computeReach: mocks.computeReach,
+    runWorkshopBatch: vi.fn(),
     generateWildcards: vi.fn().mockResolvedValue([]),
     compareTags: vi.fn().mockResolvedValue([]),
     saveToFile: vi.fn(),
   },
-}));
-
-vi.mock('../../../api/settings', () => ({
-  settingsStore: {
-    get: mocks.settingsGet,
-    set: mocks.settingsSet,
-    save: mocks.settingsSave,
-  },
-}));
-
-vi.mock('../../../store/workshopFilterSync', () => ({
-  hasSavedWorkshopFilter: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock('../../../store/useAppStore', async (importOriginal) => {
@@ -87,7 +80,11 @@ describe('M1.4 WorkshopSettings, WildcardTools & TagRefiner fixes', () => {
     mocks.setTargetPaths.mockImplementation(p => { mocks.targetPaths = p; });
     mocks.setFilter.mockImplementation(f => { mocks.filter = f; });
     mocks.listen.mockResolvedValue(() => {});
-    mocks.settingsGet.mockResolvedValue(null);
+    mocks.getSettings.mockResolvedValue({
+      workshop: { threshold: 0.5, recursive: false, filterSavedAt: 1, filter: mocks.filter },
+    });
+    mocks.patchSettings.mockResolvedValue({});
+    mocks.computeReach.mockResolvedValue({});
     mocks.tagDictStatus.mockResolvedValue({
       installed: true, path: 'danbooru.csv', tagCount: 1000, aliasCount: 0, updatedAt: null, sourceUrl: '',
     });

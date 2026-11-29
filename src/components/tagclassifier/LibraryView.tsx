@@ -2,7 +2,7 @@ import { useState, useMemo } from "react";
 import { Subset } from "./types";
 import { subsetClaims } from "./classify";
 import { LABEL } from "../ui/tokens";
-import { computeReach, TagSortMode } from "../ui/tagReach";
+import { useTagReach, TagSortMode } from "../ui/tagReach";
 import { TagPickerGrid, TagSortToggle, TagSearchField, TagVisual } from "../ui/TagPickerGrid";
 
 type ActionMode = 'include' | 'exclude';
@@ -30,7 +30,7 @@ export const LibraryView = ({
 }: LibraryViewProps) => {
   const [sortMode, setSortMode] = useState('reach' as TagSortMode);
 
-  const reach = useMemo(() => computeReach(uniqueTags), [uniqueTags]);
+  const reach = useTagReach(uniqueTags);
   const activeSub = subsets.find(s => s.id === dictActiveSubsetId);
 
   const matchCount = useMemo(() => {

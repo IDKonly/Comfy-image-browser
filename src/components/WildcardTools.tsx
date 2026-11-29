@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { api } from "../api";
-import { settingsStore } from "../api/settings";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Wand2, ListFilter, LayoutGrid, FilePlus, FolderPlus, Play, RefreshCw, PanelRight, Trash2, FileUp } from "lucide-react";
@@ -8,7 +7,6 @@ import { useToast } from "./Toast";
 import { TagRefiner } from "./TagRefiner";
 import { useAppStore, FilterState, RuleCatalog, TagDictStatus, TagFacts } from "../store/useAppStore";
 import { withFilterDefaults } from "../store/slices/workshopSlice";
-import { hasSavedWorkshopFilter } from "../store/workshopFilterSync";
 import { splitLines, splitCommaOrNewline, splitPromptTags, uniqueMerge } from "./wildcardtools/utils";
 import { MergeFilterModal } from "./wildcardtools/MergeFilterModal";
 import { InputRail, InputTab } from "./wildcardtools/InputRail";
@@ -19,9 +17,10 @@ import { WorkshopSettings } from "./wildcardtools/WorkshopSettings";
 import { ExclusionFiltersSection } from "./wildcardtools/ExclusionFiltersSection";
 import { TagRulesSection } from "./wildcardtools/TagRulesSection";
 import { WorkshopResults } from "./wildcardtools/WorkshopResults";
+import { WorkshopBatchPanel } from "./wildcardtools/WorkshopBatchPanel";
 import { orderResults } from "./wildcardtools/resultOrder";
 import { tagExclusionReason } from "./wildcardtools/filterState";
-import { ToolShell, ICON_BTN, BAR_BTN, BAR_BTN_GHOST } from "./ui";
+import { ToolShell, ICON_BTN, BAR_BTN, BAR_BTN_GHOST, SEGMENT, SEGMENT_BTN } from "./ui";
 
 /**
  * Whether this session has already tried to fetch the tag dictionary on its own.
@@ -40,6 +39,7 @@ interface WildcardToolsProps {
 }
 
 export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: WildcardToolsProps) => {
+  const [workshopMode, setWorkshopMode] = useState<'interactive' | 'batch'>('interactive');
   const [inputTab, setInputTab] = useState<InputTab>('images');
   const [isResultsOpen, setIsResultsOpen] = useState(true);
   const [threshold, setThreshold] = useState(0.5);
@@ -102,18 +102,27 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   useEffect(() => { comparisonPathRef.current = comparisonPath; }, [comparisonPath]);
   useEffect(() => { recursiveRef.current = recursive; }, [recursive]);
 
-  // The filter itself is the app store's, and is copied to `.settings.json` from there (see
-  // workshopFilterSync). Loading the file's copy over it here, as this used to, threw away
-  // whatever the viewer's Refine had changed since the Workshop last saved.
+  // The filter itself is the app store's, and is persisted in unified `settings.json`.
   const loadSettings = async () => {
     try {
-      const savedThreshold = await settingsStore.get<number>("workshop_threshold");
-      const savedRecursive = await settingsStore.get<boolean>("workshop_recursive");
+      const s = typeof api?.getSettings === "function" ? await api.getSettings() : null;
+      const savedThreshold = s?.workshop?.threshold;
+      const savedRecursive = s?.workshop?.recursive;
       if (savedThreshold != null) setThreshold(savedThreshold);
       if (savedRecursive != null) setRecursive(savedRecursive);
 
       const current = useAppStore.getState().workshopFilter;
-      if (!(await hasSavedWorkshopFilter())) {
+      const hasSaved =
+        useAppStore.getState().workshopFilterSavedAt > 0 ||
+        Boolean(
+          s?.workshop &&
+          (s.workshop.filterSavedAt > 0 ||
+            s.workshop.filter.exact_match?.length ||
+            s.workshop.filter.partial_match?.length ||
+            s.workshop.filter.exceptions?.length ||
+            s.workshop.filter.simple_exclusions?.length)
+        );
+      if (!hasSaved) {
           // A filter never set on this machine starts from the hand-kept default_*.txt lists.
           const files = [
             { key: 'exact_match', name: 'default_exact_exclusion.txt' },
@@ -126,9 +135,6 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
             try {
               const content = await api.readFilterFile(file.name);
               if (content) {
-                // Newline-separated too — hand-maintained default_*.txt files are commonly
-                // written one tag per line, and comma-only splitting glued those into a
-                // single unmatchable entry.
                 (loadedFilter as any)[file.key] = splitCommaOrNewline(content);
               }
             } catch (e) {}
@@ -146,10 +152,12 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   };
 
   const saveSettings = async () => {
-    if (!isLoaded.current) return;
-    settingsStore.set("workshop_threshold", threshold);
-    settingsStore.set("workshop_recursive", recursive);
-    await settingsStore.save();
+    if (!isLoaded.current || typeof api?.patchSettings !== "function") return;
+    try {
+      await api.patchSettings({ workshop: { threshold, recursive } });
+    } catch (e) {
+      console.warn("Failed to save workshop settings", e);
+    }
   };
 
   useEffect(() => {
@@ -566,27 +574,57 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
       title="Wildcard Workshop"
       icon={<Wand2 className="w-3.5 h-3.5 text-blue-500" />}
       panelProps={{ "data-wildcard-modal": "" } as any}
+      headerContent={
+        <div role="tablist" aria-label="Workshop mode" className={SEGMENT}>
+          <button
+            role="tab"
+            aria-selected={workshopMode === 'interactive'}
+            onClick={() => setWorkshopMode('interactive')}
+            className={`${SEGMENT_BTN} ${workshopMode === 'interactive' ? 'bg-solid-element text-white' : 'text-neutral-400 hover:text-white'}`}
+          >
+            Interactive
+          </button>
+          <button
+            role="tab"
+            aria-selected={workshopMode === 'batch'}
+            onClick={() => setWorkshopMode('batch')}
+            className={`${SEGMENT_BTN} ${workshopMode === 'batch' ? 'bg-solid-element text-white' : 'text-neutral-400 hover:text-white'}`}
+          >
+            Batch
+          </button>
+        </div>
+      }
       headerActions={
-        <button
-          onClick={() => setIsResultsOpen(!isResultsOpen)}
-          className={`${ICON_BTN} hidden lg:flex ${isResultsOpen ? 'text-blue-400' : ''}`}
-          title={isResultsOpen ? "Hide results" : "Show results"}
-          aria-label={isResultsOpen ? "Hide results" : "Show results"}
-          aria-pressed={isResultsOpen}
-        >
-          <PanelRight className="w-3.5 h-3.5" />
-        </button>
+        workshopMode === 'interactive' ? (
+          <button
+            onClick={() => setIsResultsOpen(!isResultsOpen)}
+            className={`${ICON_BTN} hidden lg:flex ${isResultsOpen ? 'text-blue-400' : ''}`}
+            title={isResultsOpen ? "Hide results" : "Show results"}
+            aria-label={isResultsOpen ? "Hide results" : "Show results"}
+            aria-pressed={isResultsOpen}
+          >
+            <PanelRight className="w-3.5 h-3.5" />
+          </button>
+        ) : undefined
       }
       status={
-        <>
-          <span className="tabular-nums whitespace-nowrap">
-            {targetPaths.length} images · {textLineCount} text lines · {results.length} results
-          </span>
-          <div className="flex-1" />
-          {loading && <span className="text-blue-400 tabular-nums shrink-0">Processing {progress.toFixed(0)}%</span>}
-        </>
+        workshopMode === 'batch' ? (
+          <span className="truncate">Extract → clean → classify → save batch output</span>
+        ) : (
+          <>
+            <span className="tabular-nums whitespace-nowrap">
+              {targetPaths.length} images · {textLineCount} text lines · {results.length} results
+            </span>
+            <div className="flex-1" />
+            {loading && <span className="text-blue-400 tabular-nums shrink-0">Processing {progress.toFixed(0)}%</span>}
+          </>
+        )
       }
     >
+      {workshopMode === 'batch' ? (
+        <WorkshopBatchPanel />
+      ) : (
+      <>
       {/* Desktop: three side-by-side rails. Below `lg` the same three regions stack into one
           scrolling column — the rails are never duplicated, only re-flowed. */}
       <div className="flex flex-1 min-h-0 overflow-hidden max-lg:flex-col max-lg:overflow-y-auto max-lg:scrollbar-thin">
@@ -715,6 +753,8 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
           />
         </aside>
       </div>
+      </>
+      )}
     </ToolShell>
 
       {showRefiner && (

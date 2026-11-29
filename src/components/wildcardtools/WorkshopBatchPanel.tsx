@@ -1,20 +1,17 @@
 import { useState, useEffect } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Play, RefreshCw, Layers } from 'lucide-react';
+import { api, toBackendPath, type WorkshopBatchResult } from '../../api';
 import { useToast } from '../Toast';
-import { useAppStore } from '../../store/useAppStore';
-import { settingsStore } from '../../api/settings';
+import { useAppStore, DEFAULT_PIPELINE_SETTINGS, type WildcardPipelineSettings } from '../../store/useAppStore';
 import { loadClassifierPreset, listClassifierPresets } from '../tagclassifier/presets';
-import { runWildcardPipeline, formatDateStamp } from '../../api/wildcardPipeline';
-import type { PipelineResult } from '../../api/wildcardPipeline';
-import type { WildcardPipelineSettings } from '../../store/types';
-import { DEFAULT_PIPELINE_SETTINGS } from '../../store/types';
 import { LABEL } from '../ui/tokens';
 import {
   FolderField, SliderField, SelectField, ToggleField, SegmentField,
   RunButton, StatusBox, GroupLabel,
-} from './fields';
-import { WorkshopFilterApplied } from './WorkshopFilterLink';
+} from '../toolkit/fields';
+import { WorkshopFilterApplied } from '../toolkit/WorkshopFilterLink';
 
 type SeparationMode = WildcardPipelineSettings['separationMode'];
 
@@ -25,19 +22,25 @@ const SEPARATION_HINT: Record<SeparationMode, string> = {
   split: 'Both lanes, split by a sfw_/nsfw_ filename token.',
 };
 
-/** "Extract → Clean → Classify → Save" batch runner. Config left, run log right. */
-export const PipelinePanel = () => {
-  const [cfg, setCfg] = useState(DEFAULT_PIPELINE_SETTINGS as WildcardPipelineSettings);
-  const [presets, setPresets] = useState([] as string[]);
+function formatDateStamp(): string {
+  const d = new Date();
+  const yy = String(d.getFullYear()).slice(2);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yy}${mm}${dd}`;
+}
+
+/** Workshop Batch mode: Extract -> Clean -> Classify -> Save via Rust `run_workshop_batch`. */
+export const WorkshopBatchPanel = () => {
+  const [cfg, setCfg] = useState<WildcardPipelineSettings>(DEFAULT_PIPELINE_SETTINGS);
+  const [presets, setPresets] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [step, setStep] = useState('');
-  const [lastResult, setLastResult] = useState(
-    null as ({ ok: true } & PipelineResult) | { ok: false; error: string } | null
-  );
+  const [lastResult, setLastResult] = useState<
+    ({ ok: true } & WorkshopBatchResult) | { ok: false; error: string } | null
+  >(null);
   const [loaded, setLoaded] = useState(false);
-  // Register names of the selected preset (null = none). When present, output is
-  // partitioned by register and the SFW/NSFW mode control is redundant.
-  const [presetRegisters, setPresetRegisters] = useState(null as string[] | null);
+  const [presetRegisters, setPresetRegisters] = useState<string[] | null>(null);
 
   const workshopFilter = useAppStore(s => s.workshopFilter);
   const nsfwTags = useAppStore(s => s.mobileServerSettings.nsfwTags);
@@ -45,19 +48,49 @@ export const PipelinePanel = () => {
 
   useEffect(() => {
     const init = async () => {
-      const saved = await settingsStore.get<WildcardPipelineSettings>('pipeline_settings');
-      // Merge over defaults so settings saved before a field existed get the new default.
-      if (saved) setCfg({ ...DEFAULT_PIPELINE_SETTINGS, ...saved });
+      try {
+        if (typeof api?.getSettings === 'function') {
+          const s = await api.getSettings();
+          if (s?.pipeline) setCfg({ ...DEFAULT_PIPELINE_SETTINGS, ...s.pipeline });
+        }
+      } catch { /* fallback to defaults */ }
       try { setPresets(await listClassifierPresets()); } catch {}
       setLoaded(true);
     };
     init();
+
+    const unlistenProgress = listen<any>('pipeline-progress', (event) => {
+      const p = event.payload;
+      if (typeof p === 'string') {
+        setStep(p);
+      } else if (p && typeof p === 'object') {
+        const msg = typeof p.stage === 'string'
+          ? p.stage
+          : typeof p.message === 'string'
+            ? p.message
+            : '';
+        const pct = typeof p.pct === 'number'
+          ? p.pct
+          : typeof p.progress === 'number'
+            ? p.progress
+            : null;
+        if (pct != null && msg) setStep(`${msg} (${Math.round(pct)}%)`);
+        else if (msg) setStep(msg);
+        else if (pct != null) setStep(`${Math.round(pct)}%`);
+      }
+    });
+
+    return () => {
+      unlistenProgress.then(f => f());
+    };
   }, []);
 
   useEffect(() => {
-    if (!loaded) return;
-    settingsStore.set('pipeline_settings', cfg);
-    settingsStore.save();
+    if (!loaded || typeof api?.patchSettings !== 'function') return;
+    const timer = setTimeout(() => {
+      void api.patchSettings({ pipeline: cfg }).catch(() => {});
+    }, 300);
+    return () => clearTimeout(timer);
   }, [cfg, loaded]);
 
   useEffect(() => {
@@ -84,9 +117,23 @@ export const PipelinePanel = () => {
     setLastResult(null);
     setStep('');
     try {
-      const result = await runWildcardPipeline({ ...cfg, workshopFilter, nsfwTags }, s => setStep(s));
+      const result = await api.runWorkshopBatch({
+        sourceFolder: toBackendPath(cfg.sourceFolder),
+        outputFolder: toBackendPath(cfg.outputFolder),
+        recursive: cfg.recursive,
+        presetName: cfg.presetName,
+        preset: null,
+        prompts: null,
+        workshopThreshold: cfg.workshopThreshold,
+        workshopFilter,
+        removeDuplicates: cfg.removeDuplicates,
+        separationMode: cfg.separationMode,
+        nsfwTags,
+        saveRaw: cfg.saveRaw,
+        datePrefix: cfg.datePrefix,
+      });
       setLastResult({ ok: true, ...result });
-      showToast(`Pipeline done — ${result.savedFiles.length} file(s) saved`, 'success');
+      showToast(`Batch done — ${result.savedFiles.length} file(s) saved`, 'success');
     } catch (e: any) {
       const msg = e?.message ?? String(e);
       setLastResult({ ok: false, error: msg });
@@ -181,7 +228,7 @@ export const PipelinePanel = () => {
             disabled={running || !cfg.sourceFolder || !cfg.outputFolder}
             running={running}
             runningLabel="Running…"
-            label="Run pipeline"
+            label="Run batch"
             icon={<Play className="w-3.5 h-3.5" />}
           />
           <button
@@ -231,7 +278,7 @@ export const PipelinePanel = () => {
         )}
 
         {!running && !lastResult && (
-          <p className={`${LABEL} p-2`}>Run the pipeline to see its output here</p>
+          <p className={`${LABEL} p-2`}>Run the batch pipeline to see its output here</p>
         )}
       </div>
     </div>

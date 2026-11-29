@@ -20,46 +20,20 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 comfy-core = { path = "../crates/comfy-core" }
+prompt-engine = { path = "../crates/prompt-engine" }
+mobile-core = { path = "../crates/mobile-core" }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-img-parts = "0.3.0"
-# libwebp, for lossy WebP: the `image` crate only encodes lossless WebP.
-webp = { version = "0.3.1", default-features = false }
-kamadak-exif = "0.5.5"
-flate2 = "1.0"
-walkdir = "2.5.0"
-rayon = "1.11.0"
-image = "0.25.9"
-chrono = "0.4.43"
 tauri-plugin-dialog = "2.6.0"
 tauri-plugin-fs = "2.4.5"
-rusqlite = { version = "0.38.0", features = ["bundled"] }
 tauri-plugin-store = "2.4.2"
-lazy_static = "1.5.0"
-base64 = "0.22.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = "0.25.9"
 log = "0.4"
-fern = "0.7"
-arboard = "3.6.1"
-reqwest = { version = "0.12", features = ["json", "multipart"] }
-percent-encoding = "2.3.2"
-hmac = "0.12.1"
-sha2 = "0.10"
-regex = "1.11.1"
-notify = "8.2.0"
-keyring = "2"
-axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
-tokio-stream = { version = "0.1", features = ["sync"] }
-tower-http = { version = "0.5", features = ["cors", "fs"] }
+tokio-util = "0.7"
 
 [dev-dependencies]
 tempfile = "3.25.0"
 rand = "0.8.5"
-
-
-# `feed_standalone` is set by the NAS server (nas-feed/), which compiles the mobile server and
-# its helper modules without Tauri.
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feed_standalone)'] }

@@ -17,29 +17,103 @@ export const splitLines = (input: string): string[] =>
 export const splitCommaTrimNonEmpty = (input: string): string[] =>
   input.split(',').map(s => s.trim()).filter(Boolean);
 
+/** Remove unbalanced leading `{` or trailing `}` from a tag string (mirrors `comfy_core::paths::remove_unbalanced_braces`). */
+export const removeUnbalancedBraces = (s: string): string => {
+  const trimmed = s.trim();
+  if (!trimmed) return '';
+  const chars = Array.from(trimmed);
+  for (;;) {
+    let openCount = 0;
+    let closeCount = 0;
+    for (const c of chars) {
+      if (c === '{') openCount++;
+      else if (c === '}') closeCount++;
+    }
+    if (openCount === closeCount) break;
+    let changed = false;
+    if (openCount > closeCount && chars[0] === '{') {
+      chars.shift();
+      changed = true;
+    } else if (closeCount > openCount && chars[chars.length - 1] === '}') {
+      chars.pop();
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  return chars.join('').trim();
+};
+
+const isControlChar = (ch: string): boolean => {
+  const code = ch.charCodeAt(0);
+  return code < 0x20 || code === 0x7f;
+};
+
+/** True when `rest` immediately after `<` starts a `<3` heart emoticon rather than a syntax token. */
+const isHeartEmoticonAfterLt = (rest: string): boolean =>
+  /^3(?:$|[,.!?)~\s\x00-\x1f\x7f])/.test(rest);
+
 /**
- * Decompose a generation prompt into tags, isolating LoRA/embedding tokens like
- * `<lora:name:1.0>` as their own tags even when no comma separates them from a neighbouring
- * tag. Mirrors the backend `split_prompt_tags` (wildcard/utils.rs) so the Refine-Tags list
- * and Workshop output agree. Without this, a trailing `tag<lora:...>` glues the real tag to
- * the LoRA, and a contains-based exclusion matching "lora" would drop both.
+ * Decompose a generation prompt into tags, matching `comfy_core::paths::split_prompt_tags`:
+ * splits on `,` and control characters, isolates balanced `<...>` tokens on the same line
+ * (preserving internal commas like `<lora:foo,bar:1.0>`), keeps `<3` emoticons and unclosed
+ * `<` literal, trims, balances edge braces, and drops empties.
  */
-export const splitPromptTags = (prompt: string): string[] =>
-  prompt
-    .replace(/<[^>]*>/g, m => `,${m},`)
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
+export const splitPromptTags = (prompt: string): string[] => {
+  const out: string[] = [];
+  let buf = '';
+
+  const pushBuf = () => {
+    if (buf.length > 0) {
+      const cleaned = removeUnbalancedBraces(buf);
+      if (cleaned.length > 0) out.push(cleaned);
+      buf = '';
+    }
+  };
+
+  for (let i = 0; i < prompt.length; i++) {
+    const ch = prompt[i];
+    if (ch === ',' || isControlChar(ch)) {
+      pushBuf();
+    } else if (ch === '<') {
+      const rest = prompt.slice(i + 1);
+      let closeRel = -1;
+      if (!isHeartEmoticonAfterLt(rest)) {
+        for (let j = 0; j < rest.length; j++) {
+          const nc = rest[j];
+          if (nc === '>') {
+            closeRel = j;
+            break;
+          }
+          if (nc === '<' || nc === '\r' || nc === '\n' || isControlChar(nc)) {
+            break;
+          }
+        }
+      }
+      if (closeRel >= 0) {
+        pushBuf();
+        const token = prompt.slice(i, i + 1 + closeRel + 1);
+        i = i + 1 + closeRel;
+        const cleaned = removeUnbalancedBraces(token);
+        if (cleaned.length > 0) out.push(cleaned);
+      } else {
+        buf += '<';
+      }
+    } else {
+      buf += ch;
+    }
+  }
+  pushBuf();
+  return out;
+};
 
 /**
  * Whether a tag is generator syntax rather than a describing tag — `<lora:name:1.0>`,
- * `<embedding:foo>`, and friends. Mirrors the backend `is_prompt_syntax_token`
- * (wildcard/utils.rs). Boorus index by content tag, so these are never worth searching for.
- * Both delimiters are required so the booru tag `<3` stays a tag.
+ * `<embedding:foo>`, and friends. Mirrors `comfy_core::paths::is_prompt_syntax_token`.
+ * Requires length > 2 so `"<>"` and `"<3"` return `false`.
  */
 export const isPromptSyntaxToken = (tag: string): boolean => {
   const t = tag.trim();
-  return t.startsWith('<') && t.endsWith('>');
+  return t.length > 2 && t.startsWith('<') && t.endsWith('>');
 };
 
 /** Set-union of two string lists, preserving first-seen order. */

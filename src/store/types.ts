@@ -734,6 +734,8 @@ export interface SettingsSlice {
   setBatchSidebarWidth: (width: number) => void;
   setBatchColumns: (columns: number) => void;
   setGraphMetadataFallback: (enabled: boolean) => void;
+  mobileServerError: string | null;
+  setMobileServerError: (err: string | null) => void;
 }
 
 export interface WorkshopSlice {

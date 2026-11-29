@@ -7,17 +7,11 @@ pub use comfy_core::metadata::{
     ImageMetadata,
 };
 
-#[cfg(feed_standalone)]
-#[allow(unused_imports)]
-pub use comfy_core::metadata::set_graph_metadata_fallback;
-
-#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub async fn set_graph_metadata_fallback(enabled: bool) {
     comfy_core::metadata::set_graph_metadata_fallback(enabled);
 }
 
-#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub async fn get_metadata(
     app_handle: tauri::AppHandle,
@@ -31,7 +25,6 @@ pub async fn get_metadata(
     .map_err(|e| e.to_string())?
 }
 
-#[cfg(not(feed_standalone))]
 fn metadata_for(db_state: &crate::db::DbState, path: String) -> Result<ImageMetadata, String> {
     if let Ok(Some(meta)) = db_state.read(|db| db.get_metadata(&path).map_err(|e| e.to_string())) {
         return Ok(meta);

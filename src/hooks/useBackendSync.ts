@@ -1,57 +1,76 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { initUnifiedSettings } from '../api/settings';
 import { useAppStore } from '../store/useAppStore';
 import { sharedRecentFolders } from '../store/types';
-import { startWorkshopFilterSync } from '../store/workshopFilterSync';
 
 type ShowToast = (message: string, type?: 'success' | 'error' | 'info') => void;
 
 /**
- * Settings the backend (or `.settings.json`) keeps a copy of, pushed down whenever they change:
- * the mobile server's, the Workshop filter, and the metadata-graph preference.
+ * Hydrates the store from Rust-owned `settings.json` (running the 1-time `localStorage`
+ * migration when needed), then pushes backend-owned runtime preferences (mobile server &
+ * graph-metadata fallback) only after hydration completes.
  */
 export const useBackendSync = (showToast: ShowToast) => {
   const mobileServerSettings = useAppStore(s => s.mobileServerSettings);
   const recentFolders = useAppStore(s => s.recentFolders);
   const graphMetadataFallback = useAppStore(s => s.graphMetadataFallback);
+  const setMobileServerError = useAppStore(s => s.setMobileServerError);
+
+  const [settingsReady, setSettingsReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    initUnifiedSettings()
+      .catch(e => {
+        console.warn('Unified settings init failed:', e);
+      })
+      .finally(() => {
+        if (!cancelled) setSettingsReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Mobile Server Sync — push settings + recent folders to the backend whenever
-  // either changes. Only surface a success toast when the user actually changed the
-  // server settings (object identity changes), not on every recentFolders update
-  // (e.g. opening a folder), which would otherwise spam the toast on each folder open.
+  // either changes, gated on unified settings hydration. Only surface a success toast
+  // when the user changed server settings after initial startup sync.
+  const didInitialServerSync = useRef(false);
   const prevServerSettings = useRef(mobileServerSettings);
   useEffect(() => {
-    const settingsChanged = prevServerSettings.current !== mobileServerSettings;
+    if (!settingsReady) return;
+    const isInitial = !didInitialServerSync.current;
+    didInitialServerSync.current = true;
+    const settingsChanged = !isInitial && prevServerSettings.current !== mobileServerSettings;
     prevServerSettings.current = mobileServerSettings;
+
     api.updateMobileServer(
       { ...mobileServerSettings, authorizedFolders: mobileServerSettings.authorizedFolders || [] },
       sharedRecentFolders(mobileServerSettings, recentFolders)
     )
-    .then(() => {
-      if (mobileServerSettings.enabled && settingsChanged) {
+    .then((status) => {
+      const err = status?.lastError ?? null;
+      setMobileServerError(err);
+      if (err) {
+        showToast(`Server Sync Error: ${err}`, "error");
+      } else if (mobileServerSettings.enabled && settingsChanged) {
         showToast("Mobile server sync success", "info");
       }
     })
     .catch(e => {
       console.error("Failed to update mobile server:", e);
+      setMobileServerError(String(e));
       showToast(`Server Sync Error: ${e}`, "error");
     });
-  }, [mobileServerSettings, recentFolders]);
-
-  // The Workshop filter is the store's; the copy in `.settings.json` follows it from here, whoever
-  // changes it (the Workshop, or the viewer's Refine button).
-  useEffect(() => {
-    let stop: (() => void) | undefined;
-    let unmounted = false;
-    startWorkshopFilterSync().then(s => { if (unmounted) s(); else stop = s; });
-    return () => { unmounted = true; stop?.(); };
-  }, []);
+  }, [settingsReady, mobileServerSettings, recentFolders, setMobileServerError, showToast]);
 
   // The metadata parser runs in the backend, including on the background indexing thread,
-  // so the graph-fallback preference is pushed down rather than passed per call.
+  // so the graph-fallback preference is pushed down after settings hydration.
   useEffect(() => {
+    if (!settingsReady) return;
     api.setGraphMetadataFallback(graphMetadataFallback).catch(e =>
       console.error("Failed to apply metadata fallback setting:", e)
     );
-  }, [graphMetadataFallback]);
+  }, [settingsReady, graphMetadataFallback]);
 };

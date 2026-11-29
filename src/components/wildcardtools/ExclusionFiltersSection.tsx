@@ -3,7 +3,7 @@ import { ChevronDown, FileUp, Save, RefreshCw } from "lucide-react";
 import { FilterState, TagFacts } from "../../store/useAppStore";
 import { tagExclusionReason } from "./filterState";
 import { LABEL, ICON_BTN } from "../ui/tokens";
-import { computeReach, TagSortMode } from "../ui/tagReach";
+import { useTagReach, TagSortMode } from "../ui/tagReach";
 import { TagPickerGrid, TagSortToggle, TagSearchField, TagVisual } from "../ui/TagPickerGrid";
 import { TagInput } from "../ui/TagInput";
 
@@ -54,7 +54,7 @@ export const ExclusionFiltersSection = ({
   const [sortMode, setSortMode] = useState('reach' as TagSortMode);
   const [query, setQuery] = useState('');
 
-  const reach = useMemo(() => computeReach(uniqueTags), [uniqueTags]);
+  const reach = useTagReach(uniqueTags);
   const activeList = LISTS.find(l => l.id === target)!;
   const entries = filter[target] as string[];
 

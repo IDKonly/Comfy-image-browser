@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import { api } from "../../api";
+
 /**
  * How many tags in a dataset a keyword would claim if selected.
  *
@@ -10,16 +13,9 @@
  *
  * Tags are expected pre-lowercased by the caller, so no case folding happens here.
  *
- * Comparing every pair is O(n²) and blocks the main thread on real datasets — a folder
- * yielding 20k unique tags measured at ~2.6s, which the Library grid pays on mount. So the
- * candidates are narrowed first: any tag containing `candidate` must contain *every* bigram
- * of `candidate`, so the rarest of those bigrams gives a superset of the answer that is
- * usually a small fraction of the corpus. Each survivor is still verified with `includes`,
- * making this exactly equivalent to the pairwise scan — just ~16x faster at 20k tags
- * (2.6s → 160ms), and more as the corpus grows.
- *
- * Tags are sorted by length so `j >= i` cheaply skips everything too short to contain the
- * candidate. One-character tags have no bigram and fall back to the direct scan.
+ * Comparing every pair is O(n²) and blocks the main thread on real datasets. Runtime UI
+ * callers use `useTagReach(uniqueTags)` to offload this to Rust `compute_reach`, while
+ * synchronous `computeReach` remains available for unit tests and offline fallback.
  */
 export const computeReach = (uniqueTags: string[]): Map<string, number> => {
   const byLength = [...uniqueTags].sort((a, b) => a.length - b.length);
@@ -69,6 +65,49 @@ export const computeReach = (uniqueTags: string[]): Map<string, number> => {
     }
     reach.set(candidate, n);
   }
+  return reach;
+};
+
+/**
+ * React hook computing tag reach via Rust `compute_reach` IPC, falling back to
+ * synchronous JS `computeReach` if the IPC command is unavailable or fails.
+ */
+export const useTagReach = (uniqueTags: string[]): Map<string, number> => {
+  const [reach, setReach] = useState<Map<string, number>>(() =>
+    uniqueTags.length === 0
+      ? new Map()
+      : typeof api?.computeReach === "function"
+        ? new Map()
+        : computeReach(uniqueTags)
+  );
+
+  useEffect(() => {
+    if (uniqueTags.length === 0) {
+      setReach(new Map());
+      return;
+    }
+    if (typeof api?.computeReach !== "function") {
+      setReach(computeReach(uniqueTags));
+      return;
+    }
+    let cancelled = false;
+    api.computeReach(uniqueTags)
+      .then((rec) => {
+        if (cancelled) return;
+        if (rec && typeof rec === "object") {
+          setReach(new Map(Object.entries(rec)));
+        } else {
+          setReach(computeReach(uniqueTags));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setReach(computeReach(uniqueTags));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [uniqueTags]);
+
   return reach;
 };
 

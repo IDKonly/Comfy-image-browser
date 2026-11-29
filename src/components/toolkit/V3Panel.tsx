@@ -5,6 +5,7 @@ import { Copy, FileDown, FolderOpen, RefreshCw, RotateCcw, Send, Sparkles, Wand2
 import { api } from '../../api';
 import {
   v3Produce,
+  v3Cancel,
   v3RetrainStatus,
   v3MarkSortedFolder,
   v3RetrainRun,
@@ -17,7 +18,6 @@ import {
   V3RetrainReport,
   V3RetrainStatus,
 } from '../../api/v3';
-import { settingsStore } from '../../api/settings';
 import { useToast } from '../Toast';
 import {
   SliderField,
@@ -154,8 +154,14 @@ export const V3Panel = () => {
 
   useEffect(() => {
     (async () => {
-      const saved = await settingsStore.get<Partial<V3Settings>>('v3_producer');
-      if (saved) setCfg({ ...DEFAULTS, ...saved });
+      try {
+        if (typeof api?.getSettings === 'function') {
+          const s = await api.getSettings();
+          if (s?.aiComposer) setCfg({ ...DEFAULTS, ...s.aiComposer });
+        }
+      } catch {
+        /* fallback to defaults */
+      }
       setLoaded(true);
     })();
     const unlistenProduce = listen<number>('v3-produce-progress', event => {
@@ -185,9 +191,11 @@ export const V3Panel = () => {
   }, []);
 
   useEffect(() => {
-    if (!loaded) return;
-    settingsStore.set('v3_producer', cfg);
-    settingsStore.save();
+    if (!loaded || typeof api?.patchSettings !== 'function') return;
+    const timer = setTimeout(() => {
+      void api.patchSettings({ aiComposer: cfg }).catch(() => {});
+    }, 300);
+    return () => clearTimeout(timer);
   }, [cfg, loaded]);
 
   const update = (patch: Partial<V3Settings>) => setCfg(prev => ({ ...prev, ...patch }));
@@ -293,7 +301,9 @@ export const V3Panel = () => {
   }, [rightTab, retrainStatus, statusLoading, statusError, refreshStatus]);
 
   const cancelActiveRun = () => {
-    // TODO(M1.2): invoke backend v3_cancel when ml_worker lands
+    if (typeof v3Cancel === 'function') {
+      void v3Cancel().catch(() => {});
+    }
     runTokenRef.current += 1;
     sendTokenRef.current += 1;
     retrainTokenRef.current += 1;

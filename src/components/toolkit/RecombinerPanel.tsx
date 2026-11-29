@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { Scan, Shuffle, Dices, Pin, Search, FileDown } from 'lucide-react';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from '../../api';
-import { settingsStore } from '../../api/settings';
 import {
   DEFAULT_RECOMBINER_SETTINGS,
   type ConflictRuleInfo,
@@ -263,8 +262,14 @@ export const RecombinerPanel = () => {
 
   useEffect(() => {
     (async () => {
-      const saved = await settingsStore.get<RecombinerSettings>('recombiner_settings');
-      if (saved) setCfg({ ...DEFAULT_RECOMBINER_SETTINGS, ...saved });
+      try {
+        if (typeof api?.getSettings === 'function') {
+          const s = await api.getSettings();
+          if (s?.recombiner) setCfg({ ...DEFAULT_RECOMBINER_SETTINGS, ...s.recombiner });
+        }
+      } catch {
+        /* fallback to defaults */
+      }
       try {
         const [cat, ruleList] = await Promise.all([
           api.recombineLexiconCatalog(),
@@ -280,9 +285,11 @@ export const RecombinerPanel = () => {
   }, []);
 
   useEffect(() => {
-    if (!loaded) return;
-    settingsStore.set('recombiner_settings', cfg);
-    settingsStore.save();
+    if (!loaded || typeof api?.patchSettings !== 'function') return;
+    const timer = setTimeout(() => {
+      void api.patchSettings({ recombiner: cfg }).catch(() => {});
+    }, 300);
+    return () => clearTimeout(timer);
   }, [cfg, loaded]);
 
   const update = (patch: Partial<RecombinerSettings>) => setCfg(prev => ({ ...prev, ...patch }));
@@ -459,6 +466,7 @@ export const RecombinerPanel = () => {
           includeDisabled: false,
           includeComments: true,
           disabledRules: cfg.disabledRules,
+          enabledExtraRules: cfg.enabledExtraRules,
         })
       );
     }, false);

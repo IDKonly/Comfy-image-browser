@@ -2,23 +2,32 @@
 mod benchmarks {
     use std::time::Instant;
     use crate::metadata::read_metadata;
-    use std::path::Path;
-    use walkdir::WalkDir;
+    use std::path::{Path, PathBuf};
     use std::fs::File;
     use std::io::Read;
+
+    fn walk_files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                out.extend(walk_files(&p));
+            } else if p.is_file() {
+                out.push(p);
+            }
+        }
+        out
+    }
 
     #[test]
     fn benchmark_metadata_extraction() {
         let test_dir = Path::new("../test");
         if !test_dir.exists() { return; }
 
-        let paths: Vec<_> = WalkDir::new(test_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .map(|e| e.path().to_path_buf())
-            .take(10)
-            .collect();
+        let paths: Vec<_> = walk_files(test_dir).into_iter().take(10).collect();
 
         if paths.is_empty() { return; }
 
@@ -37,14 +46,12 @@ mod benchmarks {
         let test_dir = Path::new("../test");
         if !test_dir.exists() { return; }
 
-        let paths: Vec<_> = WalkDir::new(test_dir)
+        let paths: Vec<_> = walk_files(test_dir)
             .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
             // test/ also holds scripts (the mobile mock and touch checks), which aren't images.
-            .filter(|e| e.path().extension().and_then(|x| x.to_str())
+            .filter(|p| p.extension().and_then(|x| x.to_str())
                 .is_some_and(|x| ["png", "jpg", "jpeg", "webp"].contains(&x.to_lowercase().as_str())))
-            .map(|e| e.path().to_string_lossy().to_string())
+            .map(|p| p.to_string_lossy().to_string())
             .take(5)
             .collect();
 
@@ -66,12 +73,7 @@ mod benchmarks {
         let test_dir = Path::new("../test");
         if !test_dir.exists() { return; }
 
-        let paths: Vec<_> = WalkDir::new(test_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .map(|e| e.path().to_path_buf())
-            .collect();
+        let paths = walk_files(test_dir);
 
         if paths.is_empty() { return; }
 

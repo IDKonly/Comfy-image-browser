@@ -22,46 +22,33 @@ pub(crate) fn validate_paths(
     Ok(root_path)
 }
 
-fn batch_result_to_ipc(res: MoveBatchResult) -> Result<(), String> {
-    if res.failed.is_empty() {
-        Ok(())
-    } else {
-        let msgs: Vec<String> = res
-            .failed
-            .into_iter()
-            .map(|f| format!("{}: {}", f.path, f.error))
-            .collect();
-        Err(msgs.join("; "))
-    }
-}
-
-/// Helper preserved for `mobile_server::FeedHost`.
-pub fn delete_to_trash_impl(db_state: &DbState, paths: Vec<String>) -> Result<(), String> {
-    let res = comfy_core::file_ops::delete_to_trash(db_state, &paths)?;
-    batch_result_to_ipc(res)
-}
-
-/// Helper preserved for `mobile_server::FeedHost`.
-pub fn move_to_keep_impl(db_state: &DbState, paths: Vec<String>) -> Result<(), String> {
-    let res = comfy_core::file_ops::move_to_keep(db_state, &paths)?;
-    batch_result_to_ipc(res)
-}
-
 #[tauri::command]
-pub async fn delete_to_trash(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+pub async fn delete_to_trash(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> Result<MoveBatchResult, String> {
+    if paths.is_empty() {
+        return Ok(MoveBatchResult::default());
+    }
     tokio::task::spawn_blocking(move || {
         validate_paths(&paths, &app.state::<WatcherState>())?;
-        delete_to_trash_impl(&app.state::<DbState>(), paths)
+        comfy_core::file_ops::delete_to_trash(&app.state::<DbState>(), &paths)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn move_to_keep(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+pub async fn move_to_keep(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> Result<MoveBatchResult, String> {
+    if paths.is_empty() {
+        return Ok(MoveBatchResult::default());
+    }
     tokio::task::spawn_blocking(move || {
         validate_paths(&paths, &app.state::<WatcherState>())?;
-        move_to_keep_impl(&app.state::<DbState>(), paths)
+        comfy_core::file_ops::move_to_keep(&app.state::<DbState>(), &paths)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -72,19 +59,18 @@ pub async fn move_files_to_folder(
     app: tauri::AppHandle,
     paths: Vec<String>,
     folder_name: String,
-) -> Result<(), String> {
+) -> Result<MoveBatchResult, String> {
     if paths.is_empty() {
-        return Ok(());
+        return Ok(MoveBatchResult::default());
     }
     tokio::task::spawn_blocking(move || {
         let dest_root = validate_paths(&paths, &app.state::<WatcherState>())?;
-        let res = comfy_core::file_ops::move_files_to_folder(
+        comfy_core::file_ops::move_files_to_folder(
             &app.state::<DbState>(),
             &dest_root,
             &paths,
             &folder_name,
-        )?;
-        batch_result_to_ipc(res)
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -167,16 +153,7 @@ mod tests {
     use comfy_core::file_ops::{FailedItem, MovedItem};
 
     #[test]
-    fn batch_result_to_ipc_errors_when_any_item_failed() {
-        let ok = MoveBatchResult {
-            moved: vec![MovedItem {
-                from: "a.png".into(),
-                to: "_Keep/a.png".into(),
-            }],
-            failed: Vec::new(),
-        };
-        assert!(batch_result_to_ipc(ok).is_ok());
-
+    fn move_batch_result_preserves_partial_success_and_failure_in_camel_case() {
         let partial = MoveBatchResult {
             moved: vec![MovedItem {
                 from: "a.png".into(),
@@ -187,7 +164,10 @@ mod tests {
                 error: "File does not exist".into(),
             }],
         };
-        let err = batch_result_to_ipc(partial).unwrap_err();
-        assert!(err.contains("missing.png"));
+        let json = serde_json::to_value(&partial).unwrap();
+        assert_eq!(json["moved"][0]["from"], "a.png");
+        assert_eq!(json["moved"][0]["to"], "_Keep/a.png");
+        assert_eq!(json["failed"][0]["path"], "missing.png");
+        assert_eq!(json["failed"][0]["error"], "File does not exist");
     }
 }

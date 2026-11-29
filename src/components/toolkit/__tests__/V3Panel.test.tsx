@@ -4,6 +4,7 @@ import { V3Panel } from '../V3Panel';
 
 const mocks = vi.hoisted(() => ({
   v3Produce: vi.fn(),
+  v3Cancel: vi.fn(),
   v3RetrainStatus: vi.fn(),
   v3MarkSortedFolder: vi.fn(),
   v3RetrainRun: vi.fn(),
@@ -13,14 +14,14 @@ const mocks = vi.hoisted(() => ({
   dialogOpen: vi.fn(),
   dialogConfirm: vi.fn(),
   showToast: vi.fn(),
-  settingsGet: vi.fn(),
-  settingsSet: vi.fn(),
-  settingsSave: vi.fn(),
+  getSettings: vi.fn(),
+  patchSettings: vi.fn(),
   listen: vi.fn(),
 }));
 
 vi.mock('../../../api/v3', () => ({
   v3Produce: mocks.v3Produce,
+  v3Cancel: mocks.v3Cancel,
   v3RetrainStatus: mocks.v3RetrainStatus,
   v3MarkSortedFolder: mocks.v3MarkSortedFolder,
   v3RetrainRun: mocks.v3RetrainRun,
@@ -29,11 +30,11 @@ vi.mock('../../../api/v3', () => ({
   v3ComfySend: mocks.v3ComfySend,
 }));
 
-vi.mock('../../../api/settings', () => ({
-  settingsStore: {
-    get: mocks.settingsGet,
-    set: mocks.settingsSet,
-    save: mocks.settingsSave,
+vi.mock('../../../api', () => ({
+  api: {
+    saveToFile: vi.fn(),
+    getSettings: mocks.getSettings,
+    patchSettings: mocks.patchSettings,
   },
 }));
 
@@ -91,7 +92,9 @@ describe('V3Panel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.dialogConfirm.mockResolvedValue(true);
-    mocks.settingsGet.mockResolvedValue(null);
+    mocks.getSettings.mockResolvedValue(null);
+    mocks.patchSettings.mockResolvedValue({});
+    mocks.v3Cancel.mockResolvedValue(undefined);
     mocks.listen.mockResolvedValue(() => {});
     mocks.v3Produce.mockResolvedValue(['1girl, solo, hatsune miku, outdoors, smile']);
     mocks.v3RetrainStatus.mockResolvedValue(sampleStatus);

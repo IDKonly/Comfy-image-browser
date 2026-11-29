@@ -41,4 +41,6 @@ export const createSettingsSlice: AppSliceCreator<SettingsSlice> = (set) => ({
   setBatchSidebarWidth: (width) => set({ batchSidebarWidth: Math.round(width) }),
   setBatchColumns: (columns) => set({ batchColumns: clampColumns(columns) }),
   setGraphMetadataFallback: (graphMetadataFallback) => set({ graphMetadataFallback }),
+  mobileServerError: null,
+  setMobileServerError: (mobileServerError) => set({ mobileServerError }),
 });

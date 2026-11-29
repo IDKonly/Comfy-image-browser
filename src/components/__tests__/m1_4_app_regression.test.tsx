@@ -48,15 +48,9 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 }));
 
 vi.mock('../../api/settings', () => ({
-  settingsStore: {
-    get: vi.fn(async () => null),
-    set: vi.fn(async () => undefined),
-    save: vi.fn(async () => undefined),
-  },
-}));
-
-vi.mock('../../store/workshopFilterSync', () => ({
-  startWorkshopFilterSync: vi.fn(async () => () => {}),
+  initUnifiedSettings: vi.fn(async () => null),
+  isUnifiedSettingsHydrated: () => true,
+  collectLegacyFrontendPayload: () => ({}),
 }));
 
 vi.mock('../ZoomPanViewer', () => ({
@@ -135,7 +129,9 @@ describe('M1.4 App.tsx regressions (Challenger & Reviewer R2)', () => {
     apiMocks.getBatchKeys.mockResolvedValue({});
     apiMocks.getTagSuggestions.mockResolvedValue([]);
     apiMocks.updateScanFocus.mockResolvedValue(undefined);
-    apiMocks.updateMobileServer.mockResolvedValue(undefined);
+    apiMocks.updateMobileServer.mockResolvedValue({
+      running: false, boundPort: null, localOnly: true, url: null, lastError: null,
+    });
     apiMocks.setGraphMetadataFallback.mockResolvedValue(undefined);
     apiMocks.refreshNasMapping.mockResolvedValue(undefined);
   });
@@ -219,7 +215,7 @@ describe('M1.4 App.tsx regressions (Challenger & Reviewer R2)', () => {
   });
 
   it('guards rapid double handleDelete while IPC is pending and removes only the first image', async () => {
-    const pending = deferred<void>();
+    const pending = deferred<{ moved: { from: string; to: string }[]; failed: { path: string; error: string }[] }>();
     apiMocks.deleteToTrash.mockReturnValue(pending.promise);
 
     useAppStore.setState({
@@ -240,7 +236,7 @@ describe('M1.4 App.tsx regressions (Challenger & Reviewer R2)', () => {
     expect(apiMocks.deleteToTrash).toHaveBeenCalledWith(['C:/out/a.png']);
 
     await act(async () => {
-      pending.resolve();
+      pending.resolve({ moved: [{ from: 'C:/out/a.png', to: 'C:/out/_Trash/a.png' }], failed: [] });
       await Promise.resolve();
     });
 
@@ -249,7 +245,7 @@ describe('M1.4 App.tsx regressions (Challenger & Reviewer R2)', () => {
   });
 
   it('guards rapid double handleKeep while IPC is pending and removes only the first image', async () => {
-    const pending = deferred<void>();
+    const pending = deferred<{ moved: { from: string; to: string }[]; failed: { path: string; error: string }[] }>();
     apiMocks.moveToKeep.mockReturnValue(pending.promise);
 
     useAppStore.setState({
@@ -270,7 +266,7 @@ describe('M1.4 App.tsx regressions (Challenger & Reviewer R2)', () => {
     expect(apiMocks.moveToKeep).toHaveBeenCalledWith(['C:/out/a.png']);
 
     await act(async () => {
-      pending.resolve();
+      pending.resolve({ moved: [{ from: 'C:/out/a.png', to: 'C:/out/_Keep/a.png' }], failed: [] });
       await Promise.resolve();
     });
 
@@ -281,7 +277,10 @@ describe('M1.4 App.tsx regressions (Challenger & Reviewer R2)', () => {
   it('guards concurrent delete during _Trash confirm dialog and clears lock if user cancels', async () => {
     const pendingConfirm = deferred<boolean>();
     apiMocks.confirm.mockReturnValueOnce(pendingConfirm.promise);
-    apiMocks.deleteToTrash.mockResolvedValue(undefined);
+    apiMocks.deleteToTrash.mockResolvedValue({
+      moved: [{ from: 'C:/out/_Trash/a.png', to: '' }],
+      failed: [],
+    });
 
     useAppStore.setState({
       folderPath: 'C:/out/_Trash',
@@ -319,6 +318,62 @@ describe('M1.4 App.tsx regressions (Challenger & Reviewer R2)', () => {
     expect(useAppStore.getState().images.map(i => i.path)).toEqual(['C:/out/_Trash/b.png']);
   });
 
+  it('handles MoveBatchResult partial failures in handleDelete and handleKeep without phantom Undo', async () => {
+    apiMocks.deleteToTrash.mockResolvedValueOnce({
+      moved: [{ from: 'C:/out/a.png', to: 'C:/out/_Trash/a.png' }],
+      failed: [{ path: 'C:/out/b.png', error: 'Access denied' }],
+    });
+
+    useAppStore.setState({
+      folderPath: 'C:/out',
+      images: [makeImg('C:/out/a.png'), makeImg('C:/out/b.png')],
+      checkedIndices: [0, 1],
+      currentIndex: 0,
+    });
+
+    const view = await renderApp();
+    const deleteKey = useAppStore.getState().shortcuts.delete;
+    await act(async () => {
+      fireEvent.keyDown(window, { key: deleteKey });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Only moved item a.png is removed and pushed to Undo; failed item b.png remains checked
+    expect(useAppStore.getState().images.map(i => i.path)).toEqual(['C:/out/b.png']);
+    expect(useAppStore.getState().checkedIndices).toEqual([0]);
+    expect(useAppStore.getState().undoStack).toHaveLength(1);
+    expect(useAppStore.getState().undoStack[0].originalImages.map(x => x.info.path)).toEqual(['C:/out/a.png']);
+    expect(await screen.findByText(/1\/2 moved — failed: Access denied/i)).toBeInTheDocument();
+    view.unmount();
+
+    // handleKeep partial failure when 0 succeed: nothing removed, no phantom Undo
+    apiMocks.moveToKeep.mockResolvedValueOnce({
+      moved: [],
+      failed: [{ path: 'C:/out/b.png', error: 'Locked' }],
+    });
+    useAppStore.setState({
+      folderPath: 'C:/out',
+      images: [makeImg('C:/out/b.png')],
+      checkedIndices: [0],
+      currentIndex: 0,
+      undoStack: [],
+    });
+
+    await renderApp();
+    const keepKey = useAppStore.getState().shortcuts.keep;
+    await act(async () => {
+      fireEvent.keyDown(window, { key: keepKey });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(useAppStore.getState().images.map(i => i.path)).toEqual(['C:/out/b.png']);
+    expect(useAppStore.getState().checkedIndices).toEqual([0]);
+    expect(useAppStore.getState().undoStack).toHaveLength(0);
+    expect(await screen.findByText(/0\/1 moved — failed: Locked/i)).toBeInTheDocument();
+  });
+
   it('App.tsx moveSearchResults uses the exact same sanitizeSearchFolderName output as Sidebar preview', async () => {
     const cases: Array<[string, string]> = [
       ['Blue Eyes', 'blue_eyes'],
@@ -343,7 +398,10 @@ describe('M1.4 App.tsx regressions (Challenger & Reviewer R2)', () => {
         initial_index: 0,
       });
       apiMocks.searchAdvancedImages.mockResolvedValue([resultImg]);
-      apiMocks.moveFilesToFolder.mockResolvedValue(undefined);
+      apiMocks.moveFilesToFolder.mockResolvedValue({
+        moved: [{ from: 'C:/out/match.png', to: `C:/out/${expected}/match.png` }],
+        failed: [],
+      });
       apiMocks.confirm.mockResolvedValue(true);
 
       const view = await renderApp();

@@ -11,16 +11,6 @@ const useNasMove = create<{ paths: string[] | null }>(() => ({ paths: null }));
 export const openNasMove = (paths: string[]) => useNasMove.setState({ paths });
 const closeNasMove = () => useNasMove.setState({ paths: null });
 
-const LAST_FOLDER_KEY = "cv_nas_folder";
-const DELETE_LOCAL_KEY = "cv_nas_delete_local";
-
-const readPref = (key: string): string | null => {
-  try { return localStorage.getItem(key); } catch { return null; }
-};
-const writePref = (key: string, value: string) => {
-  try { localStorage.setItem(key, value); } catch { /* private mode: not remembered */ }
-};
-
 /** The server's own path spelling decides the separator for a folder made below `parent`. */
 const joinServerPath = (parent: string, name: string) => {
   const sep = parent.includes("\\") && !parent.includes("/") ? "\\" : "/";
@@ -72,7 +62,7 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
   const [subfolders, setSubfolders] = useState<{ path: string; name: string }[]>([]);
   const [loadingFolders, setLoadingFolders] = useState(false);
   const [newName, setNewName] = useState("");
-  const [deleteLocal, setDeleteLocal] = useState(() => readPref(DELETE_LOCAL_KEY) !== "0");
+  const [deleteLocal, setDeleteLocal] = useState(true);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 
   // Connect when opened, and start in the folder used last if it is still on the server.
@@ -80,11 +70,17 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
     if (!paths) return;
     setRoots(null); setError(null); setFolder(null); setProgress(null); setNewName("");
     let cancelled = false;
-    api.nasRoots()
-      .then(r => {
+    const settingsPromise = typeof api?.getSettings === "function"
+      ? api.getSettings().catch(() => null)
+      : Promise.resolve(null);
+    Promise.all([api.nasRoots(), settingsPromise])
+      .then(([r, s]) => {
         if (cancelled) return;
         setRoots(r);
-        const last = readPref(LAST_FOLDER_KEY);
+        const last = s?.nas?.lastFolder || null;
+        if (s?.nas && (s.nas.lastFolder !== "" || s.nas.deleteLocal)) {
+          setDeleteLocal(s.nas.deleteLocal);
+        }
         const underRoot = last && r.some(root => isUnderRoot(last, root));
         setFolder(underRoot ? last : r[0] ?? null);
       })
@@ -146,8 +142,9 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
       setFolder(targetFolder);
       setNewName("");
     }
-    writePref(LAST_FOLDER_KEY, targetFolder);
-    writePref(DELETE_LOCAL_KEY, deleteLocal ? "1" : "0");
+    if (typeof api?.patchSettings === "function") {
+      void api.patchSettings({ nas: { lastFolder: targetFolder, deleteLocal } }).catch(() => {});
+    }
     setProgress({ done: 0, total: paths.length });
     try {
       const result = await api.nasMove(paths, targetFolder, deleteLocal);

@@ -4,10 +4,8 @@ pub use comfy_core::thumbnails::{
     RgbaThumbnail, ThumbCancelToken, ThumbConfig, ThumbPriority, ThumbScheduler,
 };
 
-#[cfg(not(feed_standalone))]
 pub struct ThumbState(pub std::sync::Arc<ThumbScheduler>);
 
-#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub async fn get_thumbnail(
     app: tauri::AppHandle,
@@ -34,7 +32,6 @@ pub async fn get_thumbnail(
     Ok(cache_path.to_string_lossy().to_string())
 }
 
-#[cfg(not(feed_standalone))]
 #[tauri::command]
 pub async fn get_image_dimensions(paths: Vec<String>) -> Result<Vec<[u32; 2]>, String> {
     match crate::nas_assist::dimensions(&paths).await {

@@ -1,30 +1,20 @@
-import { settingsStore } from '../api/settings';
+import { api } from '../api';
 import { useAppStore } from './useAppStore';
 import { withFilterDefaults } from './slices/workshopSlice';
-import type { FilterState } from './types';
 
-const FILTER_KEY = 'workshop_filter';
-const SAVED_AT_KEY = 'workshop_filter_saved_at';
 const WRITE_DELAY_MS = 300;
 
 /**
  * The Workshop filter has one owner: the app store's `workshopFilter`, which every tool and the
- * similarity search read, and which is in place as soon as the app starts. `.settings.json` keeps
- * a copy of it, written here whenever it changes, by whoever changed it.
- *
- * There used to be two owners. The Workshop loaded the file's copy over the store each time it
- * opened, and only the Workshop wrote the file — so exclusions added from the viewer's Refine
- * button (store only) were silently put back the next time the Workshop opened.
- *
- * The file's copy is taken only when it is newer than the store's: a store emptied by a cleared
- * WebView profile comes back from it, instead of the file being overwritten with defaults.
- *
- * Returns a function that stops the copying.
+ * similarity search read, and which is in place as soon as the app starts. Rust `settings.json`
+ * (`workshop.filter` / `workshop.filterSavedAt`) keeps the persisted copy, updated whenever it
+ * changes.
  */
 export const startWorkshopFilterSync = async (): Promise<() => void> => {
   try {
-    const stored = await settingsStore.get<FilterState>(FILTER_KEY);
-    const storedAt = (await settingsStore.get<number>(SAVED_AT_KEY)) ?? 0;
+    const s = await api.getSettings();
+    const stored = s?.workshop?.filter;
+    const storedAt = s?.workshop?.filterSavedAt ?? 0;
     const { workshopFilterSavedAt } = useAppStore.getState();
     if (stored && (workshopFilterSavedAt === 0 || storedAt > workshopFilterSavedAt)) {
       useAppStore.setState({
@@ -69,19 +59,29 @@ export const startWorkshopFilterSync = async (): Promise<() => void> => {
 const writeCopy = async () => {
   const { workshopFilter, workshopFilterSavedAt } = useAppStore.getState();
   try {
-    await settingsStore.set(FILTER_KEY, workshopFilter);
-    await settingsStore.set(SAVED_AT_KEY, workshopFilterSavedAt);
-    await settingsStore.save();
+    await api.patchSettings({
+      workshop: {
+        filter: workshopFilter,
+        filterSavedAt: workshopFilterSavedAt,
+      },
+    });
   } catch (e) {
     console.warn('Workshop filter: could not save its copy', e);
   }
 };
 
-/** Whether a filter has ever been set here — in the store or in the file. */
+/** Whether a filter has ever been set here — in the store or in `settings.json`. */
 export const hasSavedWorkshopFilter = async (): Promise<boolean> => {
   if (useAppStore.getState().workshopFilterSavedAt > 0) return true;
   try {
-    return (await settingsStore.get<FilterState>(FILTER_KEY)) != null;
+    const s = await api.getSettings();
+    if (!s?.workshop) return false;
+    if (s.workshop.filterSavedAt > 0) return true;
+    const f = s.workshop.filter;
+    return Boolean(
+      f &&
+      (f.exact_match?.length || f.partial_match?.length || f.exceptions?.length || f.simple_exclusions?.length)
+    );
   } catch {
     return false;
   }

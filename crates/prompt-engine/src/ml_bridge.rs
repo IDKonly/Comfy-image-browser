@@ -781,7 +781,7 @@ impl MlWorkerClient {
             json!({}),
             None,
             &cancel,
-            Duration::from_secs(10),
+            self.shared.config.request_timeout.min(Duration::from_secs(60)),
             false,
         )
         .await

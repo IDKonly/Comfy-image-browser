@@ -385,15 +385,34 @@ function App() {
       const { targets, paths: pathsToDelete, usedChecks } = isTrashFolder ? resolveActionTargets() : initial;
       if (targets.length === 0) return;
 
-      await api.deleteToTrash(pathsToDelete);
-      if (isTrashFolder) {
-        removeImages(targets);
-        showToast("Permanently Deleted", 'error');
-      } else {
-        removeImages(targets, 'trash');
-        showToast(targets.length > 1 ? `Moved ${targets.length} images to _Trash` : "Moved to _Trash", 'info');
+      const normMovePath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+      const res = await api.deleteToTrash(pathsToDelete);
+      const moved = res?.moved ?? [];
+      const failed = res?.failed ?? [];
+      const movedSet = new Set(moved.map(m => normMovePath(m.from)));
+      const currentImages = useAppStore.getState().images;
+      const succeededTargets = targets.filter(i => {
+        const p = currentImages[i]?.path;
+        return p ? movedSet.has(normMovePath(p)) : false;
+      });
+
+      if (succeededTargets.length > 0) {
+        removeImages(succeededTargets, isTrashFolder ? undefined : 'trash');
       }
-      if (usedChecks) clearChecks();
+      if (usedChecks && failed.length === 0) clearChecks();
+
+      if (failed.length > 0) {
+        showToast(
+          `${succeededTargets.length}/${targets.length} moved — failed: ${failed[0].error}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`,
+          'error',
+        );
+      } else if (succeededTargets.length > 0) {
+        if (isTrashFolder) {
+          showToast("Permanently Deleted", 'error');
+        } else {
+          showToast(succeededTargets.length > 1 ? `Moved ${succeededTargets.length} images to _Trash` : "Moved to _Trash", 'info');
+        }
+      }
     } catch (e) {
       showToast(`Failed: ${e}`, 'error');
     } finally {
@@ -409,10 +428,30 @@ function App() {
 
     isOperating.current = true;
     try {
-      await api.moveToKeep(pathsToKeep);
-      removeImages(targets, 'keep');
-      showToast(targets.length > 1 ? `Moved ${targets.length} images to _Keep` : "Moved to _Keep", 'success');
-      if (usedChecks) clearChecks();
+      const normMovePath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+      const res = await api.moveToKeep(pathsToKeep);
+      const moved = res?.moved ?? [];
+      const failed = res?.failed ?? [];
+      const movedSet = new Set(moved.map(m => normMovePath(m.from)));
+      const currentImages = useAppStore.getState().images;
+      const succeededTargets = targets.filter(i => {
+        const p = currentImages[i]?.path;
+        return p ? movedSet.has(normMovePath(p)) : false;
+      });
+
+      if (succeededTargets.length > 0) {
+        removeImages(succeededTargets, 'keep');
+      }
+      if (usedChecks && failed.length === 0) clearChecks();
+
+      if (failed.length > 0) {
+        showToast(
+          `${succeededTargets.length}/${targets.length} moved — failed: ${failed[0].error}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`,
+          'error',
+        );
+      } else if (succeededTargets.length > 0) {
+        showToast(succeededTargets.length > 1 ? `Moved ${succeededTargets.length} images to _Keep` : "Moved to _Keep", 'success');
+      }
     } catch (e) {
       showToast(`Failed: ${e}`, 'error');
     } finally {
@@ -697,16 +736,29 @@ function App() {
              const folderName = sanitizeSearchFolderName(executedSearchQuery || searchQuery);
              try {
                if (await confirm(`Move ${images.length} files to "${folderName}"?`)) {
-                 await api.moveFilesToFolder(images.map(img => img.path), folderName);
-                 showToast(`Moved ${images.length} files`, 'success');
-                 setSearchQuery("");
-                 setExecutedSearchQuery("");
-                 setIsSearching(false);
-                 const result = await api.scanDirectory(folderPath, sortMethod, recursive);
-                 setImages(result.images);
-                 const idx = positionIn(useAppStore.getState().folderPositions, folderPath, result.images);
-                 setCurrentIndex(result.images.length === 0 ? 0 : Math.min(idx, result.images.length - 1));
-                 if (result.images.length === 0) setCurrentMetadata(null);
+                 const res = await api.moveFilesToFolder(images.map(img => img.path), folderName);
+                 const movedCount = res?.moved?.length ?? 0;
+                 const failed = res?.failed ?? [];
+                 if (failed.length > 0) {
+                   showToast(
+                     `Moved ${movedCount} of ${images.length} — ${failed[0].error}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`,
+                     'error',
+                   );
+                 } else {
+                   showToast(`Moved ${movedCount} files`, 'success');
+                 }
+                 if (failed.length === 0) {
+                   setSearchQuery("");
+                   setExecutedSearchQuery("");
+                   setIsSearching(false);
+                 }
+                 if (movedCount > 0) {
+                   const result = await api.scanDirectory(folderPath, sortMethod, recursive);
+                   setImages(result.images);
+                   const idx = positionIn(useAppStore.getState().folderPositions, folderPath, result.images);
+                   setCurrentIndex(result.images.length === 0 ? 0 : Math.min(idx, result.images.length - 1));
+                   if (result.images.length === 0) setCurrentMetadata(null);
+                 }
                }
              } catch (e) {
                showToast(`Failed to move search results: ${e}`, 'error');
@@ -821,7 +873,7 @@ function App() {
       )}
 
       {showTagClassifier && (
-        <ErrorBoundary name="Classifier" onClose={() => setShowTagClassifier(false)}>
+        <ErrorBoundary name="Tag Taxonomy" onClose={() => setShowTagClassifier(false)}>
           <TagClassifier onClose={() => setShowTagClassifier(false)} initialData="" />
         </ErrorBoundary>
       )}

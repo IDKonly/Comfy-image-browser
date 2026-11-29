@@ -206,3 +206,7 @@ export const v3ComfySend = (
     height: opts.height ?? null,
     python: python.trim() || null,
   });
+
+export const v3Cancel = () => invoke<void>("v3_cancel");
+
+export const v3UnloadVram = () => invoke<{ unloaded: boolean }>("v3_unload_vram");

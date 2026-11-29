@@ -192,7 +192,7 @@ pub async fn search_similar_images(
     auth_folders: Vec<String>,
     current_image_path: String,
     num_tags: usize,
-    filter: crate::wildcard::types::WildcardFilter,
+    filter: prompt_engine::WildcardFilter,
     active_folder: Option<String>,
     exclude_syntax_tokens: Option<bool>,
 ) -> Result<SimilarityResult, String> {
@@ -205,10 +205,10 @@ pub async fn search_similar_images(
             active_folder.as_deref(),
             exclude_syntax_tokens.unwrap_or(false),
             |tags| {
-                crate::wildcard::filter::apply_filters(
+                prompt_engine::workshop::filter::apply_filters(
                     tags,
                     &filter,
-                    crate::wildcard::filter::FilterContext::default(),
+                    prompt_engine::workshop::filter::FilterContext::default(),
                 )
             },
         )

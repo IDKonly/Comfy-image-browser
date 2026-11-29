@@ -8,6 +8,7 @@ import { RecombinerPanel } from '../RecombinerPanel';
 
 const mocks = vi.hoisted(() => ({
   v3Produce: vi.fn(),
+  v3Cancel: vi.fn(),
   v3RetrainStatus: vi.fn(),
   v3MarkSortedFolder: vi.fn(),
   v3RetrainRun: vi.fn(),
@@ -18,9 +19,8 @@ const mocks = vi.hoisted(() => ({
   dialogSave: vi.fn(),
   dialogConfirm: vi.fn(),
   showToast: vi.fn(),
-  settingsGet: vi.fn(),
-  settingsSet: vi.fn(),
-  settingsSave: vi.fn(),
+  getSettings: vi.fn(),
+  patchSettings: vi.fn(),
   listen: vi.fn(),
   shrinkMetadata: vi.fn(),
   convertToWebp: vi.fn(),
@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../api/v3', () => ({
   v3Produce: mocks.v3Produce,
+  v3Cancel: mocks.v3Cancel,
   v3RetrainStatus: mocks.v3RetrainStatus,
   v3MarkSortedFolder: mocks.v3MarkSortedFolder,
   v3RetrainRun: mocks.v3RetrainRun,
@@ -49,6 +50,8 @@ vi.mock('../../../api/v3', () => ({
 vi.mock('../../../api', () => ({
   api: {
     saveToFile: vi.fn(),
+    getSettings: mocks.getSettings,
+    patchSettings: mocks.patchSettings,
     scanPaths: mocks.scanPaths,
     shrinkMetadata: mocks.shrinkMetadata,
     convertToWebp: mocks.convertToWebp,
@@ -56,14 +59,6 @@ vi.mock('../../../api', () => ({
     recombineLexiconCatalog: mocks.recombineLexiconCatalog,
     recombineConflictRules: mocks.recombineConflictRules,
     recombineExportRules: mocks.recombineExportRules,
-  },
-}));
-
-vi.mock('../../../api/settings', () => ({
-  settingsStore: {
-    get: mocks.settingsGet,
-    set: mocks.settingsSet,
-    save: mocks.settingsSave,
   },
 }));
 
@@ -110,7 +105,9 @@ describe('M1.4 V3Panel & Toolkit fixes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.listen.mockResolvedValue(() => {});
-    mocks.settingsGet.mockResolvedValue(null);
+    mocks.getSettings.mockResolvedValue(null);
+    mocks.patchSettings.mockResolvedValue({});
+    mocks.v3Cancel.mockResolvedValue(undefined);
     mocks.dialogConfirm.mockResolvedValue(true);
     mocks.v3ComfyStatus.mockResolvedValue({
       reachable: false,
@@ -176,7 +173,7 @@ describe('M1.4 V3Panel & Toolkit fixes', () => {
     expect(mocks.v3RetrainRollback).not.toHaveBeenCalled();
   });
 
-  it('supports client-side Cancel button and ignores stale v3Produce completions', async () => {
+  it('supports client-side Cancel button, invokes backend v3Cancel, and ignores stale v3Produce completions', async () => {
     let resolveProduce!: (lines: string[]) => void;
     mocks.v3Produce.mockImplementationOnce(() => new Promise(res => { resolveProduce = res; }));
 
@@ -186,6 +183,7 @@ describe('M1.4 V3Panel & Toolkit fixes', () => {
     const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
     fireEvent.click(cancelBtn);
 
+    expect(mocks.v3Cancel).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
     resolveProduce(['stale prompt should not appear']);
     await waitFor(() => {
@@ -215,17 +213,29 @@ describe('M1.4 V3Panel & Toolkit fixes', () => {
     expect(onShowMore).toHaveBeenCalledTimes(1);
   });
 
-  it('RecombinerPanel shows Rarity floor in export mode when dictValidated and shows pasted-over-folder note', async () => {
-    mocks.settingsGet.mockResolvedValueOnce({
-      sourceFolder: 'E:/imgs',
-      pastedPrompts: '1girl, solo',
-      exportColours: 'dictValidated',
+  it('RecombinerPanel shows Rarity floor in export mode when dictValidated, shows pasted-over-folder note, and passes enabledExtraRules', async () => {
+    mocks.getSettings.mockResolvedValueOnce({
+      recombiner: {
+        sourceFolder: 'E:/imgs',
+        pastedPrompts: '1girl, solo',
+        exportColours: 'dictValidated',
+        enabledExtraRules: ['extra_rule_1'],
+      },
     });
     render(<RecombinerPanel />);
     expect(await screen.findByText(/source folder is ignored while this box is non-empty/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Export' }));
     expect(screen.getByLabelText('Rarity floor')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Build rules file' }));
+    await waitFor(() => {
+      expect(mocks.recombineExportRules).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabledExtraRules: ['extra_rule_1'],
+        }),
+      );
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'All 52' }));
     expect(screen.queryByLabelText('Rarity floor')).toBeNull();

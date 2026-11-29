@@ -4,11 +4,10 @@ import { BatchCropModule } from '../BatchCropModule';
 import { SelectionActionBar } from '../batchcrop/SelectionActionBar';
 import { CropToolbar } from '../batchcrop/CropToolbar';
 
-vi.mock('../../api/settings', () => ({
-  settingsStore: {
-    get: vi.fn().mockResolvedValue(null),
-    set: vi.fn().mockResolvedValue(undefined),
-    save: vi.fn().mockResolvedValue(undefined),
+vi.mock('../../api', () => ({
+  api: {
+    getSettings: vi.fn().mockResolvedValue(null),
+    patchSettings: vi.fn().mockResolvedValue({}),
   },
 }));
 

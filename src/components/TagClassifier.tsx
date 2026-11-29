@@ -1,15 +1,13 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Database, PanelRight } from 'lucide-react';
-import { BaseDirectory } from "@tauri-apps/plugin-fs";
 import { useToast } from "./Toast";
 import { useAppStore } from "../store/useAppStore";
 import { api } from "../api";
 import { Subset, WordGroup, Register, DEFAULT_REGISTERS, TagClassifierProps } from "./tagclassifier/types";
 import { getMergedTag, parseLine } from "./tagclassifier/classify";
 import {
-  isTauri, classifierStore, dialogOpen, dialogSave, dialogConfirm,
-  fsExists, fsMkdir, fsReadDir, fsReadTextFile, fsWriteTextFile, fsRemove, tauriInvokeMock,
-  migrateClassifierSettings, rescueStrandedBrowserConfig,
+  isTauri, dialogOpen, dialogSave, dialogConfirm,
+  fsReadTextFile, fsWriteTextFile, tauriInvokeMock,
 } from "./tagclassifier/browserFallback";
 import { ConfigBar } from "./tagclassifier/ConfigBar";
 import { RulesRail, RulesTab } from "./tagclassifier/RulesRail";
@@ -61,39 +59,23 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
   const rawImages = useAppStore(state => state.images);
   const workshopFilter = useAppStore(state => state.workshopFilter);
 
-  // --- Preset & File I/O Logic ---
-  const getPresetSubDir = () => "classifier_presets";
-
-  const refreshPresets = async () => {
-    try {
-      const subDir = getPresetSubDir();
-      if (!(await fsExists(subDir, { baseDir: BaseDirectory.AppData }))) {
-        await fsMkdir(subDir, { baseDir: BaseDirectory.AppData, recursive: true });
-      }
-      const entries = await fsReadDir(subDir, { baseDir: BaseDirectory.AppData });
-      const list = entries
-        .filter(e => e.name.endsWith(".json"))
-        .map(e => e.name.replace(".json", ""));
-      setPresets(list);
-    } catch (e: any) { 
-      console.error("[PresetList] Error:", e); 
-    }
-  };
-
+  // --- Preset & Settings I/O Logic (unified settings.json) ---
   const savePreset = async (name: string) => {
     if (!name || name === 'default') return;
-    const fileName = `${getPresetSubDir()}/${name}.json`;
     try {
       const data = { subsets, wordGroups, registers };
-      await fsWriteTextFile(fileName, JSON.stringify(data, null, 2), { baseDir: BaseDirectory.AppData });
+      const updated = await api.patchSettings({
+        classifier: {
+          lastPreset: name,
+          presets: { [name]: data },
+        },
+      });
       showToast(`Preset '${name}' saved`, "success");
-      await refreshPresets();
+      setPresets(Object.keys(updated?.classifier?.presets ?? {}).sort());
       setActivePreset(name);
       setIsDirty(false);
-      await classifierStore.set("last_preset", name);
-      await classifierStore.save();
-    } catch (e: any) { 
-      showToast(`Save failed: ${e.message || e}`, "error"); 
+    } catch (e: any) {
+      showToast(`Save failed: ${e.message || e}`, "error");
     }
   };
 
@@ -104,48 +86,45 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
         return;
       }
     }
-    const fileName = `${getPresetSubDir()}/${name}.json`;
     try {
-      if (name !== 'default' && !(await fsExists(fileName, { baseDir: BaseDirectory.AppData }))) return;
+      const s = await api.getSettings();
+      const cls = s?.classifier;
+      if (name !== 'default' && !cls?.presets?.[name]) return;
       skipDirtyRef.current = true;
       if (name !== 'default') {
-        const content = await fsReadTextFile(fileName, { baseDir: BaseDirectory.AppData });
-        const config = JSON.parse(content);
+        const config = cls.presets[name];
         if (config.subsets) setSubsets(config.subsets);
         if (config.wordGroups) setWordGroups(config.wordGroups);
-        // Older presets have no registers key — treat as "none defined".
         setRegisters(config.registers ?? []);
       } else {
-        // Restore persisted 'default' layout from classifierStore if available.
-        const s = (await classifierStore.get("subsets")) as Subset[] | null;
-        const w = (await classifierStore.get("wordGroups")) as WordGroup[] | null;
-        const r = (await classifierStore.get("registers")) as Register[] | null;
-        setSubsets(s && s.length > 0 ? s : [{ id: 1, name: 'Characters', keywords: [], excludeKeywords: [] }]);
-        setWordGroups(w ?? []);
-        setRegisters(r ?? []);
+        setSubsets(cls?.subsets && cls.subsets.length > 0 ? cls.subsets : [{ id: 1, name: 'Characters', keywords: [], excludeKeywords: [] }]);
+        setWordGroups(cls?.wordGroups ?? []);
+        setRegisters(cls?.registers ?? []);
       }
       setActivePreset(name);
       setIsDirty(false);
-      await classifierStore.set("last_preset", name);
-      await classifierStore.save();
+      await api.patchSettings({ classifier: { lastPreset: name } });
       showToast(`Loaded preset: ${name}`, "info");
-    } catch (e: any) { 
+    } catch (e: any) {
       skipDirtyRef.current = false;
-      showToast(`Load failed: ${e.message || e}`, "error"); 
+      showToast(`Load failed: ${e.message || e}`, "error");
     }
   };
 
   const deletePreset = async (name: string) => {
     if (!name || name === 'default') return;
     if (!(await dialogConfirm(`Are you sure you want to delete preset '${name}'?`))) return;
-    const fileName = `${getPresetSubDir()}/${name}.json`;
     try {
-      await fsRemove(fileName, { baseDir: BaseDirectory.AppData });
+      const cur = await api.getSettings();
+      const nextPresets = { ...(cur.classifier?.presets ?? {}) };
+      delete nextPresets[name];
+      const nextClassifier = { ...cur.classifier, lastPreset: 'default', presets: nextPresets };
+      await api.updateSettings({ ...cur, classifier: nextClassifier });
       showToast(`Preset '${name}' deleted`, "info");
-      await refreshPresets();
+      setPresets(Object.keys(nextPresets).sort());
       await loadPreset("default", true);
-    } catch (e: any) { 
-      showToast(`Delete failed: ${e.message || e}`, "error"); 
+    } catch (e: any) {
+      showToast(`Delete failed: ${e.message || e}`, "error");
     }
   };
 
@@ -180,24 +159,27 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
   // --- Initialization ---
   useEffect(() => {
     const init = async () => {
-      // Recover config stranded in localStorage by the old broken isTauri probe, then
-      // fold in the legacy `.tag_classifier.json`. Order matters: the rescue must land
-      // before anything reads the store.
-      await rescueStrandedBrowserConfig();
-      await migrateClassifierSettings();
-      await refreshPresets();
-      const lastPreset = (await classifierStore.get("last_preset")) as string | null;
-      const s = (await classifierStore.get("subsets")) as Subset[] | null;
-      const w = (await classifierStore.get("wordGroups")) as WordGroup[] | null;
-      const r = (await classifierStore.get("registers")) as Register[] | null;
-      const ts = (await classifierStore.get("tag_font_size")) as number | null;
-      skipDirtyRef.current = true;
-      if (s) setSubsets(s); else setSubsets([{ id: 1, name: 'Characters', keywords: [], excludeKeywords: [] }]);
-      if (w) setWordGroups(w); else setWordGroups([]);
-      if (r) setRegisters(r);
-      if (ts != null) setTagSize(clampTagSize(ts));
-      if (lastPreset && lastPreset !== 'default') {
-        await loadPreset(lastPreset, true);
+      try {
+        const s = typeof api?.getSettings === 'function' ? await api.getSettings() : null;
+        const cls = s?.classifier;
+        setPresets(Object.keys(cls?.presets ?? {}).sort());
+        const lastPreset = cls?.lastPreset || 'default';
+        skipDirtyRef.current = true;
+        if (cls?.subsets && cls.subsets.length > 0) setSubsets(cls.subsets);
+        else setSubsets([{ id: 1, name: 'Characters', keywords: [], excludeKeywords: [] }]);
+        setWordGroups(cls?.wordGroups ?? []);
+        setRegisters(cls?.registers ?? []);
+        if (cls?.tagFontSize != null) setTagSize(clampTagSize(cls.tagFontSize));
+        if (lastPreset && lastPreset !== 'default' && cls?.presets?.[lastPreset]) {
+          const p = cls.presets[lastPreset];
+          if (p.subsets) setSubsets(p.subsets);
+          if (p.wordGroups) setWordGroups(p.wordGroups);
+          setRegisters(p.registers ?? []);
+          setActivePreset(lastPreset);
+        }
+      } catch (e) {
+        console.warn("[TagTaxonomy] failed to load settings:", e);
+        setSubsets([{ id: 1, name: 'Characters', keywords: [], excludeKeywords: [] }]);
       }
       setIsDirty(false);
       setIsLoading(false);
@@ -206,9 +188,11 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
   }, []);
 
   useEffect(() => {
-    if (isLoading) return;
-    classifierStore.set("tag_font_size", tagSize);
-    classifierStore.save();
+    if (isLoading || typeof api?.patchSettings !== 'function') return;
+    const timer = setTimeout(() => {
+      void api.patchSettings({ classifier: { tagFontSize: tagSize } }).catch(() => {});
+    }, 300);
+    return () => clearTimeout(timer);
   }, [tagSize, isLoading]);
 
   useEffect(() => {
@@ -218,11 +202,11 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
     } else {
       setIsDirty(true);
     }
-    if (activePreset === 'default') {
-      classifierStore.set("subsets", subsets);
-      classifierStore.set("wordGroups", wordGroups);
-      classifierStore.set("registers", registers);
-      classifierStore.save();
+    if (activePreset === 'default' && typeof api?.patchSettings === 'function') {
+      const timer = setTimeout(() => {
+        void api.patchSettings({ classifier: { subsets, wordGroups, registers } }).catch(() => {});
+      }, 300);
+      return () => clearTimeout(timer);
     }
   }, [subsets, wordGroups, registers, isLoading, activePreset]);
 
@@ -393,7 +377,7 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
   return (
     <ToolShell
       onClose={onClose}
-      title="Tag Classifier"
+      title="Tag Taxonomy"
       icon={<Database className="w-3.5 h-3.5 text-blue-500" />}
       // Every tag chip in the panel sizes off this variable (see TAG_TEXT in ui/tokens).
       panelProps={{ style: { "--tag-font-size": `${tagSize}px` } as React.CSSProperties }}

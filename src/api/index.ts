@@ -4,8 +4,15 @@ import type {
   ImageInfo,
   ImageMetadata,
   SortMethod,
+  ViewMode,
+  BatchSubMode,
+  Shortcuts,
+  FolderPosition,
   FilterState,
   MobileServerSettings,
+  WildcardPipelineSettings,
+  PipelineSeparationMode,
+  RecombinerSettings,
   RuleCatalog,
   TagDictStatus,
   TagFacts,
@@ -204,6 +211,153 @@ export interface DbStatus {
   db_path?: string;
 }
 
+export interface MoveBatchResult {
+  moved: { from: string; to: string }[];
+  failed: { path: string; error: string }[];
+}
+
+export interface MobileServerStatus {
+  running: boolean;
+  boundPort: number | null;
+  localOnly: boolean;
+  url: string | null;
+  lastError: string | null;
+}
+
+export interface WorkshopBatchRequest {
+  sourceFolder: string;
+  outputFolder: string;
+  recursive: boolean;
+  presetName: string;
+  preset?: ClassifierPreset | null;
+  prompts?: string[] | null;
+  workshopThreshold: number;
+  workshopFilter: FilterState;
+  removeDuplicates: boolean;
+  separationMode: PipelineSeparationMode;
+  nsfwTags: string[];
+  saveRaw: boolean;
+  datePrefix: boolean;
+  dateStampOverride?: string | null;
+}
+
+export interface WorkshopBatchResult {
+  totalLines: number;
+  cleanedLines: number;
+  savedFiles: string[];
+  laneCounts?: { sfw: number; nsfw: number } | null;
+  registerCounts?: Record<string, number> | null;
+}
+
+export interface MigratedSources {
+  backendLegacyV1: boolean;
+  frontendLocalstorageV1: boolean;
+}
+
+export interface SessionSettings {
+  folderPath: string | null;
+  recentFolders: string[];
+  favoriteFolders: string[];
+  folderPositions: Record<string, FolderPosition>;
+  currentIndex: number;
+}
+
+export interface ViewerSettings {
+  shortcuts: Shortcuts;
+  viewMode: ViewMode | string;
+  batchMode: boolean;
+  batchSubMode: BatchSubMode | string;
+  compareFollow: boolean;
+  recursive: boolean;
+  sortMethod: SortMethod | string;
+  imageCacheSize: number;
+  sidebarWidth: number;
+  peakingColumns: number;
+  singleSidebarWidth: number;
+  singleColumns: number;
+  batchSidebarWidth: number;
+  batchColumns: number;
+  graphMetadataFallback: boolean;
+}
+
+export interface NasSettings {
+  url: string;
+  localRoot: string;
+  remoteRoot: string;
+  lastFolder: string;
+  deleteLocal: boolean;
+}
+
+export interface WorkshopSettings {
+  filter: FilterState;
+  filterSavedAt: number;
+  threshold: number;
+  recursive: boolean;
+  similaritySearchNumTags: number;
+  searchAuthFolders: boolean;
+}
+
+export interface ClassifierPreset {
+  subsets: Subset[];
+  wordGroups: WordGroup[];
+  registers: Register[];
+}
+
+export interface ClassifierSettings {
+  subsets: Subset[];
+  wordGroups: WordGroup[];
+  registers: Register[];
+  lastPreset: string;
+  tagFontSize: number;
+  presets: Record<string, ClassifierPreset>;
+}
+
+export interface AiComposerSettings {
+  count: number;
+  pairShare: number;
+  explore: number;
+  antiNear: boolean;
+  character: string;
+  must: string;
+  ban: string;
+  boost: string;
+  python: string;
+  useWorkshopFilter: boolean;
+  comfyUrl: string;
+  comfyTemplate: string;
+  comfySubfolder: string;
+  comfySize: string;
+  autoSendComfy: boolean;
+}
+
+export interface BatchCropSettings {
+  recentGrids: [number, number][];
+  recentRatios: [number, number][];
+}
+
+export interface AppSettings {
+  version: number;
+  migratedSources: MigratedSources;
+  session: SessionSettings;
+  viewer: ViewerSettings;
+  mobileServer: MobileServerSettings;
+  nas: NasSettings;
+  workshop: WorkshopSettings;
+  classifier: ClassifierSettings;
+  pipeline: WildcardPipelineSettings;
+  recombiner: RecombinerSettings;
+  aiComposer: AiComposerSettings;
+  batchCrop: BatchCropSettings;
+}
+
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends Array<infer U>
+    ? Array<U>
+    : T[K] extends object
+      ? DeepPartial<T[K]>
+      : T[K];
+};
+
 // --- commands -------------------------------------------------------------
 
 export const api = {
@@ -287,13 +441,13 @@ export const api = {
 
   // File operations
   deleteToTrash: (paths: string[]) =>
-    invoke<void>("delete_to_trash", { paths: toBackendPaths(paths) }),
+    invoke<MoveBatchResult>("delete_to_trash", { paths: toBackendPaths(paths) }),
 
   moveToKeep: (paths: string[]) =>
-    invoke<void>("move_to_keep", { paths: toBackendPaths(paths) }),
+    invoke<MoveBatchResult>("move_to_keep", { paths: toBackendPaths(paths) }),
 
   moveFilesToFolder: (paths: string[], folderName: string) =>
-    invoke<void>("move_files_to_folder", { paths: toBackendPaths(paths), folderName }),
+    invoke<MoveBatchResult>("move_files_to_folder", { paths: toBackendPaths(paths), folderName }),
 
   /** Resolves to where the file was restored: `originalPath`, or a free name beside it when
    *  another file has taken that name since (the backend never restores over a file). */
@@ -445,7 +599,7 @@ export const api = {
   recombineExportRules: (options: {
     dialect: string; mode: string; colours: string; onUnexportable: string;
     minTagCount: number; includeDisabled: boolean; includeComments: boolean;
-    disabledRules: string[];
+    disabledRules: string[]; enabledExtraRules: string[];
   }) => invoke<RuleExportResult>("recombine_export_rules", { options }),
 
   /** The conflict rules, each with what it rests on. */
@@ -466,9 +620,29 @@ export const api = {
     };
   }) => invoke<RecombineRunResult>("recombine_run", args),
 
+  // Unified settings & 1-time migration
+  getSettings: () =>
+    invoke<AppSettings>("get_settings"),
+
+  updateSettings: (settings: AppSettings) =>
+    invoke<AppSettings>("update_settings", { settings }),
+
+  patchSettings: (patch: DeepPartial<AppSettings>) =>
+    invoke<AppSettings>("patch_settings", { patch }),
+
+  migrateFrontendSettings: (payload: Record<string, unknown>) =>
+    invoke<AppSettings>("migrate_frontend_settings", { payload }),
+
+  // Workshop batch & reach
+  runWorkshopBatch: (request: WorkshopBatchRequest) =>
+    invoke<WorkshopBatchResult>("run_workshop_batch", { request }),
+
+  computeReach: (uniqueTags: string[]) =>
+    invoke<Record<string, number>>("compute_reach", { uniqueTags }),
+
   // Mobile server
   updateMobileServer: (settings: MobileServerSettings, recentFolders: string[]) =>
-    invoke<void>("update_mobile_server", { settings, recentFolders }),
+    invoke<MobileServerStatus>("update_mobile_server", { settings, recentFolders }),
 
   getLocalIp: () =>
     invoke<string>("get_local_ip"),

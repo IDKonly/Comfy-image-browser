@@ -21,7 +21,20 @@ export const useAppStore = create<AppState>()(
     {
       name: 'comfy-image-browser-storage',
       version: 10,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => ({
+        getItem: (name) => localStorage.getItem(name),
+        setItem: (name, value) => {
+          if (
+            typeof window !== 'undefined' &&
+            (window as any).__TAURI_INTERNALS__ &&
+            (window as any).__COMFYVIEW_SETTINGS_HYDRATED__
+          ) {
+            return;
+          }
+          localStorage.setItem(name, value);
+        },
+        removeItem: (name) => localStorage.removeItem(name),
+      })),
       migrate: (persistedState: any, version: number) => {
         if (version < 1) {
           if (persistedState && persistedState.shortcuts) {

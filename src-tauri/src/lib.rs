@@ -7,7 +7,6 @@ mod thumbnails;
 pub mod wildcard;
 mod crop;
 mod mobile_server;
-mod mobile_auth;
 mod nas_client;
 mod nas_assist;
 mod folder_browser;
@@ -25,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 #[tauri::command]
-fn greet(name: &str) -> String {
+async fn greet(name: String) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
 
@@ -44,23 +43,24 @@ pub fn run_mobile_bench(folder: String, port: u16, html: Option<std::path::PathB
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mobile_shared_state: mobile_server::SharedState = Arc::new(Mutex::new(mobile_server::GlobalMobileState {
-        settings: mobile_server::MobileServerSettings {
-            enabled: false,
-            port: 4882,
-            local_only: true,
-            authorized_folders: Vec::new(),
-            nsfw_tags: nsfw::default_nsfw_tags(),
-        },
-        state: mobile_server::MobileState {
-            recent_folders: Vec::new(),
-            authorized_folders: Vec::new(),
-        },
-        handle: None,
-        host: None,
-        feed_tx: tokio::sync::broadcast::channel(256).0,
-        feed_watchers: std::collections::HashMap::new(),
-    }));
+    let mobile_shared_state: mobile_server::SharedState =
+        Arc::new(Mutex::new(mobile_server::GlobalMobileState::new(
+            mobile_server::MobileServerSettings {
+                enabled: false,
+                port: 4882,
+                local_only: true,
+                authorized_folders: Vec::new(),
+                nsfw_tags: nsfw::default_nsfw_tags(),
+            },
+            mobile_server::MobileState {
+                recent_folders: Vec::new(),
+                authorized_folders: Vec::new(),
+            },
+            None,
+        )));
+    let mobile_controller = Arc::new(mobile_server::MobileServerController::new(
+        mobile_shared_state,
+    ));
 
     tauri::Builder::default()
         .manage(scanner::WatcherState(Mutex::new(scanner::FolderWatcher {
@@ -70,7 +70,7 @@ pub fn run() {
             current_sort: None,
         })))
         .manage(db::DbState::new())
-        .manage(mobile_shared_state)
+        .manage(mobile_controller)
         .manage(thumbnails::ThumbState(Arc::clone(
             comfy_core::thumbnails::shared_scheduler(),
         )))
@@ -104,7 +104,8 @@ pub fn run() {
                     resource_dirs.push(parent.to_path_buf());
                 }
             }
-            let res_refs: Vec<&std::path::Path> = resource_dirs.iter().map(|p| p.as_path()).collect();
+            let res_refs: Vec<&std::path::Path> =
+                resource_dirs.iter().map(|p| p.as_path()).collect();
             let settings_store = Arc::new(
                 comfy_core::settings::SettingsStore::load_or_init(
                     &app_data_dir,
@@ -114,8 +115,22 @@ pub fn run() {
                 .map_err(|e| e.to_string())?,
             );
             nas_client::init_stores(settings_store.clone(), secrets.clone());
+
+            let mobile_auth = Arc::new(match mobile_server::Auth::from_secret_store(&secrets) {
+                Ok(auth) => auth,
+                Err(e) => {
+                    log::warn!(
+                        "Failed to load mobile auth from keychain ({}); using ephemeral session secret",
+                        e
+                    );
+                    mobile_server::Auth::new(secrets.get_mobile_password().ok().flatten())
+                }
+            });
+
+            app.manage(mobile_auth);
             app.manage(secrets);
             app.manage(settings_store);
+            app.manage(v3gen::AiComposerState::new(app_data_dir.clone()));
 
             let db_path = app_data_dir.join(comfy_core::db::DB_FILE_NAME);
             let database = db::DB::open(&db_path).map_err(|e| e.to_string())?;
@@ -175,28 +190,31 @@ pub fn run() {
             wildcard::get_tag_counts,
             wildcard::read_filter_file,
             wildcard::write_filter_file,
-            wildcard::tagdict::tag_dict_status,
-            wildcard::tagdict::tag_dict_download,
-            wildcard::tagdict::tag_dict_classify,
-            wildcard::tagdict::tag_rule_catalog,
+            wildcard::tag_dict_status,
+            wildcard::tag_dict_download,
+            wildcard::tag_dict_classify,
+            wildcard::tag_rule_catalog,
             wildcard::save_to_file,
             wildcard::pipeline_save_file,
             wildcard::classify_prompts_command,
             wildcard::classify_nsfw_lines,
             wildcard::classify_registers_command,
-            wildcard::recombine::commands::recombine_lexicon_catalog,
-            wildcard::recombine::commands::recombine_decompose,
-            wildcard::recombine::commands::recombine_conflict_rules,
-            wildcard::recombine::commands::recombine_run,
-            wildcard::recombine::commands::recombine_detect_injections,
-            wildcard::recombine::commands::recombine_workflow_injections,
-            wildcard::recombine::commands::recombine_export_rules,
-            wildcard::recombine::commands::recombine_benchmark_build,
+            wildcard::recombine_lexicon_catalog,
+            wildcard::recombine_decompose,
+            wildcard::recombine_conflict_rules,
+            wildcard::recombine_run,
+            wildcard::recombine_detect_injections,
+            wildcard::recombine_workflow_injections,
+            wildcard::recombine_export_rules,
+            wildcard::recombine_benchmark_build,
+            wildcard::run_workshop_batch,
+            wildcard::compute_reach,
             crop::process_batch_crop,
             mobile_server::update_mobile_server,
+            mobile_server::get_mobile_server_status,
             mobile_server::get_local_ip,
-            mobile_auth::mobile_password_set,
-            mobile_auth::set_mobile_password,
+            mobile_server::mobile_password_set,
+            mobile_server::set_mobile_password,
             nas_client::nas_load_config,
             nas_client::nas_save_config,
             nas_client::nas_roots,
@@ -213,6 +231,10 @@ pub fn run() {
             v3gen::v3_retrain_rollback,
             v3gen::v3_comfy_status,
             v3gen::v3_comfy_send,
+            v3gen::v3_cancel,
+            v3gen::v3_unload_vram,
+            v3gen::v3_ml_status,
+            v3gen::v3_monitor_snapshot,
             settings_cmd::get_settings,
             settings_cmd::update_settings,
             settings_cmd::patch_settings,

@@ -1,5 +1,5 @@
 import { Rect } from "./types";
-import { settingsStore } from "../../api/settings";
+import { api } from "../../api";
 
 /** "#RRGGBB" -> [r, g, b]. */
 export const hexToRgb = (hex: string): [number, number, number] => [
@@ -31,27 +31,23 @@ export const prependRecentPair = (
 ): [number, number][] =>
   [[a, b], ...list.filter(g => g[0] !== a || g[1] !== b)].slice(0, 3) as [number, number][];
 
-/** Load a recent "[a,b]" list from the shared settings store, migrating once from legacy localStorage. */
+/** Load a recent "[a,b]" list from unified `settings.json`. */
 export const loadRecents = async (key: string, fallback: [number, number][]): Promise<[number, number][]> => {
   try {
-    const fromStore = await settingsStore.get<[number, number][]>(key);
-    if (fromStore != null) return fromStore;
-    const legacy = localStorage.getItem(key);
-    if (legacy) {
-      const parsed = JSON.parse(legacy) as [number, number][];
-      await settingsStore.set(key, parsed);
-      await settingsStore.save();
-      return parsed;
-    }
+    const s = await api.getSettings();
+    const list = key === "recent_crop_grids" ? s?.batchCrop?.recentGrids : s?.batchCrop?.recentRatios;
+    if (Array.isArray(list) && list.length > 0) return list;
   } catch { /* fall through to default */ }
   return fallback;
 };
 
-/** Persist a recent "[a,b]" list to the shared settings store. */
+/** Persist a recent "[a,b]" list to unified `settings.json`. */
 export const saveRecents = async (key: string, list: [number, number][]): Promise<void> => {
   try {
-    await settingsStore.set(key, list);
-    await settingsStore.save();
+    if (typeof api?.patchSettings !== "function") return;
+    await api.patchSettings({
+      batchCrop: key === "recent_crop_grids" ? { recentGrids: list } : { recentRatios: list },
+    });
   } catch (e) {
     console.error("[batchcrop] failed to save recents", e);
   }

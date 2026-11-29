@@ -43,10 +43,12 @@ export const SettingsModal = ({
   const {
     imageCacheSize, setImageCacheSize, mobileServerSettings, setMobileServerSettings,
     graphMetadataFallback, setGraphMetadataFallback,
+    mobileServerError, setMobileServerError,
   } = useAppStore(useShallow(s => ({
     imageCacheSize: s.imageCacheSize, setImageCacheSize: s.setImageCacheSize,
     mobileServerSettings: s.mobileServerSettings, setMobileServerSettings: s.setMobileServerSettings,
     graphMetadataFallback: s.graphMetadataFallback, setGraphMetadataFallback: s.setGraphMetadataFallback,
+    mobileServerError: s.mobileServerError, setMobileServerError: s.setMobileServerError,
   })));
   const [localIp, setLocalIp] = useState<string | null>(null);
   const [localIpError, setLocalIpError] = useState(false);
@@ -329,7 +331,13 @@ export const SettingsModal = ({
               <input 
                 type="checkbox" 
                 checked={mobileServerSettings.enabled} 
-                onChange={e => setMobileServerSettings({...mobileServerSettings, enabled: e.target.checked})}
+                onChange={e => {
+                  if (!e.target.checked) {
+                    setSyncError(null);
+                    setMobileServerError(null);
+                  }
+                  setMobileServerSettings({...mobileServerSettings, enabled: e.target.checked});
+                }}
                 className="w-4 h-4 accent-blue-600 cursor-pointer"
               />
             </div>
@@ -416,7 +424,9 @@ export const SettingsModal = ({
               )}
             </div>
 
-            {mobileServerSettings.enabled && (
+            {mobileServerSettings.enabled && (() => {
+              const activeSyncError = syncError || mobileServerError;
+              return (
               <div className="mt-4 p-4 bg-blue-600/10 border border-blue-500/20 rounded-2xl space-y-2 animate-in slide-in-from-top-2 duration-300">
                 <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-blue-400">
@@ -426,35 +436,46 @@ export const SettingsModal = ({
                     <button 
                         onClick={() => {
                             setSyncError(null);
+                            setMobileServerError(null);
                             const { recentFolders } = useAppStore.getState();
                             api.updateMobileServer(
                                 { ...mobileServerSettings, authorizedFolders: mobileServerSettings.authorizedFolders || [] },
                                 sharedRecentFolders(mobileServerSettings, recentFolders)
-                            ).then(() => showToast("Manual sync success", "success"))
-                              .catch(e => {
-                                const msg = `Sync failed: ${e}`;
-                                setSyncError(msg);
-                                showToast(msg, "error");
-                              });
+                            ).then((status) => {
+                              const err = status?.lastError ?? null;
+                              setSyncError(err);
+                              setMobileServerError(err);
+                              if (err) showToast(`Sync failed: ${err}`, "error");
+                              else showToast("Manual sync success", "success");
+                            }).catch(e => {
+                              const msg = `Sync failed: ${e}`;
+                              setSyncError(msg);
+                              setMobileServerError(msg);
+                              showToast(msg, "error");
+                            });
                         }}
                         className="text-[8px] font-black uppercase text-blue-500 hover:text-blue-400 underline underline-offset-4"
                     >
                         Force Sync
                     </button>
                 </div>
-                <div className="flex items-center justify-between gap-4">
-                  <code className="text-[11px] font-mono text-white bg-black/40 px-3 py-1.5 rounded-lg flex-1 truncate select-all">
-                    {mobileServerSettings.localOnly ? `http://localhost:${mobileServerSettings.port}` : mobileUrl}
-                  </code>
-                </div>
-                {syncError && (
-                  <p className="text-[9px] text-red-400 break-all">{syncError}</p>
+                {activeSyncError ? (
+                  <p className="text-[9px] text-red-400 break-all" role="alert">{activeSyncError}</p>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-4">
+                      <code className="text-[11px] font-mono text-white bg-black/40 px-3 py-1.5 rounded-lg flex-1 truncate select-all">
+                        {mobileServerSettings.localOnly ? `http://localhost:${mobileServerSettings.port}` : mobileUrl}
+                      </code>
+                    </div>
+                    <p className="text-[8px] text-neutral-500 italic uppercase">
+                      {mobileServerSettings.localOnly ? "Accessible only on this PC." : "Open this address on your mobile device browser."}
+                    </p>
+                  </>
                 )}
-                <p className="text-[8px] text-neutral-500 italic uppercase">
-                  {mobileServerSettings.localOnly ? "Accessible only on this PC." : "Open this address on your mobile device browser."}
-                </p>
               </div>
-            )}
+              );
+            })()}
           </div>
 
           <NasSettings showToast={showToast} onDirtyChange={setNasDirty} />
