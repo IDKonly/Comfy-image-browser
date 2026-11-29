@@ -6,25 +6,21 @@ edition = "2021"
 
 [dependencies]
 comfy-core = { path = "../crates/comfy-core" }
+mobile-core = { path = "../crates/mobile-core" }
 axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
-tower-http = { version = "0.5", features = ["cors"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 notify = "8.2.0"
 image = "0.25.9"
-img-parts = "0.3.0"
-kamadak-exif = "0.5.5"
-flate2 = "1.0"
-regex = "1.11.1"
-percent-encoding = "2.3.2"
 rusqlite = { version = "0.38.0", features = ["bundled"] }
 log = "0.4"
 env_logger = "0.11"
 futures-util = "0.3"
-hmac = "0.12"
-sha2 = "0.10"
 
 [dev-dependencies]
+percent-encoding = "2.3.2"
+reqwest = { version = "0.12", features = ["json"] }
 tempfile = "3.25.0"
+tower = { version = "0.5", features = ["util"] }
