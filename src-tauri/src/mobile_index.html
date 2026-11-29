@@ -15,6 +15,7 @@
         :root {
             --bg: #0a0a0a;
             --bg-elev: #141414;
+            --bg-card: rgba(255, 255, 255, 0.04);
             --bg-header: rgba(23, 23, 23, 0.9);
             --fg: #e5e5e5;
             --fg-dim: #a3a3a3;
@@ -24,6 +25,7 @@
             --border-strong: rgba(255, 255, 255, 0.14);
             --blue: #3b82f6;
             --blue-600: #2563eb;
+            --accent: #93c5fd;
             --red: #ef4444;
             --green: #22c55e;
             --safe-b: env(safe-area-inset-bottom, 0px);
@@ -1052,18 +1054,21 @@
 
             let bestRoot = null;
             let bestNorm = '';
-            const candidates = (state.authorizedFolders || []).concat(state.pathStack.length ? [state.pathStack[0]] : []);
-            candidates.forEach(root => {
-                if (!root) return;
-                const nr = normSlash(root);
-                const cr = nr.toLowerCase();
-                if (cmpTarget === cr || cmpTarget.startsWith(cr + '/')) {
-                    if (nr.length > bestNorm.length) {
-                        bestRoot = root;
-                        bestNorm = nr;
+            const pickRoot = (list) => {
+                (list || []).forEach(root => {
+                    if (!root) return;
+                    const nr = normSlash(root);
+                    const cr = nr.toLowerCase();
+                    if (cmpTarget === cr || cmpTarget.startsWith(cr + '/')) {
+                        if (nr.length > bestNorm.length) {
+                            bestRoot = root;
+                            bestNorm = nr;
+                        }
                     }
-                }
-            });
+                });
+            };
+            pickRoot(state.authorizedFolders);
+            if (!bestRoot && state.pathStack.length) pickRoot([state.pathStack[0]]);
 
             if (bestRoot) {
                 const rootClean = bestNorm.replace(/\//g, sep);
@@ -1269,7 +1274,8 @@
                 return;
             }
             state.autoEnterLeaf = false;
-            applyView(e.state || parseHash());
+            const st = (e.state && e.state.v !== 'overlay') ? e.state : parseHash();
+            applyView(st);
         });
 
         /* ---------------- Toasts ---------------- */
@@ -1280,7 +1286,7 @@
             msg.textContent = message;
             toast.appendChild(msg);
 
-            let countEl = null;
+            let countEl = null, acted = false, dismissed = false;
             if (opts.actionLabel && opts.onAction) {
                 if (typeof opts.countSeconds === 'number') {
                     countEl = el('span', 'toast-count');
@@ -1289,7 +1295,13 @@
                 }
                 const btn = el('button', 'toast-action');
                 btn.textContent = opts.actionLabel;
-                btn.addEventListener('click', () => { opts.onAction(); dismiss(); });
+                btn.addEventListener('click', () => {
+                    if (acted || dismissed) return;
+                    acted = true;
+                    btn.disabled = true;
+                    opts.onAction();
+                    dismiss();
+                });
                 toast.appendChild(btn);
             }
 
@@ -1298,6 +1310,8 @@
 
             let timer = null, countTimer = null, remaining = opts.countSeconds;
             function dismiss() {
+                if (dismissed) return;
+                dismissed = true;
                 if (timer) clearTimeout(timer);
                 if (countTimer) clearInterval(countTimer);
                 toast.classList.remove('show');
@@ -1338,14 +1352,23 @@
 
                 // Every exit — Cancel, the backdrop, Go, or the Back button — leaves through the
                 // same history pop, so the entry pushed for this overlay is never left behind.
-                let pending = null;
-                openOverlay(() => { overlay.remove(); resolve(pending); });
-                function close(val) { pending = val; dismissOverlay(); }
+                let pending = null, closed = false;
+                openOverlay(() => { closed = true; overlay.remove(); resolve(pending); });
+                function close(val) {
+                    if (closed) return;
+                    closed = true;
+                    pending = val;
+                    dismissOverlay();
+                }
                 cancel.addEventListener('click', () => close(null));
                 overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
                 latestBtn.addEventListener('click', () => close(String(latest != null ? latest : max)));
                 confirm.addEventListener('click', () => close(input.value));
-                input.addEventListener('keydown', e => { if (e.key === 'Enter') close(input.value); });
+                input.addEventListener('keydown', e => {
+                    if (e.isComposing) return;
+                    if (e.key === 'Enter') { e.preventDefault(); close(input.value); }
+                    else if (e.key === 'Escape') { e.preventDefault(); close(null); }
+                });
             });
         }
 
@@ -1417,6 +1440,10 @@
 
         /** Show exactly one of the main views, and the header controls that belong to it. */
         function showOnly(id) {
+            if (id !== 'gridView') {
+                if (grid.cancelGesture) grid.cancelGesture();
+                if (scrub.active) endScrub(true);
+            }
             ['rootView', 'browseView', 'gridView', 'viewerView', 'liveView'].forEach(v =>
                 $(v).classList.toggle('hidden', v !== id));
             $('swapBtn').classList.toggle('hidden', id !== 'viewerView');
@@ -1426,13 +1453,21 @@
             $('progressBar').parentElement.classList.toggle('hidden', id !== 'viewerView' && id !== 'gridView');
         }
 
+        function clearSearchQuery() {
+            state.query = '';
+            if ($('gridSearchInput')) $('gridSearchInput').value = '';
+            if ($('gridSearchClear')) $('gridSearchClear').classList.add('hidden');
+        }
+
         /** Leaving the folder altogether: nothing of it stays alive in the background. */
         function leaveFolder() {
             teardownFeed();
             teardownLive();
             teardownGrid();
+            state.actedPaths = new Set();
             stopLive();
             live.arrivals = [];
+            clearSearchQuery();
             flushSeen();
         }
 
@@ -1466,6 +1501,7 @@
         function showFeed(path) {
             teardownLive();
             if (grid.folder && grid.folder !== path) teardownGrid();
+            if (state.currentFolderPath && state.currentFolderPath !== path) clearSearchQuery();
             loadSeen(path);
             state.view = 'feed';
             state.currentFolderPath = path;
@@ -1477,10 +1513,12 @@
         }
 
         /* ---------------- Root / browse ---------------- */
+        let initToken = 0;
         async function ensureRootsLoaded() {
             if (state.authorizedFolders.length) return;
             try {
                 const resp = await fetch('/api/state');
+                if (!resp.ok) return;
                 const data = await resp.json();
                 state.authorizedFolders = data.authorizedFolders || [];
                 state.recentFolders = data.recentFolders || [];
@@ -1488,13 +1526,17 @@
         }
 
         async function init() {
+            const token = ++initToken;
             try {
                 const resp = await fetch('/api/state');
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
                 const data = await resp.json();
+                if (token !== initToken) return;
                 state.authorizedFolders = data.authorizedFolders || [];
                 state.recentFolders = data.recentFolders || [];
-                renderRoots(state.authorizedFolders, state.recentFolders);
+                if (state.view === 'root') renderRoots(state.authorizedFolders, state.recentFolders);
             } catch (e) {
+                if (token !== initToken) return;
                 console.error("Init failed:", e);
                 showToast("Couldn't reach the desktop app.", { error: true });
             }
@@ -1585,17 +1627,23 @@
                 const parent = state.pathStack[state.pathStack.length - 1];
                 replaceView('browse', parent);
                 showBrowse(parent);
+            } else if (history.state && history.state.v === 'overlay') {
+                replaceView('root', null);
+                showRoot();
             } else {
                 goBackOr('root', null);
             }
         }
 
+        let browseToken = 0;
         async function refreshBrowse() {
+            const token = ++browseToken;
             const path = state.currentFolderPath;
             const autoLeaf = state.autoEnterLeaf;
             state.autoEnterLeaf = false;
 
             await ensureRootsLoaded();
+            if (token !== browseToken || state.view !== 'browse' || state.currentFolderPath !== path) return;
             state.pathStack = buildPathStack(path);
             renderCrumbs($('browseTitle'), state.pathStack);
             syncSortRow();
@@ -1604,10 +1652,13 @@
             try {
                 const saved = readPosition(path);
                 const [subfolders, page] = await Promise.all([
-                    fetch('/api/subfolders?path=' + encodeURIComponent(path)).then(r => r.json()),
+                    fetch('/api/subfolders?path=' + encodeURIComponent(path)).then(r => {
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        return r.json();
+                    }),
                     fetchImages({ folder: path, limit: 1, locate: saved && saved.path })
                 ]);
-                if (state.view !== 'browse' || state.currentFolderPath !== path) return;
+                if (token !== browseToken || state.view !== 'browse' || state.currentFolderPath !== path) return;
 
                 // Smart Leaf Auto-Entry: when entering a leaf folder (no subfolders, has images),
                 // go straight into the masonry Grid without requiring an extra tap.
@@ -1635,9 +1686,11 @@
                 }
 
                 const notes = [];
-                if (page.hiddenNsfw) notes.push('SFW mode is hiding <b>' + page.hiddenNsfw + '</b>.');
-                if (page.hiddenUnknown) {
-                    notes.push('<b>' + page.hiddenUnknown + '</b> hidden as unjudged — index this '
+                const hiddenNsfw = Number(page.hiddenNsfw) || 0;
+                const hiddenUnknown = Number(page.hiddenUnknown) || 0;
+                if (hiddenNsfw) notes.push('SFW mode is hiding <b>' + hiddenNsfw + '</b>.');
+                if (hiddenUnknown) {
+                    notes.push('<b>' + hiddenUnknown + '</b> hidden as unjudged — index this '
                         + 'folder from Settings to see them in SFW mode.');
                 }
                 note.innerHTML = notes.join(' ');
@@ -1659,6 +1712,7 @@
                     resumeBtn.classList.add('hidden');
                 }
             } catch (e) {
+                if (token !== browseToken || state.view !== 'browse' || state.currentFolderPath !== path) return;
                 console.error(e);
                 startBtn.classList.add('hidden');
                 resumeBtn.classList.add('hidden');
@@ -1710,6 +1764,10 @@
             checkedNewerAt: 0, checkingNewer: false,
             scrubbing: false,            // dragging the position thumb: tiles skip their thumbnails
             viewing: new Map(),          // unseen tiles on screen now -> since when (performance.now)
+            unheldLive: new Set(),       // live paths counted in `total` while outside loaded slice
+            actedUnheld: new Set(),      // unheld paths already forgotten via `gridForget`
+            offsetTop: 0, scrollH: 0, scrollTop: 0,
+            cancelGesture: null,
             bottomObserver: null, topObserver: null,
             savedAt: 0
         };
@@ -1798,28 +1856,34 @@
                 return;
             }
             const idx = Math.min(saved.index, total - 1);
-            banner.replaceChildren();
-            const label = el('span');
-            label.textContent = 'Resume from #' + (idx + 1) + (saved.name ? ' · ' + saved.name : '') + ' ➔';
-            const closeBtn = el('button', 'resume-close');
-            closeBtn.textContent = '✕';
-            closeBtn.setAttribute('aria-label', 'Dismiss resume banner');
-            closeBtn.addEventListener('click', e => {
-                e.stopPropagation();
-                banner.classList.add('hidden');
-            });
-            banner.onclick = () => {
+            let jump = $('gridResumeJump');
+            let closeBtn = $('gridResumeClose');
+            if (!jump || !closeBtn) {
+                banner.replaceChildren();
+                jump = el('button', 'resume-jump'); jump.id = 'gridResumeJump';
+                closeBtn = el('button', 'resume-close'); closeBtn.id = 'gridResumeClose';
+                closeBtn.textContent = '✕';
+                closeBtn.setAttribute('aria-label', 'Dismiss');
+                banner.appendChild(jump);
+                banner.appendChild(closeBtn);
+            }
+            jump.textContent = 'Resume from #' + (idx + 1) + (saved.name ? ' · ' + saved.name : '') + ' ➔';
+            jump.onclick = () => {
                 banner.classList.add('hidden');
                 buildGrid(path, { locate: saved.path, index: saved.index });
             };
-            banner.appendChild(label);
-            banner.appendChild(closeBtn);
+            closeBtn.onclick = e => {
+                e.stopPropagation();
+                banner.classList.add('hidden');
+            };
+            banner.onclick = null;
             banner.classList.remove('hidden');
         }
 
         function showGrid(path, opts) {
             teardownFeed();   // back from the viewer: saves its position, commits its undo
             teardownLive();
+            if (state.currentFolderPath && state.currentFolderPath !== path) clearSearchQuery();
             loadSeen(path);
             state.view = 'grid';
             state.currentFolderPath = path;
@@ -1836,6 +1900,11 @@
                 state.actedPaths.forEach(p => {
                     const it = grid.byPath.get(p);
                     if (it && !it.acted) { it.acted = true; it.actedAt = 0; gone++; }
+                    else if (!it && !grid.actedUnheld.has(p)) {
+                        grid.unheldLive.delete(p);
+                        grid.actedUnheld.add(p);
+                        gone++;
+                    }
                 });
                 state.actedPaths = new Set();
                 grid.total = Math.max(0, grid.total - gone);
@@ -1856,6 +1925,7 @@
         }
 
         function resetGrid() {
+            if (grid.cancelGesture) grid.cancelGesture();
             commitGridUndo();
             commitGridSeen();
             grid.token++;
@@ -1863,12 +1933,14 @@
                 if (grid[k]) { grid[k].disconnect(); grid[k] = null; }
             });
             grid.items = []; grid.byPath = new Map();
+            grid.unheldLive = new Set(); grid.actedUnheld = new Set();
             grid.boxes = new Map(); grid.colLists = []; grid.colY = []; grid.laidWidth = 0;
             grid.tiles = new Map();
             grid.selected = new Set(); grid.marked = new Set(); grid.kept = new Set();
             grid.mode = 'browse'; grid.built = false; grid.unseen = 0; grid.returnAnchor = null;
             grid.hasMore = false; grid.hasEarlier = false; grid.loading = false; grid.loadingEarlier = false;
             grid.pending = []; grid.ranked = []; grid.checkedNewerAt = Date.now(); grid.checkingNewer = false;
+            if (scrub.active) endScrub(true);
             $('grid').replaceChildren();
             $('grid').style.height = '';
             $('grid').classList.remove('selecting');
@@ -1889,6 +1961,7 @@
         async function buildGrid(path, opts) {
             opts = opts || {};
             resetGrid();
+            state.actedPaths = new Set();
             grid.folder = path; grid.sort = state.sort; grid.sfw = state.sfw; grid.query = state.query;
             const token = grid.token;
             const sc = $('gridScroll');
@@ -1918,12 +1991,13 @@
             if (token !== grid.token) return;
 
             grid.total = page.total;
-            grid.hiddenNsfw = page.hiddenNsfw || 0;
-            grid.hiddenUnknown = page.hiddenUnknown || 0;
+            grid.hiddenNsfw = Number(page.hiddenNsfw) || 0;
+            grid.hiddenUnknown = Number(page.hiddenUnknown) || 0;
             grid.startOffset = page.offset;
             grid.hasMore = !!page.hasMore;
             grid.hasEarlier = page.offset > 0;
             page.images.forEach(img => {
+                grid.unheldLive.delete(img.path);
                 if (grid.byPath.has(img.path)) return;
                 const it = makeItem(img);
                 grid.items.push(it); grid.byPath.set(it.path, it);
@@ -1991,10 +2065,12 @@
         }
 
         /** Compute every box again (shortest column first) and redraw the window. */
-        function gridLayout(keepAnchor) {
-            const anchor = keepAnchor ? gridAnchor() : null;
-            const w = $('grid').clientWidth;
+        function gridLayout(keepAnchor, preAnchor) {
+            const g = $('grid');
+            const w = g.clientWidth;
             if (!w) { grid.laidWidth = 0; return; }   // hidden: laid out when next shown
+            grid.offsetTop = g.offsetTop;
+            const anchor = preAnchor || (keepAnchor ? gridAnchor() : null);
             pruneActed();
             grid.colW = (w - TILE_GAP * (grid.cols + 1)) / grid.cols;
             grid.colY = []; grid.colLists = []; grid.ranked = [];
@@ -2005,7 +2081,7 @@
             });
             grid.laidWidth = w;
             syncGridHeight();
-            $('grid').classList.toggle('selecting', grid.mode === 'select');
+            g.classList.toggle('selecting', grid.mode === 'select');
             if (anchor) restoreAnchor(anchor);
             else renderWindow();
             syncGridPosition();
@@ -2013,14 +2089,16 @@
 
         /** Add items to the end of a current layout (paging, live arrivals). */
         function appendBoxes(items) {
-            if (!grid.laidWidth || grid.laidWidth !== $('grid').clientWidth) { gridLayout(true); return; }
+            const g = $('grid');
+            if (!grid.laidWidth || grid.laidWidth !== g.clientWidth) { gridLayout(true); return; }
+            grid.offsetTop = g.offsetTop;
             items.forEach(it => { if (!grid.unseenOnly || !isSeen(it)) placeBox(it); });
             syncGridHeight();
             renderWindow();
             syncGridPosition();
         }
 
-        function boxTop(box) { return box.y + $('grid').offsetTop; }
+        function boxTop(box) { return box.y + (grid.offsetTop != null ? grid.offsetTop : $('grid').offsetTop); }
 
         /** The first box in `list` whose bottom is below `y` (boxes in a column are in y order). */
         function firstBelow(list, y) {
@@ -2068,8 +2146,12 @@
             if (!grid.laidWidth) return;
             const sc = $('gridScroll'), g = $('grid');
             const vh = sc.clientHeight || window.innerHeight;
-            const top = sc.scrollTop - g.offsetTop;
-            grid.viewTop = top; grid.viewH = vh;   // read here, before the writes below, for gridScreenSpan
+            const gTop = g.offsetTop;
+            const sh = sc.scrollHeight;
+            const st = sc.scrollTop;
+            const top = st - gTop;
+            grid.viewTop = top; grid.viewH = vh;   // read here, before the writes below, for gridScreenSpan / setupGridScroll
+            grid.offsetTop = gTop; grid.scrollH = sh; grid.scrollTop = st;
             const lo = top - vh * TILE_ABOVE, hi = top + vh * (1 + TILE_BELOW);
             const want = new Map();
             grid.colLists.forEach(list => {
@@ -2078,9 +2160,12 @@
             grid.tiles.forEach((tile, path) => {
                 if (!want.has(path)) { tile.remove(); grid.tiles.delete(path); }
             });
+            const frag = document.createDocumentFragment();
+            let hasNew = false;
             want.forEach((box, path) => {
                 let tile = grid.tiles.get(path);
-                if (!tile) { tile = makeTile(box.it); grid.tiles.set(path, tile); g.appendChild(tile); }
+                const isNew = !tile;
+                if (isNew) { tile = makeTile(box.it); grid.tiles.set(path, tile); }
                 if (tile._box !== box) {
                     tile._box = box;
                     tile.style.left = box.x + 'px';
@@ -2092,7 +2177,9 @@
                 tile.classList.toggle('marked', grid.marked.has(path));
                 tile.classList.toggle('kept', grid.kept.has(path));
                 tile.classList.toggle('unseen', !isSeen(box.it));
+                if (isNew) { frag.appendChild(tile); hasNew = true; }
             });
+            if (hasNew) g.appendChild(frag);
             trackSeen();
         }
 
@@ -2148,13 +2235,14 @@
         function gridAnchor() {
             const sc = $('gridScroll');
             if (!grid.laidWidth || !sc.clientHeight) return null;
-            const top = sc.scrollTop - $('grid').offsetTop;
+            const gTop = grid.offsetTop != null ? grid.offsetTop : $('grid').offsetTop;
+            const top = sc.scrollTop - gTop;
             let best = null;
             grid.colLists.forEach(list => {
                 const b = list[firstBelow(list, top + 1)];
                 if (b && (!best || b.y < best.y)) best = b;
             });
-            return best ? { path: best.it.path, offset: boxTop(best) - sc.scrollTop } : null;
+            return best ? { path: best.it.path, offset: (best.y + gTop) - sc.scrollTop } : null;
         }
 
         function restoreAnchor(anchor) {
@@ -2194,8 +2282,10 @@
             syncSortRow();
             syncGridPosition();
             const notes = [];
-            if (grid.hiddenNsfw) notes.push('SFW hides <b>' + grid.hiddenNsfw + '</b>');
-            if (grid.hiddenUnknown) notes.push('<b>' + grid.hiddenUnknown + '</b> unjudged hidden');
+            const hiddenNsfw = Number(grid.hiddenNsfw) || 0;
+            const hiddenUnknown = Number(grid.hiddenUnknown) || 0;
+            if (hiddenNsfw) notes.push('SFW hides <b>' + hiddenNsfw + '</b>');
+            if (hiddenUnknown) notes.push('<b>' + hiddenUnknown + '</b> unjudged hidden');
             $('gridNote').innerHTML = notes.join(' · ');
             $('gridNote').classList.toggle('hidden', !notes.length);
             $('gridEnd').textContent = !grid.built ? 'Loading…'
@@ -2237,6 +2327,7 @@
                 grid.total = page.total;
                 const fresh = [];
                 page.images.forEach(img => {
+                    grid.unheldLive.delete(img.path);
                     if (grid.byPath.has(img.path)) return;
                     const it = makeItem(img);
                     grid.items.push(it); grid.byPath.set(it.path, it);
@@ -2251,15 +2342,15 @@
             } catch (e) {
                 console.error('Failed to load more images:', e);
             } finally {
-                grid.loading = false;
+                if (token === grid.token) grid.loading = false;
             }
-            if (again) gridLoadMore();
+            if (again && token === grid.token) gridLoadMore();
         }
 
         /** Resumed mid-folder: page in what comes before, keeping the view where it is. At the top
             of a descending order, look for images newer than the first one held instead. */
         async function gridLoadEarlier() {
-            if (scrub.active) return;
+            if (state.view !== 'grid' || scrub.active) return;
             if (!grid.hasEarlier) { if (descending()) gridCheckNewer(); return; }
             if (grid.loadingEarlier || !grid.built) return;
             grid.loadingEarlier = true;
@@ -2270,8 +2361,15 @@
                     offset: Math.max(0, grid.startOffset - GRID_PAGE), limit: GRID_PAGE
                 });
                 if (token !== grid.token) return;
-                const fresh = page.images.filter(img => !grid.byPath.has(img.path)).map(makeItem);
-                fresh.forEach(it => grid.byPath.set(it.path, it));
+                const fresh = [];
+                page.images.forEach(img => {
+                    grid.unheldLive.delete(img.path);
+                    if (!grid.byPath.has(img.path)) {
+                        const it = makeItem(img);
+                        grid.byPath.set(it.path, it);
+                        fresh.push(it);
+                    }
+                });
                 grid.items = fresh.concat(grid.items);
                 grid.startOffset = page.offset;
                 grid.hasEarlier = page.offset > 0 && fresh.length > 0;
@@ -2281,7 +2379,7 @@
             } catch (e) {
                 console.error('Failed to load earlier images:', e);
             } finally {
-                grid.loadingEarlier = false;
+                if (token === grid.token) grid.loadingEarlier = false;
             }
         }
 
@@ -2299,6 +2397,17 @@
             }
         }
 
+        /** First index i in `arr` where compareItems(arr[i], it) > 0, or `arr.length`. */
+        function insertSortedIndex(arr, it) {
+            let lo = 0, hi = arr.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (compareItems(arr[mid], it) <= 0) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        }
+
         /** Add new images at the top: on the spot at the top of the grid, otherwise held (on the pill)
             until the user gets there. */
         function queueTop(items) {
@@ -2313,8 +2422,10 @@
             grid.pending = [];
             syncNewPill();
             if (!items.length) return;
-            items.sort(compareItems);
-            grid.items = items.concat(grid.items);
+            for (let i = 0; i < items.length; i++) {
+                const it = items[i];
+                grid.items.splice(insertSortedIndex(grid.items, it), 0, it);
+            }
             if (state.view !== 'grid') { grid.laidWidth = 0; return; }
             const sc = $('gridScroll');
             // At the very top they push the rest down, into view; anywhere else the view holds.
@@ -2333,13 +2444,17 @@
                 const page = await fetchImages({ folder: grid.folder, before: gridHeadAnchor(), offset: 0, limit: GRID_PAGE });
                 if (token !== grid.token) return;
                 grid.total = page.total;
-                const found = page.images.filter(img => !grid.byPath.has(img.path)).map(makeItem);
+                const found = [];
+                page.images.forEach(img => {
+                    grid.unheldLive.delete(img.path);
+                    if (!grid.byPath.has(img.path)) found.push(makeItem(img));
+                });
                 if (found.length) queueTop(found);
                 syncGridChrome();
             } catch (e) {
                 console.error('Checking for new images failed:', e);
             } finally {
-                grid.checkingNewer = false;
+                if (token === grid.token) grid.checkingNewer = false;
             }
         }
 
@@ -2359,7 +2474,7 @@
             sc.addEventListener('scroll', () => {
                 if (state.view !== 'grid') return;
                 renderWindow();
-                if (grid.unseen && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) {
+                if (grid.unseen && (grid.scrollH - grid.scrollTop - grid.viewH) < 200) {
                     grid.unseen = 0;
                     syncNewPill();
                 }
@@ -2530,12 +2645,26 @@
 
         function endScrub(cancelled) {
             if (!scrub.active) return;
+            const ptrId = scrub.id;
             scrub.active = false;
+            scrub.id = null;
             grid.scrubbing = false;
             clearTimeout(scrub.restTimer);
             $('gridScrub').classList.remove('dragging');
+            const thumb = $('scrubThumb');
+            if (ptrId !== null && thumb) {
+                try {
+                    if (thumb.hasPointerCapture && thumb.hasPointerCapture(ptrId)) thumb.releasePointerCapture(ptrId);
+                } catch (_) {}
+            }
             const target = scrub.target;
             scrub.target = null;
+            if (!grid.built || cancelled || state.view !== 'grid') {
+                $('gridScrub').classList.remove('show');
+                clearTimeout(scrub.hideTimer);
+                scrub.hideTimer = null;
+                return;
+            }
             loadDeferredThumbs();
             flashScrub();
             const held = heldSpan();
@@ -2577,8 +2706,9 @@
                 }
                 scrubTo(e.clientY);
             });
-            thumb.addEventListener('pointerup', e => { if (e.pointerId === scrub.id) endScrub(false); });
-            thumb.addEventListener('pointercancel', e => { if (e.pointerId === scrub.id) endScrub(true); });
+            thumb.addEventListener('pointerup', e => { if (scrub.active && e.pointerId === scrub.id) endScrub(false); });
+            thumb.addEventListener('pointercancel', e => { if (scrub.active && e.pointerId === scrub.id) endScrub(true); });
+            thumb.addEventListener('lostpointercapture', e => { if (scrub.active && e.pointerId === scrub.id) endScrub(true); });
         })();
 
         /** Tapping the counter: go to a number (or the newest image). */
@@ -2725,7 +2855,7 @@
             if (state.view === 'grid') {
                 buildGrid(state.currentFolderPath, { index: 0 });
                 showToast(q ? 'Filtered by: ' + q : 'Cleared filter');
-            } else if (state.view === 'feed') {
+            } else if (state.view === 'feed' || state.view === 'live') {
                 openGrid({ index: 0 });
                 showToast(q ? 'Filtered by: ' + q : 'Cleared filter');
             }
@@ -2761,6 +2891,7 @@
                 clear.classList.toggle('hidden', !input.value.trim());
             });
             input.addEventListener('keydown', e => {
+                if (e.isComposing) return;
                 if (e.key === 'Enter') { e.preventDefault(); input.blur(); applySearchQuery(input.value); }
             });
             go.addEventListener('click', () => applySearchQuery(input.value));
@@ -2826,14 +2957,21 @@
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
                 const tile = e.target.closest('.tile');
                 if (!tile) return;
+                if (down) end(true);
                 down = { x: e.clientX, y: e.clientY, tile: tile, id: e.pointerId };
                 moved = false; painting = null;
+                if (e.pointerType !== 'touch') {
+                    try { g.setPointerCapture(e.pointerId); } catch (_) {}
+                }
                 clearPress();
                 if (grid.mode === 'cull') {
                     lpTimer = setTimeout(() => {
                         lpTimer = null;
                         if (!down || moved) return;
                         openPeek(tile);
+                        if (peeking && down) {
+                            try { g.setPointerCapture(down.id); } catch (_) {}
+                        }
                     }, CULL_PEEK_MS);
                     return;
                 }
@@ -2842,6 +2980,7 @@
                     if (!down || moved) return;
                     if (grid.mode !== 'select') setGridMode('select');
                     painting = !grid.selected.has(tile.dataset.path);
+                    try { g.setPointerCapture(down.id); } catch (_) {}
                     setSelected(tile, painting);
                     vibrate(12);
                 }, grid.mode === 'select' ? REPAINT_PRESS_MS : LONG_PRESS_MS);
@@ -2875,18 +3014,32 @@
             });
 
             function end(cancelled) {
-                if (!down) return;
                 clearPress();
-                if (peeking) {
+                if (autoRaf) { cancelAnimationFrame(autoRaf); autoRaf = 0; }
+                autoDir = 0;
+                if (!down) { closePeek(); painting = null; return; }
+                const ptrId = down.id;
+                const wasPeeking = !!peeking;
+                const wasMoved = moved;
+                const wasPainting = painting;
+                const downTile = down.tile;
+                down = null;
+                painting = null;
+                try {
+                    if (g.hasPointerCapture && g.hasPointerCapture(ptrId)) g.releasePointerCapture(ptrId);
+                } catch (_) {}
+                if (wasPeeking) {
                     closePeek();
-                    down = null; painting = null; autoDir = 0;
-                    return;
+                } else if (!cancelled && !wasMoved && wasPainting === null) {
+                    onTileTap(downTile);
                 }
-                if (!cancelled && !moved && painting === null) onTileTap(down.tile);
-                down = null; painting = null; autoDir = 0;
             }
-            g.addEventListener('pointerup', () => end(false));
-            g.addEventListener('pointercancel', () => end(true));
+            g.addEventListener('pointerup', e => { if (down && e.pointerId === down.id) end(false); });
+            g.addEventListener('pointercancel', e => { if (down && e.pointerId === down.id) end(true); });
+            g.addEventListener('lostpointercapture', e => { if (down && e.pointerId === down.id) end(true); });
+            window.addEventListener('pointerup', e => { if (down && e.pointerId === down.id) end(false); });
+            window.addEventListener('pointercancel', e => { if (down && e.pointerId === down.id) end(true); });
+            grid.cancelGesture = () => end(true);
 
             // Once painting or peeking, the finger belongs to the gesture, not to the scroller.
             g.addEventListener('touchmove', e => { if (painting !== null || peeking !== null) e.preventDefault(); }, { passive: false });
@@ -2895,9 +3048,9 @@
             let pinch = null;
             const span = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
             sc.addEventListener('touchstart', e => {
-                if (e.touches.length === 2) {
-                    pinch = { d0: span(e.touches), ratio: 1 };
-                    clearPress(); closePeek(); down = null; painting = null;
+                if (e.touches.length >= 2) {
+                    pinch = e.touches.length === 2 ? { d0: Math.max(10, span(e.touches)), ratio: 1 } : null;
+                    end(true);
                 }
             }, { passive: true });
             sc.addEventListener('touchmove', e => {
@@ -3014,11 +3167,9 @@
                 grid.mode = 'browse';
                 grid.selected = new Set();
             }
-            gridLayout(false);
-            restoreAnchor(anchor);
             syncGridBar();
+            gridLayout(false, anchor);
             syncGridChrome();
-            renderWindow();
             if (grid.hasMore && endVisible()) gridLoadMore();
 
             if (failed) showToast(failed + " couldn't be moved.", { error: true });
@@ -3075,11 +3226,24 @@
             itself out again when it is next shown. `back` is its undo. */
         function gridForget(path, back) {
             const it = grid.byPath.get(path);
-            if (!it || it.acted === !back) return;
-            it.acted = !back;
-            it.actedAt = Date.now();
-            grid.laidWidth = 0;
-            grid.total = Math.max(0, grid.total + (back ? 1 : -1));
+            if (it) {
+                if (it.acted === !back) return;
+                it.acted = !back;
+                it.actedAt = Date.now();
+                grid.laidWidth = 0;
+                grid.total = Math.max(0, grid.total + (back ? 1 : -1));
+                return;
+            }
+            if (!grid.built) return;
+            if (!back && !grid.actedUnheld.has(path)) {
+                grid.actedUnheld.add(path);
+                grid.unheldLive.delete(path);
+                grid.total = Math.max(0, grid.total - 1);
+            } else if (back && grid.actedUnheld.has(path)) {
+                grid.actedUnheld.delete(path);
+                grid.unheldLive.add(path);
+                grid.total += 1;
+            }
         }
 
         /* ---- Into the viewer and back ---- */
@@ -3091,23 +3255,68 @@
             startFeed({ locate: path });
         }
 
-        /** A live arrival: at the end of an ascending order (where the folder grows), at the top of
-            a descending one. */
+        /** A live arrival: inserted in sorted order (respecting name/name_desc/mtime/mtime_desc)
+            and paging boundaries. */
         function gridAddLive(img) {
-            if (!grid.built || grid.byPath.has(img.path)) return;
-            grid.total += 1;
-            // Not holding that end of the folder yet: it comes in with the page that reaches it.
-            if (descending() ? grid.hasEarlier : grid.hasMore) { syncGridChrome(); return; }
+            if (!grid.built || grid.byPath.has(img.path) || grid.unheldLive.has(img.path)) return;
+            if (grid.query) return;
+            grid.actedUnheld.delete(img.path);
             const it = makeItem(img);
-            if (descending()) { queueTop([it]); syncGridChrome(); return; }
-            grid.items.push(it); grid.byPath.set(it.path, it);
-            if (state.view === 'grid') appendBoxes([it]);
-            else grid.laidWidth = 0;   // laid out when the grid is next shown
-            syncGridChrome();
-            if (state.view === 'grid') {
-                const sc = $('gridScroll');
-                if (sc.scrollHeight - sc.scrollTop - sc.clientHeight > 200) { grid.unseen++; syncNewPill(); }
+            if (grid.items.length === 0) {
+                grid.total += 1;
+                if (grid.hasEarlier || grid.hasMore) {
+                    grid.unheldLive.add(it.path);
+                    syncGridChrome();
+                    return;
+                }
+                grid.items.push(it);
+                grid.byPath.set(it.path, it);
+                if (state.view === 'grid') appendBoxes([it]);
+                else grid.laidWidth = 0;
+                syncGridChrome();
+                return;
             }
+            const first = grid.items[0];
+            const last = grid.items[grid.items.length - 1];
+            if (grid.hasEarlier && compareItems(it, first) < 0) {
+                grid.startOffset += 1;
+                grid.total += 1;
+                grid.unheldLive.add(it.path);
+                syncGridChrome();
+                return;
+            }
+            if (grid.hasMore && compareItems(it, last) > 0) {
+                grid.total += 1;
+                grid.unheldLive.add(it.path);
+                syncGridChrome();
+                return;
+            }
+            const idx = insertSortedIndex(grid.items, it);
+            grid.total += 1;
+            if (descending() && idx === 0) {
+                queueTop([it]);
+                syncGridChrome();
+                return;
+            }
+            grid.byPath.set(it.path, it);
+            if (idx === grid.items.length) {
+                grid.items.push(it);
+                if (state.view === 'grid') {
+                    appendBoxes([it]);
+                    const sc = $('gridScroll');
+                    if (!descending() && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 200) {
+                        grid.unseen++;
+                        syncNewPill();
+                    }
+                } else {
+                    grid.laidWidth = 0;
+                }
+            } else {
+                grid.items.splice(idx, 0, it);
+                if (state.view === 'grid') gridLayout($('gridScroll').scrollTop > 8);
+                else grid.laidWidth = 0;
+            }
+            syncGridChrome();
         }
 
         /* ---------------- Feed session ----------------
@@ -3133,8 +3342,8 @@
                 }
             }
             state.total = page.total;
-            state.hiddenNsfw = page.hiddenNsfw || 0;
-            state.hiddenUnknown = page.hiddenUnknown || 0;
+            state.hiddenNsfw = Number(page.hiddenNsfw) || 0;
+            state.hiddenUnknown = Number(page.hiddenUnknown) || 0;
             return added;
         }
 
@@ -3172,7 +3381,7 @@
             } catch (e) {
                 console.error('Failed to load more images:', e);
                 return false;
-            } finally { state.loadingMore = false; }
+            } finally { if (token === state.sessionToken) state.loadingMore = false; }
         }
 
         function teardownFeed() {
@@ -3282,6 +3491,7 @@
             state.visibleIndex = startIndex;
             state.loadingEarlier = false;
             state.loadingMore = false;
+            state.extending = false;
             state.refreshing = false;
             updateCounter();
 
@@ -3436,11 +3646,11 @@
             post.appendChild(info);
 
             const sidebar = el('div', 'action-sidebar ' + (state.btnSide === 'right' ? 'sidebar-right' : 'sidebar-left'));
-            sidebar.appendChild(makeActionBtn('keep', '⭐', 'Keep', () => handleFeedAction(index, 'keep')));
+            sidebar.appendChild(makeActionBtn('keep', '⭐', 'Keep', () => handleFeedAction(parseInt(post.dataset.index, 10), 'keep')));
             sidebar.appendChild(makeActionBtn('info', 'ℹ', 'Prompt', () => openInfoSheet(imgData.path, imgData.name, parseInt(post.dataset.w, 10) || imgData.w, parseInt(post.dataset.h, 10) || imgData.h)));
-            sidebar.appendChild(makeActionBtn('skip', '⏭', 'Skip', () => skipPost(index)));
+            sidebar.appendChild(makeActionBtn('skip', '⏭', 'Skip', () => skipPost(parseInt(post.dataset.index, 10))));
             sidebar.appendChild(makeActionBtn('save', '⬇️', 'Save', () => downloadImage(imgData.path, imgData.name)));
-            sidebar.appendChild(makeActionBtn('trash', '🗑️', 'Trash', () => handleFeedAction(index, 'trash')));
+            sidebar.appendChild(makeActionBtn('trash', '🗑️', 'Trash', () => handleFeedAction(parseInt(post.dataset.index, 10), 'trash')));
             post.appendChild(sidebar);
 
             attachSwipe(post, media);
@@ -3459,7 +3669,7 @@
         function downloadImage(path, name) {
             const a = document.createElement('a');
             a.href = imageUrl(path) + '&dl=1';
-            a.download = name || path.split('/').pop() || 'image.png';
+            a.download = name || String(path || '').split(/[\\/]/).pop() || 'image.png';
             document.body.appendChild(a);
             a.click();
             a.remove();
@@ -3559,8 +3769,9 @@
         async function ensureRenderAhead() {
             if (state.extending || state.view !== 'feed') return;
             state.extending = true;
+            const token = state.sessionToken;
             try {
-                while (state.renderedCount - state.visibleIndex <= RENDER_AHEAD) {
+                while (token === state.sessionToken && state.renderedCount - state.visibleIndex <= RENDER_AHEAD) {
                     if (state.renderedCount < state.loadedEnd) {
                         if (!renderPostsDown(CHUNK)) break;
                         continue;
@@ -3568,7 +3779,7 @@
                     if (!state.hasMore) break;
                     if (!await loadNextPage()) break;
                 }
-            } finally { state.extending = false; }
+            } finally { if (token === state.sessionToken) state.extending = false; }
         }
 
         /** The end marker came into view: catch rendering up, or look for images generated since. */
@@ -3629,7 +3840,7 @@
                 syncPixelWindow();
             } catch (e) {
                 console.error('Failed to load earlier images:', e);
-            } finally { state.loadingEarlier = false; }
+            } finally { if (token === state.sessionToken) state.loadingEarlier = false; }
         }
 
         /* ---------------- Trimming ----------------
@@ -3677,21 +3888,36 @@
         function refillAbove() {
             if (!state.trimmedAbove || state.view !== 'feed') return;
             const c = $('feedContainer'), sp = $('feedTrimSpacer');
-            const edge = c.getBoundingClientRect().top - c.clientHeight * 1.5;
-            let added = 0;
-            while (state.trimmedAbove > 0 && sp.getBoundingClientRect().bottom > edge) {
-                let i = state.firstRendered - 1;
+            // Single batch READ before any DOM writes
+            const postH = c.clientHeight;
+            if (!postH) return;
+            const cTop = c.getBoundingClientRect().top;
+            const spBottom = sp.getBoundingClientRect().bottom;
+            const edge = cTop - postH * 1.5;
+            if (spBottom <= edge) return;
+
+            const need = Math.min(state.trimmedAbove, Math.ceil((spBottom - edge) / postH));
+            const posts = [];
+            let i = state.firstRendered - 1;
+            while (posts.length < need && state.trimmedAbove > 0) {
                 while (i >= state.loadedStart && state.images[i] && state.actedPaths.has(state.images[i].path)) i--;
                 if (i < state.loadedStart || !state.images[i]) { state.trimmedAbove = 0; break; }   // nothing left to put back
-                const post = createPostElement(state.images[i], i);
-                sp.after(post);
-                if (state.visibilityObserver) state.visibilityObserver.observe(post);
+                posts.push(createPostElement(state.images[i], i));
                 state.firstRendered = i;
                 state.trimmedAbove--;
-                syncTrimSpacer();
-                added++;
+                i--;
             }
-            if (added) syncPixelWindow();
+            // Single batch WRITE
+            if (posts.length) {
+                const frag = document.createDocumentFragment();
+                for (let k = posts.length - 1; k >= 0; k--) frag.appendChild(posts[k]);
+                sp.after(frag);
+                if (state.visibilityObserver) {
+                    for (let k = 0; k < posts.length; k++) state.visibilityObserver.observe(posts[k]);
+                }
+            }
+            syncTrimSpacer();
+            if (posts.length) syncPixelWindow();
         }
         $('feedContainer').addEventListener('scroll', refillAbove, { passive: true });
 
@@ -3733,10 +3959,12 @@
                 }
             } catch (e) {
                 console.error('Refresh failed:', e);
-                if (!opts.silent) showToast('Refresh failed.', { error: true });
+                if (token === state.sessionToken && !opts.silent) showToast('Refresh failed.', { error: true });
             } finally {
-                state.refreshing = false;
-                setRefreshBusy(false);
+                if (token === state.sessionToken) {
+                    state.refreshing = false;
+                    setRefreshBusy(false);
+                }
             }
         }
 
@@ -3892,7 +4120,7 @@
                 if (!state.pendingUndo || state.pendingUndo.post !== post) return;
                 post.style.display = 'none';
                 if (state.visibilityObserver) state.visibilityObserver.unobserve(post);
-                unloadPostPixels(index);
+                unloadPostPixels(parseInt(post.dataset.index, 10));
                 recalcVisibleIndex();
                 ensureRenderAhead();
             }, Math.max(0, 300 - (Date.now() - flungAt)));
@@ -4200,6 +4428,7 @@
                             if (tapTimer) clearTimeout(tapTimer);
                             tapTimer = setTimeout(() => {
                                 tapTimer = null;
+                                if (state.view !== 'feed') return;
                                 toggleCleanHud();
                             }, 285);
                         }
@@ -4290,7 +4519,8 @@
             timer: null,
             wake: null,         // screen wake lock, where the browser grants one
             acting: false,      // a keep/trash for the slide on screen is in flight
-            swipeAt: 0
+            swipeAt: 0,
+            initToken: 0
         };
 
         function syncLiveBtn() {
@@ -4328,22 +4558,120 @@
             state.liveSource = src; // EventSource auto-reconnects on transient errors
         }
 
+        function shiftFeedDomIndices(fromIndex, delta) {
+            for (let i = state.renderedCount - 1; i >= Math.max(fromIndex, state.firstRendered); i--) {
+                const p = $('post-' + i);
+                if (p) {
+                    p.id = 'post-' + (i + delta);
+                    p.dataset.index = String(i + delta);
+                }
+            }
+            const nextPixels = new Set();
+            state.pixelLoaded.forEach(idx => nextPixels.add(idx >= fromIndex ? idx + delta : idx));
+            state.pixelLoaded = nextPixels;
+        }
+
+        function insertLiveIntoFeed(img) {
+            if (state.loadedEnd <= state.loadedStart) {
+                if (state.hasEarlier || state.hasMore) return;
+                state.images[state.loadedEnd] = img;
+                state.loadedEnd += 1;
+                ensureRenderAhead();
+                return;
+            }
+            const first = state.images[state.loadedStart];
+            const last = state.images[state.loadedEnd - 1];
+            if (state.hasEarlier && first && compareItems(img, first) < 0) {
+                state.images.splice(0, 0, undefined);
+                shiftFeedDomIndices(state.firstRendered, 1);
+                state.loadedStart += 1;
+                state.loadedEnd += 1;
+                state.firstRendered += 1;
+                state.renderedCount += 1;
+                state.visibleIndex += 1;
+                return;
+            }
+            if (state.hasMore && last && compareItems(img, last) > 0) return;
+            if (!state.hasMore && (!last || compareItems(img, last) >= 0)) {
+                state.images[state.loadedEnd] = img;
+                state.loadedEnd += 1;
+                ensureRenderAhead();
+                return;
+            }
+            let lo = state.loadedStart, hi = state.loadedEnd;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                const m = state.images[mid];
+                if (!m || compareItems(m, img) <= 0) lo = mid + 1;
+                else hi = mid;
+            }
+            const pos = lo;
+            if (pos >= state.renderedCount) {
+                state.images.splice(pos, 0, img);
+                state.loadedEnd += 1;
+                ensureRenderAhead();
+                return;
+            }
+            state.images.splice(pos, 0, img);
+            state.loadedEnd += 1;
+            shiftFeedDomIndices(pos, 1);
+            state.renderedCount += 1;
+            if (pos < state.firstRendered) {
+                state.firstRendered += 1;
+                state.visibleIndex += 1;
+                if (state.trimmedAbove > 0) {
+                    state.trimmedAbove += 1;
+                    syncTrimSpacer();
+                    const c = $('feedContainer');
+                    if (c && c.clientHeight) {
+                        const prevBehavior = c.style.scrollBehavior;
+                        c.style.scrollBehavior = 'auto';
+                        try {
+                            c.scrollTop += c.clientHeight;
+                        } finally {
+                            c.style.scrollBehavior = prevBehavior;
+                        }
+                    }
+                }
+                return;
+            }
+            const c = $('feedContainer');
+            const prevTop = c.scrollTop;
+            const prevHeight = c.scrollHeight;
+            const prevBehavior = c.style.scrollBehavior;
+            const keepViewport = pos <= state.visibleIndex;
+            if (keepViewport) {
+                state.visibleIndex += 1;
+                c.style.scrollBehavior = 'auto';
+            }
+            const post = createPostElement(img, pos);
+            let anchor = null;
+            for (let j = pos + 1; j < state.renderedCount; j++) {
+                anchor = $('post-' + j);
+                if (anchor) break;
+            }
+            c.insertBefore(post, anchor || $('feedEndMarker'));
+            if (state.visibilityObserver) state.visibilityObserver.observe(post);
+            if (keepViewport) {
+                c.scrollTop = prevTop + (c.scrollHeight - prevHeight);
+                c.style.scrollBehavior = prevBehavior;
+            }
+            syncPixelWindow();
+        }
+
         function onLiveImage(d) {
             if (!d || !d.path) return;
-            const img = { path: d.path, name: d.name || d.path.split('/').pop(), mtime: d.mtime || 0, w: d.w || 0, h: d.h || 0 };
+            const img = { path: d.path, name: d.name || String(d.path).split(/[\\/]/).pop(), mtime: d.mtime || 0, w: d.w || 0, h: d.h || 0 };
 
-            // The viewer: appended silently at the end, where the user will scroll to it.
+            // The viewer: insert in sorted position when it falls in the loaded window.
             if (state.view === 'feed' && !state.knownPaths.has(img.path)) {
-                state.knownPaths.add(img.path);
-                state.total += 1;
-                // Only an ascending order has its new images at the end, where they can be added.
-                if (!state.hasMore && !descending()) {
-                    state.images[state.loadedEnd] = img;
-                    state.loadedEnd += 1;
-                    ensureRenderAhead();
+                if (!state.query) {
+                    state.knownPaths.add(img.path);
+                    state.total += 1;
+                    insertLiveIntoFeed(img);
+                    updateCounter();
+                    syncEndHint();
                 }
-                updateCounter();
-                syncEndHint();
             }
 
             // The grid, whether on screen or waiting behind the viewer / slideshow.
@@ -4392,6 +4720,7 @@
         function showLive(path) {
             teardownFeed();
             if (grid.folder && grid.folder !== path) teardownGrid();
+            if (state.currentFolderPath && state.currentFolderPath !== path) clearSearchQuery();
             loadSeen(path);
             state.view = 'live';
             state.currentFolderPath = path;
@@ -4403,6 +4732,7 @@
             $('liveActions').className = 'action-sidebar ' + (state.btnSide === 'right' ? 'sidebar-right' : 'sidebar-left');
             $('liveInfo').className = 'post-info ' + (state.btnSide === 'right' ? 'info-left' : 'info-right');
 
+            const token = ++live.initToken;
             live.queue = [];
             live.paused = false;
             $('livePaused').classList.add('hidden');
@@ -4418,8 +4748,9 @@
             if (!live.showing) {
                 $('liveWait').textContent = 'Waiting for new images…';
                 fetchImages({ folder: path, tail: true, limit: 1, sort: 'mtime' }).then(page => {
+                    if (token !== live.initToken || state.view !== 'live' || state.currentFolderPath !== path || live.showing || live.queue.length) return;
                     const img = page.images[page.images.length - 1];
-                    if (state.view !== 'live' || live.showing || live.queue.length || !img) return;
+                    if (!img) return;
                     liveShow(img);
                 }).catch(() => {});
             }
@@ -4427,6 +4758,7 @@
 
         /** Leave the slideshow (to any other view). The stream is not touched here. */
         function teardownLive() {
+            live.initToken++;
             if (live.timer) { clearTimeout(live.timer); live.timer = null; }
             live.queue = [];
             live.showing = null;
@@ -4704,6 +5036,8 @@
         /* ---------------- Prompt & Metadata Bottom Sheet ---------------- */
         const infoCache = new Map();
         let sheetOpen = false;
+        let sheetClosing = false;
+        let infoSheetToken = 0;
         let currentSheetPrompt = '';
 
         function makeSpecPill(label, value, onTap) {
@@ -4727,8 +5061,89 @@
                 .slice(0, 120);
         }
 
+        function countUnescapedChar(str, ch) {
+            let count = 0;
+            for (let i = 0; i < str.length; i++) {
+                if (str[i] === '\\') { i++; continue; }
+                if (str[i] === ch) count++;
+            }
+            return count;
+        }
+
+        function outerWrapMatches(s, open, close) {
+            if (s.length < 2 || s[0] !== open || s[s.length - 1] !== close) return false;
+            let depth = 0;
+            for (let i = 0; i < s.length; i++) {
+                if (s[i] === '\\') { i++; continue; }
+                if (s[i] === open) depth++;
+                else if (s[i] === close) {
+                    depth--;
+                    if (depth === 0) return i === s.length - 1;
+                    if (depth < 0) return false;
+                }
+            }
+            return false;
+        }
+
+        function cleanPromptTag(raw) {
+            let s = String(raw || '').trim();
+            if (!s) return '';
+            const lora = s.match(/^<(?:lora|lyco|hypernet|embedding):([^:>]+)(?::[^>]*)?>$/i);
+            if (lora) return lora[1].trim();
+            const pairs = { '(': ')', '[': ']', '{': '}' };
+            const rev = { ')': '(', ']': '[', '}': '{' };
+            let wrapped = false;
+            for (;;) {
+                const prev = s;
+                while (s.length) {
+                    const first = s[0], last = s[s.length - 1];
+                    let lastEscaped = false;
+                    if (rev[last]) {
+                        let bs = 0;
+                        for (let i = s.length - 2; i >= 0 && s[i] === '\\'; i--) bs++;
+                        lastEscaped = (bs % 2 === 1);
+                    }
+                    if (pairs[first] && last === pairs[first] && !lastEscaped && outerWrapMatches(s, first, last)) {
+                        s = s.slice(1, -1).trim();
+                        wrapped = true;
+                        continue;
+                    }
+                    if (pairs[first] && countUnescapedChar(s, first) > countUnescapedChar(s, pairs[first])) {
+                        s = s.slice(1).trimStart();
+                        wrapped = true;
+                        continue;
+                    }
+                    if (rev[last] && !lastEscaped && countUnescapedChar(s, last) > countUnescapedChar(s, rev[last])) {
+                        s = s.slice(0, -1).trimEnd();
+                        wrapped = true;
+                        continue;
+                    }
+                    break;
+                }
+                const wm = s.match(/^(.*?):[ \t]*([+-]?(?:\d+(?:\.\d*)?|\.\d+))[ \t]*$/);
+                if (wm) {
+                    const head = wm[1].trimEnd(), weight = wm[2];
+                    let bs = 0;
+                    for (let i = head.length - 1; i >= 0 && head[i] === '\\'; i--) bs++;
+                    if (bs % 2 === 0 && head.trim() && (wrapped || !/^\d+$/.test(head.trim()) || /\./.test(weight))) {
+                        s = head;
+                    }
+                } else if (wrapped && s.endsWith(':')) {
+                    const head = s.slice(0, -1).trimEnd();
+                    let bs = 0;
+                    for (let i = head.length - 1; i >= 0 && head[i] === '\\'; i--) bs++;
+                    if (bs % 2 === 0 && head.trim()) {
+                        s = head;
+                    }
+                }
+                if (s === prev) break;
+            }
+            return s.trim();
+        }
+
         async function openInfoSheet(path, name, fallbackW, fallbackH) {
             if (!path) return;
+            const token = ++infoSheetToken;
             const backdrop = $('infoSheetBackdrop');
             const specs = $('sheetSpecs'), body = $('sheetBody'), copyBtn = $('sheetCopyBtn');
             $('sheetTitle').textContent = name || path.split(/[\\/]/).pop() || 'Image Info';
@@ -4741,11 +5156,13 @@
             currentSheetPrompt = '';
             copyBtn.classList.add('hidden');
 
+            sheetClosing = false;
             if (!sheetOpen) {
                 sheetOpen = true;
                 backdrop.classList.remove('hidden');
                 openOverlay(() => {
                     sheetOpen = false;
+                    sheetClosing = false;
                     backdrop.classList.add('hidden');
                 });
             }
@@ -4759,6 +5176,7 @@
                     info = await resp.json();
                     infoCache.set(path, info);
                 } catch (e) {
+                    if (!sheetOpen || token !== infoSheetToken) return;
                     body.replaceChildren();
                     const err = el('p', 'sheet-empty');
                     err.textContent = 'Could not read metadata (' + e.message + ').';
@@ -4766,7 +5184,7 @@
                     return;
                 }
             }
-            if (!sheetOpen) return;
+            if (!sheetOpen || token !== infoSheetToken) return;
 
             const w = info.w || fallbackW || 0;
             const h = info.h || fallbackH || 0;
@@ -4802,12 +5220,15 @@
                         chip.addEventListener('click', () => {
                             vibrate(6);
                             copyText(tag);
-                            const cleanTag = tag.replace(/^\(+|\)+$/g, '').split(':')[0].trim();
+                            const cleanTag = cleanPromptTag(tag);
                             showToast('Copied "' + tag + '"', {
                                 actionLabel: '🔍 Filter folder',
                                 duration: 3600,
                                 onAction: () => {
-                                    if (sheetOpen) dismissOverlay();
+                                    if (sheetOpen && !sheetClosing) {
+                                        if (state.view === 'grid') { sheetClosing = true; dismissOverlay(); }
+                                        else closeOverlayForNav();
+                                    }
                                     applySearchQuery(cleanTag || tag);
                                 }
                             });
@@ -4852,9 +5273,11 @@
 
         (function setupInfoSheetControls() {
             const backdrop = $('infoSheetBackdrop');
-            $('sheetCloseBtn').addEventListener('click', () => { if (sheetOpen) dismissOverlay(); });
+            $('sheetCloseBtn').addEventListener('click', () => {
+                if (sheetOpen && !sheetClosing) { sheetClosing = true; dismissOverlay(); }
+            });
             backdrop.addEventListener('click', e => {
-                if (e.target === backdrop && sheetOpen) dismissOverlay();
+                if (e.target === backdrop && sheetOpen && !sheetClosing) { sheetClosing = true; dismissOverlay(); }
             });
             $('sheetCopyBtn').addEventListener('click', async () => {
                 if (!currentSheetPrompt) return;
@@ -4866,12 +5289,13 @@
 
         /* ---------------- Folder Quick-Switcher Bottom Sheet ---------------- */
         let folderSheetOpen = false;
+        let folderSheetClosing = false;
         let folderSheetToken = 0;
 
         function makeFolderSheetBtn(icoText, labelText, cls, onClick) {
             const btn = el('button', 'folder-sheet-btn' + (cls ? ' ' + cls : ''));
             const ico = el('span', 'ico'); ico.textContent = icoText;
-            const name = el('span', 'name'); name.textContent = labelText;
+            const name = el('span', 'f-name'); name.textContent = labelText;
             btn.appendChild(ico); btn.appendChild(name);
             btn.addEventListener('click', onClick);
             return btn;
@@ -4897,13 +5321,20 @@
             loading.textContent = 'Loading folder hierarchy…';
             body.appendChild(loading);
 
+            folderSheetClosing = false;
             if (!folderSheetOpen) {
                 folderSheetOpen = true;
                 backdrop.classList.remove('hidden');
-                openOverlay(() => {
+                const onFolderClose = () => {
                     folderSheetOpen = false;
+                    folderSheetClosing = false;
                     backdrop.classList.add('hidden');
-                });
+                };
+                if (history.state && history.state.v === 'overlay') {
+                    state.overlays.push(onFolderClose);
+                } else {
+                    openOverlay(onFolderClose);
+                }
             }
             vibrate(6);
 
@@ -5005,11 +5436,14 @@
                     const isCur = normSlash(f.path).toLowerCase() === normCur;
                     const bucket = bucketKind(f.name);
                     const ico = isCur ? '📍' : bucket === 'trash' ? '🗑️' : bucket === 'keep' ? '⭐' : '📁';
-                    const cls = [bucket || '', isCur ? 'active' : ''].filter(Boolean).join(' ');
+                    const cls = [bucket || '', isCur ? 'current' : ''].filter(Boolean).join(' ');
                     const btn = makeFolderSheetBtn(ico, f.name, cls, () => {
                         vibrate(6);
+                        if (isCur && state.view === 'grid') {
+                            if (folderSheetOpen && !folderSheetClosing) { folderSheetClosing = true; dismissOverlay(); }
+                            return;
+                        }
                         closeOverlayForNav();
-                        if (isCur && state.view === 'grid') return;
                         openFolder(f.path, false);
                     });
                     if (isCur) activeBtn = btn;
@@ -5036,8 +5470,12 @@
                 const normCur = normSlash(path).toLowerCase();
                 roots.forEach(r => {
                     const isCur = normSlash(r).toLowerCase() === normCur;
-                    rootGrid.appendChild(makeFolderSheetBtn('📌', formatPath(r), isCur ? 'active' : '', () => {
+                    rootGrid.appendChild(makeFolderSheetBtn('📌', formatPath(r), isCur ? 'current' : '', () => {
                         vibrate(6);
+                        if (isCur && state.view === 'grid') {
+                            if (folderSheetOpen && !folderSheetClosing) { folderSheetClosing = true; dismissOverlay(); }
+                            return;
+                        }
                         closeOverlayForNav();
                         openFolder(r, true);
                     }));
@@ -5062,9 +5500,11 @@
         (function setupFolderSheetControls() {
             const backdrop = $('folderSheetBackdrop');
             if (!backdrop) return;
-            $('folderSheetCloseBtn').addEventListener('click', () => { if (folderSheetOpen) dismissOverlay(); });
+            $('folderSheetCloseBtn').addEventListener('click', () => {
+                if (folderSheetOpen && !folderSheetClosing) { folderSheetClosing = true; dismissOverlay(); }
+            });
             backdrop.addEventListener('click', e => {
-                if (e.target === backdrop && folderSheetOpen) dismissOverlay();
+                if (e.target === backdrop && folderSheetOpen && !folderSheetClosing) { folderSheetClosing = true; dismissOverlay(); }
             });
         })();
 
@@ -5089,7 +5529,7 @@
 
             overlay.addEventListener('touchstart', e => {
                 if (e.touches.length === 2) {
-                    zoom.startDist = dist(e.touches);
+                    zoom.startDist = Math.max(10, dist(e.touches));
                     zoom.startScale = zoom.scale;
                 } else if (e.touches.length === 1) {
                     zoom.dragging = zoom.scale > 1;
@@ -5101,7 +5541,7 @@
             overlay.addEventListener('touchmove', e => {
                 if (e.touches.length === 2) {
                     e.preventDefault();
-                    zoom.scale = clampScale(zoom.startScale * (dist(e.touches) / zoom.startDist));
+                    zoom.scale = clampScale(zoom.startScale * (dist(e.touches) / Math.max(10, zoom.startDist)));
                     apply();
                 } else if (e.touches.length === 1 && zoom.dragging) {
                     e.preventDefault();
