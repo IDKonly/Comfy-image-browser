@@ -12,6 +12,7 @@
 """
 import argparse
 import collections
+import gc
 import json
 import os
 import random
@@ -26,7 +27,8 @@ sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments",
 from v3 import scene  # noqa: E402
 from v3.lm import CTX, OUT, len_token, model, scene_substep  # noqa: E402
 
-STAGE = json.load(open(os.path.join(HERE, "kb", "stage.json"), encoding="utf-8"))
+with open(os.path.join(HERE, "kb", "stage.json"), encoding="utf-8") as _f:
+    STAGE = json.load(_f)
 CUM = re.compile(STAGE["cum_pattern"])
 BASE = {"solo": ["1girl", "solo"], "pair": ["1girl", "1boy", "hetero"]}
 T = 1.0
@@ -59,7 +61,8 @@ class Gen:
         self.net = model(len(self.vocab), arch=self.arch, arch_meta=self.arch_meta).to(self.dev)
         self.net.load_state_dict(st["model"])
         self.net.eval()
-        data = json.load(open(os.path.join(d, "corpus.json"), encoding="utf-8"))
+        with open(os.path.join(d, "corpus.json"), encoding="utf-8") as f:
+            data = json.load(f)
         self.lines = data["corpus"]
         # plans come from the user's own lines; the library's other prompts only when a required tag is written
         # nowhere else. Never a Danbooru post (`extra`): r4 (2026-10-17) took its character and scene with the
@@ -75,6 +78,7 @@ class Gen:
         from tag_policy import is_defect, is_disliked
         cat, _ = danbooru_dict()
         named = np.array([cat.get(t.replace(" ", "_"), cat.get(t)) in (3, 4) or "(cosplay)" in t for t in self.vocab])
+        self.named = named
         from finalize import program
         banned = set()
         for p in program():
@@ -82,6 +86,7 @@ class Gen:
                 banned |= set(p["tree"]["tags"])
         self.never = special | named | np.array([is_defect(t) or is_disliked(t) or t in banned for t in self.vocab])
         self.disliked = is_disliked
+        self._is_defect = is_defect
         from v3.characters import KB as CARDS, Cards
         self.cards = Cards() if os.path.exists(CARDS) else None
         self.never[self.ix["<eos>"]] = False
@@ -230,11 +235,34 @@ class Gen:
         return {"cast": cast, "rating": L["rating"], "stage": L["stage"], "length": len(L["tags"]), "her": her,
                 "card": card["label"] if card else None}
 
+    def _can_inject_must(self, t, plan, mask, ban_set):
+        if not t or t in ban_set or t.startswith("<"):
+            return False
+        if t in self.ix:
+            k = self.ix[t]
+            if k == self.ix["<eos>"] or self._is_defect(t) or self.disliked(t):
+                return False
+            if self.never[k] and not self.named[k]:
+                return False
+            if plan["cast"] == "solo" and self.outside_other[k]:
+                return False
+            if plan["stage"] is not None and plan["stage"] < 2 and self.cum[k]:
+                return False
+            return True
+        if self._is_defect(t) or self.disliked(t):
+            return False
+        if plan["cast"] == "solo" and ("another" in t or "other's" in t or "partner" in t):
+            return False
+        if plan["stage"] is not None and plan["stage"] < 2 and bool(CUM.search(t)) and t != "cum on penis":
+            return False
+        return True
+
     def write(self, plan, must=(), ban=(), boost=None):
         """must: tags every prompt carries, each put in at its own step (where the model would write it), so the
         tags after it are written knowing it; one the model never saw is kept in the prompt as written. ban: tags
         never chosen. boost: {tag: logit bias}, a softer push."""
         torch = self.torch
+        ban_set = set(ban)
         head = ["<bos>", f"<cast={plan['cast']}>", f"<rating={plan['rating']}>",
                 "<stage=none>" if plan["stage"] is None else f"<stage={plan['stage']}>", len_token(plan["length"])]
         base = BASE[plan["cast"]]
@@ -243,6 +271,8 @@ class Gen:
             sc.cap["wardrobe"] = NSFW_WARDROBE * max(sc.g + sc.o, 1)
         chosen, unknown = [], []
         for t in plan["her"]:
+            if t in ban_set or self._is_defect(t) or self.disliked(t):
+                continue
             sc.add(t)
             (chosen if t in self.ix else unknown).append(t)      # a card's own word the model never saw: kept
         ids = [self.ix[t] for t in head + chosen]
@@ -270,10 +300,17 @@ class Gen:
         refused, missing = set(), []
         n_out = 0
         n_pivots = 0
-        pending = [t for t in dict.fromkeys(must) if t not in chosen and t not in unknown]
+        pending = []
+        for t in dict.fromkeys(must):
+            if t in chosen or t in unknown:
+                continue
+            if self._can_inject_must(t, plan, mask, ban_set):
+                pending.append(t)
+            else:
+                missing.append(t)
         soft_anchors = []
         if self.algo == "r8" and not pending and "<given>" in self.ix:
-            soft_anchors = [t for t in self.sample_anchors(plan) if t not in chosen and t not in ban]
+            soft_anchors = [t for t in self.sample_anchors(plan) if t not in chosen and t not in ban_set]
 
         def step_of(t):
             return self.step.get((plan["rating"], t), 99)
@@ -403,16 +440,28 @@ class Gen:
     def one(self, cast=None, rating=None, must=(), ban=(), boost=None):
         return self.write(self.plan(cast, rating, must), must, ban, boost)
 
+    def close(self):
+        self.net = None
+        self.emb_norm = None
+        self.slot_members = {}
+        gc.collect()
+        if getattr(self, "torch", None) is not None and self.torch.cuda.is_available():
+            self.torch.cuda.empty_cache()
+            self.torch.cuda.ipc_collect()
+
 
 def sample(args):
     g = Gen(random.Random(args.seed))
-    if getattr(args, "algo", None):
-        g.set_algo(args.algo)
-    for _ in range(args.n):
-        T_ = g.one(args.cast)
-        p = g.last["plan"]
-        print(f"[{p['cast']} {p['rating']} stage {p['stage']} len {p['length']}] {', '.join(T_)}\n"
-              f"   refused: {g.last['refused'][:8]}\n")
+    try:
+        if getattr(args, "algo", None):
+            g.set_algo(args.algo)
+        for _ in range(args.n):
+            T_ = g.one(args.cast)
+            p = g.last["plan"]
+            print(f"[{p['cast']} {p['rating']} stage {p['stage']} len {p['length']}] {', '.join(T_)}\n"
+                  f"   refused: {g.last['refused'][:8]}\n")
+    finally:
+        g.close()
 
 
 if __name__ == "__main__":

@@ -16,9 +16,9 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 def main():
     log = sys.argv[1]
     cmd = sys.argv[sys.argv.index("--") + 1:]
-    out = open(log, "a", encoding="utf-8")
-    subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                     creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, close_fds=True)
+    with open(log, "a", encoding="utf-8") as out:
+        subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, close_fds=True)
 
 
 if __name__ == "__main__":

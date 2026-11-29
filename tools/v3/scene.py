@@ -15,7 +15,8 @@ import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KB = json.load(open(os.path.join(HERE, "kb", "body.json"), encoding="utf-8"))
+with open(os.path.join(HERE, "kb", "body.json"), encoding="utf-8") as _f:
+    KB = json.load(_f)
 TAGS = KB["tags"]
 CAP = KB["capacity"]
 PAT = {k: re.compile(v) for k, v in KB["patterns"].items() if isinstance(v, str)}

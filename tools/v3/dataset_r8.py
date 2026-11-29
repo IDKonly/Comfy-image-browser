@@ -59,9 +59,10 @@ def make_usable_fn():
     kind, _ = danbooru_dict()
     count = {}
     csv_path = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "tags", "danbooru.csv")
-    for r in csv.reader(open(csv_path, encoding="utf-8", errors="replace")):
-        if len(r) > 2 and r[2].strip().isdigit():
-            count[r[0].strip().replace("_", " ")] = int(r[2])
+    with open(csv_path, encoding="utf-8", errors="replace") as f:
+        for r in csv.reader(f):
+            if len(r) > 2 and r[2].strip().isdigit():
+                count[r[0].strip().replace("_", " ")] = int(r[2])
 
     def usable(t):
         return not (

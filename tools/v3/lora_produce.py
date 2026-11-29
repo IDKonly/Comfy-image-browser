@@ -6,6 +6,7 @@ pictures against r6_argon's 23.8% on the same slots (+10.0 pt, p<.0001), trash 2
 `produce.py` is the command line (the app's v3 tab runs it); `--gen base` there is the r6_argon producer.
 """
 import collections
+import gc
 import json
 import math
 import os
@@ -30,7 +31,7 @@ from v3.lm import GIVEN, SPECIAL, refine_facets  # noqa: E402
 from v3.lora_lm import CTX, SUITE_DIR, MultiLoRAGPT, len_token  # noqa: E402
 from v3.r10_round import CAST_TAGS, Near  # noqa: E402
 from v3.risk import PairRisk, Risk  # noqa: E402
-from v3.store import DATA, vocab_hash_of  # noqa: E402
+from v3.store import DATA, resolve_kb_read_path, vocab_hash_of  # noqa: E402
 
 POLICY_PATH = os.path.join(SUITE_DIR, "policy.json")
 STATE_PATH = os.path.join(DATA, "lora_produce_state.json")
@@ -58,7 +59,8 @@ def load_policy(suite_dir=SUITE_DIR):
     if not os.path.exists(p):
         return base
     try:
-        raw = json.load(open(p, encoding="utf-8"))
+        with open(p, encoding="utf-8") as f:
+            raw = json.load(f)
         for section in ("exploit", "explore_arms", "arm_stats"):
             if isinstance(raw.get(section), dict):
                 if section == "exploit":
@@ -67,8 +69,8 @@ def load_policy(suite_dir=SUITE_DIR):
                     for k, v in raw[section].items():
                         if isinstance(v, dict):
                             base[section].setdefault(k, {}).update(v)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"! load_policy failed ({p}), using defaults: {exc}", file=sys.stderr, flush=True)
     return base
 
 
@@ -81,7 +83,8 @@ def _resolve_device_and_qwen(device, use_qwen_reranker, use_ml_selector, reranke
             try:
                 from v3.qwen_reranker import comfy_is_busy
                 busy = comfy_is_busy()
-            except Exception:
+            except Exception as exc:
+                print(f"! comfy_is_busy check failed: {exc}", file=sys.stderr, flush=True)
                 busy = False
         if cuda_ok and not busy:
             device = "cuda"
@@ -89,6 +92,8 @@ def _resolve_device_and_qwen(device, use_qwen_reranker, use_ml_selector, reranke
             device = "cpu"
             if use_qwen_reranker == "auto":
                 use_qwen_reranker = "off"
+    elif device == "cpu" and use_qwen_reranker == "auto":
+        use_qwen_reranker = "off"
 
     qwen_reranker = None
     if use_ml_selector and use_qwen_reranker in ("auto", "on"):
@@ -100,7 +105,7 @@ def _resolve_device_and_qwen(device, use_qwen_reranker, use_ml_selector, reranke
                 QwenReranker,
                 comfy_is_busy,
             )
-            rp = reranker_path or RERANKER_PATH
+            rp = reranker_path or resolve_kb_read_path("qwen_reranker.pt", fallback_path=RERANKER_PATH)
             ready = (
                 torch.cuda.is_available()
                 and os.path.exists(QWEN_WEIGHTS)
@@ -142,7 +147,8 @@ class MultiLoRAArmProducer:
         }
         self.qwen_reranker = resolved_qwen
 
-        data = json.load(open(os.path.join(suite_dir, "corpus.json"), encoding="utf-8"))
+        with open(os.path.join(suite_dir, "corpus.json"), encoding="utf-8") as f:
+            data = json.load(f)
         self.vocab = data["vocab"]
         self.vocab_set = set(self.vocab)
         self.comp_meta = data["comp_meta"]
@@ -228,8 +234,10 @@ class MultiLoRAArmProducer:
         saved = {}
         if state_path and os.path.exists(state_path):
             try:
-                saved = json.load(open(state_path, encoding="utf-8"))
-            except Exception:
+                with open(state_path, encoding="utf-8") as f:
+                    saved = json.load(f)
+            except Exception as exc:
+                print(f"! failed to load producer state ({state_path}): {exc}", file=sys.stderr, flush=True)
                 saved = {}
         self.recent_her = collections.deque(saved.get("recent_her", []), maxlen=25)
         self.recent_scenes = collections.deque(
@@ -350,6 +358,26 @@ class MultiLoRAArmProducer:
             logits_np[k] = -np.inf
         return chosen_k, rejected
 
+    def _can_inject_must(self, t, cast, early_stage, ban_set):
+        if not t or t in ban_set or t.startswith("<"):
+            return False
+        if t in self.ix:
+            k = self.ix[t]
+            if k == self._eos_id or self.never_mask[k]:
+                return False
+            if cast == "solo" and self.outside_other[k]:
+                return False
+            if early_stage and self.cum_mask[k]:
+                return False
+            return True
+        if is_defect(t) or is_disliked(t):
+            return False
+        if cast == "solo" and ("another" in t or "other's" in t or "partner" in t):
+            return False
+        if early_stage and bool(CUM.search(t)) and t != "cum on penis":
+            return False
+        return True
+
     def _generate_drafts_batch(self, specs, bias_t=None, n_cand=8):
         """Generate `n_cand` drafts per spec in parallel using fused KV-cache and incremental critic steps.
         `specs`: list of `(cast, must, ban_set, ban_ids, must_ids, char_tags)` sharing current arm weights."""
@@ -395,7 +423,7 @@ class MultiLoRAArmProducer:
         init_r, init_tok = [], []
 
         for si, (cast, must, ban_set, ban_ids, must_ids, char_tags) in enumerate(specs):
-            pool = self._pool_for(cast, must)
+            pool = self._pool_for(cast, [t for t in must if t not in ban_set])
             cast_flag = 1 if cast == "pair" else 0
             for ci in range(n_cand):
                 b = si * n_cand + ci
@@ -403,7 +431,7 @@ class MultiLoRAArmProducer:
                 if char_tags:
                     her_tags = [t for t in char_tags if t not in ban_set]
                 else:
-                    her_tags = [t for t, s in zip(L["tags"], L["steps"]) if s == 0 and not is_disliked(t)]
+                    her_tags = [t for t, s in zip(L["tags"], L["steps"]) if s == 0 and not is_disliked(t) and t not in ban_set]
                 head = [
                     "<bos>", f"<cast={cast}>", f"<rating={L['rating']}>",
                     "<stage=none>" if L["stage"] is None else f"<stage={L['stage']}>",
@@ -418,8 +446,9 @@ class MultiLoRAArmProducer:
                 for t in her_tags:
                     sc.add(t)
                     (chosen if t in self.ix else unknown).append(t)
+                early_stage = L["stage"] is not None and L["stage"] < 2
                 for t in dict.fromkeys(must):
-                    if t not in chosen and t not in unknown and sc.fits(t):
+                    if t not in chosen and t not in unknown and self._can_inject_must(t, cast, early_stage, ban_set) and sc.fits(t):
                         sc.add(t)
                         (chosen if t in self.ix else unknown).append(t)
 
@@ -443,7 +472,7 @@ class MultiLoRAArmProducer:
                             unmask_r.append(b)
                             unmask_c.append(mk)
 
-                if L["stage"] is not None and L["stage"] < 2:
+                if early_stage:
                     cum_rows.append(b)
 
                 ids = [self.ix[t] for t in head + chosen]
@@ -460,6 +489,14 @@ class MultiLoRAArmProducer:
                 cur_len[b] = len(ids)
                 done[b] = not (len(chosen) < tlen and len(ids) < CTX)
 
+        if unmask_r:
+            mask_t[
+                torch.tensor(unmask_r, dtype=torch.long, device=dev),
+                torch.tensor(unmask_c, dtype=torch.long, device=dev),
+            ] = False
+            mask_t |= self._never_t.unsqueeze(0)
+            if solo_rows:
+                mask_t[solo_rows] |= self._outside_other_t
         if cum_rows:
             mask_t[cum_rows] |= self._cum_t
         if mask_true_r:
@@ -467,11 +504,6 @@ class MultiLoRAArmProducer:
                 torch.tensor(mask_true_r, dtype=torch.long, device=dev),
                 torch.tensor(mask_true_c, dtype=torch.long, device=dev),
             ] = True
-        if unmask_r:
-            mask_t[
-                torch.tensor(unmask_r, dtype=torch.long, device=dev),
-                torch.tensor(unmask_c, dtype=torch.long, device=dev),
-            ] = False
 
         dim = tbl["dim"]
         sum_v_tr = torch.zeros((B, dim), device=dev, dtype=torch.float32)
@@ -878,11 +910,21 @@ class MultiLoRAArmProducer:
         if getattr(self, "qwen_reranker", None) is not None:
             self.qwen_reranker.close()
             self.qwen_reranker = None
-        if str(getattr(self, "dev", "cpu")).startswith("cuda"):
+        if getattr(self, "_frozen_cache", None) is not None:
             self._frozen_cache.clear()
-            self.step_tables = {}
-            self.net = None
+        self.step_tables = {}
+        self.critic = None
+        self.net = None
+        self._never_t = None
+        self._her_t = None
+        self._outside_t = None
+        self._outside_f = None
+        self._outside_other_t = None
+        self._cum_t = None
+        gc.collect()
+        if torch.cuda.is_available():
             torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
 
     def save(self):
         """Persist short-term diversity windows (`recent_her`, `recent_scenes`) if `state_path` is set."""
@@ -890,21 +932,24 @@ class MultiLoRAArmProducer:
             return
         os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
         tmp = self.state_path + ".tmp"
-        json.dump(
-            {
-                "recent_her": list(self.recent_her),
-                "recent_scenes": [sorted(s) for s in self.recent_scenes],
-            },
-            open(tmp, "w", encoding="utf-8"),
-            ensure_ascii=False,
-        )
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "recent_her": list(self.recent_her),
+                    "recent_scenes": [sorted(s) for s in self.recent_scenes],
+                },
+                f,
+                ensure_ascii=False,
+            )
         os.replace(tmp, self.state_path)
 
 
-def production(rng=None, device="auto", state_path=STATE_PATH, suite_dir=SUITE_DIR, critic_path=CRITIC_PATH,
+def production(rng=None, device="auto", state_path=STATE_PATH, suite_dir=SUITE_DIR, critic_path=None,
                reranker_path=None, use_qwen_reranker="auto"):
     """The production generator: Multi-LoRA (`policy.json` defaults) with automatic GPU acceleration + Qwen3
     2-stage reranking when ComfyUI is idle/unreachable, falling back to 0-VRAM CPU when ComfyUI is active."""
+    if critic_path is None:
+        critic_path = resolve_kb_read_path("failure_ml.pt", fallback_path=CRITIC_PATH)
     pol = load_policy(suite_dir)
     ex = pol["exploit"]
     return MultiLoRAArmProducer(

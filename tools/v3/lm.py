@@ -23,7 +23,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
-OUT = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "v3", "lm")
+OUT = os.environ.get("COMFYVIEW_V3_LM_DIR") or os.path.join(
+    os.environ.get("COMFYVIEW_V3_DATA") or os.path.join(os.environ.get("APPDATA", HERE), "com.kill9.comfyview", "preference-lab", "v3"),
+    "lm",
+)
+COMFY = (os.environ.get("COMFYVIEW_COMFY_URL") or "http://127.0.0.1:8188").rstrip("/")
 CTX = 112
 MIN_TAG = 2
 SPECIAL = ["<pad>", "<bos>", "<eos>", "<cast=solo>", "<cast=pair>", "<rating=sfw>", "<rating=nsfw>",
@@ -289,7 +293,9 @@ def build(args):
     if getattr(args, "keeps", None):
         # prompts of v3 pictures the user kept (loop.py retrain: read from the store), as the user's own lines
         have = {tuple(T) for _, T, _ in lines}
-        kept = [(L["cast"], L["tags"], "kept") for L in json.load(open(args.keeps, encoding="utf-8"))["lines"]
+        with open(args.keeps, encoding="utf-8") as f:
+            kept_data = json.load(f)
+        kept = [(L["cast"], L["tags"], "kept") for L in kept_data["lines"]
                 if tuple(L["tags"]) not in have]
         n_keeps = len(kept)
         lines += kept
@@ -305,7 +311,8 @@ def build(args):
         lines += pre
     if getattr(args, "extra", None):
         # bridging lines from elsewhere (danbooru_pool.py select): pretraining only, never the held-out check
-        extra = json.load(open(args.extra, encoding="utf-8"))["lines"]
+        with open(args.extra, encoding="utf-8") as f:
+            extra = json.load(f)["lines"]
         lines += [(L["cast"], L["tags"], "extra") for L in extra]
         n_pre += len(extra)
     n = collections.Counter(t for _, T, _ in lines for t in set(T) if t not in CAST_TAGS)
@@ -328,14 +335,15 @@ def build(args):
                 line["extra"] = True      # from outside the library: never a plan's template (gen.py)
         corpus.append(line)
     os.makedirs(out_dir, exist_ok=True)
-    json.dump({"vocab": SPECIAL + GIVEN + vocab, "corpus": corpus,
-               "step_names": {k: [s for s, _ in v] for k, v in TREES.items()},
-               "source": {"folders": args.source or ["(tag screening, default)"], "requests": args.requests,
-                          "solo": len(solo), "pair": len(pair),
-                          "pretrain_requests": getattr(args, "pretrain_requests", None), "pretrain_lines": n_pre,
-                          "extra": getattr(args, "extra", None), "keeps": getattr(args, "keeps", None),
-                          "keeps_lines": n_keeps}},
-              open(os.path.join(out_dir, "corpus.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    with open(os.path.join(out_dir, "corpus.json"), "w", encoding="utf-8") as f:
+        json.dump({"vocab": SPECIAL + GIVEN + vocab, "corpus": corpus,
+                   "step_names": {k: [s for s, _ in v] for k, v in TREES.items()},
+                   "source": {"folders": args.source or ["(tag screening, default)"], "requests": args.requests,
+                              "solo": len(solo), "pair": len(pair),
+                              "pretrain_requests": getattr(args, "pretrain_requests", None), "pretrain_lines": n_pre,
+                              "extra": getattr(args, "extra", None), "keeps": getattr(args, "keeps", None),
+                              "keeps_lines": n_keeps}},
+                  f, ensure_ascii=False)
     print(len(corpus), "lines,", len(vocab), "tags",
           f"({len(solo)} one girl, {len(pair)} girl and boy, {n_pre} pretraining)")
 
@@ -490,7 +498,8 @@ def train(args):
     from treegen import Facets, rating, step_of
     out_dir = getattr(args, "out", None) or OUT
     arch = getattr(args, "arch", "r6") or "r6"
-    data = json.load(open(os.path.join(out_dir, "corpus.json"), encoding="utf-8"))
+    with open(os.path.join(out_dir, "corpus.json"), encoding="utf-8") as f:
+        data = json.load(f)
     vocab = data["vocab"]
     ix = {t: i for i, t in enumerate(vocab)}
     corpus = data["corpus"]
@@ -511,7 +520,8 @@ def train(args):
     pref_pairs = []
     pairs_path = getattr(args, "pairs", None)
     if arch == "r8" and pairs_path and os.path.exists(pairs_path):
-        raw_pairs = json.load(open(pairs_path, encoding="utf-8")).get("pairs", [])
+        with open(pairs_path, encoding="utf-8") as f:
+            raw_pairs = json.load(f).get("pairs", [])
         fac = Facets([t for t in vocab if not t.startswith("<")])
         refine_facets(fac)
         for P in raw_pairs:
@@ -541,10 +551,14 @@ def train(args):
         if not torch.cuda.is_available():
             return "cpu"
         try:
+            import urllib.error
             import urllib.request
-            q = json.loads(urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=3).read())
+            with urllib.request.urlopen(COMFY + "/queue", timeout=3) as resp:
+                q = json.loads(resp.read())
             busy = bool(q.get("queue_running") or q.get("queue_pending"))
-        except Exception:
+        except Exception as exc:
+            if not isinstance(exc, (OSError, TimeoutError, urllib.error.URLError)):
+                print(f"! lm.device ComfyUI check error: {exc}", file=sys.stderr, flush=True)
             busy = False
         free = torch.cuda.mem_get_info()[0] / 2 ** 30
         return "cuda" if not busy and free > 4 else "cpu"

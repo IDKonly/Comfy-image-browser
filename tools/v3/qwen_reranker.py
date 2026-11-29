@@ -8,11 +8,14 @@ Safety: activates automatically on GPU ONLY when ComfyUI (`127.0.0.1:8188`) is u
 idle; otherwise `lora_produce.py` stays on CPU-only `FailurePreferenceCritic`.
 """
 import collections
+import gc
 import json
 import os
 import random
 import sys
+import threading
 import types
+import urllib.error
 import urllib.request
 
 import numpy as np
@@ -25,7 +28,9 @@ TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
 
 from v3.failure_ml import _auc, load_all_datasets, scene_features  # noqa: E402
-from v3.store import DATA, sha1  # noqa: E402
+from v3.store import DATA, default_kb_paths, resolve_kb_read_path, sha1  # noqa: E402
+
+_UNSET = object()
 
 QWEN_WEIGHTS = os.environ.get(
     "COMFYVIEW_QWEN3_WEIGHTS",
@@ -36,22 +41,28 @@ QWEN_TOKENIZER = os.environ.get(
     r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\comfy\text_encoders\qwen25_tokenizer",
 )
 FAST_TOKENIZER_PATH = os.path.join(DATA, "qwen25_tokenizer.json")
-RERANKER_PATH = os.path.join(HERE, "kb", "qwen_reranker.pt")
+_KB_DIR = os.environ.get("COMFYVIEW_V3_KB") or os.path.join(HERE, "kb")
+RERANKER_PATH = os.environ.get("COMFYVIEW_RERANKER_PATH") or os.path.join(_KB_DIR, "qwen_reranker.pt")
 EMB_CACHE_PATH = os.path.join(DATA, "qwen3_prompt_cache.npz")
 BENCH_CACHE_PATH = os.path.join(DATA, "bench_stage2", "qwen3_prompt_emb.npz")
-COMFY = "http://127.0.0.1:8188"
+COMFY = (os.environ.get("COMFYVIEW_COMFY_URL") or "http://127.0.0.1:8188").rstrip("/")
 
 
 def comfy_is_busy(timeout=0.3):
     """Return True only when ComfyUI answers and currently has running or pending queue items."""
     try:
-        q = json.loads(urllib.request.urlopen(COMFY + "/queue", timeout=timeout).read())
+        with urllib.request.urlopen(COMFY + "/queue", timeout=timeout) as resp:
+            q = json.loads(resp.read())
         return bool(q.get("queue_running") or q.get("queue_pending"))
-    except Exception:
+    except Exception as exc:
+        if not isinstance(exc, (OSError, TimeoutError, urllib.error.URLError)):
+            print(f"! comfy_is_busy unexpected error: {exc}", file=sys.stderr, flush=True)
         return False
 
 
-def can_use_gpu_reranker(reranker_path=RERANKER_PATH):
+def can_use_gpu_reranker(reranker_path=None):
+    if reranker_path is None:
+        reranker_path = resolve_kb_read_path("qwen_reranker.pt", fallback_path=RERANKER_PATH)
     return (
         torch.cuda.is_available()
         and os.path.exists(QWEN_WEIGHTS)
@@ -85,17 +96,69 @@ class _FastTokenizerWrapper:
         return _BatchEncoding({"input_ids": ids, "attention_mask": mask})
 
 
+_QWEN2_PRETOKENIZER_RX = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+def _build_qwen2_fast_tokenizer(tok_dir=QWEN_TOKENIZER):
+    from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers
+
+    prebuilt = os.path.join(tok_dir, "tokenizer.json")
+    if os.path.exists(prebuilt):
+        return Tokenizer.from_file(prebuilt)
+
+    vocab_path = os.path.join(tok_dir, "vocab.json")
+    merges_path = os.path.join(tok_dir, "merges.txt")
+    cfg_path = os.path.join(tok_dir, "tokenizer_config.json")
+    tok = Tokenizer(models.BPE.from_file(vocab_path, merges_path, continuing_subword_prefix="", end_of_word_suffix=""))
+    tok.normalizer = normalizers.NFC()
+    tok.pre_tokenizer = pre_tokenizers.Sequence([
+        pre_tokenizers.Split(Regex(_QWEN2_PRETOKENIZER_RX), behavior="isolated", invert=False),
+        pre_tokenizers.ByteLevel(add_prefix_space=False, trim_offsets=True, use_regex=False),
+    ])
+    tok.decoder = decoders.ByteLevel(add_prefix_space=True, trim_offsets=True, use_regex=True)
+
+    if os.path.exists(cfg_path):
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        dec = cfg.get("added_tokens_decoder") or {}
+        for tid, info in sorted(((int(k), v) for k, v in dec.items()), key=lambda kv: kv[0]):
+            at = AddedToken(
+                info["content"],
+                single_word=bool(info.get("single_word", False)),
+                lstrip=bool(info.get("lstrip", False)),
+                rstrip=bool(info.get("rstrip", False)),
+                normalized=bool(info.get("normalized", False)),
+                special=bool(info.get("special", False)),
+            )
+            if info.get("special"):
+                tok.add_special_tokens([at])
+            else:
+                tok.add_tokens([at])
+            if tok.token_to_id(info["content"]) != tid:
+                raise RuntimeError(f"Tokenizer ID mismatch for {info['content']!r}: expected {tid}")
+    return tok
+
+
 def _load_fast_tokenizer():
     from tokenizers import Tokenizer
 
     if not os.path.exists(FAST_TOKENIZER_PATH):
-        from transformers import AutoTokenizer
-
-        hf_tok = AutoTokenizer.from_pretrained(QWEN_TOKENIZER, local_files_only=True)
-        os.makedirs(os.path.dirname(FAST_TOKENIZER_PATH), exist_ok=True)
-        tmp = FAST_TOKENIZER_PATH + ".tmp"
-        hf_tok.backend_tokenizer.save(tmp)
-        os.replace(tmp, FAST_TOKENIZER_PATH)
+        tok = _build_qwen2_fast_tokenizer(QWEN_TOKENIZER)
+        os.makedirs(os.path.dirname(os.path.abspath(FAST_TOKENIZER_PATH)), exist_ok=True)
+        tmp = f"{FAST_TOKENIZER_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            tok.save(tmp)
+            os.replace(tmp, FAST_TOKENIZER_PATH)
+        except Exception:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            raise
     return _FastTokenizerWrapper(Tokenizer.from_file(FAST_TOKENIZER_PATH), pad_id=151643)
 
 
@@ -256,7 +319,9 @@ class QwenRerankerNet(nn.Module):
 
 class QwenReranker:
     """Runtime GPU batch scorer wrapping Qwen3-0.6B encoder + trained `QwenRerankerNet` head."""
-    def __init__(self, path=RERANKER_PATH, device="cuda"):
+    def __init__(self, path=None, device="cuda"):
+        if path is None:
+            path = resolve_kb_read_path("qwen_reranker.pt", fallback_path=RERANKER_PATH)
         st = torch.load(path, map_location="cpu", weights_only=False)
         self.head = QwenRerankerNet()
         self.head.load_state_dict(st["state_dict"])
@@ -300,8 +365,12 @@ class QwenReranker:
         if getattr(self, "encoder", None) is not None:
             del self.encoder
             self.encoder = None
+        self.head = None
+        self.tok = None
+        gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
 
 
 def _load_or_seed_cache(cache_path=EMB_CACHE_PATH):
@@ -433,9 +502,14 @@ def _split_group_key(r):
     return ("prompt", sha1(r["cast"], ",".join(sorted(r["tags"]))))
 
 
-def fit_qwen_reranker_staged(out_path, extra_rows=None, current_path=RERANKER_PATH, device="auto",
+def fit_qwen_reranker_staged(out_path=None, extra_rows=None, current_path=_UNSET, device="auto",
                              epochs=16, db_path=None, cache_path=EMB_CACHE_PATH):
     """Incrementally encode new prompts, validate Qwen3 reranker head strictly out-of-sample, then fit on all rows."""
+    _, default_reranker = default_kb_paths()
+    if out_path is None:
+        out_path = default_reranker
+    if current_path is _UNSET:
+        current_path = default_reranker
     dev = device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
     rows = load_all_datasets(extra_rows=extra_rows, db_path=db_path)
     cache_map, n_new = _update_embedding_cache(rows, cache_path=cache_path, device=dev)

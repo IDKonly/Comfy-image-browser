@@ -36,9 +36,11 @@ from v3 import scene  # noqa: E402
 from v3.lm import CAST_TAGS, build_comp_tables, refine_facets  # noqa: E402
 from v3.loop import sorted_renders  # noqa: E402
 from v3.risk import PAIR_ACT, PAIR_NSFW, load_features  # noqa: E402
-from v3.store import DATA, connect, sha1, tags_of  # noqa: E402
+from v3.store import DATA, connect, default_kb_paths, resolve_kb_read_path, sha1, tags_of  # noqa: E402
 
-MODEL_PATH = os.path.join(HERE, "kb", "failure_ml.pt")
+_UNSET = object()
+_KB_DIR = os.environ.get("COMFYVIEW_V3_KB") or os.path.join(HERE, "kb")
+MODEL_PATH = os.environ.get("COMFYVIEW_FAILURE_ML_PATH") or os.path.join(_KB_DIR, "failure_ml.pt")
 
 
 def scene_features(T):
@@ -603,15 +605,17 @@ def _auc(y_true, y_score):
     return float(roc_auc_score(y_t, np.asarray(y_score, dtype=np.float64)))
 
 
-def fit_all(_args=None):
+def fit_all(_args=None, out_path=None):
     rows = load_all_datasets()
     tag_counts = collections.Counter(t for r in rows for t in set(r["tags"]))
     vocab = ["<pad>"] + sorted(t for t, c in tag_counts.items() if c >= 3)
     toxic = mine_toxic_pairs(rows, min_trash=3)
     net, comp_meta = train_critic(rows, vocab, epochs=14, device="cuda")
     rounds = {r["round"] for r in rows if r.get("round")}
-    _save_critic_checkpoint(net, vocab, comp_meta, toxic, len(rows), MODEL_PATH, trained_rounds=rounds)
-    print(f"Saved {MODEL_PATH} trained on {len(rows)} renders ({len(vocab)} tags, {len(toxic)} toxic pairs)", flush=True)
+    default_critic, _ = default_kb_paths()
+    target = out_path or default_critic
+    _save_critic_checkpoint(net, vocab, comp_meta, toxic, len(rows), target, trained_rounds=rounds)
+    print(f"Saved {target} trained on {len(rows)} renders ({len(vocab)} tags, {len(toxic)} toxic pairs)", flush=True)
 
 
 def _split_group_key(r):
@@ -620,9 +624,14 @@ def _split_group_key(r):
     return ("prompt", sha1(r["cast"], ",".join(sorted(r["tags"]))))
 
 
-def fit_critic_staged(out_path, extra_rows=None, current_model_path=MODEL_PATH, device="auto", epochs=14, db_path=None):
+def fit_critic_staged(out_path=None, extra_rows=None, current_model_path=_UNSET, device="auto", epochs=14, db_path=None):
     """Compare old vs new critic strictly out-of-sample (never evaluating old on rounds it already trained on),
     then retrain on all rows and save atomically to `out_path`."""
+    default_critic, _ = default_kb_paths()
+    if out_path is None:
+        out_path = default_critic
+    if current_model_path is _UNSET:
+        current_model_path = default_critic
     dev = device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
     rows = load_all_datasets(extra_rows=extra_rows, db_path=db_path)
 
@@ -721,7 +730,9 @@ def fit_critic_staged(out_path, extra_rows=None, current_model_path=MODEL_PATH, 
 class FailurePreferenceCritic:
     """Runtime wrapper for both fast O(|V|) token-step marginal collision penalty in `Gen.write` and
     full non-linear candidate prompt scoring in `Producer`."""
-    def __init__(self, path=MODEL_PATH):
+    def __init__(self, path=None):
+        if path is None:
+            path = resolve_kb_read_path("failure_ml.pt", fallback_path=MODEL_PATH)
         st = torch.load(path, map_location="cpu", weights_only=False)
         self.vocab = st["vocab"]
         self.ix = {t: i for i, t in enumerate(self.vocab)}

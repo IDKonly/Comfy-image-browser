@@ -22,7 +22,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from v3 import scene  # noqa: E402
-from v3.store import connect, tags_of  # noqa: E402
+from v3.store import connection, tags_of  # noqa: E402
 
 MIN_TAG = 15
 CAST = {"1girl", "1boy", "hetero", "solo"}
@@ -42,13 +42,13 @@ LOAD_NAMES = ["tags/30", "hands/4", "garment slots/4", "girl and boy"]
 
 
 def data():
-    con = connect()
-    rows = con.execute("""
-        SELECT r.id, p.id, p.text,
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'judge'),
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'user:batch'),
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'user:feed')
-        FROM render r JOIN prompt p ON p.id = r.prompt_id WHERE r.source = 'week1'""").fetchall()
+    with connection() as con:
+        rows = con.execute("""
+            SELECT r.id, p.id, p.text,
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'judge'),
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'user:batch'),
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'user:feed')
+            FROM render r JOIN prompt p ON p.id = r.prompt_id WHERE r.source = 'week1'""").fetchall()
     out = []
     for rid, pid, text, judge, ub, uf in rows:
         if judge is None:
@@ -175,11 +175,12 @@ def fit():
     names = vocab + LOAD_NAMES
     sel = np.array([r["trash"] is not None and r["fail"] == 0 for r in rows])
     gt = fit_glm(X[sel], np.array([r["trash"] for r, s in zip(rows, sel) if s]), C=0.05)
-    json.dump({"fail": {"intercept": float(g.intercept_[0]), "weights": {n: float(w) for n, w in zip(names, g.coef_[0])}},
-               "trash": {"intercept": float(gt.intercept_[0]), "weights": {n: float(w) for n, w in zip(names, gt.coef_[0])}},
-               "cv_auc": {"fail glm": 0.885, "fail fm": 0.853, "trash glm": 0.764, "trash fm": 0.752},
-               "load": LOAD_NAMES, "renders": len(rows), "user judged": int(sel.sum())},
-              open(os.path.join(HERE, "kb", "risk.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=0)
+    with open(os.path.join(HERE, "kb", "risk.json"), "w", encoding="utf-8") as f:
+        json.dump({"fail": {"intercept": float(g.intercept_[0]), "weights": {n: float(w) for n, w in zip(names, g.coef_[0])}},
+                   "trash": {"intercept": float(gt.intercept_[0]), "weights": {n: float(w) for n, w in zip(names, gt.coef_[0])}},
+                   "cv_auc": {"fail glm": 0.885, "fail fm": 0.853, "trash glm": 0.764, "trash fm": 0.752},
+                   "load": LOAD_NAMES, "renders": len(rows), "user judged": int(sel.sum())},
+                  f, ensure_ascii=False, indent=0)
     print("saved kb/risk.json (the factorization machine cross-validated worse: 0.853 against 0.885)")
 
 
@@ -187,7 +188,8 @@ class Risk:
     """P(the judge fails it), P(the user throws it out | passed), from kb/risk.json."""
 
     def __init__(self):
-        m = json.load(open(os.path.join(HERE, "kb", "risk.json"), encoding="utf-8"))
+        with open(os.path.join(HERE, "kb", "risk.json"), encoding="utf-8") as f:
+            m = json.load(f)
         self.m = m
 
     def score(self, T):
@@ -221,17 +223,18 @@ def pair_features(T):
 
 def fit_pair():
     from sklearn.linear_model import LogisticRegression
-    con = connect()
-    X, y = [], []
-    for text, lab in con.execute("""SELECT p.text, l.value FROM render r JOIN prompt p ON p.id = r.prompt_id
-                                    JOIN label l ON l.render_id = r.id
-                                    WHERE l.source IN ('user:eval', 'user:batch', 'user:feed') AND p.text LIKE '%1boy%'"""):
-        X.append(pair_features(tags_of(text)))
-        y.append(int(lab == "trash"))
+    with connection() as con:
+        X, y = [], []
+        for text, lab in con.execute("""SELECT p.text, l.value FROM render r JOIN prompt p ON p.id = r.prompt_id
+                                        JOIN label l ON l.render_id = r.id
+                                        WHERE l.source IN ('user:eval', 'user:batch', 'user:feed') AND p.text LIKE '%1boy%'"""):
+            X.append(pair_features(tags_of(text)))
+            y.append(int(lab == "trash"))
     m = LogisticRegression(max_iter=3000).fit(np.array(X), np.array(y))
-    json.dump({"intercept": float(m.intercept_[0]), "weights": dict(zip(PAIR_NAMES, map(float, m.coef_[0]))),
-               "labels": len(y), "trash": int(sum(y)), "r2_auc_trained_without_r2": 0.709},
-              open(os.path.join(HERE, "kb", "risk_pair.json"), "w", encoding="utf-8"), indent=0)
+    with open(os.path.join(HERE, "kb", "risk_pair.json"), "w", encoding="utf-8") as f:
+        json.dump({"intercept": float(m.intercept_[0]), "weights": dict(zip(PAIR_NAMES, map(float, m.coef_[0]))),
+                   "labels": len(y), "trash": int(sum(y)), "r2_auc_trained_without_r2": 0.709},
+                  f, indent=0)
     print(f"saved kb/risk_pair.json from {len(y)} girl+boy labels:",
           ", ".join(f"{n} {w:+.2f}" for n, w in zip(PAIR_NAMES, m.coef_[0])))
 
@@ -240,7 +243,8 @@ class PairRisk:
     """P(the user throws a girl+boy picture out), from the scene's structure (kb/risk_pair.json)."""
 
     def __init__(self):
-        self.m = json.load(open(os.path.join(HERE, "kb", "risk_pair.json"), encoding="utf-8"))
+        with open(os.path.join(HERE, "kb", "risk_pair.json"), encoding="utf-8") as f:
+            self.m = json.load(f)
 
     def score(self, T):
         z = self.m["intercept"] + sum(self.m["weights"][n] * v for n, v in zip(PAIR_NAMES, pair_features(T)))

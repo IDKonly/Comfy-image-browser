@@ -1,4 +1,4 @@
-"""A model that keeps what pretraining taught: the model in use (lm) fine-tuned again on the user's folder lines
+r"""A model that keeps what pretraining taught: the model in use (lm) fine-tuned again on the user's folder lines
 with a share of pretraining lines (library prompts, Danbooru bridging posts) in every epoch, into lm_replay. Not
 swapped in: the exploration arm of round r5 (explore_round.py).
 

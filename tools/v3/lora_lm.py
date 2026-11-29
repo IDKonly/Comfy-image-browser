@@ -62,8 +62,13 @@ from v3.lm import (  # noqa: E402
     under,
 )
 from v3.loop import REQUESTS, sorted_renders, where  # noqa: E402
-from v3.store import DATA, connect, tags_of  # noqa: E402
+from v3.store import DATA, connection, tags_of  # noqa: E402
 
+OUTPUT = (
+    os.environ.get("COMFYVIEW_COMFY_OUTPUT")
+    or os.environ.get("COMFYVIEW_OUTPUT_DIR")
+    or r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output"
+)
 SUITE_DIR = os.path.join(DATA, "lm_lora_suite")
 HOLD_ROUNDS = {"r7", "r8"}
 
@@ -105,7 +110,8 @@ def build_suite(_args=None):
     usable, count, is_anomaly = make_usable_fn()
 
     # 1. Pure Danbooru Base lines from danbooru_pool.jsonl
-    posts = [json.loads(l) for l in open(POOL, encoding="utf-8")]
+    with open(POOL, encoding="utf-8") as f:
+        posts = [json.loads(l) for l in f]
     posts.sort(key=lambda p: -(p.get("score") or 0))
     danbooru_raw = []
     for p in posts:
@@ -125,14 +131,14 @@ def build_suite(_args=None):
 
     # 2. Tag Screening lines (empirically validated manual Danbooru prompts with user taste)
     s_ts, p_ts = library(
-        only=under([r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\tag screening"]),
+        only=under([os.path.join(OUTPUT, "tag screening")]),
         requests=REQUESTS,
     )
     ts_raw = [("solo", T) for T in s_ts] + [("pair", T) for T in p_ts]
 
     # 3. Pure _Keep lines (visual back-translation completely removed!)
     s_kp, p_kp = library(
-        only=under([r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\_Keep"]),
+        only=under([os.path.join(OUTPUT, "_Keep")]),
         requests=REQUESTS,
     )
     keep_raw = [("solo", T, "folder") for T in s_kp] + [("pair", T, "folder") for T in p_kp]
@@ -147,45 +153,45 @@ def build_suite(_args=None):
                 keep_raw.append((cast, T, rnd))
 
     # 4. Failure lines (_Trash + same-seed negative slot diffs + judge=fail)
-    con = connect()
     fail_raw = []
     # 4a. Same-seed slot pairs in r1..r6 (training rounds)
     by_slot = collections.defaultdict(list)
-    for pl, in con.execute(
-        "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN ('r1','r2','r3','r4','r5','r6_argon','20261017')"
-    ):
-        p = json.loads(pl)
-        if p.get("dup_of") or p.get("arm") == "dup":
-            continue
-        v = where(os.path.join(p["folder"], p["name"] + ".png"))
-        if not v:
-            continue
-        T = [t.replace("_", " ").strip() for t in tags_of(p["text"]) if t.strip()]
-        cast = p.get("cast", "pair" if "1boy" in T else "solo")
-        if v == "trash":
-            fail_raw.append((cast, T, None, "v3_trash"))
-        if "slot" in p:
-            by_slot[(p["round"], p["slot"], cast)].append((v, T))
+    with connection() as con:
+        for pl, in con.execute(
+            "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN ('r1','r2','r3','r4','r5','r6_argon','20261017')"
+        ):
+            p = json.loads(pl)
+            if p.get("dup_of") or p.get("arm") == "dup":
+                continue
+            v = where(os.path.join(p["folder"], p["name"] + ".png"))
+            if not v:
+                continue
+            T = [t.replace("_", " ").strip() for t in tags_of(p["text"]) if t.strip()]
+            cast = p.get("cast", "pair" if "1boy" in T else "solo")
+            if v == "trash":
+                fail_raw.append((cast, T, None, "v3_trash"))
+            if "slot" in p:
+                by_slot[(p["round"], p["slot"], cast)].append((v, T))
 
-    for (_, _, cast), items in by_slot.items():
-        keeps = [set(T) for v, T in items if v == "keep"]
-        if not keeps:
-            continue
-        union_keep = set().union(*keeps)
-        for v, T in items:
-            if v in ("trash", "pass"):
-                culprits = [t for t in T if t not in union_keep and t not in CAST_TAGS]
-                if len(culprits) >= 2:
-                    fail_raw.append((cast, T, culprits, f"slot_{v}"))
+        for (_, _, cast), items in by_slot.items():
+            keeps = [set(T) for v, T in items if v == "keep"]
+            if not keeps:
+                continue
+            union_keep = set().union(*keeps)
+            for v, T in items:
+                if v in ("trash", "pass"):
+                    culprits = [t for t in T if t not in union_keep and t not in CAST_TAGS]
+                    if len(culprits) >= 2:
+                        fail_raw.append((cast, T, culprits, f"slot_{v}"))
 
-    # 4b. week1 user trash & high-confidence judge fails
-    w1_rows = con.execute("""
-        SELECT p.text,
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'judge'),
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'user:batch'),
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'user:feed')
-        FROM render r JOIN prompt p ON p.id = r.prompt_id WHERE r.source = 'week1'
-    """).fetchall()
+        # 4b. week1 user trash & high-confidence judge fails
+        w1_rows = con.execute("""
+            SELECT p.text,
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'judge'),
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'user:batch'),
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'user:feed')
+            FROM render r JOIN prompt p ON p.id = r.prompt_id WHERE r.source = 'week1'
+        """).fetchall()
     w1_fails = []
     for text, judge, ub, uf in w1_rows:
         user = ub or uf
@@ -236,13 +242,14 @@ def build_suite(_args=None):
     comp_meta = build_comp_tables(full_vocab, [L for L in corpus if L["split"] in ("danbooru", "ts", "keep")])
 
     split_counts = collections.Counter(L["split"] for L in corpus)
-    json.dump({
-        "vocab": full_vocab,
-        "comp_meta": comp_meta,
-        "step_names": {k: [s for s, _ in v] for k, v in TREES.items()},
-        "split_counts": dict(split_counts),
-        "corpus": corpus,
-    }, open(os.path.join(SUITE_DIR, "corpus.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    with open(os.path.join(SUITE_DIR, "corpus.json"), "w", encoding="utf-8") as f:
+        json.dump({
+            "vocab": full_vocab,
+            "comp_meta": comp_meta,
+            "step_names": {k: [s for s, _ in v] for k, v in TREES.items()},
+            "split_counts": dict(split_counts),
+            "corpus": corpus,
+        }, f, ensure_ascii=False)
     print(f"Built Multi-LoRA suite corpus in {SUITE_DIR}: vocab={len(full_vocab)}, splits={dict(split_counts)}",
           flush=True)
 
@@ -721,7 +728,8 @@ def train_all(_args=None):
     data_path = os.path.join(SUITE_DIR, "corpus.json")
     if not os.path.exists(data_path):
         build_suite()
-    data = json.load(open(data_path, encoding="utf-8"))
+    with open(data_path, encoding="utf-8") as f:
+        data = json.load(f)
     vocab = data["vocab"]
     comp_meta = data["comp_meta"]
     corpus = data["corpus"]
@@ -843,12 +851,17 @@ def evaluate_suite(_args=None):
     from plausible import get as plaus
     from v3.evalround import her
     from v3.failure_ml import MODEL_PATH as CRITIC_PATH, FailurePreferenceCritic, fit_all as fit_critic
+    from v3.store import default_kb_paths, resolve_kb_read_path
 
-    if not os.path.exists(CRITIC_PATH):
-        fit_critic()
-    critic = FailurePreferenceCritic(CRITIC_PATH)
+    critic_read = resolve_kb_read_path("failure_ml.pt", fallback_path=CRITIC_PATH)
+    if not os.path.exists(critic_read):
+        critic_write, _ = default_kb_paths()
+        fit_critic(out_path=critic_write)
+        critic_read = critic_write
+    critic = FailurePreferenceCritic(critic_read)
 
-    data = json.load(open(os.path.join(SUITE_DIR, "corpus.json"), encoding="utf-8"))
+    with open(os.path.join(SUITE_DIR, "corpus.json"), encoding="utf-8") as f:
+        data = json.load(f)
     vocab = data["vocab"]
     comp_meta = data["comp_meta"]
     corpus = data["corpus"]

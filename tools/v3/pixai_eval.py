@@ -19,6 +19,7 @@ Usage:
 import argparse
 import collections
 from concurrent.futures import ThreadPoolExecutor
+import gc
 import json
 import math
 import os
@@ -33,7 +34,7 @@ TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
 
 from v3.loop import where  # noqa: E402
-from v3.store import batch as db_batch, connect, set_tagger, tags_of  # noqa: E402
+from v3.store import batch as db_batch, connection, set_tagger, tags_of  # noqa: E402
 
 EVA_NAME = "wd-eva02-large-v3"
 PIXAI_NAME = "pixai-tagger-v1.0"
@@ -155,79 +156,93 @@ def run_pixai_tagging(_args=None):
     image preprocessing on all untagged cohort images, and persist results into `v3.sqlite`."""
     import PIL.Image as Image
     import torch
-    import torchvision.transforms.functional as vF
     from transformers import AutoImageProcessor, AutoModel
 
-    con = connect()
-    cohort = build_eval_cohort(con)
-    todo = [it for it in cohort if not it["has_pixai"]]
-    print(f"Cohort size: {len(cohort)} images across r1..r8 "
-          f"(Trash={sum(x['trash'] for x in cohort)}, Keep={sum(x['keep'] for x in cohort)}, "
-          f"Pass={sum(x['verdict']=='pass' for x in cohort)})", flush=True)
-    print(f"Already tagged with {PIXAI_NAME}: {len(cohort) - len(todo)} | Remaining to tag: {len(todo)}", flush=True)
-    if not todo:
-        return
+    with connection() as con:
+        cohort = build_eval_cohort(con)
+        todo = [it for it in cohort if not it["has_pixai"]]
+        print(f"Cohort size: {len(cohort)} images across r1..r8 "
+              f"(Trash={sum(x['trash'] for x in cohort)}, Keep={sum(x['keep'] for x in cohort)}, "
+              f"Pass={sum(x['verdict']=='pass' for x in cohort)})", flush=True)
+        print(f"Already tagged with {PIXAI_NAME}: {len(cohort) - len(todo)} | Remaining to tag: {len(todo)}", flush=True)
+        if not todo:
+            return
 
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"Loading {PIXAI_REPO} on {dev} (bfloat16)...", flush=True)
-    t0 = time.time()
-    processor = AutoImageProcessor.from_pretrained(PIXAI_REPO, trust_remote_code=True)
-    model = AutoModel.from_pretrained(PIXAI_REPO, trust_remote_code=True, torch_dtype=torch.bfloat16).to(dev)
-    model.eval()
-    tags_list = list(model.config.tags)
-    size = getattr(processor, "size", 1008)
-    print(f"Loaded {PIXAI_REPO} in {time.time() - t0:.1f}s ({len(tags_list)} tags, input size {size}x{size})", flush=True)
-
-    def load_and_pad(item):
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        print(f"Loading {PIXAI_REPO} on {dev} (bfloat16)...", flush=True)
+        t0 = time.time()
+        processor = None
+        model = None
+        t_in = None
         try:
-            img = Image.open(item["file"])
-            if img.mode != "RGB":
-                img = img.convert("RGBA")
-                canvas = Image.new("RGBA", img.size, (255, 255, 255))
-                canvas.alpha_composite(img)
-                img = canvas.convert("RGB")
-            w, h = img.size
-            if h != size or w != size:
-                r = min(size / h, size / w)
-                nh, nw = int(h * r), int(w * r)
-                img = img.resize((nw, nh), Image.BILINEAR)
-                pad_img = Image.new("RGB", (size, size), (0, 0, 0))
-                pad_img.paste(img, ((size - nw) // 2, (size - nh) // 2))
-                img = pad_img
-            arr = np.asarray(img, dtype=np.uint8)
-            return item["render_id"], arr
-        except Exception:
-            return item["render_id"], None
+            processor = AutoImageProcessor.from_pretrained(PIXAI_REPO, trust_remote_code=True)
+            model = AutoModel.from_pretrained(PIXAI_REPO, trust_remote_code=True, torch_dtype=torch.bfloat16).to(dev)
+            model.eval()
+            tags_list = list(model.config.tags)
+            size = getattr(processor, "size", 1008)
+            print(f"Loaded {PIXAI_REPO} in {time.time() - t0:.1f}s ({len(tags_list)} tags, input size {size}x{size})", flush=True)
 
-    batch_size = 16
-    done = 0
-    t_start = time.time()
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for k in range(0, len(todo), batch_size):
-            chunk = todo[k:k + batch_size]
-            loaded = list(pool.map(load_and_pad, chunk))
-            valid_rids = [rid for rid, arr in loaded if arr is not None]
-            valid_arrs = [arr for _, arr in loaded if arr is not None]
-            if not valid_arrs:
-                continue
-            with torch.no_grad():
-                # (B, H, W, 3) uint8 -> (B, 3, H, W) bfloat16 normalized to [-1, 1]
-                t_in = torch.from_numpy(np.stack(valid_arrs)).to(dev, non_blocking=True)
-                t_in = t_in.permute(0, 3, 1, 2).to(torch.bfloat16).div_(127.5).sub_(1.0)
-                probs = model(t_in).sigmoid().float().cpu().numpy()
+            def load_and_pad(item):
+                try:
+                    with Image.open(item["file"]) as im:
+                        if im.mode != "RGB":
+                            rgba = im.convert("RGBA")
+                            canvas = Image.new("RGBA", rgba.size, (255, 255, 255))
+                            canvas.alpha_composite(rgba)
+                            img = canvas.convert("RGB")
+                        else:
+                            img = im.copy()
+                    w, h = img.size
+                    if h != size or w != size:
+                        r = min(size / h, size / w)
+                        nh, nw = int(h * r), int(w * r)
+                        img = img.resize((nw, nh), Image.BILINEAR)
+                        pad_img = Image.new("RGB", (size, size), (0, 0, 0))
+                        pad_img.paste(img, ((size - nw) // 2, (size - nh) // 2))
+                        img = pad_img
+                    arr = np.asarray(img, dtype=np.uint8)
+                    return item["render_id"], arr
+                except Exception as exc:
+                    print(f"! pixai_eval unreadable image {item['file']}: {exc}", file=sys.stderr, flush=True)
+                    return item["render_id"], None
 
-            with db_batch(con):
-                for rid, row in zip(valid_rids, probs):
-                    nz = np.nonzero(row >= FLOOR)[0]
-                    seen = {tags_list[j]: round(float(row[j]), 3) for j in nz}
-                    set_tagger(con, rid, PIXAI_NAME, seen)
+            batch_size = 16
+            done = 0
+            t_start = time.time()
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for k in range(0, len(todo), batch_size):
+                    chunk = todo[k:k + batch_size]
+                    loaded = list(pool.map(load_and_pad, chunk))
+                    valid_rids = [rid for rid, arr in loaded if arr is not None]
+                    valid_arrs = [arr for _, arr in loaded if arr is not None]
+                    if not valid_arrs:
+                        continue
+                    with torch.no_grad():
+                        # (B, H, W, 3) uint8 -> (B, 3, H, W) bfloat16 normalized to [-1, 1]
+                        t_in = torch.from_numpy(np.stack(valid_arrs)).to(dev, non_blocking=True)
+                        t_in = t_in.permute(0, 3, 1, 2).to(torch.bfloat16).div_(127.5).sub_(1.0)
+                        probs = model(t_in).sigmoid().float().cpu().numpy()
 
-            done += len(valid_rids)
-            if done % 160 < batch_size or done == len(todo):
-                elapsed = max(time.time() - t_start, 1e-3)
-                rate = done / elapsed
-                eta = (len(todo) - done) / max(rate, 1e-3)
-                print(f"  [{done:4d}/{len(todo):4d}] {rate:.1f} img/s | ETA {eta:.0f}s", flush=True)
+                    with db_batch(con):
+                        for rid, row in zip(valid_rids, probs):
+                            nz = np.nonzero(row >= FLOOR)[0]
+                            seen = {tags_list[j]: round(float(row[j]), 3) for j in nz}
+                            set_tagger(con, rid, PIXAI_NAME, seen)
+
+                    done += len(valid_rids)
+                    if done % 160 < batch_size or done == len(todo):
+                        elapsed = max(time.time() - t_start, 1e-3)
+                        rate = done / elapsed
+                        eta = (len(todo) - done) / max(rate, 1e-3)
+                        print(f"  [{done:4d}/{len(todo):4d}] {rate:.1f} img/s | ETA {eta:.0f}s", flush=True)
+        finally:
+            t_in = None
+            model = None
+            processor = None
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
 
 
 def extract_features(seen, written, mode="full"):
@@ -300,10 +315,10 @@ def evaluate_comparison(_args=None):
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import average_precision_score, roc_auc_score
 
-    con = connect()
-    cohort = build_eval_cohort(con)
-    eva_map = dict(con.execute("SELECT render_id, tags FROM tagger WHERE tagger = ?", (EVA_NAME,)).fetchall())
-    pix_map = dict(con.execute("SELECT render_id, tags FROM tagger WHERE tagger = ?", (PIXAI_NAME,)).fetchall())
+    with connection() as con:
+        cohort = build_eval_cohort(con)
+        eva_map = dict(con.execute("SELECT render_id, tags FROM tagger WHERE tagger = ?", (EVA_NAME,)).fetchall())
+        pix_map = dict(con.execute("SELECT render_id, tags FROM tagger WHERE tagger = ?", (PIXAI_NAME,)).fetchall())
 
     rows = []
     for it in cohort:

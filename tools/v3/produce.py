@@ -61,7 +61,11 @@ class Producer:
             self.gen.cards = None          # as measured in r3 (character cards: not yet tested on their own)
         self.risk, self.pair_risk = Risk(), PairRisk()
         self.path = state
-        s = json.load(open(state, encoding="utf-8")) if state and os.path.exists(state) else {}
+        if state and os.path.exists(state):
+            with open(state, encoding="utf-8") as f:
+                s = json.load(f)
+        else:
+            s = {}
         self.natural = {c: collections.Counter(s.get("natural", {}).get(c, {})) for c in ("solo", "pair")}
         self.seen = {c: collections.Counter(s.get("seen", {}).get(c, {})) for c in ("solo", "pair")}
         self.n = collections.Counter(s.get("n", {}))
@@ -188,10 +192,18 @@ class Producer:
     def save(self):
         if not self.path:
             return
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         tmp = self.path + ".tmp"
-        json.dump({"natural": self.natural, "seen": self.seen, "n": self.n, "recent": list(self.recent)},
-                  open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"natural": self.natural, "seen": self.seen, "n": self.n, "recent": list(self.recent)},
+                      f, ensure_ascii=False)
         os.replace(tmp, self.path)
+
+    def close(self):
+        if getattr(self, "gen", None) is not None:
+            if hasattr(self.gen, "close"):
+                self.gen.close()
+            self.gen = None
 
 
 def main():
@@ -216,7 +228,7 @@ def main():
     ap.add_argument("--gen", default="lora_keep", choices=["lora_keep", "base"],
                     help="lora_keep (production since 2026-11-03) or base (r6_argon, v3e; --cards / --temp / --algo)")
     ap.add_argument("--send", action="store_true", help="send generated prompts directly to ComfyUI queue")
-    ap.add_argument("--comfy-url", default="http://127.0.0.1:8188", help="ComfyUI server URL")
+    ap.add_argument("--comfy-url", default=(os.environ.get("COMFYVIEW_COMFY_URL") or "http://127.0.0.1:8188").rstrip("/"), help="ComfyUI server URL")
     ap.add_argument("--template", default="", help="workflow template PNG/JSON path (empty = saved default)")
     ap.add_argument("--subfolder", default="auto screening/v3auto/{date}", help="ComfyUI output subfolder")
     ap.add_argument("--width", type=int, default=None, help="override workflow image width")
@@ -286,8 +298,9 @@ def main():
             p.close()
     if ledger_entries and not a.no_ledger:
         try:
-            from v3.store import connect, record_generated_prompts
-            record_generated_prompts(connect(), ledger_entries)
+            from v3.store import connection, record_generated_prompts
+            with connection() as con:
+                record_generated_prompts(con, ledger_entries)
         except Exception as exc:
             print(f"! ledger write skipped: {exc}", file=sys.stderr, flush=True)
     if a.send and lines:
@@ -307,7 +320,8 @@ def main():
         )
     text = "\n".join(lines) + "\n"
     if a.out:
-        open(a.out, "w", encoding="utf-8").write(text)
+        with open(a.out, "w", encoding="utf-8") as f:
+            f.write(text)
         print(f"{len(lines)} prompts -> {a.out}", file=sys.stderr)
     else:
         sys.stdout.write(text)

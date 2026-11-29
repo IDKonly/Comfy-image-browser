@@ -15,7 +15,9 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from v3.store import DATA, connect  # noqa: E402
+from v3.store import DATA, connection  # noqa: E402
+
+COMFY = (os.environ.get("COMFYVIEW_COMFY_URL") or "http://127.0.0.1:8188").rstrip("/")
 
 REFRESH = 30
 PATIENCE = 10
@@ -52,7 +54,8 @@ def training(log, procs):
     path = os.path.join(DATA, log)
     if not os.path.exists(path):
         return "대기 (아직 시작 전)", []
-    text = open(path, encoding="utf-8", errors="replace").read().replace("\x00", "")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read().replace("\x00", "")
     rows = [m for m in EPOCH.finditer(text)]
     lines = []
     if rows:
@@ -103,10 +106,12 @@ def supervisor_alive():
 
 def comfy():
     try:
-        q = json.loads(urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=3).read())
+        with urllib.request.urlopen(COMFY + "/queue", timeout=3) as resp:
+            q = json.loads(resp.read())
         n = len(q.get("queue_running", [])) + len(q.get("queue_pending", []))
         return f"작업 {n}개 대기/실행" if n else "비어 있음"
-    except Exception:
+    except Exception as exc:
+        print(f"! status.comfy: {exc}", file=sys.stderr, flush=True)
         return "응답 없음"
 
 
@@ -144,8 +149,8 @@ def ram():
 
 def jobs():
     try:
-        con = connect()
-        rows = con.execute("SELECT kind, status, count(*) FROM job WHERE status != 'done' GROUP BY kind, status").fetchall()
+        with connection() as con:
+            rows = con.execute("SELECT kind, status, count(*) FROM job WHERE status != 'done' GROUP BY kind, status").fetchall()
         return ", ".join(f"{k} {s} {n}" for k, s, n in rows) or "남은 작업 없음"
     except Exception as e:
         return f"읽지 못함 ({type(e).__name__})"
@@ -158,7 +163,8 @@ def current():
     name = os.path.basename(logs[-1])[:-len("_plan.log")] if logs else "r4"
     meta = os.path.join(DATA, f"autogen_{name}.json")
     if os.path.exists(meta):
-        m = json.load(open(meta, encoding="utf-8"))
+        with open(meta, encoding="utf-8") as f:
+            m = json.load(f)
         ex = f", 탐색 {m['explore']:.0%}" if m.get("explore") else ""
         return name, m["n"], f"자동 생성 {name} ({m['n']}장{ex})"
     if name == "r5":
@@ -171,13 +177,15 @@ def round_state(ROUND, ROUND_SLOTS):
     path = os.path.join(DATA, f"{ROUND}_plan.log")
     if not os.path.exists(path):
         return "대기"
-    text = open(path, encoding="utf-8", errors="replace").read()
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
     slots = re.findall(r"^slot (\d+):", text, re.M)
     try:
-        con = connect()
-        rows = dict(con.execute("SELECT status, count(*) FROM job WHERE kind = 'render' "
-                                "AND json_extract(payload, '$.round') = ? GROUP BY status", (ROUND,)).fetchall())
-    except Exception:
+        with connection() as con:
+            rows = dict(con.execute("SELECT status, count(*) FROM job WHERE kind = 'render' "
+                                    "AND json_extract(payload, '$.round') = ? GROUP BY status", (ROUND,)).fetchall())
+    except Exception as exc:
+        print(f"! status.round_state db error: {exc}", file=sys.stderr, flush=True)
         rows = {}
     total = sum(rows.values())
     planned = "계획 완료" if "render jobs queued" in text else f"계획 중 slot {int(slots[-1]) if slots else 0}/{ROUND_SLOTS}"

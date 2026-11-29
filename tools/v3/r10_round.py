@@ -65,8 +65,8 @@ class Near:
     (cast, tags) pairs). Uses SciPy sparse CSR matrix dot products for batched queries when available."""
     def __init__(self, lines=None):
         if lines is None:
-            lines = [(L["cast"], L["tags"]) for L in json.load(open(os.path.join(DATA, "lm_r6_argon", "corpus.json"),
-                                                                      encoding="utf-8"))["corpus"] if not L.get("pre")]
+            with open(os.path.join(DATA, "lm_r6_argon", "corpus.json"), encoding="utf-8") as f:
+                lines = [(L["cast"], L["tags"]) for L in json.load(f)["corpus"] if not L.get("pre")]
         ref = {(c, frozenset(set(T) - CAST_TAGS)) for c, T in lines}
         self.ref = list(ref)
         self._use_sparse = False

@@ -23,19 +23,30 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
-from v3.store import DATA, connect, tags_of  # noqa: E402
+from v3.store import DATA, connection, tags_of  # noqa: E402
 
 # r5 (2026-10-22): `hot` lost keep and found nothing new, `replay` keeps the taste but writes nothing new (it becomes
 # the base model): exploration is a new tag, by the replay model's own choice (`novel`) or required (`must`)
 EXPLORE_ARMS = ("novel", "must")
 KEEPS = os.path.join(DATA, "kept_store.json")
-FOLDERS = [r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\_Keep",
-           r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\tag screening"]
-SHARED = [(r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\_Keep", "keep"),
-          (r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\_Trash", "trash"),
-          (r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\v3eval\_Keep", "keep"),
-          (r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output\auto screening\v3eval\_Trash", "trash")]
-REQUESTS = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "solo", "requests_2026-10-15.jsonl")
+OUTPUT = (
+    os.environ.get("COMFYVIEW_COMFY_OUTPUT")
+    or os.environ.get("COMFYVIEW_OUTPUT_DIR")
+    or r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output"
+)
+FOLDERS = [
+    os.path.join(OUTPUT, "_Keep"),
+    os.path.join(OUTPUT, "tag screening"),
+]
+SHARED = [
+    (os.path.join(OUTPUT, "auto screening", "_Keep"), "keep"),
+    (os.path.join(OUTPUT, "auto screening", "_Trash"), "trash"),
+    (os.path.join(OUTPUT, "auto screening", "v3eval", "_Keep"), "keep"),
+    (os.path.join(OUTPUT, "auto screening", "v3eval", "_Trash"), "trash"),
+]
+REQUESTS = os.environ.get("COMFYVIEW_REQUESTS") or os.path.join(
+    os.environ.get("APPDATA") or HERE, "com.kill9.comfyview", "preference-lab", "solo", "requests_2026-10-15.jsonl"
+)
 
 
 def where(f):
@@ -54,12 +65,18 @@ def where(f):
     return None
 
 
-def sorted_renders(rounds):
+def sorted_renders(rounds, con=None):
     """(round, arm, cast, text, place) for every v3 picture of the sorted rounds/batches (anchors and duplicates aside)."""
-    con = connect()
+    if not rounds:
+        return []
     out = []
-    for pl, in con.execute("SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN (%s)"
-                           % ",".join("?" * len(rounds)), rounds):
+    q = "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN (%s)" % ",".join("?" * len(rounds))
+    if con is not None:
+        rows = con.execute(q, rounds).fetchall()
+    else:
+        with connection() as c:
+            rows = c.execute(q, rounds).fetchall()
+    for pl, in rows:
         p = json.loads(pl)
         if p.get("dup_of"):
             continue
@@ -78,7 +95,8 @@ def arm_stats(rounds, reward="found"):
     if reward == "found":
         from v3.explore_round import BASE, folder_sets
         from v3.lm import OUT
-        mine, _ = folder_sets(json.load(open(os.path.join(OUT, "corpus.json"), encoding="utf-8"))["corpus"])
+        with open(os.path.join(OUT, "corpus.json"), encoding="utf-8") as f:
+            mine, _ = folder_sets(json.load(f)["corpus"])
     for _, arm, _, text, v in sorted_renders(rounds):
         arm = "base" if arm == "m3" else arm
         if mine is None:
@@ -140,7 +158,8 @@ def retrain(args):
         if v == "keep" and tuple(T) not in seen:
             seen.add(tuple(T))
             lines.append({"cast": cast, "tags": T})
-    json.dump({"rounds": rounds, "lines": lines}, open(KEEPS, "w", encoding="utf-8"), ensure_ascii=False)
+    with open(KEEPS, "w", encoding="utf-8") as f:
+        json.dump({"rounds": rounds, "lines": lines}, f, ensure_ascii=False)
     print(f"{len(lines)} kept prompts from {', '.join(rounds)} -> {KEEPS}", flush=True)
     r6_bridge = os.path.join(DATA, "danbooru_bridge_r6_argon.json")
     bridge = r6_bridge if os.path.exists(r6_bridge) else os.path.join(DATA, "danbooru_bridge.json")

@@ -3,10 +3,15 @@ same preparation as the loop's judge (auto_screen.tagger): white behind transpar
 BGR. Returns every tag at FLOOR and over."""
 import csv
 import os
+import sys
 
 import numpy as np
 
-MODELS = r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\custom_nodes\comfyui-wd14-tagger\models"
+COMFY_DIR = os.environ.get("COMFYVIEW_COMFY_DIR") or r"E:\ComfyUI_windows_portable_nvidia"
+MODELS = (
+    os.environ.get("COMFYVIEW_TAGGER_MODELS")
+    or os.path.join(COMFY_DIR, "ComfyUI", "custom_nodes", "comfyui-wd14-tagger", "models")
+)
 NAME = "wd-eva02-large-tagger-v3"
 FLOOR = 0.05
 SIDE = 448
@@ -16,7 +21,7 @@ def lend_cuda12():
     """onnxruntime-gpu wants CUDA 12 and cuDNN 9; ComfyUI's torch ships CUDA 13. A torch on this machine built
     against 12 carries the libraries, and is lent to onnxruntime (as auto_screen.tagger does)."""
     import glob
-    comfy = r"E:\ComfyUI_windows_portable_nvidia"
+    comfy = COMFY_DIR
     places = glob.glob(os.path.join(comfy, "ComfyUI", "custom_nodes", "*", "**", "torch", "lib"), recursive=True)
     places += glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Python", "Python3*", "Lib",
                                      "site-packages", "torch", "lib"))
@@ -32,7 +37,8 @@ class Tagger:
     def __init__(self):
         lend_cuda12()
         import onnxruntime as ort
-        self.names = [row["name"] for row in csv.DictReader(open(os.path.join(MODELS, NAME + ".csv"), encoding="utf-8"))]
+        with open(os.path.join(MODELS, NAME + ".csv"), encoding="utf-8") as f:
+            self.names = [row["name"] for row in csv.DictReader(f)]
         providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
         self.session = ort.InferenceSession(os.path.join(MODELS, NAME + ".onnx"), providers=providers)
         self.device = "GPU" if self.session.get_providers()[0] == "CUDAExecutionProvider" else "CPU"
@@ -41,7 +47,8 @@ class Tagger:
     @staticmethod
     def prepare(path):
         from PIL import Image
-        img = Image.open(path).convert("RGBA")
+        with Image.open(path) as im:
+            img = im.convert("RGBA")
         canvas = Image.new("RGBA", img.size, (255, 255, 255, 255))
         canvas.alpha_composite(img)
         img = canvas.convert("RGB")
@@ -56,7 +63,8 @@ class Tagger:
             try:
                 arrs.append(self.prepare(p))
                 ok.append(True)
-            except Exception:
+            except Exception as exc:
+                print(f"! tagger.read unreadable image {p}: {exc}", file=sys.stderr, flush=True)
                 ok.append(False)
         out = [None] * len(paths)
         if arrs:

@@ -9,16 +9,71 @@ Tables
   label     what decided a picture: the loop's judge, the user's _Keep/_Trash, a human batch
   job       the work queue (jobs.py): idempotent, resumable
 """
+import atexit
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 import re
 import sqlite3
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(os.environ.get("APPDATA", HERE), "com.kill9.comfyview", "preference-lab", "v3")
-DB = os.path.join(DATA, "v3.sqlite")
+DATA = os.environ.get("COMFYVIEW_V3_DATA") or os.path.join(
+    os.environ.get("APPDATA") or HERE, "com.kill9.comfyview", "preference-lab", "v3"
+)
+DB = os.environ.get("COMFYVIEW_V3_DB") or os.path.join(DATA, "v3.sqlite")
+
+
+def is_isolated_data_env():
+    if os.environ.get("COMFYVIEW_V3_DATA"):
+        return True
+    user_prof = os.environ.get("USERPROFILE")
+    appdata = os.environ.get("APPDATA")
+    if user_prof and appdata:
+        expected = os.path.normcase(os.path.abspath(os.path.join(user_prof, "AppData", "Roaming")))
+        actual = os.path.normcase(os.path.abspath(appdata))
+        if actual != expected:
+            return True
+    return False
+
+
+def _active_data_dir():
+    if os.environ.get("COMFYVIEW_V3_DATA"):
+        return os.environ["COMFYVIEW_V3_DATA"]
+    if is_isolated_data_env() and os.environ.get("APPDATA"):
+        return os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "v3")
+    return DATA
+
+
+def default_kb_paths():
+    kb_dir = os.environ.get("COMFYVIEW_V3_KB") or (
+        os.path.join(_active_data_dir(), "kb") if is_isolated_data_env() else os.path.join(HERE, "kb")
+    )
+    critic_path = os.environ.get("COMFYVIEW_FAILURE_ML_PATH") or os.path.join(kb_dir, "failure_ml.pt")
+    reranker_path = os.environ.get("COMFYVIEW_RERANKER_PATH") or os.path.join(kb_dir, "qwen_reranker.pt")
+    return critic_path, reranker_path
+
+
+def resolve_kb_read_path(filename, fallback_path=None):
+    critic_w, reranker_w = default_kb_paths()
+    kb_env = os.environ.get("COMFYVIEW_V3_KB")
+    if filename == "failure_ml.pt":
+        iso_p = critic_w
+        explicit = os.environ.get("COMFYVIEW_FAILURE_ML_PATH")
+        repo_p = explicit or (os.path.join(kb_env, "failure_ml.pt") if kb_env else None) or fallback_path or os.path.join(HERE, "kb", "failure_ml.pt")
+    elif filename == "qwen_reranker.pt":
+        iso_p = reranker_w
+        explicit = os.environ.get("COMFYVIEW_RERANKER_PATH")
+        repo_p = explicit or (os.path.join(kb_env, "qwen_reranker.pt") if kb_env else None) or fallback_path or os.path.join(HERE, "kb", "qwen_reranker.pt")
+    else:
+        kb_dir = kb_env or (os.path.join(_active_data_dir(), "kb") if is_isolated_data_env() else os.path.join(HERE, "kb"))
+        iso_p = os.path.join(kb_dir, filename)
+        repo_p = (os.path.join(kb_env, filename) if kb_env else None) or fallback_path or os.path.join(HERE, "kb", filename)
+    if os.path.exists(iso_p):
+        return iso_p
+    return repo_p
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prompt (
@@ -74,14 +129,121 @@ CREATE TABLE IF NOT EXISTS retrain_history (
 """
 
 
+_LOCAL = threading.local()
+_INIT_LOCK = threading.Lock()
+_INITIALIZED = set()
+_REGISTRY_LOCK = threading.Lock()
+_ALL_CONNS = {}  # id(con) -> (thread_id, key, con)
+
+
+def _norm_db_key(path):
+    s = str(path)
+    if s == ":memory:" or s.startswith("file:"):
+        return s
+    return os.path.normcase(os.path.abspath(s))
+
+
+class _ManagedConnection(sqlite3.Connection):
+    """Thread-local cached SQLite connection whose `.close()` evicts itself before closing."""
+
+    def close(self):
+        if getattr(self, "_v3_closed", False):
+            return
+        self._v3_closed = True
+        key = getattr(self, "_v3_key", None)
+        conns = getattr(_LOCAL, "conns", None)
+        if conns is not None and key is not None and conns.get(key) is self:
+            del conns[key]
+        with _REGISTRY_LOCK:
+            _ALL_CONNS.pop(id(self), None)
+        super().close()
+
+
 def connect(path=DB):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    con = sqlite3.connect(path, timeout=60, isolation_level=None)
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA synchronous=NORMAL")
-    con.execute("PRAGMA foreign_keys=ON")
-    con.executescript(SCHEMA)
+    key = _norm_db_key(path)
+    conns = getattr(_LOCAL, "conns", None)
+    if conns is None:
+        conns = {}
+        _LOCAL.conns = conns
+    existing = conns.get(key)
+    if existing is not None and not getattr(existing, "_v3_closed", False):
+        return existing
+
+    is_memory = key == ":memory:" or key.startswith("file::memory:")
+    existed_before = True
+    if not is_memory and not str(path).startswith("file:"):
+        abs_path = os.path.abspath(str(path))
+        parent = os.path.dirname(abs_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        existed_before = os.path.exists(abs_path) and os.path.getsize(abs_path) > 0
+
+    con = sqlite3.connect(path, timeout=60, isolation_level=None, factory=_ManagedConnection)
+    con._v3_key = key
+    con._v3_closed = False
+    try:
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA foreign_keys=ON")
+        with _INIT_LOCK:
+            if not existed_before:
+                _INITIALIZED.discard(key)
+            if is_memory or key not in _INITIALIZED:
+                if not is_memory:
+                    con.execute("PRAGMA journal_mode=WAL")
+                con.executescript(SCHEMA)
+                if not is_memory:
+                    _INITIALIZED.add(key)
+    except Exception:
+        con.close()
+        raise
+
+    conns[key] = con
+    with _REGISTRY_LOCK:
+        _ALL_CONNS[id(con)] = (threading.get_ident(), key, con)
     return con
+
+
+@contextmanager
+def connection(path=DB):
+    key = _norm_db_key(path)
+    conns = getattr(_LOCAL, "conns", None) or {}
+    existing = conns.get(key)
+    borrowed = existing is not None and not getattr(existing, "_v3_closed", False)
+    con = existing if borrowed else connect(path)
+    try:
+        yield con
+    finally:
+        if not borrowed:
+            con.close()
+
+
+def close_cached(path=None):
+    conns = getattr(_LOCAL, "conns", None)
+    if not conns:
+        return
+    if path is None:
+        for con in list(conns.values()):
+            con.close()
+    else:
+        key = _norm_db_key(path)
+        con = conns.get(key)
+        if con is not None:
+            con.close()
+
+
+def close_all():
+    tid = threading.get_ident()
+    with _REGISTRY_LOCK:
+        items = list(_ALL_CONNS.values())
+    for owner_tid, _, con in items:
+        if owner_tid == tid:
+            try:
+                con.close()
+            except sqlite3.Error:
+                pass
+
+
+atexit.register(close_all)
 
 
 def sha1(*parts):
@@ -130,17 +292,28 @@ def set_tagger(con, rid, tagger, tags):
 
 
 class batch:
-    """`with batch(con):` one transaction; committed whole or not at all."""
+    """`with batch(con):` one transaction (savepoint-reentrant); committed whole or not at all."""
 
     def __init__(self, con):
         self.con = con
+        self._sp = None
 
     def __enter__(self):
-        self.con.execute("BEGIN IMMEDIATE")
+        if self.con.in_transaction:
+            self._sp = f"sp_{id(self)}"
+            self.con.execute(f"SAVEPOINT {self._sp}")
+        else:
+            self._sp = None
+            self.con.execute("BEGIN IMMEDIATE")
         return self.con
 
     def __exit__(self, kind, *_):
-        self.con.execute("ROLLBACK" if kind else "COMMIT")
+        if self._sp is not None:
+            if kind:
+                self.con.execute(f"ROLLBACK TO SAVEPOINT {self._sp}")
+            self.con.execute(f"RELEASE SAVEPOINT {self._sp}")
+        else:
+            self.con.execute("ROLLBACK" if kind else "COMMIT")
         return False
 
 

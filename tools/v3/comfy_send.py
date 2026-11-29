@@ -25,7 +25,7 @@ for _p in (TOOLS, EXP_PY):
 
 import auto_screen  # noqa: E402
 
-DEFAULT_URL = "http://127.0.0.1:8188"
+DEFAULT_URL = (os.environ.get("COMFYVIEW_COMFY_URL") or "http://127.0.0.1:8188").rstrip("/")
 APPDATA = os.path.join(os.environ.get("APPDATA", ""), "com.kill9.comfyview")
 DEFAULT_TEMPLATE_DIR = os.path.join(APPDATA, "preference-lab", "autoloop", "week1")
 DEFAULT_SUBFOLDER = "auto screening/v3auto/{date}"

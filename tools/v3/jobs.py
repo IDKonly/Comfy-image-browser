@@ -13,12 +13,15 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
+import threading
 import time
 import traceback
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from v3.store import batch, connect, set_tagger, sha1  # noqa: E402
+from v3.store import batch, connect, connection, set_tagger, sha1  # noqa: E402
 
 STALE = 300          # a running job with no heartbeat for this long was cut off: it is taken again
 MAX_ATTEMPTS = 3
@@ -50,6 +53,11 @@ def claim(con, kind, n):
     """Up to n jobs of a kind, marked running: pending ones, and running ones whose worker went silent."""
     now = time.time()
     with batch(con):
+        con.execute(
+            "UPDATE job SET status = 'failed', beat = ? "
+            "WHERE kind = ? AND status = 'running' AND beat < ? AND attempts >= ?",
+            (now, kind, now - STALE, MAX_ATTEMPTS),
+        )
         rows = con.execute("SELECT id, payload FROM job WHERE kind = ? AND (status = 'pending' OR "
                            "(status = 'running' AND beat < ?)) AND attempts < ? LIMIT ?",
                            (kind, now - STALE, MAX_ATTEMPTS, n)).fetchall()
@@ -59,13 +67,22 @@ def claim(con, kind, n):
 
 
 def beat(con, ids):
+    if not ids:
+        return
     con.execute(f"UPDATE job SET beat = ? WHERE id IN ({','.join('?' * len(ids))})", (time.time(), *ids))
 
 
 def finish(con, jid, result=None, ok=True):
-    con.execute("UPDATE job SET status = ?, result = ?, beat = ? WHERE id = ?",
-                ("done" if ok else "pending", json.dumps(result, ensure_ascii=False) if result is not None else None,
-                 time.time(), jid))
+    res_json = json.dumps(result, ensure_ascii=False) if result is not None else None
+    now = time.time()
+    if ok:
+        con.execute("UPDATE job SET status = 'done', result = ?, beat = ? WHERE id = ?", (res_json, now, jid))
+    else:
+        con.execute(
+            "UPDATE job SET status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END, "
+            "result = ?, beat = ? WHERE id = ?",
+            (MAX_ATTEMPTS, res_json, now, jid),
+        )
 
 
 # ---------------------------------------------------------------------------------------------- tag
@@ -91,27 +108,54 @@ def moved(con, p):
     return f
 
 
-def work_tag(con, size=16):
+def work_tag(con, size=16, heartbeat_secs=None):
     from v3.tagger import Tagger
     tg = Tagger()
     print("tagger on", tg.device, flush=True)
+    db_row = con.execute("PRAGMA database_list").fetchone()
+    db_path = db_row[2] if db_row and len(db_row) > 2 and db_row[2] else None
+    hb_interval = float(heartbeat_secs) if heartbeat_secs is not None else min(60.0, max(0.5, STALE / 3.0))
     done = 0
     while True:
         jobs = claim(con, "tag", size)
         if not jobs:
             break
-        paths = [moved(con, p) for _, p in jobs]
+        with batch(con):
+            paths = [moved(con, p) for _, p in jobs]
+        jids = [jid for jid, _ in jobs]
+        stop_hb = threading.Event()
+        hb_thread = None
+        if db_path:
+            def _hb_loop():
+                hb_con = connect(db_path)
+                try:
+                    while not stop_hb.wait(hb_interval):
+                        try:
+                            with batch(hb_con):
+                                beat(hb_con, jids)
+                        except Exception as exc:
+                            print(f"! work_tag heartbeat error: {exc}", file=sys.stderr, flush=True)
+                finally:
+                    hb_con.close()
+
+            hb_thread = threading.Thread(target=_hb_loop, name="work-tag-heartbeat", daemon=True)
+            hb_thread.start()
         try:
             readings = tg.read(paths)
-        except Exception:
+        except Exception as exc:
             traceback.print_exc()
-            for jid, _ in jobs:
-                finish(con, jid, ok=False)
+            with batch(con):
+                for jid, _ in jobs:
+                    finish(con, jid, {"error": str(exc)}, ok=False)
             continue
+        finally:
+            stop_hb.set()
+            if hb_thread is not None:
+                hb_thread.join(timeout=5.0)
         with batch(con):
-            for (jid, p), seen in zip(jobs, readings):
+            for (jid, p), path, seen in zip(jobs, paths, readings):
                 if seen is None:
-                    finish(con, jid, {"error": "unreadable"}, ok=True)
+                    finish(con, jid, {"error": "unreadable", "file": path}, ok=False)
                     continue
                 set_tagger(con, p["render"], TAGGER, seen)
                 finish(con, jid)
@@ -129,11 +173,17 @@ def work_render(con, flying_max=4):
     tools = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     exp = os.path.normpath(os.path.join(tools, "..", "experiments"))
     sys.path[:0] = [os.path.join(exp, "autoloop"), os.path.join(exp, "py")]
-    from autoloop_real import OUTPUT, RUNS, URL, WIDTH, HEIGHT
+    import autoloop_real
     import auto_screen
+    OUTPUT = os.environ.get("COMFYVIEW_COMFY_OUTPUT") or os.environ.get("COMFYVIEW_OUTPUT_DIR") or autoloop_real.OUTPUT
+    RUNS = autoloop_real.RUNS
+    URL = (os.environ.get("COMFYVIEW_COMFY_URL") or autoloop_real.URL).rstrip("/")
+    WIDTH, HEIGHT = autoloop_real.WIDTH, autoloop_real.HEIGHT
     run = os.path.join(RUNS, "week1")
-    template = json.load(open(os.path.join(run, "template_api.json"), encoding="utf-8"))
-    ui = json.load(open(os.path.join(run, "template_ui.json"), encoding="utf-8"))
+    with open(os.path.join(run, "template_api.json"), encoding="utf-8") as f:
+        template = json.load(f)
+    with open(os.path.join(run, "template_ui.json"), encoding="utf-8") as f:
+        ui = json.load(f)
 
     def record(jid, p, path):
         with batch(con):
@@ -157,11 +207,11 @@ def work_render(con, flying_max=4):
         got = []
         if len(flying) < flying_max:
             got = claim(con, "render", flying_max - len(flying))
-            for jid, p in got:
+            for idx, (jid, p) in enumerate(got):
                 path = os.path.join(p["folder"], p["name"] + ".png")
                 trash = os.path.join(p["folder"], "_Trash", p["name"] + ".png")
                 keep = os.path.join(p["folder"], "_Keep", p["name"] + ".png")
-                have = next((x for x in (path, trash, keep) if os.path.exists(x)), None)
+                have = next((x for x in (path, trash, keep) if os.path.exists(x) and os.path.getsize(x) > 0), None)
                 if have:
                     record(jid, p, have)
                     continue
@@ -170,43 +220,72 @@ def work_render(con, flying_max=4):
                     orig_path = os.path.join(src, p["dup_of"] + ".png")
                     orig_trash = os.path.join(src, "_Trash", p["dup_of"] + ".png")
                     orig_keep = os.path.join(src, "_Keep", p["dup_of"] + ".png")
-                    orig_have = next((x for x in (orig_path, orig_trash, orig_keep) if os.path.exists(x)), None)
+                    orig_have = next(
+                        (x for x in (orig_path, orig_trash, orig_keep) if os.path.exists(x) and os.path.getsize(x) > 0),
+                        None,
+                    )
                     if orig_have:
-                        import shutil
+                        os.makedirs(p["folder"], exist_ok=True)
                         shutil.copyfile(orig_have, path)
                         record(jid, p, path)
                         continue
-                rel = os.path.relpath(p["folder"], OUTPUT).replace("\\", "/")
-                graph = auto_screen.build(template, ui, literal(p["text"], p), WIDTH, HEIGHT, p["seed"], rel, p["name"])
+                try:
+                    rel = os.path.relpath(p["folder"], OUTPUT).replace("\\", "/")
+                    graph = auto_screen.build(template, ui, literal(p["text"], p), WIDTH, HEIGHT, p["seed"], rel, p["name"])
+                except (Exception, SystemExit) as exc:
+                    print(f"! work_render build failed ({jid}): {exc}", file=sys.stderr, flush=True)
+                    finish(con, jid, {"error": str(exc)}, ok=False)
+                    continue
                 if p.get("steps"):          # a preview: the same picture with fewer sampling steps
                     for node in graph.values():
                         if isinstance(node.get("inputs", {}).get("steps"), int):
                             node["inputs"]["steps"] = p["steps"]
                 try:
                     pid = auto_screen.call(URL, "/prompt", {"prompt": graph, "client_id": "v3"})["prompt_id"]
-                except Exception as e:
-                    print("ComfyUI not answering:", e, flush=True)
-                    finish(con, jid, ok=False)
+                except Exception as exc:
+                    print("ComfyUI not answering:", exc, flush=True)
+                    finish(con, jid, {"error": str(exc)}, ok=False)
+                    rem_ids = [rem_jid for rem_jid, _ in got[idx + 1:]]
+                    if rem_ids:
+                        with batch(con):
+                            con.execute(
+                                f"UPDATE job SET status = 'pending', attempts = MAX(0, attempts - 1) "
+                                f"WHERE id IN ({','.join('?' * len(rem_ids))})",
+                                rem_ids,
+                            )
                     time.sleep(30)
-                    continue
+                    break
                 flying[pid] = (jid, p)
         if not flying:
             if got:
                 continue        # every claimed job was on disk already: claim more before deciding none are left
             break
         time.sleep(2)
-        waiting = auto_screen.queued_ids(URL)
+        try:
+            waiting = auto_screen.queued_ids(URL)
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+            print(f"! work_render /queue poll error: {exc}", file=sys.stderr, flush=True)
+            if time.time() - last > 60:
+                beat(con, [j for j, _ in flying.values()])
+                last = time.time()
+            continue
         for pid in list(flying):
-            state, files = auto_screen.state_of(URL, pid, waiting)
+            try:
+                state, files = auto_screen.state_of(URL, pid, waiting)
+            except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+                print(f"! work_render /history poll error ({pid}): {exc}", file=sys.stderr, flush=True)
+                continue
             if state == "waiting":
                 continue
             jid, p = flying.pop(pid)
             path = os.path.join(OUTPUT, files[0][0], files[0][1]) if files else ""
-            if state == "done" and path:
+            if state == "done" and path and os.path.exists(path) and os.path.getsize(path) > 0:
                 record(jid, p, path)
                 done += 1
+            elif state == "done":
+                finish(con, jid, {"error": "missing_output", "file": path}, ok=False)
             else:
-                finish(con, jid, ok=False)
+                finish(con, jid, {"error": f"render_{state}", "prompt_id": pid}, ok=False)
         if time.time() - last > 60:
             beat(con, [j for j, _ in flying.values()])
             last = time.time()
@@ -225,14 +304,14 @@ def main():
     ap.add_argument("cmd", choices=["enqueue-tag", "work", "status"])
     ap.add_argument("--kinds", default="tag")
     a = ap.parse_args()
-    con = connect()
-    if a.cmd == "enqueue-tag":
-        enqueue_tag(con)
-    elif a.cmd == "status":
-        status(con)
-    else:
-        for k in a.kinds.split(","):
-            {"tag": work_tag, "render": work_render}[k](con)
+    with connection() as con:
+        if a.cmd == "enqueue-tag":
+            enqueue_tag(con)
+        elif a.cmd == "status":
+            status(con)
+        else:
+            for k in a.kinds.split(","):
+                {"tag": work_tag, "render": work_render}[k](con)
 
 
 if __name__ == "__main__":
