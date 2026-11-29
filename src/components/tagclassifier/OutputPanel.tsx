@@ -83,20 +83,24 @@ export const OutputPanel = ({
           return (
             <div
               key={res.lineIndex}
-              className={`${LIST_CARD} cursor-pointer ${isOpen ? 'border-blue-500/40 bg-solid-element' : 'hover:border-white/10'}`}
-              onClick={() => onToggleExpanded(res.lineIndex)}
+              className={`${LIST_CARD} ${isOpen ? 'border-blue-500/40 bg-solid-element' : 'hover:border-white/10'}`}
             >
-              <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                className="w-full flex items-center gap-1.5 text-left cursor-pointer"
+                aria-expanded={isOpen}
+                onClick={() => onToggleExpanded(res.lineIndex)}
+              >
                 <span className="text-[9px] font-mono font-black text-neutral-500 tabular-nums">#L-{String(res.lineIndex).padStart(4, '0')}</span>
                 <div className="flex-1 flex flex-wrap gap-1 min-w-0">
                   {!isOpen && hits.map((s: any) => (
-                    <span key={s.id} className={`h-[15px] px-1 rounded text-[9px] font-black uppercase tracking-wide flex items-center ${s.id === 0 ? 'bg-solid-panel text-neutral-500' : 'bg-blue-955/30 text-blue-400'}`}>
+                    <span key={s.id} className={`h-[15px] px-1 rounded text-[9px] font-black uppercase tracking-wide flex items-center ${s.id === 0 ? 'bg-solid-panel text-neutral-500' : 'bg-tint-info text-blue-400'}`}>
                       {s.name}
                     </span>
                   ))}
                 </div>
                 <ChevronRight className={`w-3 h-3 shrink-0 transition-transform ${isOpen ? 'rotate-90 text-blue-500' : 'text-neutral-500'}`} />
-              </div>
+              </button>
 
               {isOpen && (
                 <div className="mt-1 space-y-1 animate-in fade-in duration-150">

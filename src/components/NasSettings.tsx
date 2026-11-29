@@ -5,6 +5,7 @@ import { api, NasConfig, refreshNasMapping } from "../api";
 
 interface NasSettingsProps {
   showToast: (msg: string, type: "success" | "error" | "info") => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const EMPTY: NasConfig = { url: "", token: "", localRoot: "", remoteRoot: "" };
@@ -27,7 +28,7 @@ const same = (a: NasConfig, b: NasConfig) =>
  * get their listing, prompts, sizes, thumbnails and change notices from the server instead of
  * pulling every original through the drive.
  */
-export const NasSettings = ({ showToast }: NasSettingsProps) => {
+export const NasSettings = ({ showToast, onDirtyChange }: NasSettingsProps) => {
   const [form, setForm] = useState<NasConfig>(EMPTY);
   const [saved, setSaved] = useState<NasConfig>(EMPTY);
   const [roots, setRoots] = useState<string[]>([]);
@@ -43,8 +44,16 @@ export const NasSettings = ({ showToast }: NasSettingsProps) => {
   const set = (k: keyof NasConfig) => (v: string) => setForm(f => ({ ...f, [k]: v }));
   const dirty = !same(tidy(form), saved);
 
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
   const save = async () => {
     const config = tidy(form);
+    if (config.url && !/^https?:\/\//i.test(config.url)) {
+      showToast("Server address must start with http:// or https://", "error");
+      return false;
+    }
     if (!!config.localRoot !== !!config.remoteRoot) {
       showToast("Set both folders of the mapping, or neither", "error");
       return false;

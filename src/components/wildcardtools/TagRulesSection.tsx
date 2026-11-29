@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, Download, RefreshCw, Scissors, BookOpen } from "lucide-react";
 import { FilterState, RuleCatalog, RuleOption, TagDictStatus, TagFacts } from "../../store/types";
-import { LABEL, BAR_BTN, BAR_BTN_GHOST } from "../ui/tokens";
+import { LABEL, BAR_BTN, BAR_BTN_GHOST, ICON_BTN } from "../ui/tokens";
 import { tagExclusionReason } from "./filterState";
 
 interface TagRulesSectionProps {
@@ -17,9 +17,12 @@ interface TagRulesSectionProps {
   status: TagDictStatus | null;
   onDownload: () => void;
   downloading: boolean;
-  /** Drops entries the dictionary rules now cover from the exact/partial lists. */
+  /** Drops entries the dictionary rules now cover from the exact list. */
   onPruneLists: () => void;
   pruning: boolean;
+  /** Re-reads tags from the current images + text prompts. */
+  onRescan?: () => void;
+  scanning?: boolean;
 }
 
 /** One rule toggle with the number of input tags it currently claims. */
@@ -67,7 +70,7 @@ const toggleIn = (list: string[], id: string) =>
  */
 export const TagRulesSection = ({
   open, onToggle, filter, onFilterChange, uniqueTags, facts, catalog, status,
-  onDownload, downloading, onPruneLists, pruning,
+  onDownload, downloading, onPruneLists, pruning, onRescan, scanning,
 }: TagRulesSectionProps) => {
   const [showFacets, setShowFacets] = useState(false);
 
@@ -159,17 +162,31 @@ export const TagRulesSection = ({
                 {new Date(status.updatedAt * 1000).toISOString().slice(0, 10)}
               </span>
             )}
-            <button
-              onClick={onDownload}
-              disabled={downloading}
-              className={`${BAR_BTN} ${BAR_BTN_GHOST} ml-auto`}
-              title={`Download danbooru.csv (~3.5 MB) from ${status?.sourceUrl ?? 'the tagcomplete repository'}`}
-            >
-              {downloading
-                ? <RefreshCw className="w-3 h-3 animate-spin" />
-                : <Download className="w-3 h-3" />}
-              {installed ? 'Update' : 'Install'}
-            </button>
+            <div className="flex items-center gap-1 ml-auto">
+              {onRescan && (
+                <button
+                  type="button"
+                  onClick={onRescan}
+                  disabled={scanning}
+                  className={ICON_BTN}
+                  title="Re-read tags from the current images and text prompts"
+                  aria-label="Rescan input tags"
+                >
+                  <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+              <button
+                onClick={onDownload}
+                disabled={downloading}
+                className={`${BAR_BTN} ${BAR_BTN_GHOST}`}
+                title={`Download danbooru.csv (~3.5 MB) from ${status?.sourceUrl ?? 'the tagcomplete repository'}`}
+              >
+                {downloading
+                  ? <RefreshCw className="w-3 h-3 animate-spin" />
+                  : <Download className="w-3 h-3" />}
+                {installed ? 'Update' : 'Install'}
+              </button>
+            </div>
           </div>
 
           {!installed && (

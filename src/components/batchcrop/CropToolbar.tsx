@@ -22,12 +22,16 @@ interface CropToolbarProps {
   onSave: () => void;
   onClose: () => void;
   rectCount: number;
+  saving?: boolean;
 }
 
 /** Top control bar for the batch crop workspace (grid, ratio, snap, fill color, save). */
 export const CropToolbar = (p: CropToolbarProps) => (
-  <header className="h-16 border-b border-white/5 bg-solid-panel/50 flex items-center justify-between px-6 shrink-0 z-10">
-    <div className="flex items-center gap-6">
+  <header
+    onMouseDown={e => e.stopPropagation()}
+    className="min-h-16 h-auto py-2 border-b border-white/5 bg-solid-panel/50 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 shrink-0 z-10"
+  >
+    <div className="flex flex-wrap items-center gap-4">
       <div className="flex items-center gap-2"><div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center text-white"><Scissors className="w-4 h-4" /></div><h2 className="text-sm font-black uppercase tracking-widest text-white">Batch Crop</h2></div>
       <div className="w-px h-6 bg-white/10" />
       <div className="flex items-center gap-3">
@@ -58,7 +62,7 @@ export const CropToolbar = (p: CropToolbarProps) => (
     </div>
     <div className="flex items-center gap-4">
       <input type="color" value={p.fillColor} onChange={e=>p.setFillColor(e.target.value)} className="w-8 h-8 bg-transparent border-none cursor-pointer p-0" />
-      <button onClick={p.onSave} disabled={p.rectCount===0} className="px-6 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-30 rounded-xl text-[10px] font-black uppercase transition-all shadow-lg active:scale-95"><Save className="w-4 h-4 inline mr-2" />Process Batch ({p.rectCount})</button>
+      <button onClick={p.onSave} disabled={p.rectCount===0 || !!p.saving} className="px-6 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-30 rounded-xl text-[10px] font-black uppercase transition-all shadow-lg active:scale-95"><Save className="w-4 h-4 inline mr-2" />{p.saving ? 'Processing…' : `Process Batch (${p.rectCount})`}</button>
       <button onClick={p.onClose} className="p-2 text-neutral-400 hover:text-white"><X className="w-6 h-6" /></button>
     </div>
   </header>

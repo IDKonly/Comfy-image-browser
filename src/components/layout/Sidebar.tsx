@@ -15,6 +15,16 @@ const SORT_LABELS: Record<SortMethod, string> = {
 
 const MAX_COLUMNS = 12;
 
+export const sanitizeSearchFolderName = (raw: string): string => {
+  const cleaned = raw
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "")
+    .replace(/[\s_]+/g, "_")
+    .replace(/^[.\s_]+|[.\s_]+$/g, "")
+    .toLowerCase();
+  if (!cleaned || cleaned === "." || cleaned === "..") return "filtered_results";
+  return cleaned;
+};
+
 /** − n + for how many columns the library grid shows (each view keeps its own). */
 const ColumnStepper = ({ value, onChange }: { value: number; onChange: (columns: number) => void }) => (
   <div role="group" aria-label="Columns" className="flex items-center gap-1 bg-white/5 rounded px-1.5 py-1 shrink-0">
@@ -40,6 +50,7 @@ const ColumnStepper = ({ value, onChange }: { value: number; onChange: (columns:
 
 interface SidebarProps {
   searchQuery: string;
+  executedSearchQuery?: string;
   setSearchQuery: (v: string) => void;
   handleSearch: (overrideFilters?: { model: string, sampler: string }, overrideSort?: any) => Promise<void>;
   /** Empty the search box and show the folder again. */
@@ -64,6 +75,7 @@ interface SidebarProps {
 
 export const Sidebar = ({
   searchQuery,
+  executedSearchQuery,
   setSearchQuery,
   handleSearch,
   onClearSearch,
@@ -100,6 +112,11 @@ export const Sidebar = ({
   })));
   const [suggestions, setSuggestions] = useState<[string, number][]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [activeSuggestion, setActiveSuggestion] = useState(-1);
+
+  useEffect(() => {
+    setActiveSuggestion(-1);
+  }, [suggestions]);
 
   useEffect(() => {
     if (!folderPath || !searchQuery) {
@@ -126,21 +143,41 @@ export const Sidebar = ({
     return () => { current = false; clearTimeout(timer); };
   }, [searchQuery, folderPath, recursive]);
 
+  const applySuggestion = (sug: string) => {
+    const words = searchQuery.split(',');
+    words[words.length - 1] = (words.length > 1 ? ' ' : '') + sug;
+    setSearchQuery(words.join(',').trimStart() + ', ');
+    setShowSuggestions(false);
+    setActiveSuggestion(-1);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
+    if (e.nativeEvent.isComposing || e.key === 'Process') return;
+    const hasSuggestions = showSuggestions && suggestions.length > 0;
+    if (e.key === 'ArrowDown' && hasSuggestions) {
+      e.preventDefault();
+      setActiveSuggestion(i => (i + 1) % suggestions.length);
+    } else if (e.key === 'ArrowUp' && hasSuggestions) {
+      e.preventDefault();
+      setActiveSuggestion(i => (i <= 0 ? suggestions.length - 1 : i - 1));
+    } else if (e.key === 'Enter') {
+      if (hasSuggestions && activeSuggestion >= 0 && activeSuggestion < suggestions.length) {
+        e.preventDefault();
+        applySuggestion(suggestions[activeSuggestion][0]);
+        return;
+      }
       setShowSuggestions(false);
       handleSearch();
     } else if (e.key === 'Escape') {
+      e.stopPropagation();
       // Close the suggestions first, then clear, then hand the keyboard back to the viewer.
-      if (showSuggestions && suggestions.length > 0) setShowSuggestions(false);
+      if (hasSuggestions) setShowSuggestions(false);
       else if (searchQuery || isSearching) onClearSearch();
       else e.currentTarget.blur();
-    } else if (e.key === 'Tab' && suggestions.length > 0 && showSuggestions) {
+    } else if (e.key === 'Tab' && hasSuggestions) {
       e.preventDefault();
-      const words = searchQuery.split(',');
-      words[words.length - 1] = " " + suggestions[0][0];
-      setSearchQuery(words.join(',').trimStart() + ", ");
-      setShowSuggestions(false);
+      const idx = activeSuggestion >= 0 && activeSuggestion < suggestions.length ? activeSuggestion : 0;
+      applySuggestion(suggestions[idx][0]);
     }
   };
 
@@ -191,17 +228,16 @@ export const Sidebar = ({
             </button>
           )}
           {showSuggestions && suggestions.length > 0 && (
-            <div className="absolute top-full left-0 right-0 mt-1 bg-solid-active border border-white/10 rounded-xl overflow-hidden z-50 shadow-2xl">
+            <div role="listbox" className="absolute top-full left-0 right-0 mt-1 bg-solid-active border border-white/10 rounded-xl overflow-hidden z-50 shadow-2xl">
               {suggestions.map(([sug, count], idx) => (
                 <div 
                   key={idx} 
-                  className="group px-3 py-2 text-[10px] text-neutral-300 hover:bg-blue-600/30 hover:text-white cursor-pointer transition-colors flex items-center justify-between"
+                  role="option"
+                  aria-selected={idx === activeSuggestion}
+                  className={`group px-3 py-2 text-[10px] cursor-pointer transition-colors flex items-center justify-between ${idx === activeSuggestion ? 'bg-blue-600/30 text-white' : 'text-neutral-300 hover:bg-blue-600/30 hover:text-white'}`}
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    const words = searchQuery.split(',');
-                    words[words.length - 1] = " " + sug;
-                    setSearchQuery(words.join(',').trimStart() + ", ");
-                    setShowSuggestions(false);
+                    applySuggestion(sug);
                     document.getElementById('search-input')?.focus();
                   }}
                 >
@@ -300,20 +336,24 @@ export const Sidebar = ({
         </div>
       </div>
 
-      {isSearching && searchQuery.trim() && (
-        <div className="p-4 border-t border-white/5 bg-blue-600/10 backdrop-blur-md">
-          <button 
-            onClick={moveSearchResults}
-            className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-[10px] font-black uppercase shadow-[0_0_20px_rgba(37,99,235,0.3)] transition-all active:scale-95 flex flex-col items-center gap-1"
-          >
-            <div className="flex items-center gap-2">
-              <FolderPlus className="w-3.5 h-3.5" />
-              <span>Save {images.length} Results</span>
-            </div>
-            <span className="text-[8px] opacity-70 normal-case font-medium">to /{searchQuery.replace(/[^a-z0-9]/gi, '_').toLowerCase()}</span>
-          </button>
-        </div>
-      )}
+      {(() => {
+        const effectiveQuery = (executedSearchQuery ?? searchQuery).trim();
+        if (!isSearching || images.length === 0 || !folderPath || !effectiveQuery) return null;
+        return (
+          <div className="p-4 border-t border-white/5 bg-blue-600/10 backdrop-blur-md">
+            <button 
+              onClick={moveSearchResults}
+              className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-[10px] font-black uppercase shadow-[0_0_20px_rgba(37,99,235,0.3)] transition-all active:scale-95 flex flex-col items-center gap-1"
+            >
+              <div className="flex items-center gap-2">
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>Save {images.length} Results</span>
+              </div>
+              <span className="text-[8px] opacity-70 normal-case font-medium">to /{sanitizeSearchFolderName(effectiveQuery)}</span>
+            </button>
+          </div>
+        );
+      })()}
     </aside>
   );
 };

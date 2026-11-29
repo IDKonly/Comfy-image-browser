@@ -39,13 +39,29 @@ export const startWorkshopFilterSync = async (): Promise<() => void> => {
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let hasPendingWrite = false;
+  const flush = () => {
+    if (!hasPendingWrite) return;
+    clearTimeout(timer);
+    timer = undefined;
+    hasPendingWrite = false;
+    void writeCopy();
+  };
   const unsubscribe = useAppStore.subscribe((state, prev) => {
     if (state.workshopFilter === prev.workshopFilter) return;
     clearTimeout(timer);
-    timer = setTimeout(() => { writeCopy(); }, WRITE_DELAY_MS);
+    hasPendingWrite = true;
+    timer = setTimeout(() => {
+      timer = undefined;
+      hasPendingWrite = false;
+      void writeCopy();
+    }, WRITE_DELAY_MS);
   });
+  const onPageHide = () => { flush(); };
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', onPageHide);
   return () => {
-    clearTimeout(timer);
+    if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
+    flush();
     unsubscribe();
   };
 };

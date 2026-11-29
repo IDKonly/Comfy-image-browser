@@ -35,6 +35,7 @@ const COMPARE_ENTRY_CACHE = 64;
 const gridCols = (count: number) => (count >= 4 ? 2 : count);
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const normKey = (p: string) => p.replace(/\\/g, "/").toLowerCase();
 
 /** Picks one of the folders present in the current listing, with its image count. */
 const FolderPicker = ({ value, groups, onChange }: {
@@ -90,9 +91,14 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
   const [showDiff, setShowDiff] = useState(true);
   const [threshold, setThreshold] = useState(DEFAULT_PAIR_THRESHOLD);
   const [pairing, setPairing] = useState(false);
+  const entriesGenRef = useRef(0);
+  const pairSeqRef = useRef(0);
 
   // A reload re-reads the files on disk, so the cached metadata may be stale.
-  useEffect(() => { setEntries({}); }, [reloadTimestamp]);
+  useEffect(() => {
+    entriesGenRef.current += 1;
+    setEntries({});
+  }, [reloadTimestamp]);
 
   // Stepping to a new pair makes every queued background thumbnail stale work. Drop it and
   // hand the workers to the panes, the same way the single viewer claims priority.
@@ -103,35 +109,35 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
     setTransforms(prev => compareSlots.map((_, i) => prev[i] ?? IDENTITY_TRANSFORM));
   }, [compareSlots.length]);
 
-  // Metadata and graph for every pinned path, fetched once and cached by path so swapping
-  // slots (or re-pinning an image) is instant. The cache keeps the pinned paths and the most
-  // recent others: each entry holds the image's whole embedded graph, and stepping through a
-  // pairing (or following the cursor) pins a new pair per step, so it used to grow for as long
-  // as the view stayed open.
+  // Metadata and graph for every pinned path, fetched once and cached by normalized path so
+  // swapping slots (or re-pinning an image) is instant.
   const pinnedRef = useRef(compareSlots);
   pinnedRef.current = compareSlots;
   useEffect(() => {
+    const gen = entriesGenRef.current;
     const paths = Array.from(new Set(compareSlots.filter(Boolean) as string[]));
-    const missing = paths.filter(p => !entries[p]);
+    const missing = paths.filter(p => !entries[normKey(p)]);
     if (missing.length === 0) return;
 
     setEntries(prev => {
       const next = { ...prev };
-      for (const p of missing) next[p] = PENDING;
+      for (const p of missing) next[normKey(p)] = PENDING;
       return next;
     });
 
     for (const path of missing) {
+      const key = normKey(path);
       Promise.all([
         api.getMetadata(path).catch(() => null),
         api.getWorkflowSummary(path).catch(() => null),
       ]).then(([meta, workflow]) => {
+        if (entriesGenRef.current !== gen) return;
         setEntries(prev => {
-          const next = { ...prev, [path]: { loading: false, meta, workflow } };
+          const next = { ...prev, [key]: { loading: false, meta, workflow } };
           const keys = Object.keys(next);   // insertion order: oldest first
           let excess = keys.length - COMPARE_ENTRY_CACHE;
           if (excess > 0) {
-            const pinned = new Set(pinnedRef.current);
+            const pinned = new Set(pinnedRef.current.filter(Boolean).map(p => normKey(p!)));
             for (const k of keys) {
               if (excess <= 0) break;
               if (!pinned.has(k)) { delete next[k]; excess--; }
@@ -222,7 +228,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
    * Pair two folders that are already in the listing. No scan, no picker — in recursive mode
    * the images are all here, they just need splitting into a left and a right run.
    */
-  const runGroupPairing = useCallback(async (left: string, right: string) => {
+  const runGroupPairing = useCallback(async (left: string, right: string, overrideThreshold?: number) => {
     const groups = new Map(folderGroups.map(g => [g.folder, g.paths]));
     const pathsA = groups.get(left) ?? [];
     const pathsB = groups.get(right) ?? [];
@@ -231,18 +237,21 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
       return;
     }
 
+    const seq = ++pairSeqRef.current;
+    const activeThreshold = overrideThreshold ?? threshold;
     setPairing(true);
     try {
-      const result = await api.pairImagesByPrompt({ pathsA, pathsB, folderB: null, threshold });
+      const result = await api.pairImagesByPrompt({ pathsA, pathsB, folderB: null, threshold: activeThreshold });
+      if (seq !== pairSeqRef.current) return;
       applyResult(
         { kind: "groups", left, right },
         left === right ? `${baseName(left)} (self)` : `${baseName(left)} ↔ ${baseName(right)}`,
         result
       );
     } catch (e: any) {
-      showToast(`Pairing failed: ${e}`, "error");
+      if (seq === pairSeqRef.current) showToast(`Pairing failed: ${e}`, "error");
     } finally {
-      setPairing(false);
+      if (seq === pairSeqRef.current) setPairing(false);
     }
   }, [folderGroups, threshold, applyResult, showToast]);
 
@@ -251,7 +260,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
    * current listing does not reach, so its images are scanned (and indexed) on the spot
    * rather than making the user open that folder and lose their view.
    */
-  const runFolderPairing = useCallback(async (folder?: string) => {
+  const runFolderPairing = useCallback(async (folder?: string, overrideThreshold?: number) => {
     const target = folder ?? await open({ directory: true, multiple: false });
     if (!target || typeof target !== "string") return;
 
@@ -261,9 +270,12 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
       return;
     }
 
+    const seq = ++pairSeqRef.current;
+    const activeThreshold = overrideThreshold ?? threshold;
     setPairing(true);
     try {
       const right = await api.scanPaths([target], recursive);
+      if (seq !== pairSeqRef.current) return;
       if (right.length === 0) {
         showToast("No images found in that folder.", "info");
         return;
@@ -272,13 +284,14 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
         pathsA: current.map(i => i.path),
         pathsB: right.map(i => i.path),
         folderB: target,
-        threshold,
+        threshold: activeThreshold,
       });
+      if (seq !== pairSeqRef.current) return;
       applyResult({ kind: "folder", path: target }, baseName(target), result);
     } catch (e: any) {
-      showToast(`Pairing failed: ${e}`, "error");
+      if (seq === pairSeqRef.current) showToast(`Pairing failed: ${e}`, "error");
     } finally {
-      setPairing(false);
+      if (seq === pairSeqRef.current) setPairing(false);
     }
   }, [threshold, applyResult, showToast]);
 
@@ -291,11 +304,16 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
   const [followScore, setFollowScore] = useState<number | null>(null);
   const [followSearching, setFollowSearching] = useState(false);
 
+  const cdPinnedKey = compareSlots.slice(2).map(p => (p ? normKey(p) : "")).join("|");
   const followCandidates = useMemo(() => {
     if (!compareFollow) return [];
-    if (!compareFollowScope) return images.map(i => i.path);
-    return folderGroups.find(g => g.folder === compareFollowScope)?.paths ?? [];
-  }, [compareFollow, compareFollowScope, folderGroups, images]);
+    const raw = !compareFollowScope
+      ? images.map(i => i.path)
+      : folderGroups.find(g => g.folder === compareFollowScope)?.paths ?? [];
+    if (!cdPinnedKey) return raw;
+    const pinnedCD = new Set(cdPinnedKey.split("|").filter(Boolean));
+    return raw.filter(p => !pinnedCD.has(normKey(p)));
+  }, [compareFollow, compareFollowScope, folderGroups, images, cdPinnedKey]);
 
   useEffect(() => {
     if (!compareFollow || !slotA) { setFollowScore(null); return; }
@@ -320,30 +338,44 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
   }, [compareFollow, slotA, followCandidates, threshold, setCompareSlot]);
 
   /** Re-run whichever pairing is active, e.g. after moving the match threshold. */
-  const rerunPairing = useCallback(() => {
+  const rerunPairing = useCallback((overrideThreshold?: number) => {
     const origin = comparePairing?.origin;
     if (!origin) return;
-    if (origin.kind === "folder") runFolderPairing(origin.path);
-    else runGroupPairing(origin.left, origin.right);
+    if (origin.kind === "folder") runFolderPairing(origin.path, overrideThreshold);
+    else runGroupPairing(origin.left, origin.right, overrideThreshold);
   }, [comparePairing, runFolderPairing, runGroupPairing]);
 
   const pairs = comparePairing?.pairs ?? [];
   const currentPair = pairs[comparePairIndex];
 
+  const [slotHistory, setSlotHistory] = useState<number[]>([0, 1]);
+  useEffect(() => {
+    setSlotHistory(prev => (prev[0] === compareActiveSlot ? prev : [compareActiveSlot, ...prev.filter(s => s !== compareActiveSlot)]));
+  }, [compareActiveSlot]);
+
   const filled = compareSlots.map((p, i) => ({ path: p, index: i })).filter(s => s.path);
 
-  // The panel diffs the first pinned image against the one the user is looking at, so
-  // clicking pane C in a four-way comparison retargets the diff to A ↔ C.
+  // Track the two most recent active non-empty slots so 4-up can diff any pair (e.g. C ↔ D).
   const [baseSlot, otherSlot] = useMemo(() => {
-    const base = filled[0]?.index ?? 0;
-    const active = compareSlots[compareActiveSlot] && compareActiveSlot !== base ? compareActiveSlot : undefined;
-    const other = active ?? filled.find(s => s.index !== base)?.index;
-    return [base, other];
-  }, [compareSlots, compareActiveSlot, filled.length]);
+    if (filled.length < 2) return [filled[0]?.index ?? 0, undefined];
+    const recentFilled: number[] = [];
+    for (const idx of slotHistory) {
+      if (idx >= 0 && idx < compareSlots.length && compareSlots[idx] && !recentFilled.includes(idx)) {
+        recentFilled.push(idx);
+        if (recentFilled.length === 2) break;
+      }
+    }
+    for (const s of filled) {
+      if (recentFilled.length >= 2) break;
+      if (!recentFilled.includes(s.index)) recentFilled.push(s.index);
+    }
+    const [sA, sB] = recentFilled;
+    return sA < sB ? [sA, sB] : [sB, sA];
+  }, [compareSlots, slotHistory, filled]);
 
   const entryFor = (slot: number | undefined): CompareEntry | null => {
     const path = slot === undefined ? null : compareSlots[slot];
-    return path ? entries[path] ?? PENDING : null;
+    return path ? entries[normKey(path)] ?? PENDING : null;
   };
   const entryA = entryFor(baseSlot);
   const entryB = entryFor(otherSlot);
@@ -358,7 +390,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
 
   const caption = (path: string | null) => {
     if (!path) return undefined;
-    const meta = entries[path]?.meta;
+    const meta = entries[normKey(path)]?.meta;
     if (!meta) return undefined;
     return [meta.model, meta.seed !== null && meta.seed !== undefined ? `#${meta.seed}` : null]
       .filter(Boolean)
@@ -404,7 +436,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
           <ArrowLeftRight className="w-3 h-3" /> Swap
         </button>
 
-        <button onClick={clearCompareSlots} title="Clear every slot"
+        <button onClick={() => { pairSeqRef.current += 1; setPairing(false); clearCompareSlots(); }} title="Clear every slot"
           className="h-6 px-2 flex items-center gap-1.5 rounded-md border border-white/10 bg-solid-base text-[9px] font-black uppercase text-neutral-400 hover:text-red-400 transition-colors shrink-0">
           <Trash2 className="w-3 h-3" /> Clear
         </button>
@@ -475,11 +507,11 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
               ) : null;
             })()}
 
-            <button onClick={rerunPairing} disabled={pairing} title="Re-run pairing"
+            <button onClick={() => rerunPairing()} disabled={pairing} title="Re-run pairing"
               className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-solid-base text-neutral-400 hover:text-white transition-colors shrink-0 disabled:opacity-40">
               <RefreshCw className={`w-3 h-3 ${pairing ? "animate-spin" : ""}`} />
             </button>
-            <button onClick={() => setComparePairing(null)} title="Drop the pairing"
+            <button onClick={() => { pairSeqRef.current += 1; setPairing(false); setComparePairing(null); }} title="Drop the pairing"
               className="w-6 h-6 flex items-center justify-center rounded-md border border-white/10 bg-solid-base text-neutral-400 hover:text-red-400 transition-colors shrink-0">
               <X className="w-3 h-3" />
             </button>
@@ -497,7 +529,7 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
             <span className="text-[9px] font-black uppercase tracking-widest text-neutral-600 shrink-0">Match in</span>
             <select
               value={compareFollowScope ?? ""}
-              onChange={(e) => setCompareFollowScope(e.target.value || null)}
+              onChange={(e) => { setCompareFollowScope(e.target.value || null); e.currentTarget.blur(); }}
               title={compareFollowScope ?? "Everything currently listed"}
               className="h-6 max-w-[12rem] bg-solid-base border border-white/10 rounded-md px-1.5 text-[9px] font-bold text-neutral-200 outline-none focus:border-blue-500/50 transition-colors shrink-0"
             >
@@ -574,7 +606,10 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
             {[0.4, 0.6, 0.9].map(value => (
               <button
                 key={value}
-                onClick={() => setThreshold(value)}
+                onClick={() => {
+                  setThreshold(value);
+                  if (comparePairing) rerunPairing(value);
+                }}
                 title="Minimum prompt tag overlap for two images to be paired"
                 className={`h-5 px-2 rounded text-[9px] font-mono transition-colors ${
                   threshold === value ? "bg-blue-600 text-white" : "text-neutral-400 hover:text-white"
@@ -603,7 +638,14 @@ export const CompareView = ({ reloadTimestamp, onImageContextMenu }: CompareView
             reloadTimestamp={reloadTimestamp}
             onTransform={(update) => updateTransform(i, update)}
             onActivate={() => setCompareActiveSlot(i)}
-            onClear={() => setCompareSlot(i, null)}
+            onClear={() => {
+              setCompareSlot(i, null);
+              if ((i === 0 || i === 1) && comparePairing) {
+                pairSeqRef.current += 1;
+                setPairing(false);
+                setComparePairing(null);
+              }
+            }}
             onContextMenu={onImageContextMenu}
           />
         ))}

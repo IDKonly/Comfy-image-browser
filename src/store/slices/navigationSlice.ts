@@ -1,8 +1,9 @@
 import { AppSliceCreator, NavigationSlice, UndoAction, ImageInfo, MAX_COMPARE_SLOTS } from '../types';
 
 /** Same file, written either way by the backend and the webview asset layer. */
+const pathKey = (p: string) => p.replace(/\\/g, '/').toLowerCase();
 const samePath = (a: string | null, b: string | null) =>
-  !!a && !!b && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+  !!a && !!b && pathKey(a) === pathKey(b);
 
 export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get) => ({
   images: [],
@@ -27,14 +28,24 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   // in every view: they are shown and acted on in every view, so dropping them outside Peaking
   // made a selection vanish whenever a new render landed in the folder.
   setImages: (images) => {
-    const { checkedIndices, images: prevImages } = get();
+    const { checkedIndices, images: prevImages, currentIndex } = get();
+    let newChecked: number[] = [];
     if (checkedIndices.length > 0) {
-      const checkedPaths = new Set(checkedIndices.map(i => prevImages[i]?.path).filter(Boolean));
-      const newChecked = images.map((img, i) => checkedPaths.has(img.path) ? i : -1).filter(i => i >= 0);
-      set({ images, checkedIndices: newChecked });
-    } else {
-      set({ images, checkedIndices: [] });
+      const checkedPaths = new Set(
+        checkedIndices.map(i => prevImages[i]?.path).filter((p): p is string => !!p).map(pathKey)
+      );
+      newChecked = images.map((img, i) => checkedPaths.has(pathKey(img.path)) ? i : -1).filter(i => i >= 0);
     }
+    const nextIndex = images.length === 0 ? 0 : Math.max(0, Math.min(currentIndex, images.length - 1));
+    const prevCurrentPath = prevImages[currentIndex]?.path ?? null;
+    const nextCurrentPath = images[nextIndex]?.path ?? null;
+    const sameCurrent = images.length > 0 && samePath(prevCurrentPath, nextCurrentPath);
+    set({
+      images,
+      checkedIndices: newChecked,
+      currentIndex: nextIndex,
+      ...(sameCurrent ? {} : { currentMetadata: null }),
+    });
   },
   // Zustand notifies every subscriber on every `set`, even one that changes nothing — and the
   // big components subscribe to the whole store, so a redundant write costs a render of the
@@ -189,10 +200,21 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
   insertImage: (info, index) => set((state) => {
     // Undo moves the file back before re-inserting it, and the folder watcher can list it again
     // first (or a reload already did): inserting again would show the image twice.
-    if (state.images.some(img => img.path === info.path)) return {};
+    if (state.images.some(img => samePath(img.path, info.path))) return {};
+    const insertAt = Math.max(0, Math.min(index, state.images.length));
     const newImages = [...state.images];
-    newImages.splice(index, 0, info);
-    return { images: newImages };
+    newImages.splice(insertAt, 0, info);
+    const currentIndex = state.images.length > 0 && insertAt <= state.currentIndex
+      ? state.currentIndex + 1
+      : state.currentIndex;
+    const checkedIndices = state.checkedIndices.map(i => (i >= insertAt ? i + 1 : i));
+    return {
+      images: newImages,
+      currentIndex,
+      checkedIndices,
+      batchMap: {},
+      batchRange: null,
+    };
   }),
 
   removeImages: (indices, undoType) => set((state) => {
@@ -240,9 +262,25 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
     // A trashed/kept image no longer lives at the pinned path, so drop it from compare
     // rather than leaving a pane pointing at a file that is gone.
     const removedPaths = removedImages.map(r => r.info?.path).filter(Boolean) as string[];
+    const isRemoved = (p: string | null | undefined) => !!p && removedPaths.some(removed => samePath(removed, p));
     const compareSlots = state.compareSlots.map(p =>
-      removedPaths.some(removed => samePath(removed, p)) ? null : p
+      isRemoved(p) ? null : p
     );
+
+    let comparePairing = state.comparePairing;
+    let comparePairIndex = state.comparePairIndex;
+    if (comparePairing) {
+      const nextPairs = comparePairing.pairs
+        .filter(pair => !isRemoved(pair.a))
+        .map(pair => (pair.b && isRemoved(pair.b) ? { ...pair, b: null } : pair));
+      if (nextPairs.length === 0) {
+        comparePairing = null;
+        comparePairIndex = 0;
+      } else {
+        comparePairing = { ...comparePairing, pairs: nextPairs };
+        comparePairIndex = Math.max(0, Math.min(state.comparePairIndex, nextPairs.length - 1));
+      }
+    }
 
     return {
       images: newImages,
@@ -253,6 +291,8 @@ export const createNavigationSlice: AppSliceCreator<NavigationSlice> = (set, get
       checkedIndices: newCheckedIndices,
       undoStack: newUndoStack,
       compareSlots,
+      comparePairing,
+      comparePairIndex,
     };
   }),
 });

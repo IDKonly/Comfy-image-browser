@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { api, FilterOptions } from "../api";
 import { X, Filter, ChevronDown } from "lucide-react";
+import { useEscapeLayer } from "./ui";
 
 interface FilterPanelProps {
   folderPath: string | null;
@@ -14,6 +15,8 @@ export const FilterPanel = ({ folderPath, active, onFilterChange, onClose }: Fil
   const [options, setOptions] = useState<FilterOptions>({ models: [], samplers: [] });
   const [selectedModel, setSelectedModel] = useState(active.model);
   const [selectedSampler, setSelectedSampler] = useState(active.sampler);
+
+  useEscapeLayer(() => onClose());
 
   useEffect(() => {
     if (folderPath) {
@@ -54,7 +57,7 @@ export const FilterPanel = ({ folderPath, active, onFilterChange, onClose }: Fil
           <div className="relative">
             <select 
               value={selectedModel} 
-              onChange={(e) => { setSelectedModel(e.target.value); apply(e.target.value, selectedSampler); }}
+              onChange={(e) => { setSelectedModel(e.target.value); apply(e.target.value, selectedSampler); e.currentTarget.blur(); }}
               className="w-full bg-solid-base border border-white/10 rounded-xl px-3 py-2 text-[11px] appearance-none focus:border-blue-500 focus:outline-none transition-colors text-neutral-300"
             >
               <option value="">All Models</option>
@@ -70,7 +73,7 @@ export const FilterPanel = ({ folderPath, active, onFilterChange, onClose }: Fil
           <div className="relative">
             <select 
               value={selectedSampler} 
-              onChange={(e) => { setSelectedSampler(e.target.value); apply(selectedModel, e.target.value); }}
+              onChange={(e) => { setSelectedSampler(e.target.value); apply(selectedModel, e.target.value); e.currentTarget.blur(); }}
               className="w-full bg-solid-base border border-white/10 rounded-xl px-3 py-2 text-[11px] appearance-none focus:border-blue-500 focus:outline-none transition-colors text-neutral-300"
             >
               <option value="">All Samplers</option>

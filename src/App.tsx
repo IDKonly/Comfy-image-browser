@@ -29,7 +29,7 @@ import { useCompareSync } from "./hooks/useCompareSync";
 import { useFolderEvents, showMetadataOf } from "./hooks/useFolderEvents";
 import { SettingsModal } from "./components/SettingsModal";
 import { AppHeader } from "./components/layout/AppHeader";
-import { Sidebar } from "./components/layout/Sidebar";
+import { Sidebar, sanitizeSearchFolderName } from "./components/layout/Sidebar";
 import { Inspector } from "./components/layout/Inspector";
 import { ImageContextMenu, ImageMenuState } from "./components/ImageContextMenu";
 import { NasMoveDialog } from "./components/NasMoveDialog";
@@ -83,6 +83,7 @@ function App() {
 
   // Local UI States
   const [searchQuery, setSearchQuery] = useState("");
+  const [executedSearchQuery, setExecutedSearchQuery] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   // Live refs for the folder-updated listener (whose effect deps are stable setters and would
   // otherwise capture a stale isSearching/handleSearch from mount, clearing an active search).
@@ -110,20 +111,32 @@ function App() {
   // Any window that sits over the library, for listeners registered once (drag-drop).
   const overlayOpenRef = useRef(false);
   overlayOpenRef.current = showSettings || showTagClassifier || showToolkit || showBatchCrop || showViewerRefiner;
-  const isTrashFolder = folderPath?.split(/[\\/]/).pop()?.toLowerCase() === '_trash';
+  const isTrashFolder = folderPath?.replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase() === '_trash';
   const isComparing = viewMode === 'Batch' && batchSubMode === 'compare';
 
   useEffect(() => { showWildcardsRef.current = showWildcards; }, [showWildcards]);
 
   const isOperating = useRef(false);
+  const initialScanDone = useRef(false);
+  const searchSeqRef = useRef(0);
+  const reloadSeqRef = useRef(0);
+
+  // The backend's news about the open folder: indexing progress, new listings, new metadata.
+  const flushPendingFolderEvents = useFolderEvents({ isOperating, isSearchingRef, handleSearchRef, triggerBatchMapUpdate, showToast });
+
+  useEffect(() => {
+    setExecutedSearchQuery("");
+  }, [folderPath]);
 
   // Handlers
   const loadFolder = useCallback(async (path: string) => {
     try {
       const result = await api.scanDirectory(path, sortMethod, recursive);
+      initialScanDone.current = true;
       setFolderPath(result.folder);
       setImages(result.images);
       setCurrentIndex(openingIndex(path, result));
+      setExecutedSearchQuery("");
       showToast(`Loaded ${ result.images.length } images`, 'success');
     } catch (e) {
       showToast(`Failed to open folder: ${ e }`, 'error');
@@ -136,16 +149,24 @@ function App() {
 
   const handleReload = useCallback(async () => {
     if (!folderPath) return;
+    const seq = ++reloadSeqRef.current;
     const ts = Date.now();
     setReloadTimestamp(ts);
-    const result = await api.scanDirectory(folderPath, sortMethod, recursive, true);
-    const index = positionIn(useAppStore.getState().folderPositions, result.folder, result.images, images[currentIndex]?.path);
-    setFolderPath(result.folder);
-    setImages(result.images);
-    setCurrentIndex(index);
-    if (result.images[index]) showMetadataOf(result.images[index].path);
-    showToast("Reloaded and Re-indexed", 'info');
-  }, [folderPath, sortMethod, recursive, images, currentIndex, setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, showToast]);
+    try {
+      const result = await api.scanDirectory(folderPath, sortMethod, recursive, true);
+      if (seq !== reloadSeqRef.current) return;
+      const state = useAppStore.getState();
+      const index = positionIn(state.folderPositions, result.folder, result.images, state.images[state.currentIndex]?.path);
+      setFolderPath(result.folder);
+      setImages(result.images);
+      setCurrentIndex(index);
+      if (result.images[index]) showMetadataOf(result.images[index].path);
+      else setCurrentMetadata(null);
+      showToast("Reloaded and Re-indexed", 'info');
+    } catch (e) {
+      if (seq === reloadSeqRef.current) showToast(`Reload failed: ${e}`, 'error');
+    }
+  }, [folderPath, sortMethod, recursive, setFolderPath, setImages, setCurrentIndex, setCurrentMetadata, showToast]);
 
   const [cropTarget, setCropTarget] = useState<ImageInfo | null>(null);
   const handleOpenBatchCrop = useCallback(() => {
@@ -157,6 +178,7 @@ function App() {
 
   const handleSearch = async (overrideFilters?: { model: string, sampler: string }, overrideSort?: SortMethod, overrideQuery?: string) => {
     if (!folderPath && !searchAuthFolders) return;
+    const seq = ++searchSeqRef.current;
     // The query state set in the same event as this call has not landed yet, so a caller that
     // just changed it passes the new text along.
     const query = overrideQuery ?? searchQuery;
@@ -173,24 +195,37 @@ function App() {
     }
     const filters = overrideFilters || activeFilters;
     const currentSort = overrideSort || sortMethod;
-    if (!query.trim() && !filters.model && !filters.sampler && !searchAuthFolders) {
-      setIsSearching(false);
-      const result = await api.scanDirectory(folderPath!, currentSort, recursive);
-      const state = useAppStore.getState();
-      const index = positionIn(state.folderPositions, folderPath!, result.images, state.images[state.currentIndex]?.path);
-      setImages(result.images);
-      setCurrentIndex(index);
-      return;
+    try {
+      if (!query.trim() && !filters.model && !filters.sampler && !searchAuthFolders) {
+        setIsSearching(false);
+        setExecutedSearchQuery("");
+        const result = await api.scanDirectory(folderPath!, currentSort, recursive);
+        if (seq !== searchSeqRef.current) return;
+        const state = useAppStore.getState();
+        const index = positionIn(state.folderPositions, folderPath!, result.images, state.images[state.currentIndex]?.path);
+        setImages(result.images);
+        setCurrentIndex(index);
+        if (result.images[index]) showMetadataOf(result.images[index].path);
+        else setCurrentMetadata(null);
+        return;
+      }
+      setIsSearching(true);
+      
+      const authFoldersList = searchAuthFolders ? mobileServerSettings.authorizedFolders : null;
+      const results = await api.searchAdvancedImages({
+          folder: folderPath || "", query, model: filters.model, sampler: filters.sampler, sortMethod: currentSort, recursive,
+          authFolders: authFoldersList
+      });
+      if (seq !== searchSeqRef.current) return;
+      setExecutedSearchQuery(query);
+      setImages(results);
+      setCurrentIndex(0);
+      if (results[0]) showMetadataOf(results[0].path);
+      else setCurrentMetadata(null);
+      showToast(`Found ${results.length} matches`, 'info');
+    } catch (e) {
+      if (seq === searchSeqRef.current) showToast(`Search failed: ${e}`, 'error');
     }
-    setIsSearching(true);
-    
-    const authFoldersList = searchAuthFolders ? mobileServerSettings.authorizedFolders : null;
-    const results = await api.searchAdvancedImages({
-        folder: folderPath || "", query, model: filters.model, sampler: filters.sampler, sortMethod: currentSort, recursive,
-        authFolders: authFoldersList
-    });
-    setImages(results);
-    showToast(`Found ${results.length} matches`, 'info');
   };
 
   // Keep refs in sync so the folder-updated listener always sees the live search state.
@@ -224,6 +259,7 @@ function App() {
   /** Empty the search box and go back to the folder (or to whatever the filters still select). */
   const clearSearch = () => {
     setSearchQuery("");
+    setExecutedSearchQuery("");
     if (isSearching) handleSearch(undefined, undefined, "");
   };
 
@@ -315,56 +351,75 @@ function App() {
     }
   };
 
-  const handleDelete = useCallback(async () => {
-    if (images.length === 0) return;
-    let targets = checkedIndices.length > 0 ? [...checkedIndices] : [currentIndex];
-    // Compare pins individual images, so batch-wide destructive actions would be a nasty
-    // surprise there: act on the focused image only.
-    if (checkedIndices.length === 0 && batchMode && batchRange && !isComparing) {
-        targets = [];
-        for (let i = batchRange[0]; i <= batchRange[1]; i++) targets.push(i);
+  const resolveActionTargets = () => {
+    const s = useAppStore.getState();
+    if (s.images.length === 0) return { targets: [] as number[], paths: [] as string[], usedChecks: false };
+    if (s.checkedIndices.length > 0) {
+      const targets = s.checkedIndices.filter(i => i >= 0 && i < s.images.length);
+      return { targets, paths: targets.map(i => s.images[i].path), usedChecks: true };
     }
-    const pathsToDelete = targets.map(i => images[i].path);
-    
+    const isComp = s.viewMode === 'Batch' && s.batchSubMode === 'compare';
+    if (s.batchMode && s.batchRange && !isComp) {
+      const targets: number[] = [];
+      const start = Math.max(0, s.batchRange[0]);
+      const end = Math.min(s.images.length - 1, s.batchRange[1]);
+      for (let i = start; i <= end; i++) targets.push(i);
+      return { targets, paths: targets.map(i => s.images[i].path), usedChecks: false };
+    }
+    const idx = Math.max(0, Math.min(s.currentIndex, s.images.length - 1));
+    return { targets: [idx], paths: [s.images[idx].path], usedChecks: false };
+  };
+
+  const handleDelete = useCallback(async () => {
+    if (isOperating.current) return;
+    const initial = resolveActionTargets();
+    if (initial.targets.length === 0) return;
+
     isOperating.current = true;
     try {
-        if (isTrashFolder) {
-            if (await confirm(`Permanently delete ${targets.length} image(s)?`)) {
-                removeImages(targets);
-                api.deleteToTrash(pathsToDelete).catch(e => showToast(`Failed: ${e}`, 'error'));
-                showToast("Permanently Deleted", 'error');
-                if (checkedIndices.length > 0) clearChecks();
-            }
-        } else {
-            removeImages(targets, 'trash');
-            api.deleteToTrash(pathsToDelete).catch(e => showToast(`Failed: ${e}`, 'error'));
-            showToast(targets.length > 1 ? `Moved ${targets.length} images to _Trash` : "Moved to _Trash", 'info');
-            if (checkedIndices.length > 0) clearChecks();
-        }
+      if (isTrashFolder) {
+        const ok = await confirm(`Permanently delete ${initial.targets.length} image(s)?`);
+        if (!ok) return;
+      }
+
+      const { targets, paths: pathsToDelete, usedChecks } = isTrashFolder ? resolveActionTargets() : initial;
+      if (targets.length === 0) return;
+
+      await api.deleteToTrash(pathsToDelete);
+      if (isTrashFolder) {
+        removeImages(targets);
+        showToast("Permanently Deleted", 'error');
+      } else {
+        removeImages(targets, 'trash');
+        showToast(targets.length > 1 ? `Moved ${targets.length} images to _Trash` : "Moved to _Trash", 'info');
+      }
+      if (usedChecks) clearChecks();
+    } catch (e) {
+      showToast(`Failed: ${e}`, 'error');
     } finally {
-        setTimeout(() => { isOperating.current = false; }, 500);
+      isOperating.current = false;
+      void flushPendingFolderEvents();
     }
-  }, [images, currentIndex, batchMode, batchRange, isComparing, isTrashFolder, removeImages, showToast, checkedIndices, clearChecks]);
+  }, [isTrashFolder, removeImages, showToast, clearChecks, flushPendingFolderEvents]);
 
   const handleKeep = useCallback(async () => {
-    if (images.length === 0) return;
-    let targets = checkedIndices.length > 0 ? [...checkedIndices] : [currentIndex];
-    if (checkedIndices.length === 0 && batchMode && batchRange && !isComparing) {
-        targets = [];
-        for (let i = batchRange[0]; i <= batchRange[1]; i++) targets.push(i);
-    }
-    const pathsToKeep = targets.map(i => images[i].path);
-    
+    if (isOperating.current) return;
+    const { targets, paths: pathsToKeep, usedChecks } = resolveActionTargets();
+    if (targets.length === 0) return;
+
     isOperating.current = true;
     try {
-        removeImages(targets, 'keep');
-        api.moveToKeep(pathsToKeep).catch(e => showToast(`Failed: ${e}`, 'error'));
-        showToast(targets.length > 1 ? `Moved ${targets.length} images to _Keep` : "Moved to _Keep", 'success');
-        if (checkedIndices.length > 0) clearChecks();
+      await api.moveToKeep(pathsToKeep);
+      removeImages(targets, 'keep');
+      showToast(targets.length > 1 ? `Moved ${targets.length} images to _Keep` : "Moved to _Keep", 'success');
+      if (usedChecks) clearChecks();
+    } catch (e) {
+      showToast(`Failed: ${e}`, 'error');
     } finally {
-        setTimeout(() => { isOperating.current = false; }, 500);
+      isOperating.current = false;
+      void flushPendingFolderEvents();
     }
-  }, [images, currentIndex, batchMode, batchRange, isComparing, removeImages, showToast, checkedIndices, clearChecks]);
+  }, [removeImages, showToast, clearChecks, flushPendingFolderEvents]);
 
   // Each file is restored on its own: one that cannot come back (deleted from _Trash by hand,
   // say) used to stop the loop, and the files after it stayed moved while the action was
@@ -372,17 +427,22 @@ function App() {
   const handleUndo = useCallback(async () => {
     const action = useAppStore.getState().popUndo();
     if (!action) { showToast("Nothing to undo", "info"); return; }
-    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+    const norm = (p: string) => {
+      const slash = p.replace(/\\/g, '/');
+      const stripped = slash.replace(/\/+$/, '').toLowerCase();
+      return stripped || (slash.startsWith('/') ? '/' : '');
+    };
     let restored = 0;
     const renamed: string[] = [];
     const failed: string[] = [];
+    const failedItems: typeof action.originalImages = [];
     for (const item of action.originalImages) {
       const original = item.info.path;
       const cut = Math.max(original.lastIndexOf('/'), original.lastIndexOf('\\'));
       const dir = original.slice(0, cut);
       const fileName = original.slice(cut + 1);
       try {
-        const currentPath = `${dir}/${action.targetFolder}/${fileName}`.replace(/\/\//g, '/');
+        const currentPath = `${dir.replace(/[\\/]+$/, '')}/${action.targetFolder}/${fileName}`;
         const landed = (await api.undoMove(original, currentPath)) || original;
         restored++;
         // The backend never restores over a file that has taken the name since; it picks a
@@ -396,13 +456,18 @@ function App() {
         // search can be undone after the folder listing is back, and its images may live in
         // other authorized folders.
         const { folderPath: folder, recursive: rec, similaritySearchActive: similar } = useAppStore.getState();
-        const parent = norm(dir), root = folder ? norm(folder) : null;
-        if (similar || !root || parent === root || (rec && parent.startsWith(root + '/'))) {
+        const parent = cut === 0 && (original[0] === '/' || original[0] === '\\') ? '/' : norm(dir);
+        const root = folder ? norm(folder) : null;
+        if (similar || !root || parent === root || (rec && parent.startsWith((root === '/' ? '' : root) + '/'))) {
           useAppStore.getState().insertImage(info, item.index);
         }
       } catch (e: any) {
         failed.push(`${fileName}: ${e}`);
+        failedItems.push(item);
       }
+    }
+    if (failedItems.length > 0) {
+      useAppStore.getState().pushUndo({ ...action, originalImages: failedItems });
     }
     if (failed.length > 0) {
       showToast(`Undo restored ${restored} of ${action.originalImages.length} — ${failed.join('; ')}`, "error");
@@ -448,7 +513,9 @@ function App() {
       }
       try {
         const result = await api.scanDirectory(paths[0], sortMethod, recursive);
+        initialScanDone.current = true;
         setFolderPath(result.folder); setImages(result.images); setCurrentIndex(openingIndex(paths[0], result));
+        setExecutedSearchQuery("");
         showToast(`Loaded ${result.images.length} images`, 'success');
       } catch (e) {
         showToast(`Could not open ${paths[0]}: ${e}`, 'error');
@@ -457,11 +524,7 @@ function App() {
     return () => { unlisten.then(f => f()); };
   }, [sortMethod, recursive, setFolderPath, setImages, setCurrentIndex, showToast]);
 
-  // The backend's news about the open folder: indexing progress, new listings, new metadata.
-  useFolderEvents({ isOperating, isSearchingRef, handleSearchRef, triggerBatchMapUpdate, showToast });
-
   // Scans & Updates
-  const initialScanDone = useRef(false);
   useEffect(() => {
     if (folderPath && !initialScanDone.current) {
       api.scanDirectory(folderPath, sortMethod, recursive)
@@ -481,25 +544,42 @@ function App() {
   }, [folderPath, updateBatchMap]);
 
   useEffect(() => {
-    if (folderPath && initialScanDone.current) {
-        const state = useAppStore.getState();
-        if (state.similaritySearchActive) {
-            setSimilaritySearchActive(false);
-            setSimilaritySearchTags([]);
-        }
-        if (isSearching) handleSearch(activeFilters, sortMethod);
-        else {
-            const currentPath = images[currentIndex]?.path;
-            api.scanDirectory(folderPath, sortMethod, recursive).then((result) => {
-                setImages(result.images);
-                updateBatchMap(result.images); // 이미지 목록 변경 시 지도 갱신
-                if (currentPath) {
-                    const newIndex = result.images.findIndex((img) => img.path === currentPath);
-                    if (newIndex !== -1) setCurrentIndex(newIndex);
-                }
-            });
-        }
+    if (!folderPath || !initialScanDone.current) return;
+    let cancelled = false;
+    const state = useAppStore.getState();
+    if (state.similaritySearchActive) {
+      setSimilaritySearchActive(false);
+      setSimilaritySearchTags([]);
     }
+    if (isSearching) {
+      handleSearch(activeFilters, sortMethod);
+    } else {
+      const currentPath = state.images[state.currentIndex]?.path;
+      api.scanDirectory(folderPath, sortMethod, recursive)
+        .then((result) => {
+          if (cancelled) return;
+          setImages(result.images);
+          updateBatchMap(result.images); // 이미지 목록 변경 시 지도 갱신
+          if (result.images.length === 0) {
+            setCurrentIndex(0);
+            setCurrentMetadata(null);
+            return;
+          }
+          const curKey = currentPath ? folderKey(currentPath) : null;
+          const newIndex = curKey
+            ? result.images.findIndex((img) => folderKey(img.path) === curKey)
+            : -1;
+          const clamped = newIndex !== -1
+            ? newIndex
+            : Math.min(useAppStore.getState().currentIndex, result.images.length - 1);
+          setCurrentIndex(clamped);
+          if (result.images[clamped]) showMetadataOf(result.images[clamped].path);
+        })
+        .catch((e) => {
+          if (!cancelled) showToast(`Failed to rescan folder: ${e}`, 'error');
+        });
+    }
+    return () => { cancelled = true; };
   }, [recursive, sortMethod, setSimilaritySearchActive, setSimilaritySearchTags]);
 
   // [핵심] 배치 범위 즉시 업데이트 (0ms 지연)
@@ -531,7 +611,19 @@ function App() {
   // stayed dead until something else re-ran the effect.
   const shortcutHandler = useRef<(e: KeyboardEvent) => void>(() => {});
   shortcutHandler.current = (e: KeyboardEvent) => {
-    if (isTypingTarget(document.activeElement) || showSettings || showWildcards || showBatchCrop || showViewerRefiner || showTagClassifier || showToolkit) return;
+    if (
+      e.isComposing ||
+      e.key === 'Process' ||
+      isTypingTarget(document.activeElement) ||
+      !!imageMenu ||
+      !!document.querySelector('[role="dialog"][aria-modal="true"]') ||
+      showSettings ||
+      showWildcards ||
+      showBatchCrop ||
+      showViewerRefiner ||
+      showTagClassifier ||
+      showToolkit
+    ) return;
     // The debugger is a floating panel, not a dialog: its shortcut toggles it both ways, and the
     // viewer's keys keep working while it is open (they used to be blocked, and Ctrl+Alt+D with
     // them, so the panel could only be closed with the mouse).
@@ -597,17 +689,27 @@ function App() {
 
       <main className="flex-1 overflow-hidden flex relative z-0">
         <Sidebar 
-          searchQuery={searchQuery} setSearchQuery={setSearchQuery} handleSearch={handleSearch} onClearSearch={clearSearch}
+          searchQuery={searchQuery} setSearchQuery={setSearchQuery} executedSearchQuery={executedSearchQuery} handleSearch={handleSearch} onClearSearch={clearSearch}
           handleAutoClassify={handleAutoClassify} showFilters={showFilters} setShowFilters={setShowFilters}
           activeFilters={activeFilters} folderPath={folderPath} handleFilterChange={(f: any) => { setActiveFilters(f); handleSearch(f); }}
           isSearching={isSearching} moveSearchResults={async () => {
-             const folderName = searchQuery ? searchQuery.replace(/[^a-z0-9]/gi, '_').toLowerCase() : "filtered_results";
-             if (await confirm(`Move ${images.length} files to "${folderName}"?`)) {
-               await api.moveFilesToFolder(images.map(img => img.path), folderName);
-               showToast(`Moved ${images.length} files`, 'success'); setSearchQuery(""); setIsSearching(false);
-               const result = await api.scanDirectory(folderPath!, sortMethod, recursive);
-               setImages(result.images);
-               setCurrentIndex(positionIn(useAppStore.getState().folderPositions, folderPath!, result.images));
+             if (!folderPath) return;
+             const folderName = sanitizeSearchFolderName(executedSearchQuery || searchQuery);
+             try {
+               if (await confirm(`Move ${images.length} files to "${folderName}"?`)) {
+                 await api.moveFilesToFolder(images.map(img => img.path), folderName);
+                 showToast(`Moved ${images.length} files`, 'success');
+                 setSearchQuery("");
+                 setExecutedSearchQuery("");
+                 setIsSearching(false);
+                 const result = await api.scanDirectory(folderPath, sortMethod, recursive);
+                 setImages(result.images);
+                 const idx = positionIn(useAppStore.getState().folderPositions, folderPath, result.images);
+                 setCurrentIndex(result.images.length === 0 ? 0 : Math.min(idx, result.images.length - 1));
+                 if (result.images.length === 0) setCurrentMetadata(null);
+               }
+             } catch (e) {
+               showToast(`Failed to move search results: ${e}`, 'error');
              }
           }}
           images={images} currentIndex={currentIndex} batchRange={batchRange}
@@ -615,7 +717,7 @@ function App() {
           onImageContextMenu={openImageMenu}
           className="h-full"
           style={
-            viewMode === 'Peaking' ? { width: `${dragWidth ?? sidebarWidth}px` }
+            viewMode === 'Peaking' ? { width: `${dragWidth ?? sidebarWidth}px`, maxWidth: '80%' }
             // Capped by the window too, so a width saved on a wider screen can't squeeze the viewer out.
             : { width: `${dragWidth ?? (viewMode === 'Batch' ? batchSidebarWidth : singleSidebarWidth)}px`, maxWidth: `max(${SIDEBAR_MIN}px, calc(100% - ${VIEWER_RESERVED}px))` }
           }

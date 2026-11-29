@@ -93,10 +93,10 @@ const useProgressiveImage = (
   }, [path, mtime, reloadTimestamp]);
 
   // The original is several times the bytes of the preview and no sharper than the pane can
-  // show, so it is fetched only once the user zooms past 1:1 — and kept from then on.
+  // show, so it is fetched only while zoomed past 1:1 and released when zooming back out.
   const [original, setOriginal] = useState(false);
   useEffect(() => { setOriginal(false); }, [path, reloadTimestamp]);
-  useEffect(() => { if (wantOriginal) setOriginal(true); }, [wantOriginal]);
+  useEffect(() => { setOriginal(wantOriginal); }, [wantOriginal]);
 
   return { src, showOriginal: original };
 };
@@ -105,27 +105,39 @@ export const ComparePane = ({
   label, path, mtime, caption, active, transform, reloadTimestamp,
   onTransform, onActivate, onClear, onContextMenu,
 }: ComparePaneProps) => {
-  const dragStart = useRef<{ x: number; y: number } | null>(null);
+  const lastPos = useRef<{ x: number; y: number } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
   const { src, showOriginal } = useProgressiveImage(path ?? "", mtime, reloadTimestamp, transform.scale > 1);
   const [originalLoaded, setOriginalLoaded] = useState(false);
-  useEffect(() => { setOriginalLoaded(false); }, [path, reloadTimestamp]);
+  const [originalError, setOriginalError] = useState(false);
+  useEffect(() => { setOriginalLoaded(false); setOriginalError(false); }, [path, reloadTimestamp]);
+  useEffect(() => {
+    if (!showOriginal) {
+      setOriginalLoaded(false);
+      setOriginalError(false);
+    }
+  }, [showOriginal]);
 
   // Drag-to-pan is tracked on the window so the gesture survives the cursor leaving the
   // pane — which it constantly does when panning a zoomed-in image inside a narrow column.
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (!dragStart.current) return;
-      const start = dragStart.current;
-      onTransform(prev => ({ ...prev, x: e.clientX - start.x, y: e.clientY - start.y }));
+      if (!lastPos.current) return;
+      const dx = e.clientX - lastPos.current.x;
+      const dy = e.clientY - lastPos.current.y;
+      lastPos.current = { x: e.clientX, y: e.clientY };
+      if (dx === 0 && dy === 0) return;
+      onTransform(prev => ({ ...prev, x: prev.x + dx, y: prev.y + dy }));
     };
-    const onUp = () => { dragStart.current = null; };
+    const onUp = () => { lastPos.current = null; };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", onUp);
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
     };
   }, [onTransform]);
 
@@ -136,8 +148,20 @@ export const ComparePane = ({
     if (!stage) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const delta = -Math.sign(e.deltaY) * 0.15;
-      onTransform(prev => ({ ...prev, scale: clampScale(prev.scale + delta) }));
+      const rect = stage.getBoundingClientRect();
+      const mx = e.clientX - (rect.left + rect.width / 2);
+      const my = e.clientY - (rect.top + rect.height / 2);
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      onTransform(prev => {
+        const nextScale = clampScale(prev.scale * factor);
+        if (nextScale === prev.scale) return prev;
+        const k = nextScale / prev.scale;
+        return {
+          scale: nextScale,
+          x: mx - (mx - prev.x) * k,
+          y: my - (my - prev.y) * k,
+        };
+      });
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
     return () => stage.removeEventListener("wheel", onWheel);
@@ -178,8 +202,10 @@ export const ComparePane = ({
           ref={stageRef}
           className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing"
           onMouseDown={(e) => {
+            const activeEl = document.activeElement as HTMLElement | null;
+            if (activeEl && activeEl.tagName === "SELECT") activeEl.blur();
             e.preventDefault();
-            dragStart.current = { x: e.clientX - transform.x, y: e.clientY - transform.y };
+            lastPos.current = { x: e.clientX, y: e.clientY };
           }}
           onContextMenu={(e) => onContextMenu?.(e, path)}
           onDoubleClick={() => onTransform(() => IDENTITY_TRANSFORM)}
@@ -194,13 +220,14 @@ export const ComparePane = ({
               style={style}
             />
           )}
-          {showOriginal && (
+          {showOriginal && !originalError && (
             <img
               key={`${path}-${reloadTimestamp}`}
               src={assetSrc(path, reloadTimestamp)}
               alt=""
               draggable={false}
               onLoad={() => setOriginalLoaded(true)}
+              onError={() => { setOriginalLoaded(false); setOriginalError(true); }}
               className={`absolute max-w-full max-h-full object-contain select-none transition-opacity duration-150 ${originalLoaded ? "opacity-100" : "opacity-0"}`}
               style={style}
             />

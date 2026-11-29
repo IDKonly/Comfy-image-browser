@@ -46,9 +46,9 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
       
       if (storePath?.includes(".settings.json")) {
         if (key === "workshop_threshold") return [0.5, true];
-        if (key === "workshop_max_words") return [3, true];
-        if (key === "workshop_min_tags") return [2, true];
-        if (key === "workshop_max_depth") return [4, true];
+        if (key === "workshop_max_words") return [5, true];
+        if (key === "workshop_min_tags") return [1, true];
+        if (key === "workshop_max_depth") return [5, true];
         if (key === "workshop_recursive") return [false, true];
         if (key === "workshop_simple_mode") return [false, true];
         if (key === "workshop_filter") return [null, true];
@@ -77,10 +77,17 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
       const picked = ["E:/output/2026-09-20/2026-09-20_142336.png"];
       return opts.multiple ? picked : picked[0];
     }
+    if (cmd === "plugin:dialog|save") {
+      const opts = args?.options ?? args ?? {};
+      return opts.defaultPath || "export.txt";
+    }
+    if (cmd === "plugin:dialog|confirm") return true;
 
     if (cmd === "plugin:fs|exists") return false;
     if (cmd === "plugin:fs|mkdir") return null;
     if (cmd === "plugin:fs|read_dir") return [];
+    if (cmd === "plugin:fs|read_text_file") return "";
+    if (cmd === "plugin:fs|write_text_file") return null;
     
     // App Command Mocks
     if (cmd === "scan_directory") {
@@ -119,24 +126,29 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
         return node(child, kids[child] ? -1 : 1719, !!kids[child]);
       });
     }
-    if (MOCK_N && cmd === "get_thumbnail") {
+    if (cmd === "get_thumbnail") {
       const p = String(args?.path || "").replace(/\\/g, "/");
-      return p.replace(/\/(mock_\d+\.png)$/, "/.thumbs/$1");
+      if (MOCK_N) return p.replace(/\/(mock_\d+\.png)$/, "/.thumbs/$1");
+      return p;
     }
-    if (MOCK_N && cmd === "get_image_dimensions") {
+    if (cmd === "get_image_dimensions") {
       return (args?.paths ?? []).map((p: string) => { const i = mockIndexOf(p); return i < 0 ? [0, 0] : mockDims(i); });
     }
     // Four-image batches, like a generator run with batch size 4. `get_batch_keys` answers in the
     // order asked (api.getBatchKeys reads it by index); a by-path object left every key unset, so
     // Batch mode showed every mock image as a batch of one.
-    if (MOCK_N && cmd === "get_batch_keys") {
-      return (args?.paths ?? []).map((p: string) => Math.floor(mockIndexOf(p) / 4) + 1);
+    if (cmd === "get_batch_keys") {
+      return (args?.paths ?? []).map((p: string) => {
+        if (!MOCK_N) return 0;
+        const i = mockIndexOf(p);
+        return i < 0 ? 0 : Math.floor(i / 4) + 1;
+      });
     }
-    if (MOCK_N && cmd === "get_prompts_map_by_paths") {
-      const out: Record<string, any> = {};
+    if (cmd === "get_prompts_map_by_paths") {
+      const out: Record<string, string | null> = {};
       for (const p of args?.paths ?? []) {
         const i = mockIndexOf(p);
-        out[p] = `1girl, prompt number ${Math.floor(i / 4)}, `.repeat(12);
+        out[p] = MOCK_N && i >= 0 ? `1girl, prompt number ${Math.floor(i / 4)}, `.repeat(12) : null;
       }
       return out;
     }
@@ -242,6 +254,105 @@ if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
           { id: "color:hair", label: "Hair colour", hint: "blonde hair, black hair" },
           { id: "color:eyes", label: "Eye colour", hint: "blue eyes, red eyes" },
         ],
+      };
+    }
+
+    // Remaining api/index.ts commands (non-crashing browser defaults)
+    if (cmd === "update_scan_focus" || cmd === "set_graph_metadata_fallback" || cmd === "delete_to_trash"
+        || cmd === "move_to_keep" || cmd === "move_files_to_folder" || cmd === "copy_image_to_clipboard"
+        || cmd === "clear_database" || cmd === "write_filter_file" || cmd === "save_to_file"
+        || cmd === "pipeline_save_file" || cmd === "update_mobile_server" || cmd === "nas_save_config") {
+      return null;
+    }
+    if (cmd === "search_advanced_images") return [];
+    if (cmd === "search_similar_images") return { images: [], matched_tags: [] };
+    if (cmd === "get_metadata") {
+      return {
+        prompt: null, enhanced_prompt: null, negative_prompt: null,
+        steps: null, sampler: null, cfg: null, seed: null, model: null, raw: "",
+      };
+    }
+    if (cmd === "get_workflow_summary") return { available: false, source: "", nodes: [] };
+    if (cmd === "pair_images_by_prompt") {
+      return { pairs: [], unmatched_b: [], matched: 0, without_prompt: 0, excluded_overlap: 0, skipped_unindexed: 0 };
+    }
+    if (cmd === "undo_move") return args?.originalPath ?? null;
+    if (cmd === "auto_classify") return { total_moved: 0, folder_summary: {} };
+    if (cmd === "classify_nsfw") return { moved: 0, scanned: 0 };
+    if (cmd === "get_filter_options") return { models: [], samplers: [] };
+    if (cmd === "get_db_status") return { total_images: 0, folder_images: 0, samples: [], db_path: "(browser mock)" };
+    if (cmd === "get_logs") return "";
+    if (cmd === "process_batch_crop") return [];
+    if (cmd === "read_filter_file") return "";
+    if (cmd === "tag_dict_download") {
+      return {
+        installed: false,
+        path: "(browser mock)",
+        tagCount: 0,
+        aliasCount: 0,
+        updatedAt: null,
+        sourceUrl: "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/danbooru.csv",
+      };
+    }
+    if (cmd === "get_tag_counts") return {};
+    if (cmd === "compare_tags") return [];
+    if (cmd === "classify_nsfw_lines") return (args?.lines ?? []).map(() => false);
+    if (cmd === "classify_registers_command") return (args?.lines ?? []).map(() => 0);
+    if (cmd === "convert_to_webp") {
+      const paths: string[] = args?.paths ?? [];
+      return { converted: paths.map(p => p.replace(/\.[^./\\]+$/, "") + ".webp"), skipped: [], errors: [] };
+    }
+    if (cmd === "convert_to_png") {
+      const paths: string[] = args?.paths ?? [];
+      return { converted: paths.map(p => p.replace(/\.[^./\\]+$/, "") + ".png"), skipped: [], errors: [] };
+    }
+    if (cmd === "get_local_ip") return "127.0.0.1";
+    if (cmd === "nas_load_config") return { url: "", token: "", localRoot: "", remoteRoot: "" };
+    if (cmd === "nas_roots") return [];
+    if (cmd === "nas_subfolders") return [];
+    if (cmd === "nas_move") return { moved: [], failed: [] };
+
+    // api/v3.ts commands
+    if (cmd === "v3_produce") return [];
+    if (cmd === "v3_retrain_status") {
+      return {
+        active_model: { loras: [], corpus: "" },
+        snapshots: [],
+        policy: {
+          exploit: { w_ts: 0.3, w_keep: 0.7, w_fail: 0.6, w_ml_step: 0.8, novel_bonus: 1.4 },
+          explore_arms: {},
+          arm_stats: {},
+        },
+        folders: [],
+        history: [],
+      };
+    }
+    if (cmd === "v3_mark_sorted_folder") return { path: String(args?.folder ?? ""), done: Boolean(args?.done) };
+    if (cmd === "v3_retrain_run") {
+      return { status: "rejected", reasons: ["Unavailable in browser mock"], snapshot_dir: null, metrics: {} };
+    }
+    if (cmd === "v3_retrain_rollback") {
+      return { status: "rolled_back", restored: String(args?.snapshot ?? ""), backup: "" };
+    }
+    if (cmd === "v3_comfy_status") {
+      return {
+        reachable: false,
+        url: String(args?.url ?? "http://127.0.0.1:8188"),
+        running: 0,
+        pending: 0,
+        default_template_ready: false,
+        error: "ComfyUI unavailable in browser mock",
+      };
+    }
+    if (cmd === "v3_comfy_send") {
+      return {
+        queued: 0,
+        failed: 0,
+        total: Array.isArray(args?.prompts) ? args.prompts.length : 0,
+        subfolder: String(args?.subfolder ?? ""),
+        url: String(args?.url ?? "http://127.0.0.1:8188"),
+        prompt_ids: [],
+        errors: [],
       };
     }
     

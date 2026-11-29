@@ -18,6 +18,7 @@ export const useSidebarResize = () => {
   const dragX = useRef<number | null>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     isResizing.current = true;
     dragX.current = null;
@@ -26,7 +27,7 @@ export const useSidebarResize = () => {
 
   useEffect(() => {
     const widthAt = (x: number) => useAppStore.getState().viewMode === 'Peaking'
-      ? Math.max(100, Math.min(window.innerWidth * 0.8, x))
+      ? Math.max(100, Math.min(x, Math.max(100, window.innerWidth * 0.8)))
       : clampSidebar(x);
     let frame = 0;
     const handleMouseMove = (e: MouseEvent) => {
@@ -54,10 +55,12 @@ export const useSidebarResize = () => {
     };
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('blur', handleMouseUp);
     return () => {
       if (frame) cancelAnimationFrame(frame);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('blur', handleMouseUp);
     };
   }, []);
 

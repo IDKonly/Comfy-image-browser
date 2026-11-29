@@ -488,8 +488,8 @@ export const RecombinerPanel = () => {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex max-lg:flex-col">
-      <div className="w-[26rem] max-lg:w-full shrink-0 lg:border-r border-white/5 p-2 space-y-1.5 overflow-y-auto">
+    <div className="flex-1 min-h-0 flex max-lg:flex-col max-lg:overflow-y-auto max-lg:scrollbar-thin">
+      <div className="w-[26rem] max-lg:w-full shrink-0 lg:border-r max-lg:border-b border-white/5 p-2 space-y-1.5 overflow-y-auto max-lg:overflow-visible">
         <SegmentField<Mode>
           label="View"
           value={mode}
@@ -529,6 +529,11 @@ export const RecombinerPanel = () => {
                 className="w-full h-14 bg-solid-base border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-neutral-200 placeholder:text-neutral-700 resize-none"
               />
             </Row>
+            {pasted.length > 0 && cfg.sourceFolder !== '' && (
+              <p className="pl-[7.5rem] text-[9.5px] font-medium text-amber-300/90 leading-snug">
+                Using the {pasted.length} pasted prompt{pasted.length === 1 ? '' : 's'} — the source folder is ignored while this box is non-empty.
+              </p>
+            )}
           </>
         )}
 
@@ -861,6 +866,18 @@ export const RecombinerPanel = () => {
               ]}
               hint="Real tags writes only colours the dictionary vouches for on that garment — the same test the recolourer uses, so the export covers exactly what can be generated."
             />
+            {cfg.exportColours === 'dictValidated' && (
+              <SliderField
+                label="Rarity floor"
+                value={cfg.minTagCount}
+                min={0}
+                max={5000}
+                step={100}
+                onChange={n => update({ minTagCount: n })}
+                format={n => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`)}
+                hint="Danbooru posts a `<colour> <garment>` tag needs before it may be emitted. Matches the recolourer's threshold."
+              />
+            )}
             <SegmentField<RecombinerSettings['exportOnUnexportable']>
               label="Exceptions"
               value={cfg.exportOnUnexportable}
@@ -921,7 +938,7 @@ export const RecombinerPanel = () => {
         )}
       </div>
 
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 min-h-0 max-lg:min-h-[24rem] flex flex-col">
         {mode === 'export' && exported ? (
           <ExportView
             result={exported}

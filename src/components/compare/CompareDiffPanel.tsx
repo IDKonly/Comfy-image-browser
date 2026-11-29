@@ -142,17 +142,24 @@ export const CompareDiffPanel = ({
   const counts: Record<Tab, number> = {
     prompt: prompt.onlyA.length + prompt.onlyB.length,
     enhanced: enhancedA.added.length + enhancedA.removed.length
-      + enhancedB.added.length + enhancedB.removed.length,
+      + enhancedB.added.length + enhancedB.removed.length
+      + (enhancedA.available && enhancedB.available
+        ? enhancedPair.onlyA.length + enhancedPair.onlyB.length
+        : 0),
     params: params.filter(p => !p.same).length,
     workflow: countWorkflowDiffs(workflow),
   };
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-solid-panel border-t border-white/5">
-      <div className="flex items-center gap-1 px-3 h-10 shrink-0 border-b border-white/5">
+      <div role="tablist" aria-label="Comparison categories" className="flex items-center gap-1 px-3 h-10 shrink-0 border-b border-white/5">
         {(Object.keys(TAB_LABELS) as Tab[]).map(key => (
           <button
             key={key}
+            id={`compare-tab-${key}`}
+            role="tab"
+            aria-selected={tab === key}
+            aria-controls={`compare-tabpanel-${key}`}
             onClick={() => setTab(key)}
             className={`h-7 px-3 rounded-md text-[9px] font-black uppercase tracking-wide transition-colors flex items-center gap-1.5 ${
               tab === key ? "bg-blue-600 text-white" : "text-neutral-400 hover:text-white hover:bg-white/5"
@@ -173,7 +180,12 @@ export const CompareDiffPanel = ({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-4">
+      <div
+        id={`compare-tabpanel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`compare-tab-${tab}`}
+        className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-4"
+      >
         {loading ? (
           <Empty>Reading metadata…</Empty>
         ) : tab === "prompt" ? (

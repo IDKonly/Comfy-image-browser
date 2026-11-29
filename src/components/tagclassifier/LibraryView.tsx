@@ -35,7 +35,7 @@ export const LibraryView = ({
 
   const matchCount = useMemo(() => {
     const q = tagSearchQuery.trim().toLowerCase();
-    return q ? uniqueTags.filter(t => t.includes(q)).length : uniqueTags.length;
+    return q ? uniqueTags.filter(t => t.toLowerCase().includes(q)).length : uniqueTags.length;
   }, [uniqueTags, tagSearchQuery]);
 
   /**
@@ -52,17 +52,28 @@ export const LibraryView = ({
     const map = new Map<string, string>();
     if (upstream.length === 0) return map;
     for (const tag of uniqueTags) {
-      const owner = upstream.find(s => subsetClaims(tag, s));
+      const owner = upstream.find(s => subsetClaims(tag.toLowerCase(), s));
       if (owner) map.set(tag, owner.name);
     }
     return map;
   }, [subsets, dictActiveSubsetId, uniqueTags]);
 
   const resolve = (tag: string): TagVisual => {
-    const isInc = !!activeSub?.keywords.includes(tag);
-    const isExc = !!activeSub?.excludeKeywords.includes(tag);
-    const isIncVar = !isInc && !!activeSub?.keywords.some(k => tag.includes(k.replace(/\{.*?\}/, '')));
-    const isExcVar = !isExc && !!activeSub?.excludeKeywords.some(k => tag.includes(k.replace(/\{.*?\}/, '')));
+    const lowerTag = tag.toLowerCase();
+    const isInc = !!activeSub?.keywords.some(k => k.toLowerCase() === lowerTag);
+    const isExc = !!activeSub?.excludeKeywords.some(k => k.toLowerCase() === lowerTag);
+    const varStem = (k: string) => k.replace(/\{.*?\}/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const matchesBroad = (k: string) => {
+      const kl = k.toLowerCase();
+      if (!kl) return false;
+      if (/\{.*?\}/.test(kl)) {
+        const stem = varStem(kl);
+        return (stem.length > 0 && lowerTag.includes(stem)) || lowerTag.includes(kl);
+      }
+      return lowerTag.includes(kl);
+    };
+    const isIncVar = !isInc && !!activeSub?.keywords.some(matchesBroad);
+    const isExcVar = !isExc && !!activeSub?.excludeKeywords.some(matchesBroad);
 
     const tone = isInc ? 'include'
       : isExc ? 'exclude'

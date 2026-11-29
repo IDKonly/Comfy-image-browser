@@ -1,7 +1,8 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { Search, CheckSquare, Square, EyeOff, Filter } from "lucide-react";
 import { ModalLayout } from "./ui";
-import { FilterState } from "../store/types";
+import { FilterState, TagFacts } from "../store/types";
+import { api } from "../api";
 import { tagExclusionReason, REASON_LABEL, TagExclusionReason } from "./wildcardtools/filterState";
 
 interface TagRefinerProps {
@@ -9,15 +10,42 @@ interface TagRefinerProps {
   tagCounts: Record<string, number>;
   /** The live filter. Everything the dialog shows is derived from this. */
   filter: FilterState;
+  /** Optional pre-classified dictionary facts (fetched automatically when omitted). */
+  facts?: Record<string, TagFacts>;
   /** Receives the new `exact_match` list. */
   onApply: (excluded: string[]) => void;
   onClose: () => void;
 }
 
-export const TagRefiner = ({ tagCounts, filter, onApply, onClose }: TagRefinerProps) => {
+export const TagRefiner = ({ tagCounts, filter, facts, onApply, onClose }: TagRefinerProps) => {
   const [searchTerm, setSearchTerm] = useState("");
   const [excludedTags, setExcludedTags] = useState<Set<string>>(new Set(filter.exact_match ?? []));
   const [hideChecked, setHideChecked] = useState(false);
+  const [fetchedFacts, setFetchedFacts] = useState<Record<string, TagFacts>>({});
+
+  useEffect(() => {
+    if (facts) return;
+    const tags = Object.keys(tagCounts);
+    if (tags.length === 0) {
+      setFetchedFacts({});
+      return;
+    }
+    let cancelled = false;
+    api.tagDictClassify(tags)
+      .then(res => {
+        if (!cancelled) {
+          setFetchedFacts(Object.fromEntries((res ?? []).map(f => [f.tag, f])));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedFacts({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [facts, tagCounts]);
+
+  const resolvedFacts = facts ?? fetchedFacts;
 
   /**
    * The tags in scope, most frequent first — nothing else.
@@ -38,9 +66,9 @@ export const TagRefiner = ({ tagCounts, filter, onApply, onClose }: TagRefinerPr
   const reasonFor = useMemo(() => {
     const pending: FilterState = { ...filter, exact_match: Array.from(excludedTags) };
     const map = new Map<string, TagExclusionReason>();
-    for (const [tag] of sortedTags) map.set(tag, tagExclusionReason(tag, pending));
+    for (const [tag] of sortedTags) map.set(tag, tagExclusionReason(tag, pending, resolvedFacts[tag]));
     return map;
-  }, [sortedTags, filter, excludedTags]);
+  }, [sortedTags, filter, excludedTags, resolvedFacts]);
 
   const filteredTags = useMemo(() => {
     const q = searchTerm.toLowerCase();

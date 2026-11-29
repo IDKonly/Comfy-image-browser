@@ -33,7 +33,7 @@ function chain(root: string, target: string): string[] {
   if (!(norm(t) === r || norm(t).startsWith(r + "/"))) return [];
   const parts = t.slice(r.length).split("/").filter(Boolean);
   const out: string[] = [];
-  let at = root;
+  let at = root.replace(/\\/g, "/");
   for (const part of parts) { at = join(at, part); out.push(at); }
   return out;
 }
@@ -70,6 +70,7 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
   // Children by path, readable inside async loaders without re-creating them.
   const childrenRef = useRef(children);
   childrenRef.current = children;
+  const navSeqRef = useRef(0);
 
   const load = useCallback(async (path: string): Promise<FolderNode[]> => {
     const key = norm(path);
@@ -77,7 +78,8 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
     if (Array.isArray(have)) return have;
     setChildren(m => new Map(m).set(key, "loading"));
     try {
-      const list = await api.folderTree(path);
+      const res = await api.folderTree(path);
+      const list = Array.isArray(res) ? res : [];
       setChildren(m => new Map(m).set(key, list));
       return list;
     } catch (e) {
@@ -87,10 +89,14 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
   }, []);
 
   /** Expand down to `target` under `root` and select it. */
-  const reveal = useCallback(async (root: string, target: string) => {
+  const reveal = useCallback(async (root: string, target: string, seq?: number) => {
     const path = chain(root, target);
     const open = [root, ...path.slice(0, -1)];
-    for (const p of open) await load(p);
+    for (const p of open) {
+      await load(p);
+      if (seq !== undefined && seq !== navSeqRef.current) return;
+    }
+    if (seq !== undefined && seq !== navSeqRef.current) return;
     setExpanded(new Set(open.map(norm)));
     setSelected(path.length ? path[path.length - 1] : root);
   }, [load]);
@@ -103,24 +109,46 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
     setExpanded(new Set());
     setSelected(null);
     let cancelled = false;
+    const seq = ++navSeqRef.current;
     (async () => {
-      const [root, drv] = await Promise.all([nasLocalRoot(), api.folderTree().catch(() => [] as FolderNode[])]);
-      if (cancelled) return;
+      const [root, drvRaw] = await Promise.all([nasLocalRoot(), api.folderTree().catch(() => [] as FolderNode[])]);
+      const drv = Array.isArray(drvRaw) ? drvRaw : [];
+      if (cancelled || seq !== navSeqRef.current) return;
       setNasRoot(root);
       setDrives(drv);
       const current = useAppStore.getState().folderPath;
       if (root && (!current || chain(root, current).length > 0 || norm(current) === norm(root))) {
-        setSource("nas");
-        await (current ? reveal(root, current) : reveal(root, root));
+        if (!current) {
+          await load(root);
+          if (cancelled || seq !== navSeqRef.current) return;
+          const rootState = childrenRef.current.get(norm(root));
+          if (rootState && typeof rootState === "object" && !Array.isArray(rootState)) {
+            setSource("pc");
+          } else {
+            setSource("nas");
+            setExpanded(new Set([norm(root)]));
+            setSelected(root);
+          }
+        } else {
+          setSource("nas");
+          await reveal(root, current, seq);
+        }
       } else {
         setSource("pc");
-        const drive = current && drv.find(d => norm(current).startsWith(norm(d.path)));
-        if (current && drive) await reveal(drive.path, current);
+        const drive = current && drv.find(d => under(d.path, current));
+        if (current && drive) {
+          await reveal(drive.path, current, seq);
+        } else if (current) {
+          const normalized = current.replace(/\\/g, "/");
+          const uncMatch = normalized.match(/^(\/\/[^/]+\/[^/]+)(\/.*)?$/);
+          if (uncMatch) await reveal(uncMatch[1], normalized, seq);
+          else setSelected(current);
+        }
       }
-      listRef.current?.focus();
+      if (!cancelled && seq === navSeqRef.current) listRef.current?.focus();
     })();
-    return () => { cancelled = true; };
-  }, [isOpen, reveal]);
+    return () => { cancelled = true; navSeqRef.current++; };
+  }, [isOpen, load, reveal]);
 
   /**
    * Go to a pinned folder: switch to whichever source holds it, then expand down to it.
@@ -130,17 +158,19 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
    * of pinning a folder several levels down.
    */
   const jumpTo = useCallback(async (path: string) => {
+    const seq = ++navSeqRef.current;
     if (nasRoot && under(nasRoot, path)) {
       setSource("nas");
-      await reveal(nasRoot, path);
+      await reveal(nasRoot, path, seq);
     } else {
       const drive = (drives ?? []).find(d => under(d.path, path));
       setSource("pc");
       // No drive holds it — the NAS is offline, or the disk is gone. Still select it, so
       // Open works and the footer says which folder is meant.
-      if (drive) await reveal(drive.path, path); else setSelected(path);
+      if (drive) await reveal(drive.path, path, seq);
+      else setSelected(path);
     }
-    listRef.current?.focus();
+    if (seq === navSeqRef.current) listRef.current?.focus();
   }, [nasRoot, drives, reveal]);
 
   const roots: FolderNode[] = useMemo(() => {
@@ -187,7 +217,7 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
   // Keep the selected row in view as the keyboard moves it.
   useEffect(() => {
     if (!selected) return;
-    listRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(norm(selected))}"]`)?.scrollIntoView({ block: "nearest" });
+    listRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(norm(selected))}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [selected, rows]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -220,7 +250,7 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
 
   const sourceButton = (s: Source, label: string, icon: React.ReactNode, hint?: string) => (
     <button
-      onClick={() => { setSource(s); setSelected(null); listRef.current?.focus(); }}
+      onClick={() => { navSeqRef.current++; setSource(s); setSelected(null); listRef.current?.focus(); }}
       title={hint}
       className={`flex items-center gap-2 w-full text-left px-3 py-2 rounded-xl text-[11px] font-bold transition-colors ${source === s ? "bg-blue-600/20 text-blue-300" : "text-neutral-400 hover:bg-white/5 hover:text-neutral-200"}`}
     >
@@ -230,6 +260,8 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
 
   const childState = (path: string) => children.get(norm(path));
   const selectedIsFavorite = !!selected && favoriteFolders.some(f => norm(f) === norm(selected));
+  const activeIdx = selected ? rows.findIndex(r => norm(r.node.path) === norm(selected)) : -1;
+  const activeDescendantId = activeIdx >= 0 ? `open-folder-item-${activeIdx}` : undefined;
 
   return (
     <ModalLayout
@@ -324,6 +356,7 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
           onKeyDown={onKeyDown}
           role="tree"
           aria-label="Folders"
+          aria-activedescendant={activeDescendantId}
           className="flex-1 min-w-0 overflow-y-auto p-2 outline-none"
         >
           {rows.length === 0 && (
@@ -331,7 +364,7 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
               {source === "recent" ? "No recent folders." : drives === null ? "Loading…" : "Nothing here."}
             </div>
           )}
-          {rows.map(({ node, depth }) => {
+          {rows.map(({ node, depth }, idx) => {
             const key = norm(node.path);
             const isSel = !!selected && norm(selected) === key;
             const isExpanded = expanded.has(key);
@@ -340,8 +373,10 @@ export const OpenFolderDialog = ({ onOpen }: OpenFolderDialogProps) => {
             return (
               <div key={key + ":" + depth}>
                 <div
+                  id={`open-folder-item-${idx}`}
                   data-path={key}
                   role="treeitem"
+                  aria-level={depth + 1}
                   aria-selected={isSel}
                   aria-expanded={expandable ? isExpanded : undefined}
                   onClick={() => setSelected(node.path)}

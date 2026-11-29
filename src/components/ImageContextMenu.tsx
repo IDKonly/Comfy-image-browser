@@ -74,13 +74,15 @@ export const ImageContextMenu = ({ menu, onClose, showToast }: ImageContextMenuP
     const path = menu.path;
     onClose();
     const state = useAppStore.getState();
-    const slot = state.compareSlots.findIndex(p => p && p.replace(/\\/g, "/").toLowerCase() === path.replace(/\\/g, "/").toLowerCase());
+    if (state.compareFollow) state.setCompareFollow(false);
+    const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+    const slot = state.compareSlots.findIndex(p => p && norm(p) === norm(path));
     if (slot >= 0) {
       showToast(`Already pinned as ${COMPARE_SLOT_LABELS[slot]}`, "info");
     } else {
       const target = state.compareActiveSlot;
       state.toggleCompareTarget(path);
-      const landed = useAppStore.getState().compareSlots.findIndex(p => p === path);
+      const landed = useAppStore.getState().compareSlots.findIndex(p => p && norm(p) === norm(path));
       showToast(`Pinned as ${COMPARE_SLOT_LABELS[landed >= 0 ? landed : target]}`, "success");
     }
     state.setViewMode("Batch");

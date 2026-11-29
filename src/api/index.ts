@@ -62,7 +62,7 @@ export const assetSrc = (path: string, reloadTimestamp?: number): string => {
   const url = underNas(path)
     ? convertFileSrc(toBackendPath(path), "nasimg")
     : convertFileSrc(path.replace(/\//g, "\\"));
-  return reloadTimestamp ? `${url}?t=${reloadTimestamp}` : url;
+  return reloadTimestamp ? `${url}${url.includes("?") ? "&" : "?"}t=${reloadTimestamp}` : url;
 };
 
 // --- result types not declared in the store -------------------------------
@@ -149,6 +149,12 @@ export interface CropRect {
   y: number;
   width: number;
   height: number;
+}
+
+export interface ConvertResult {
+  converted: string[];
+  skipped: string[];
+  errors: string[];
 }
 
 /** One node of an embedded generation graph, reduced to what is worth diffing. */
@@ -366,6 +372,20 @@ export const api = {
    */
   shrinkMetadata: (paths: string[], dryRun: boolean) =>
     invoke<ShrinkReport>("shrink_metadata", { paths: toBackendPaths(paths), dryRun }),
+
+  convertToWebp: (paths: string[], quality: number, lossless: boolean, deleteOriginal: boolean) =>
+    invoke<ConvertResult>("convert_to_webp", {
+      paths: toBackendPaths(paths),
+      quality,
+      lossless,
+      deleteOriginal,
+    }),
+
+  convertToPng: (paths: string[], deleteOriginal: boolean) =>
+    invoke<ConvertResult>("convert_to_png", {
+      paths: toBackendPaths(paths),
+      deleteOriginal,
+    }),
 
   getTagCounts: (paths: string[]) =>
     invoke<Record<string, number>>("get_tag_counts", { paths: toBackendPaths(paths) }),

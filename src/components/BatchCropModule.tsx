@@ -12,12 +12,14 @@ interface BatchCropModuleProps {
   /** Shown in the footer. `src` is an asset URL, whose last segment is the whole encoded path. */
   fileName: string;
   onClose: () => void;
-  onSave: (rects: Rect[], fillColor: [number, number, number]) => void;
+  onSave: (rects: Rect[], fillColor: [number, number, number]) => void | Promise<void>;
 }
 
 export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropModuleProps) => {
   const [rects, setRects] = useState<Rect[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [scale, setScale] = useState(1);
 
   // Settings
   const [lockedRatio, setLockedRatio] = useState<number | null>(null);
@@ -31,6 +33,7 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
   // Interaction State
   const mode = useRef<'none' | 'drawing' | 'dragging' | 'resizing'>('none');
   const activeHandle = useRef<string | null>(null);
+  const activeRectId = useRef<string | null>(null);
   const startNaturalPos = useRef({ x: 0, y: 0 });
   const initialRectsState = useRef<Record<string, Rect>>({});
   const dragOffsets = useRef<Record<string, {x: number, y: number}>>({});
@@ -51,9 +54,24 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
   }, []);
 
   const getScale = useCallback(() => {
-    if (!imgRef.current) return 1;
-    return imgRef.current.naturalWidth / imgRef.current.clientWidth;
+    const img = imgRef.current;
+    if (!img || img.clientWidth === 0 || img.naturalWidth === 0) return 1;
+    return img.naturalWidth / img.clientWidth;
   }, []);
+
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img) return;
+    const update = () => setScale(getScale());
+    update();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', update);
+      return () => window.removeEventListener('resize', update);
+    }
+    const ro = new ResizeObserver(update);
+    ro.observe(img);
+    return () => ro.disconnect();
+  }, [src, getScale]);
 
   const getNaturalPos = (e: MouseEvent | React.MouseEvent) => {
     if (!imgRef.current) return { x: 0, y: 0 };
@@ -79,6 +97,7 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
     startNaturalPos.current = pos;
 
     if (rectId) {
+      activeRectId.current = rectId;
       const isShift = e.shiftKey;
       let newSelected = isShift ? (selectedIds.includes(rectId) ? selectedIds.filter(id => id !== rectId) : [...selectedIds, rectId]) : (selectedIds.includes(rectId) ? selectedIds : [rectId]);
       setSelectedIds(newSelected);
@@ -100,6 +119,7 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
     } else {
       mode.current = 'drawing';
       const newId = crypto.randomUUID();
+      activeRectId.current = newId;
       setRects(prev => [...prev, { id: newId, x: pos.x, y: pos.y, width: 0, height: 0 }]);
       setSelectedIds([newId]);
     }
@@ -157,26 +177,53 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
 
       if (mode.current === 'resizing' && activeHandle.current) {
         const origin = initialRectsState.current[r.id];
-        const mainId = selectedIds[selectedIds.length - 1];
+        const mainId = activeRectId.current ?? selectedIds[selectedIds.length - 1];
         const mainOrigin = initialRectsState.current[mainId];
         if (!origin || !mainOrigin) return r;
 
         const hdl = activeHandle.current;
+        let targetX = pos.x;
+        let targetY = pos.y;
+        if (snapEnabled && !e.altKey) {
+          const targetsX = [0, nW];
+          const targetsY = [0, nH];
+          prev.filter(tr => !selectedIds.includes(tr.id)).forEach(tr => {
+            targetsX.push(tr.x, tr.x + tr.width);
+            targetsY.push(tr.y, tr.y + tr.height);
+          });
+          if (hdl.includes('l') || hdl.includes('r')) targetX = snapValue(targetX, targetsX, sensitivity);
+          if (hdl.includes('t') || hdl.includes('b')) targetY = snapValue(targetY, targetsY, sensitivity);
+        }
+
         let newMainW = mainOrigin.width;
         let newMainH = mainOrigin.height;
 
-        if (hdl.includes('r')) newMainW = Math.max(2, pos.x - mainOrigin.x);
-        if (hdl.includes('l')) newMainW = Math.max(2, mainOrigin.x + mainOrigin.width - pos.x);
-        if (hdl.includes('b')) newMainH = Math.max(2, pos.y - mainOrigin.y);
-        if (hdl.includes('t')) newMainH = Math.max(2, mainOrigin.y + mainOrigin.height - pos.y);
+        if (hdl.includes('r')) newMainW = Math.max(2, targetX - mainOrigin.x);
+        if (hdl.includes('l')) newMainW = Math.max(2, mainOrigin.x + mainOrigin.width - targetX);
+        if (hdl.includes('b')) newMainH = Math.max(2, targetY - mainOrigin.y);
+        if (hdl.includes('t')) newMainH = Math.max(2, mainOrigin.y + mainOrigin.height - targetY);
 
-        const ratioW = newMainW / mainOrigin.width;
-        // Shift or global lock ratio
-        const currentLockRatio = lockedRatio || (e.shiftKey ? origin.width / origin.height : null);
-        const ratioH = currentLockRatio ? ratioW : newMainH / mainOrigin.height;
+        const baseMainW = Math.max(1, mainOrigin.width);
+        const baseMainH = Math.max(1, mainOrigin.height);
+        let ratioW = newMainW / baseMainW;
+        let ratioH = newMainH / baseMainH;
 
-        let w = origin.width * ratioW;
-        let h = origin.height * ratioH;
+        if (lockedRatio) {
+          if (hdl === 't' || hdl === 'b') {
+            newMainW = Math.max(2, newMainH * lockedRatio);
+            ratioW = newMainW / baseMainW;
+          } else {
+            newMainH = Math.max(2, newMainW / lockedRatio);
+            ratioH = newMainH / baseMainH;
+          }
+        } else if (e.shiftKey) {
+          const s = (hdl === 't' || hdl === 'b') ? ratioH : ratioW;
+          ratioW = s;
+          ratioH = s;
+        }
+
+        const w = origin.width * ratioW;
+        const h = origin.height * ratioH;
         let x = origin.x; let y = origin.y;
         if (hdl.includes('l')) x = (origin.x + origin.width) - w;
         if (hdl.includes('t')) y = (origin.y + origin.height) - h;
@@ -187,7 +234,7 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
   }, [selectedIds, lockedRatio, snapEnabled, getScale]);
 
   const handleMouseUp = useCallback(() => {
-    mode.current = 'none'; activeHandle.current = null;
+    mode.current = 'none'; activeHandle.current = null; activeRectId.current = null;
     setRects(p => p.filter(r => r.width > 2 && r.height > 2));
   }, []);
 
@@ -223,8 +270,14 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
     window.addEventListener('keydown', hk); return () => window.removeEventListener('keydown', hk);
   }, [selectedIds, rects, clipboard, getScale]);
 
-  const handleFinalSave = () => {
-    onSave(rects.map(roundRect), hexToRgb(fillColor));
+  const handleFinalSave = async () => {
+    if (saving || rects.length === 0) return;
+    setSaving(true);
+    try {
+      await onSave(rects.map(roundRect), hexToRgb(fillColor));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const addGrid = (r: number, c: number) => {
@@ -249,7 +302,7 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
         applyRatio={applyRatio} recentRatios={recentRatios}
         snapEnabled={snapEnabled} setSnapEnabled={setSnapEnabled}
         fillColor={fillColor} setFillColor={setFillColor}
-        onSave={handleFinalSave} onClose={onClose} rectCount={rects.length}
+        onSave={handleFinalSave} onClose={onClose} rectCount={rects.length} saving={saving}
       />
 
       <main className="flex-1 relative overflow-hidden flex items-center justify-center p-12 bg-[radial-gradient(#111_1px,transparent_1px)] [background-size:20px_20px]">
@@ -257,10 +310,10 @@ export const BatchCropModule = ({ src, fileName, onClose, onSave }: BatchCropMod
           {/* Height budget: toolbar 4rem + hints 2.5rem + stage padding 6rem + this frame's 2px border.
               At 12rem the image stood 9px taller than its frame, which clipped the bottom row of
               boxes — and their bottom handles — out of reach. */}
-          <img ref={imgRef} src={src} alt="Crop" draggable={false} className="max-w-full max-h-[calc(100vh-12.5rem-2px)] object-contain select-none pointer-events-none" onMouseDown={e => e.preventDefault()} />
-          <div className="absolute inset-0 pointer-events-none overflow-hidden">
+          <img ref={imgRef} src={src} alt="Crop" draggable={false} onLoad={() => setScale(getScale())} className="max-w-full max-h-[calc(100vh-12.5rem-2px)] object-contain select-none pointer-events-none" onMouseDown={e => e.preventDefault()} />
+          <div className="absolute inset-0 pointer-events-none">
              {rects.map((rect) => (
-                <CropBox key={rect.id} rect={rect} isSelected={selectedIds.includes(rect.id)} scale={getScale()} onMouseDown={handleMouseDown} />
+                <CropBox key={rect.id} rect={rect} isSelected={selectedIds.includes(rect.id)} scale={scale} onMouseDown={handleMouseDown} />
              ))}
           </div>
         </div>

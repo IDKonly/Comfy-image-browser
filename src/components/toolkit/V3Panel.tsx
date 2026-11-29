@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { open, save } from '@tauri-apps/plugin-dialog';
+import { open, save, confirm } from '@tauri-apps/plugin-dialog';
 import { Copy, FileDown, FolderOpen, RefreshCw, RotateCcw, Send, Sparkles, Wand2 } from 'lucide-react';
 import { api } from '../../api';
 import {
@@ -143,6 +143,11 @@ export const V3Panel = () => {
   const [comfyChecking, setComfyChecking] = useState(false);
   const [sending, setSending] = useState(false);
   const [comfyProgress, setComfyProgress] = useState<V3ComfyProgress>({ pct: 0, stage: '' });
+  const [promptLimit, setPromptLimit] = useState(LIST_RENDER_CAP);
+
+  const runTokenRef = useRef(0);
+  const sendTokenRef = useRef(0);
+  const retrainTokenRef = useRef(0);
 
   const { showToast } = useToast();
   const workshop = useWorkshopExclusions();
@@ -217,6 +222,7 @@ export const V3Panel = () => {
   const sendToComfy = useCallback(
     async (targetLines: string[]) => {
       if (!targetLines.length) return;
+      const token = ++sendTokenRef.current;
       setSending(true);
       setComfyProgress({ pct: 1, stage: 'Connecting…' });
       setError(null);
@@ -233,6 +239,7 @@ export const V3Panel = () => {
           },
           cfg.python,
         );
+        if (token !== sendTokenRef.current) return;
         if (res.failed > 0) {
           const msg = `Queued ${res.queued}/${res.total} in ComfyUI (${res.failed} failed: ${res.errors[0] ?? ''})`;
           setError(msg);
@@ -242,12 +249,15 @@ export const V3Panel = () => {
         }
         checkComfyStatus();
       } catch (e: any) {
+        if (token !== sendTokenRef.current) return;
         const msg = e?.message ?? String(e);
         setError(msg);
         showToast(msg.split('\n')[0], 'error');
       } finally {
-        setSending(false);
-        setComfyProgress({ pct: 0, stage: '' });
+        if (token === sendTokenRef.current) {
+          setSending(false);
+          setComfyProgress({ pct: 0, stage: '' });
+        }
       }
     },
     [cfg.comfySize, cfg.comfyUrl, cfg.comfyTemplate, cfg.comfySubfolder, cfg.python, showToast, checkComfyStatus],
@@ -277,19 +287,38 @@ export const V3Panel = () => {
   }, [cfg.python]);
 
   useEffect(() => {
-    if (rightTab === 'improve' && retrainStatus === null && !statusLoading) {
+    if (rightTab === 'improve' && retrainStatus === null && !statusLoading && !statusError) {
       refreshStatus();
     }
-  }, [rightTab, retrainStatus, statusLoading, refreshStatus]);
+  }, [rightTab, retrainStatus, statusLoading, statusError, refreshStatus]);
+
+  const cancelActiveRun = () => {
+    // TODO(M1.2): invoke backend v3_cancel when ml_worker lands
+    runTokenRef.current += 1;
+    sendTokenRef.current += 1;
+    retrainTokenRef.current += 1;
+    setRunning(false);
+    setSending(false);
+    setRetraining(false);
+    setProgress(0);
+    setComfyProgress({ pct: 0, stage: '' });
+    setRetrainProgress({ pct: 0, stage: '' });
+    showToast('Cancelled', 'info');
+  };
 
   const run = async () => {
+    const token = ++runTokenRef.current;
     setRunning(true);
     setProgress(0);
     setActiveDevice(null);
     setError(null);
     try {
       const ban = cfg.useWorkshopFilter
-        ? withExtraTags(splitCommaOrNewline(cfg.ban), workshop.tags).join(', ')
+        ? (() => {
+            const exc = new Set((workshop.exceptions ?? []).map(t => t.toLowerCase()));
+            const workshopTags = (workshop.tags ?? []).filter(t => !exc.has(t.toLowerCase()));
+            return withExtraTags(splitCommaOrNewline(cfg.ban), workshopTags).join(', ');
+          })()
         : cfg.ban;
       const out = await v3Produce(
         cfg.count,
@@ -299,19 +328,24 @@ export const V3Panel = () => {
         { character: cfg.character, must: cfg.must, ban, boost: cfg.boost },
         cfg.python,
       );
+      if (token !== runTokenRef.current) return;
       setLines(out);
+      setPromptLimit(LIST_RENDER_CAP);
       setRightTab('prompts');
       showToast(`Generated ${out.length} prompt(s)`, 'success');
       if (cfg.autoSendComfy && out.length > 0) {
         await sendToComfy(out);
       }
     } catch (e: any) {
+      if (token !== runTokenRef.current) return;
       const message = e?.message ?? String(e);
       setError(message);
       showToast(message.split('\n')[0], 'error');
     } finally {
-      setRunning(false);
-      setProgress(0);
+      if (token === runTokenRef.current) {
+        setRunning(false);
+        setProgress(0);
+      }
     }
   };
 
@@ -332,11 +366,13 @@ export const V3Panel = () => {
   };
 
   const runRetrain = async () => {
+    const token = ++retrainTokenRef.current;
     setRetraining(true);
     setRetrainProgress({ pct: 1, stage: 'Starting…' });
     setStatusError(null);
     try {
       const report = await v3RetrainRun(retrainDevice, cfg.python);
+      if (token !== retrainTokenRef.current) return;
       setRetrainReport(report);
       showToast(
         report.status === 'promoted'
@@ -346,15 +382,22 @@ export const V3Panel = () => {
       );
       await refreshStatus();
     } catch (e: any) {
+      if (token !== retrainTokenRef.current) return;
       const msg = e?.message ?? String(e);
       setStatusError(msg);
       showToast(msg.split('\n')[0], 'error');
     } finally {
-      setRetraining(false);
+      if (token === retrainTokenRef.current) {
+        setRetraining(false);
+      }
     }
   };
 
   const handleRollback = async (snapshot: string) => {
+    if (!(await confirm(
+      `Roll back active models to snapshot "${snapshot}"? The current suite will be backed up first.`,
+      { title: 'Rollback model snapshot', kind: 'warning' },
+    ))) return;
     try {
       const res = await v3RetrainRollback(snapshot, cfg.python);
       showToast(`Rolled back to ${res.restored}`, 'success');
@@ -462,11 +505,12 @@ export const V3Panel = () => {
           <GroupLabel>ComfyUI</GroupLabel>
           <div className="flex items-center justify-between gap-2 px-1">
             <span
+              title={!comfyStatus?.reachable && comfyStatus?.error ? comfyStatus.error : undefined}
               className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
                 comfyStatus?.reachable
                   ? comfyStatus.running > 0 || comfyStatus.pending > 0
-                    ? 'bg-tint-amber text-amber-300'
-                    : 'bg-tint-emerald text-emerald-300'
+                    ? 'bg-tint-warn text-amber-300'
+                    : 'bg-tint-success text-emerald-300'
                   : 'bg-solid-base text-neutral-400 border border-white/5'
               }`}
             >
@@ -488,6 +532,11 @@ export const V3Panel = () => {
               <RefreshCw className={`w-3 h-3 ${comfyChecking ? 'animate-spin' : ''}`} />
             </button>
           </div>
+          {comfyStatus && !comfyStatus.reachable && comfyStatus.error && (
+            <p className="px-1 text-[9px] font-mono text-red-400/90 break-words">
+              {comfyStatus.error}
+            </p>
+          )}
           <TagsField
             label="ComfyUI URL"
             value={cfg.comfyUrl}
@@ -575,18 +624,31 @@ export const V3Panel = () => {
               <p className="whitespace-pre-wrap break-all">{error}</p>
             </StatusBox>
           )}
-          <RunButton
-            onClick={run}
-            disabled={running || sending}
-            running={running}
-            runningLabel={
-              activeDevice
-                ? `Generating (${fmtDevice(activeDevice)})… ${Math.round(progress)}%`
-                : `Generating (Initializing…) ${Math.round(progress)}%`
-            }
-            label={cfg.autoSendComfy ? `Generate & Send ${cfg.count}` : `Generate ${cfg.count} prompts`}
-            icon={<Wand2 className="w-3.5 h-3.5" />}
-          />
+          <div className="flex items-center gap-1.5">
+            <div className="flex-1 min-w-0">
+              <RunButton
+                onClick={run}
+                disabled={running || sending}
+                running={running}
+                runningLabel={
+                  activeDevice
+                    ? `Generating (${fmtDevice(activeDevice)})… ${Math.round(progress)}%`
+                    : `Generating (Initializing…) ${Math.round(progress)}%`
+                }
+                label={cfg.autoSendComfy ? `Generate & Send ${cfg.count}` : `Generate ${cfg.count} prompts`}
+                icon={<Wand2 className="w-3.5 h-3.5" />}
+              />
+            </div>
+            {(running || sending) && (
+              <button
+                type="button"
+                onClick={cancelActiveRun}
+                className={`${BAR_BTN} h-8 max-lg:h-12 px-2.5 bg-tint-danger hover:bg-tint-danger-hover border border-red-500/30 text-red-300`}
+              >
+                Cancel
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -619,7 +681,7 @@ export const V3Panel = () => {
             <span
               className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
                 activeDevice.startsWith('cuda')
-                  ? 'bg-tint-emerald text-emerald-300'
+                  ? 'bg-tint-success text-emerald-300'
                   : 'bg-solid-base text-neutral-400 border border-white/5'
               }`}
             >
@@ -668,7 +730,7 @@ export const V3Panel = () => {
               <p className={`${LABEL} p-1`}>No prompts yet — Generate makes a batch</p>
             ) : (
               <>
-                {lines.slice(0, LIST_RENDER_CAP).map((l, i) => (
+                {lines.slice(0, promptLimit).map((l, i) => (
                   <div
                     key={i}
                     className="group flex items-start gap-1.5 px-1.5 py-0.5 hover:bg-white/5 rounded"
@@ -688,7 +750,11 @@ export const V3Panel = () => {
                     </button>
                   </div>
                 ))}
-                <MoreRows total={lines.length} />
+                <MoreRows
+                  total={lines.length}
+                  shown={promptLimit}
+                  onShowMore={() => setPromptLimit(l => l + LIST_RENDER_CAP)}
+                />
               </>
             )}
           </div>
@@ -787,6 +853,15 @@ export const V3Panel = () => {
                   <Sparkles className="w-3 h-3" />
                   {retraining ? `Retraining ${Math.round(retrainProgress.pct)}%` : 'Retrain & Verify'}
                 </button>
+                {retraining && (
+                  <button
+                    type="button"
+                    onClick={cancelActiveRun}
+                    className={`${BAR_BTN} bg-tint-danger hover:bg-tint-danger-hover border border-red-500/30 text-red-300`}
+                  >
+                    Cancel
+                  </button>
+                )}
               </div>
               {retraining && (
                 <div className="space-y-1">
@@ -809,8 +884,8 @@ export const V3Panel = () => {
                   <span
                     className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
                       retrainReport.status === 'promoted'
-                        ? 'bg-tint-emerald text-emerald-300'
-                        : 'bg-tint-red text-red-300'
+                        ? 'bg-tint-success text-emerald-300'
+                        : 'bg-tint-danger text-red-300'
                     }`}
                   >
                     {retrainReport.status}

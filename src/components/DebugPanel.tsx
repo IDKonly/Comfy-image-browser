@@ -2,20 +2,24 @@ import { useState, useEffect } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { Bug, X, RefreshCw, Database } from "lucide-react";
-import { IconButton } from "./ui";
+import { IconButton, useEscapeLayer } from "./ui";
+import { useAppStore } from "../store/useAppStore";
 
 export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null, onClose: () => void }) => {
   const [status, setStatus] = useState<any>(null);
   const [logs, setLogs] = useState<string>("");
   const [loading, setLoading] = useState(false);
 
+  useEscapeLayer(onClose);
+
   const refreshStatus = async () => {
-    if (!folderPath) return;
     setLoading(true);
     try {
-      const res = await api.getDbStatus(folderPath);
+      const [res, logRes] = await Promise.all([
+        folderPath ? api.getDbStatus(folderPath) : Promise.resolve(null),
+        api.getLogs(),
+      ]);
       setStatus(res);
-      const logRes = await api.getLogs();
       setLogs(logRes);
     } catch (e) {
       console.error(e);
@@ -33,6 +37,7 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
       setLoading(true);
       try {
         await api.clearDatabase();
+        useAppStore.setState({ batchMap: {}, batchRange: null, currentMetadata: null });
         await refreshStatus();
       } catch (e) {
         console.error(e);
@@ -79,6 +84,13 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
               </div>
           </div>
 
+          <div className="space-y-1">
+              <label className="text-[8px] font-black uppercase text-neutral-500">Backend Logs (Recent 100 lines)</label>
+              <div className="bg-solid-base p-3 rounded-lg text-[8px] font-mono whitespace-pre-wrap h-48 overflow-y-auto scrollbar-thin text-neutral-500 border border-white/5 leading-tight">
+                  {logs || "Waiting for logs..."}
+              </div>
+          </div>
+
           {status ? (
               <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-2">
@@ -93,16 +105,9 @@ export const DebugPanel = ({ folderPath, onClose }: { folderPath: string | null,
                   </div>
 
                   <div className="space-y-1">
-                      <label className="text-[8px] font-black uppercase text-neutral-500">Backend Logs (Recent 100 lines)</label>
-                      <div className="bg-solid-base p-3 rounded-lg text-[8px] font-mono whitespace-pre-wrap h-48 overflow-y-auto scrollbar-thin text-neutral-500 border border-white/5 leading-tight">
-                          {logs || "Waiting for logs..."}
-                      </div>
-                  </div>
-
-                  <div className="space-y-1">
                       <label className="text-[8px] font-black uppercase text-neutral-500">DB File Path</label>
                       <div className="bg-solid-base p-2 rounded-lg text-[9px] font-mono break-all text-neutral-400 border border-white/5">
-                          {status.db_path}
+                          {status.db_path ?? "N/A"}
                       </div>
                   </div>
 

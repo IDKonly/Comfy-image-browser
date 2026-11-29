@@ -11,9 +11,10 @@ import { NasSettings } from "./NasSettings";
 const keyLabel = (key: string) => (key === ' ' ? 'Space' : key);
 
 /** Keys that never make sense as a bare shortcut: they navigate focus or are only modifiers. */
-const UNASSIGNABLE = new Set(['Tab', 'Escape', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'ContextMenu', 'Unidentified']);
+const UNASSIGNABLE = new Set(['Tab', 'Escape', 'Enter', 'Backspace', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'ContextMenu', 'Unidentified']);
 
 const sameTags = (a: string[], b: string[]) => a.length === b.length && a.every((t, i) => t === b[i]);
+const normFolder = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
 interface SettingsModalProps {
   show: boolean;
@@ -48,6 +49,10 @@ export const SettingsModal = ({
     graphMetadataFallback: s.graphMetadataFallback, setGraphMetadataFallback: s.setGraphMetadataFallback,
   })));
   const [localIp, setLocalIp] = useState<string | null>(null);
+  const [localIpError, setLocalIpError] = useState(false);
+  const [nasDirty, setNasDirty] = useState(false);
+  const [syncingFolders, setSyncingFolders] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   // Raw text buffer for the NSFW keyword editor. Binding the textarea to the parsed array
   // would strip a trailing comma on every keystroke and re-sync the mobile server per
@@ -64,6 +69,8 @@ export const SettingsModal = ({
     if (show) {
       setNsfwText((mobileServerSettings.nsfwTags || []).join(', '));
       setPortText(String(mobileServerSettings.port));
+      setNasDirty(false);
+      setSyncError(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [show]);
@@ -81,24 +88,25 @@ export const SettingsModal = ({
     setNsfwText(unique.join(', '));
   };
 
-  const commitPort = () => {
+  const commitPort = (): boolean => {
     const current = useAppStore.getState().mobileServerSettings;
-    const port = Number(portText.trim());
-    if (!portText.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
-      if (portText.trim() !== String(current.port)) {
-        showToast(`"${portText}" is not a port number (1–65535); keeping ${current.port}`, "error");
-      }
+    const trimmed = portText.trim();
+    const port = Number(trimmed);
+    if (!trimmed || !Number.isInteger(port) || port < 1 || port > 65535) {
+      showToast(`"${portText}" is not a port number (1–65535); keeping ${current.port}`, "error");
       setPortText(String(current.port));
-      return;
+      return false;
     }
     if (port !== current.port) setMobileServerSettings({ ...current, port });
     setPortText(String(port));
+    return true;
   };
 
   /** Close, keeping whatever is still being typed: a field's blur cannot be relied on once it unmounts. */
-  const handleClose = () => {
+  const handleClose = async () => {
     commitNsfwTags();
-    commitPort();
+    if (!commitPort()) return;
+    if (nasDirty && !(await confirm("Discard unsaved NAS settings?"))) return;
     onClose();
   };
 
@@ -106,12 +114,15 @@ export const SettingsModal = ({
   const handleEscape = () => {
     const el = document.activeElement as HTMLElement | null;
     if (isTextEntry(el)) el?.blur();
-    else handleClose();
+    else void handleClose();
   };
 
   useEffect(() => {
     if (show && mobileServerSettings.enabled) {
-      api.getLocalIp().then(ip => setLocalIp(ip)).catch(() => setLocalIp(null));
+      setLocalIpError(false);
+      api.getLocalIp()
+        .then(ip => { setLocalIp(ip); setLocalIpError(!ip); })
+        .catch(() => { setLocalIp(null); setLocalIpError(true); });
     }
   }, [show, mobileServerSettings.enabled]);
 
@@ -150,7 +161,7 @@ export const SettingsModal = ({
 
   if (!show) return null;
 
-  const mobileUrl = `http://${localIp || 'loading...'}:${mobileServerSettings.port}`;
+  const mobileUrl = `http://${localIp ?? (localIpError ? 'unavailable' : 'loading...')}:${mobileServerSettings.port}`;
 
   // Bindings the viewer cannot honour as shown. A key bound twice only runs the action the
   // viewer checks first (this order mirrors the shortcut handler in App.tsx); a bare R used to
@@ -171,7 +182,8 @@ export const SettingsModal = ({
     const selected = await open({ directory: true, multiple: false });
     if (selected && typeof selected === 'string') {
         const currentFolders = mobileServerSettings.authorizedFolders || [];
-        if (!currentFolders.includes(selected)) {
+        const selectedKey = normFolder(selected);
+        if (!currentFolders.some(f => normFolder(f) === selectedKey)) {
             setMobileServerSettings({
                 ...mobileServerSettings,
                 authorizedFolders: [...currentFolders, selected]
@@ -413,12 +425,17 @@ export const SettingsModal = ({
                     </div>
                     <button 
                         onClick={() => {
+                            setSyncError(null);
                             const { recentFolders } = useAppStore.getState();
                             api.updateMobileServer(
                                 { ...mobileServerSettings, authorizedFolders: mobileServerSettings.authorizedFolders || [] },
                                 sharedRecentFolders(mobileServerSettings, recentFolders)
                             ).then(() => showToast("Manual sync success", "success"))
-                              .catch(e => showToast(`Sync failed: ${e}`, "error"));
+                              .catch(e => {
+                                const msg = `Sync failed: ${e}`;
+                                setSyncError(msg);
+                                showToast(msg, "error");
+                              });
                         }}
                         className="text-[8px] font-black uppercase text-blue-500 hover:text-blue-400 underline underline-offset-4"
                     >
@@ -430,6 +447,9 @@ export const SettingsModal = ({
                     {mobileServerSettings.localOnly ? `http://localhost:${mobileServerSettings.port}` : mobileUrl}
                   </code>
                 </div>
+                {syncError && (
+                  <p className="text-[9px] text-red-400 break-all">{syncError}</p>
+                )}
                 <p className="text-[8px] text-neutral-500 italic uppercase">
                   {mobileServerSettings.localOnly ? "Accessible only on this PC." : "Open this address on your mobile device browser."}
                 </p>
@@ -437,7 +457,7 @@ export const SettingsModal = ({
             )}
           </div>
 
-          <NasSettings showToast={showToast} />
+          <NasSettings showToast={showToast} onDirtyChange={setNasDirty} />
 
           <div className="space-y-4 pt-6 border-t border-white/5">
             <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-500">Keyboard Shortcuts</h4>
@@ -449,12 +469,14 @@ export const SettingsModal = ({
                   <input
                     value={keyLabel(shortcuts[key])}
                     onKeyDown={e => {
+                      if (e.nativeEvent.isComposing || e.key === 'Process') return;
                       // Tab and Esc keep their jobs (move on / stop editing) instead of being
                       // recorded as the shortcut, and a key held with Ctrl/Alt/Meta would never
                       // fire: the viewer leaves modified keys to the system.
                       if (UNASSIGNABLE.has(e.key) || e.ctrlKey || e.altKey || e.metaKey) return;
                       e.preventDefault();
-                      const newShortcuts = {...shortcuts, [key]: e.key};
+                      const normalized = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+                      const newShortcuts = {...shortcuts, [key]: normalized};
                       setShortcuts(newShortcuts);
                     }}
                     readOnly
@@ -476,22 +498,32 @@ export const SettingsModal = ({
             </p>
 
             <button 
+                disabled={syncingFolders}
                 onClick={async () => {
+                    if (syncingFolders) return;
                     const folders = mobileServerSettings.authorizedFolders || [];
                     if (folders.length === 0) {
                         showToast("No library folders yet — add them at the top of Settings.", "info");
                         return;
                     }
-                    showToast("Indexing all library folders in background...", "info");
-                    for (const folder of folders) {
-                        api.indexFolder(folder)
-                            .then(() => showToast(`Finished indexing: ${folder}`, "success"))
-                            .catch(e => showToast(`Indexing failed for ${folder}: ${e}`, "error"));
+                    setSyncingFolders(true);
+                    showToast("Indexing all library folders...", "info");
+                    try {
+                        for (const folder of folders) {
+                            try {
+                                await api.indexFolder(folder);
+                                showToast(`Finished indexing: ${folder}`, "success");
+                            } catch (e) {
+                                showToast(`Indexing failed for ${folder}: ${e}`, "error");
+                            }
+                        }
+                    } finally {
+                        setSyncingFolders(false);
                     }
                 }}
-                className="w-full py-3 bg-blue-950/10 hover:bg-blue-600 border border-blue-500/20 hover:border-blue-500 rounded-2xl text-[10px] font-black uppercase tracking-widest text-blue-500 hover:text-white transition-all flex items-center justify-center gap-2 mb-3 shadow-md"
+                className="w-full py-3 bg-blue-950/10 hover:bg-blue-600 border border-blue-500/20 hover:border-blue-500 rounded-2xl text-[10px] font-black uppercase tracking-widest text-blue-500 hover:text-white transition-all flex items-center justify-center gap-2 mb-3 shadow-md disabled:opacity-50"
             >
-                <History className="w-3.5 h-3.5" /> Index & Sync Library Folders
+                <History className={`w-3.5 h-3.5 ${syncingFolders ? 'animate-spin' : ''}`} /> {syncingFolders ? 'Indexing Library Folders…' : 'Index & Sync Library Folders'}
             </button>
 
             <button 
@@ -499,11 +531,15 @@ export const SettingsModal = ({
                     if (await confirm("Are you sure you want to CLEAR the entire image database? This will trigger full re-indexing of all folders.")) {
                         try {
                             await api.clearDatabase();
+                            useAppStore.setState({ batchMap: {}, batchRange: null, currentMetadata: null });
                             if (folderPath) {
                                 showToast("Database Initialized. Full re-indexing current folder...", "success");
                                 const result = await api.scanDirectory(folderPath, sortMethod as SortMethod, recursive, true);
                                 setImages(result.images);
+                                if (result.images.length === 0) useAppStore.getState().setCurrentIndex(0);
                             } else {
+                                setImages([]);
+                                useAppStore.getState().setCurrentIndex(0);
                                 showToast("Database Initialized.", "success");
                             }
                         } catch (e: any) {

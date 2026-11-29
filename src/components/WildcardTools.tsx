@@ -79,13 +79,18 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
     [results, filter.result_order, filter.order_seed],
   );
 
-  // Sorted, lowercased tag universe for the exclusion picker. The filter lists are matched
-  // case-sensitively by the backend against tags that arrive lowercased, so folding here
-  // keeps the grid's membership checks aligned with what the run will actually do.
+  // Sorted tag universe for the exclusion picker (case-preserved so entries match filter.rs).
   const inputTags = useMemo(
-    () => Array.from(new Set(Object.keys(tagCounts).map(t => t.toLowerCase()))).sort(),
+    () => Array.from(new Set(Object.keys(tagCounts))).sort(),
     [tagCounts]
   );
+
+  const normalizePath = (p: string) => p.replace(/\\/g, '/');
+  const inputSig = useMemo(
+    () => `${targetPaths.map(normalizePath).join('\0')}\n${textInput}`,
+    [targetPaths, textInput]
+  );
+  const lastScannedSigRef = useRef<string | null>(null);
 
 
   const { showToast } = useToast();
@@ -189,7 +194,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
         if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
           const image = paths.find(p => /\.(png|jpe?g|webp)$/i.test(p));
           if (image) {
-            setComparisonPath(image);
+            setComparisonPath(normalizePath(image));
             showToast(`Base image: ${image.split(/[\\/]/).pop()}`, 'success');
           } else {
             showToast('Drop an image file (png, jpg, webp) to use as the base', 'info');
@@ -234,13 +239,13 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   const handleImportFromViewer = () => {
     let pathsToAdd: string[] = [];
     if (batchRange) {
-      pathsToAdd = images.slice(batchRange[0], batchRange[1] + 1).map(img => img.path);
+      pathsToAdd = images.slice(batchRange[0], batchRange[1] + 1).map(img => normalizePath(img.path));
     } else if (images[currentIndex]) {
-      pathsToAdd = [images[currentIndex].path];
+      pathsToAdd = [normalizePath(images[currentIndex].path)];
     }
 
     if (pathsToAdd.length > 0) {
-        const uniqueNew = uniqueMerge(targetPaths, pathsToAdd);
+        const uniqueNew = uniqueMerge(targetPaths.map(normalizePath), pathsToAdd);
         setTargetPaths(uniqueNew);
         showToast(`Imported ${pathsToAdd.length} images from viewer`, 'success');
     } else {
@@ -255,7 +260,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
     try {
         const result = await api.scanPaths(paths, recursiveRef.current);
         if (result && Array.isArray(result)) {
-            const imgPaths = result.map((img: any) => img.path);
+            const imgPaths = result.map((img: any) => normalizePath(img.path));
             newPaths.push(...imgPaths);
         }
     } catch (e) {
@@ -263,8 +268,9 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
     }
 
     if (newPaths.length > 0) {
-        const uniqueNew = uniqueMerge(targetPathsRef.current, newPaths);
-        totalAdded = uniqueNew.length - targetPathsRef.current.length;
+        const currentNorm = targetPathsRef.current.map(normalizePath);
+        const uniqueNew = uniqueMerge(currentNorm, newPaths);
+        totalAdded = uniqueNew.length - currentNorm.length;
         setTargetPaths(uniqueNew);
     }
     return totalAdded;
@@ -286,7 +292,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
       multiple: false,
       filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
     });
-    if (selected && typeof selected === 'string') setComparisonPath(selected);
+    if (selected && typeof selected === 'string') setComparisonPath(normalizePath(selected));
   };
 
   const handleAddFolder = async () => {
@@ -365,7 +371,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   const scanInputTags = async (): Promise<Record<string, number>> => {
     let counts: Record<string, number> = {};
     if (targetPaths.length > 0) {
-      counts = await api.getTagCounts(targetPaths);
+      counts = { ...(await api.getTagCounts(targetPaths)) };
     }
     // Merge counts from text prompts
     splitLines(textInput).forEach(p => {
@@ -377,9 +383,11 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   };
 
   const rescanInputTags = async () => {
+    const sig = inputSig;
     setScanningTags(true);
     try {
       setTagCounts(await scanInputTags());
+      lastScannedSigRef.current = sig;
     } catch (e: any) {
       showToast(e.toString(), "error");
     } finally {
@@ -388,9 +396,11 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   };
 
   const openRefiner = async () => {
+    const sig = inputSig;
     setLoading(true);
     try {
       setTagCounts(await scanInputTags());
+      lastScannedSigRef.current = sig;
       setShowRefiner(true);
     } catch (e: any) {
       showToast(e.toString(), "error");
@@ -399,11 +409,13 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
     }
   };
 
-  /** Pull the tag universe the first time the exclusion picker is revealed. */
+  /** Pull the tag universe the first time the exclusion picker is revealed or when inputs changed. */
   const toggleFilters = () => {
     const next = !showFilters;
     setShowFilters(next);
-    if (next && Object.keys(tagCounts).length === 0 && !scanningTags) rescanInputTags();
+    if (next && (Object.keys(tagCounts).length === 0 || lastScannedSigRef.current !== inputSig) && !scanningTags) {
+      rescanInputTags();
+    }
   };
 
   /**
@@ -471,7 +483,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   const pruneCoveredEntries = async () => {
     setPruningLists(true);
     try {
-      const entries = Array.from(new Set([...filter.exact_match, ...filter.partial_match]));
+      const entries = Array.from(new Set(filter.exact_match));
       const facts = await classifyTags(entries);
       if (Object.keys(facts).length === 0) {
         showToast("Install the tag dictionary first", "info");
@@ -482,13 +494,12 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
         return reason === 'category' || reason === 'identity' || reason === 'rarity';
       };
       const exact = filter.exact_match.filter(e => !covered(e));
-      const partial = filter.partial_match.filter(e => !covered(e));
-      const removed = (filter.exact_match.length - exact.length) + (filter.partial_match.length - partial.length);
+      const removed = filter.exact_match.length - exact.length;
       if (removed === 0) {
         showToast("Nothing to prune — no list entry is covered by an active rule", "info");
         return;
       }
-      setFilter({ ...filter, exact_match: exact, partial_match: partial });
+      setFilter({ ...filter, exact_match: exact });
       showToast(`Pruned ${removed} entr${removed === 1 ? 'y' : 'ies'} the rules already cover`, "success");
     } catch (e: any) {
       showToast(e.toString(), "error");
@@ -497,11 +508,13 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
     }
   };
 
-  /** Pull the tag universe and its dictionary facts the first time the rules are revealed. */
+  /** Pull the tag universe and its dictionary facts the first time the rules are revealed or when inputs changed. */
   const toggleTagRules = () => {
     const next = !showTagRules;
     setShowTagRules(next);
-    if (next && Object.keys(tagCounts).length === 0 && !scanningTags) rescanInputTags();
+    if (next && (Object.keys(tagCounts).length === 0 || lastScannedSigRef.current !== inputSig) && !scanningTags) {
+      rescanInputTags();
+    }
   };
 
   const saveFilterList = async (key: keyof FilterState, filename: string) => {
@@ -537,7 +550,8 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
   };
 
   const removePath = (path: string) => {
-    setTargetPaths(targetPaths.filter(p => p !== path));
+    const norm = normalizePath(path);
+    setTargetPaths(targetPaths.filter(p => normalizePath(p) !== norm));
   };
 
   const clearPaths = () => setTargetPaths([]);
@@ -641,6 +655,8 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
               downloading={downloadingDict}
               onPruneLists={pruneCoveredEntries}
               pruning={pruningLists}
+              onRescan={rescanInputTags}
+              scanning={scanningTags}
             />
 
             <ExclusionFiltersSection
@@ -705,6 +721,7 @@ export const WildcardTools = ({ onClose, images, currentIndex, batchRange }: Wil
         <TagRefiner
             tagCounts={tagCounts}
             filter={filter}
+            facts={tagFacts}
             onClose={() => setShowRefiner(false)}
             onApply={async (excluded) => {
                 const newFilter = {...filter, exact_match: excluded};

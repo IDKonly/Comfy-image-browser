@@ -1,5 +1,32 @@
 import { Subset, WordGroup } from "./types";
 
+interface CompiledGroup {
+  regex: RegExp;
+  replacement: string;
+}
+
+const compiledGroupCache = new WeakMap<WordGroup[], CompiledGroup[]>();
+
+const getCompiledGroups = (groups: WordGroup[]): CompiledGroup[] => {
+  let compiled = compiledGroupCache.get(groups);
+  if (compiled) return compiled;
+  compiled = [];
+  groups.forEach(wg => {
+    if (!wg.name || !wg.words.length) return;
+    const sortedWords = [...wg.words].sort((a, b) => b.length - a.length);
+    const replacement = `$1{${wg.name}}$2`;
+    sortedWords.forEach(word => {
+      if (!word) return;
+      compiled!.push({
+        regex: new RegExp(`(^|\\s)${word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}(\\s|$)`, 'gi'),
+        replacement,
+      });
+    });
+  });
+  compiledGroupCache.set(groups, compiled);
+  return compiled;
+};
+
 /**
  * Replace wordgroup member words in a tag with their {groupName} variable (length-sorted).
  * Mirrors the Rust `get_merged_tag_optimized` exactly: the trailing boundary `(\s|$)` is
@@ -7,15 +34,11 @@ import { Subset, WordGroup } from "./types";
  * to the backend classifier used at compile time.
  */
 export const getMergedTag = (tag: string, groups: WordGroup[]) => {
+  if (!groups.length) return tag;
   let merged = tag;
-  groups.forEach(wg => {
-    if (!wg.name || !wg.words.length) return;
-    const sortedWords = [...wg.words].sort((a, b) => b.length - a.length);
-    sortedWords.forEach(word => {
-      const regex = new RegExp(`(^|\\s)${word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}(\\s|$)`, 'gi');
-      merged = merged.replace(regex, `$1{${wg.name}}$2`);
-    });
-  });
+  for (const rule of getCompiledGroups(groups)) {
+    merged = merged.replace(rule.regex, rule.replacement);
+  }
   return merged;
 };
 
@@ -30,9 +53,10 @@ export const getMergedTag = (tag: string, groups: WordGroup[]) => {
  * evaluates against the raw and merged forms separately, since prompt tags arrive unmerged.
  */
 export const subsetClaims = (tag: string, sub: Subset) => {
-  const isInc = sub.keywords.some(k => tag.includes(k.toLowerCase()));
-  const isExactInc = sub.keywords.some(k => tag === k.toLowerCase());
-  const isExc = !isExactInc && sub.excludeKeywords.some(k => tag.includes(k.toLowerCase()));
+  const low = tag.toLowerCase();
+  const isInc = sub.keywords.some(k => k && low.includes(k.toLowerCase()));
+  const isExactInc = sub.keywords.some(k => low === k.toLowerCase());
+  const isExc = !isExactInc && sub.excludeKeywords.some(k => k && low.includes(k.toLowerCase()));
   return isInc && !isExc;
 };
 

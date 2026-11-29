@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Database, PanelRight } from 'lucide-react';
 import { BaseDirectory } from "@tauri-apps/plugin-fs";
 import { useToast } from "./Toast";
@@ -45,6 +45,8 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
   const [isRunning, setIsRunning] = useState(false);
   const [presets, setPresets] = useState([] as string[]);
   const [activePreset, setActivePreset] = useState("default" as string);
+  const [isDirty, setIsDirty] = useState(false);
+  const skipDirtyRef = useRef(true);
   
   // UI States
   const [rulesTab, setRulesTab] = useState('groups' as RulesTab);
@@ -87,6 +89,7 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
       showToast(`Preset '${name}' saved`, "success");
       await refreshPresets();
       setActivePreset(name);
+      setIsDirty(false);
       await classifierStore.set("last_preset", name);
       await classifierStore.save();
     } catch (e: any) { 
@@ -94,10 +97,17 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
     }
   };
 
-  const loadPreset = async (name: string) => {
+  const loadPreset = async (name: string, skipDirtyCheck = false) => {
+    if (!skipDirtyCheck && name === activePreset) return;
+    if (!skipDirtyCheck && isDirty) {
+      if (!(await dialogConfirm(`Discard unsaved changes to preset '${activePreset}' and switch to '${name}'?`))) {
+        return;
+      }
+    }
     const fileName = `${getPresetSubDir()}/${name}.json`;
     try {
       if (name !== 'default' && !(await fsExists(fileName, { baseDir: BaseDirectory.AppData }))) return;
+      skipDirtyRef.current = true;
       if (name !== 'default') {
         const content = await fsReadTextFile(fileName, { baseDir: BaseDirectory.AppData });
         const config = JSON.parse(content);
@@ -106,16 +116,21 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
         // Older presets have no registers key — treat as "none defined".
         setRegisters(config.registers ?? []);
       } else {
-        // Load clean default layout
-        setSubsets([{ id: 1, name: 'Characters', keywords: [], excludeKeywords: [] }]);
-        setWordGroups([]);
-        setRegisters([]);
+        // Restore persisted 'default' layout from classifierStore if available.
+        const s = (await classifierStore.get("subsets")) as Subset[] | null;
+        const w = (await classifierStore.get("wordGroups")) as WordGroup[] | null;
+        const r = (await classifierStore.get("registers")) as Register[] | null;
+        setSubsets(s && s.length > 0 ? s : [{ id: 1, name: 'Characters', keywords: [], excludeKeywords: [] }]);
+        setWordGroups(w ?? []);
+        setRegisters(r ?? []);
       }
       setActivePreset(name);
+      setIsDirty(false);
       await classifierStore.set("last_preset", name);
       await classifierStore.save();
       showToast(`Loaded preset: ${name}`, "info");
     } catch (e: any) { 
+      skipDirtyRef.current = false;
       showToast(`Load failed: ${e.message || e}`, "error"); 
     }
   };
@@ -128,7 +143,7 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
       await fsRemove(fileName, { baseDir: BaseDirectory.AppData });
       showToast(`Preset '${name}' deleted`, "info");
       await refreshPresets();
-      loadPreset("default");
+      await loadPreset("default", true);
     } catch (e: any) { 
       showToast(`Delete failed: ${e.message || e}`, "error"); 
     }
@@ -176,29 +191,48 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
       const w = (await classifierStore.get("wordGroups")) as WordGroup[] | null;
       const r = (await classifierStore.get("registers")) as Register[] | null;
       const ts = (await classifierStore.get("tag_font_size")) as number | null;
+      skipDirtyRef.current = true;
       if (s) setSubsets(s); else setSubsets([{ id: 1, name: 'Characters', keywords: [], excludeKeywords: [] }]);
       if (w) setWordGroups(w); else setWordGroups([]);
       if (r) setRegisters(r);
       if (ts != null) setTagSize(clampTagSize(ts));
-      if (lastPreset && lastPreset !== 'default') { 
-        setActivePreset(lastPreset); 
-        await loadPreset(lastPreset); 
+      if (lastPreset && lastPreset !== 'default') {
+        await loadPreset(lastPreset, true);
       }
+      setIsDirty(false);
       setIsLoading(false);
     };
     init();
   }, []);
 
   useEffect(() => {
-    if (!isLoading) {
+    if (isLoading) return;
+    classifierStore.set("tag_font_size", tagSize);
+    classifierStore.save();
+  }, [tagSize, isLoading]);
+
+  useEffect(() => {
+    if (isLoading) return;
+    if (skipDirtyRef.current) {
+      skipDirtyRef.current = false;
+    } else {
+      setIsDirty(true);
+    }
+    if (activePreset === 'default') {
       classifierStore.set("subsets", subsets);
       classifierStore.set("wordGroups", wordGroups);
       classifierStore.set("registers", registers);
-      classifierStore.set("tag_font_size", tagSize);
       classifierStore.save();
     }
-    if (subsets.length > 0 && dictActiveSubsetId === null) setDictActiveSubsetId(subsets[0].id);
-  }, [subsets, wordGroups, registers, tagSize, isLoading]);
+  }, [subsets, wordGroups, registers, isLoading, activePreset]);
+
+  useEffect(() => {
+    if (subsets.length === 0) {
+      if (dictActiveSubsetId !== null) setDictActiveSubsetId(null);
+    } else if (dictActiveSubsetId === null || !subsets.some(s => s.id === dictActiveSubsetId)) {
+      setDictActiveSubsetId(subsets[0].id);
+    }
+  }, [subsets, dictActiveSubsetId]);
 
   const uniqueTags = useMemo(() => {
     const tags = new Set() as any;
@@ -431,7 +465,13 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
                   onRename={(name) => setSubsets(subsets.map(s => s.id === sub.id ? {...s, name} : s))}
                   onMoveUp={() => { const ns = [...subsets]; if (idx > 0) [ns[idx], ns[idx-1]] = [ns[idx-1], ns[idx]]; setSubsets(ns); }}
                   onMoveDown={() => { const ns = [...subsets]; if (idx < subsets.length - 1) [ns[idx], ns[idx+1]] = [ns[idx+1], ns[idx]]; setSubsets(ns); }}
-                  onDelete={() => setSubsets(subsets.filter(s => s.id !== sub.id))}
+                  onDelete={() => {
+                    const next = subsets.filter(s => s.id !== sub.id);
+                    setSubsets(next);
+                    if (dictActiveSubsetId === sub.id) {
+                      setDictActiveSubsetId(next[0]?.id ?? null);
+                    }
+                  }}
                   onIncludeChange={(tags) => setSubsets(subsets.map(s => s.id === sub.id ? {...s, keywords: tags} : s))}
                   onExcludeChange={(tags) => setSubsets(subsets.map(s => s.id === sub.id ? {...s, excludeKeywords: tags} : s))}
                 />
@@ -479,9 +519,25 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
               onTagSizeChange={setTagSize}
               onViewModeChange={setViewMode}
               onPrev={() => setCurrentIndex(p => Math.max(0, p - 1))}
-              onNext={() => setCurrentIndex(p => Math.min(lines.length - 1, p + 1))}
-              onInsertLine={() => { const nl = [...lines]; nl.splice(currentIndex+1, 0, ""); setLines(nl); setCurrentIndex(currentIndex+1); }}
-              onDeleteLine={() => { if (lines.length <= 1) return; setLines(lines.filter((_, i) => i !== currentIndex)); setCurrentIndex(Math.max(0, currentIndex-1)); }}
+              onNext={() => setCurrentIndex(p => Math.min(Math.max(0, lines.length - 1), p + 1))}
+              onInsertLine={() => {
+                if (lines.length === 0) {
+                  setLines([""]);
+                  setCurrentIndex(0);
+                  return;
+                }
+                const idx = Math.max(0, Math.min(currentIndex, lines.length - 1));
+                const nl = [...lines];
+                nl.splice(idx + 1, 0, "");
+                setLines(nl);
+                setCurrentIndex(idx + 1);
+              }}
+              onDeleteLine={() => {
+                if (lines.length <= 1) return;
+                const nl = lines.filter((_, i) => i !== currentIndex);
+                setLines(nl);
+                setCurrentIndex(Math.min(Math.max(0, currentIndex - 1), nl.length - 1));
+              }}
               onImportDirect={importDirect}
               onImportFiltered={importFiltered}
               onRunAnalysis={runAnalysis}
@@ -493,13 +549,30 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
                   lines={lines}
                   currentIndex={currentIndex}
                   previewData={previewData}
-                  onActiveLineChange={(value) => { const nl = [...lines]; nl[currentIndex] = value; setLines(nl); }}
+                  onActiveLineChange={(value) => {
+                    if (lines.length === 0) {
+                      setLines([value]);
+                      setCurrentIndex(0);
+                      return;
+                    }
+                    const idx = Math.max(0, Math.min(currentIndex, lines.length - 1));
+                    const nl = [...lines];
+                    nl[idx] = value;
+                    setLines(nl);
+                    if (idx !== currentIndex) setCurrentIndex(idx);
+                  }}
                 />
               )}
 
               {/* Bulk Textarea Editor */}
               {viewMode === 'bulk' && (
-                <BulkSourceView lines={lines} onLinesChange={setLines} />
+                <BulkSourceView
+                  lines={lines}
+                  onLinesChange={(newLines) => {
+                    setLines(newLines);
+                    setCurrentIndex(idx => Math.max(0, Math.min(idx, Math.max(0, newLines.length - 1))));
+                  }}
+                />
               )}
 
               {/* Library tag grid explorer */}
@@ -514,16 +587,18 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
                   onActionModeChange={setDictActionMode}
                   onSearchChange={setTagSearchQuery}
                   onToggleTag={(tag) => {
-                    if (!dictActiveSubsetId) return;
-                    const sub = subsets.find(s => s.id === dictActiveSubsetId)!;
+                    if (dictActiveSubsetId === null) return;
+                    const sub = subsets.find(s => s.id === dictActiveSubsetId);
+                    if (!sub) return;
                     const field = dictActionMode === 'include' ? 'keywords' : 'excludeKeywords';
                     let current = [...sub[field]];
                     const hasVar = /\{.*?\}/.test(tag);
                     if (hasVar) {
                       const baseTag = tag.replace(/\{.*?\}/g, '').replace(/\s+/g, ' ').trim();
                       if (current.includes(tag)) current = current.filter(t => t !== tag);
-                      else if (current.includes(baseTag)) { current = current.filter(t => t !== baseTag); current.push(tag); }
-                        else current.push(baseTag);
+                      else if (baseTag && current.includes(baseTag)) { current = current.filter(t => t !== baseTag); current.push(tag); }
+                      else if (baseTag) current.push(baseTag);
+                      else current.push(tag);
                     } else {
                       if (current.includes(tag)) current = current.filter(t => t !== tag);
                       else current.push(tag);
@@ -547,32 +622,26 @@ export const TagClassifier = ({ onClose, initialData = "" }: TagClassifierProps)
               onToggleExpanded={(lineIndex) => { const n = new Set(expandedLines); if (n.has(lineIndex)) n.delete(lineIndex); else n.add(lineIndex); setExpandedLines(n); }}
               onRemoveDuplicatesChange={setRemoveDuplicates}
               onExportAll={async () => {
-                let linesToExport: string[] = [];
-                fullResults.forEach(res => {
-                    const allTags = res.data.flatMap((s: any) => s.matches);
-                    linesToExport.push(allTags.join(', '));
-                });
-                if (removeDuplicates) linesToExport = Array.from(new Set(linesToExport.filter(l => l.trim())));
+                let linesToExport = fullResults
+                  .map(res => res.data.flatMap((s: any) => s.matches).join(', '))
+                  .filter(l => l.trim());
+                if (removeDuplicates) linesToExport = Array.from(new Set(linesToExport));
                 const path = await dialogSave({ filters: [{ name: 'Text', extensions: ['txt'] }], defaultPath: `tags_all_merged.txt` });
                 if (path) { await fsWriteTextFile(path, linesToExport.join('\n')); showToast(`Saved All`, "success"); }
               }}
               onExportSubset={async (sub) => {
-                let linesToExport: string[] = [];
-                fullResults.forEach(res => {
-                    const group = res.data.find((s: any) => s.id === sub.id);
-                    linesToExport.push(group?.matches.join(', ') || "");
-                });
-                if (removeDuplicates) linesToExport = Array.from(new Set(linesToExport.filter(l => l.trim())));
+                let linesToExport = fullResults
+                  .map(res => res.data.find((s: any) => s.id === sub.id)?.matches.join(', ') || "")
+                  .filter(l => l.trim());
+                if (removeDuplicates) linesToExport = Array.from(new Set(linesToExport));
                 const path = await dialogSave({ filters: [{ name: 'Text', extensions: ['txt'] }], defaultPath: `tags_${sub.name.toLowerCase()}.txt` });
                 if (path) { await fsWriteTextFile(path, linesToExport.join('\n')); showToast(`Saved: ${sub.name}`, "success"); }
               }}
               onExportUnclassified={async () => {
-                let linesToExport: string[] = [];
-                fullResults.forEach(res => {
-                    const group = res.data.find((s: any) => s.id === 0);
-                    linesToExport.push(group?.matches.join(', ') || "");
-                });
-                if (removeDuplicates) linesToExport = Array.from(new Set(linesToExport.filter(l => l.trim())));
+                let linesToExport = fullResults
+                  .map(res => res.data.find((s: any) => s.id === 0)?.matches.join(', ') || "")
+                  .filter(l => l.trim());
+                if (removeDuplicates) linesToExport = Array.from(new Set(linesToExport));
                 const path = await dialogSave({ filters: [{ name: 'Text', extensions: ['txt'] }], defaultPath: `tags_unclassified.txt` });
                 if (path) { await fsWriteTextFile(path, linesToExport.join('\n')); showToast(`Saved: Unclassified`, "success"); }
               }}

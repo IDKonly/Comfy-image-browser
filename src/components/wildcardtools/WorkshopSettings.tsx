@@ -29,6 +29,56 @@ const ListTextarea = ({ value, onChange, ...rest }: {
   );
 };
 
+const IntInput = ({ value, min = 0, onChange, ...rest }: {
+  value: number;
+  min?: number;
+  onChange: (n: number) => void;
+} & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange' | 'min'>) => {
+  const safeValue = Number.isFinite(value) ? Math.max(min, Math.trunc(value)) : min;
+  const [text, setText] = useState(() => String(safeValue));
+
+  useEffect(() => {
+    setText(String(safeValue));
+  }, [safeValue]);
+
+  const commit = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!/^-?\d+$/.test(trimmed)) {
+      setText(String(safeValue));
+      return;
+    }
+    const n = Number(trimmed);
+    if (!Number.isInteger(n) || n < min) {
+      setText(String(safeValue));
+      return;
+    }
+    setText(String(n));
+    if (n !== value) onChange(n);
+  };
+
+  return (
+    <input
+      {...rest}
+      type="number"
+      min={min}
+      value={text}
+      onChange={e => {
+        const next = e.target.value;
+        setText(next);
+        const trimmed = next.trim();
+        if (/^\d+$/.test(trimmed)) {
+          const n = Number(trimmed);
+          if (Number.isInteger(n) && n >= min) onChange(n);
+        }
+      }}
+      onBlur={() => commit(text)}
+      onKeyDown={e => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+      }}
+    />
+  );
+};
+
 interface WorkshopSettingsProps {
   threshold: number;
   onThresholdChange: (n: number) => void;
@@ -93,27 +143,30 @@ export const WorkshopSettings = ({ threshold, onThresholdChange, filter, onFilte
           </Cell>
 
           <Cell label="Max words" title="Maximum words allowed in a single tag">
-            <input
-              type="number" value={filter.max_words}
-              onChange={e => onFilterChange({ ...filter, max_words: parseInt(e.target.value) })}
+            <IntInput
+              value={filter.max_words}
+              min={0}
+              onChange={max_words => onFilterChange({ ...filter, max_words })}
               aria-label="Max words per tag"
               className={`${FIELD} w-12`}
             />
           </Cell>
 
           <Cell label="Min tags" title="Minimum tags a group must have to be emitted">
-            <input
-              type="number" value={filter.min_tags}
-              onChange={e => onFilterChange({ ...filter, min_tags: parseInt(e.target.value) })}
+            <IntInput
+              value={filter.min_tags}
+              min={0}
+              onChange={min_tags => onFilterChange({ ...filter, min_tags })}
               aria-label="Min tags per group"
               className={`${FIELD} w-12`}
             />
           </Cell>
 
           <Cell label="Max depth" title="Limits recursive pattern matching. Lower values give flatter, simpler wildcards.">
-            <input
-              type="number" value={filter.max_depth}
-              onChange={e => onFilterChange({ ...filter, max_depth: parseInt(e.target.value) })}
+            <IntInput
+              value={filter.max_depth}
+              min={0}
+              onChange={max_depth => onFilterChange({ ...filter, max_depth })}
               aria-label="Max recursive depth"
               className={`${FIELD} w-12`}
             />

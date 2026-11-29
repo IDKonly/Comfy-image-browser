@@ -127,7 +127,7 @@ export const AppHeader = ({
                         <FolderOpen className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-blue-400' : 'text-neutral-500'}`} />
                         <span className="flex flex-col min-w-0 flex-1">
                           <span className={`text-xs font-semibold truncate ${active ? 'text-blue-400' : 'text-neutral-200'}`}>{folderName(path)}</span>
-                          <span className="text-[10px] text-neutral-500 truncate" dir="rtl">{path}</span>
+                          <span className="text-[10px] text-neutral-500 truncate">{path}</span>
                         </span>
                         {active && <Check className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
                       </button>
@@ -152,8 +152,8 @@ export const AppHeader = ({
       </div>
  
       {/* Bottom Row: how the library is shown | the tools that open over it | what acts on images */}
-      <div className="flex flex-col md:flex-row items-center justify-between px-4 min-h-[3.5rem] h-auto py-2 md:py-0 bg-solid-base/30 gap-3 w-full overflow-hidden">
-        <div className="flex items-center gap-3 max-w-full overflow-x-auto no-scrollbar shrink-0">
+      <div className="flex flex-wrap items-center justify-between px-4 min-h-[3.5rem] h-auto py-1.5 bg-solid-base/30 gap-2 w-full">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
         {/* View switcher: only the ways of looking at the library. The tools used to sit inside
             this same control, so opening the Workshop read like switching to another view. */}
         <div role="group" aria-label="View" className="flex p-1 bg-solid-base border border-white/5 rounded-xl shadow-inner min-h-[54px] items-center shrink-0">
@@ -238,7 +238,7 @@ export const AppHeader = ({
         </div>
 
         {/* Contextual Actions */}
-        <div className="flex items-center gap-3 shrink-0 flex-wrap justify-center">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end ml-auto">
           <button 
             onClick={handleRandom}
             title={`Random Image (${shortcuts.random})`}

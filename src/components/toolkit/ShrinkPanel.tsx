@@ -42,6 +42,7 @@ export const ShrinkPanel = () => {
   const [progress, setProgress] = useState(0);
   const [report, setReport] = useState(null as ShrinkReport | null);
   const [reportMode, setReportMode] = useState('dry' as Mode);
+  const [queueLimit, setQueueLimit] = useState(LIST_RENDER_CAP);
   const { showToast } = useToast();
 
   useEffect(() => {
@@ -103,8 +104,8 @@ export const ShrinkPanel = () => {
           : `${res.shrunk} file(s) shrunk — ${mb(saved)} reclaimed`,
         res.errorCount > 0 ? 'error' : 'success',
       );
-      // An applied run leaves nothing further to do with these paths.
-      if (mode === 'apply' && res.shrunk > 0) setFiles([]);
+      // Only clear the queue when at least one file shrank and zero errors occurred.
+      if (mode === 'apply' && res.shrunk > 0 && res.errorCount === 0) setFiles([]);
     } catch (e: any) {
       showToast(e?.message ?? String(e), 'error');
     } finally {
@@ -217,14 +218,14 @@ export const ShrinkPanel = () => {
             <FolderTree className="w-3 h-3" /> Sub
           </button>
           {files.length > 0 && (
-            <button onClick={() => { setFiles([]); setReport(null); }} className={`${BAR_BTN} ${BAR_BTN_GHOST}`}>Clear</button>
+            <button onClick={() => { setFiles([]); setReport(null); setQueueLimit(LIST_RENDER_CAP); }} className={`${BAR_BTN} ${BAR_BTN_GHOST}`}>Clear</button>
           )}
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-1">
           {files.length === 0 ? (
             <p className={`${LABEL} p-1`}>No PNG files — add them with Files or Folder</p>
-          ) : files.slice(0, LIST_RENDER_CAP).map(f => (
+          ) : files.slice(0, queueLimit).map(f => (
             <div key={f} className="group flex items-center gap-1.5 px-1.5 h-[20px] max-lg:h-10 rounded hover:bg-white/5">
               <span className="flex-1 min-w-0 text-[10px] font-mono text-neutral-400 truncate" title={f}>
                 {f.split(/[\\/]/).pop()}
@@ -236,7 +237,11 @@ export const ShrinkPanel = () => {
               </div>
             </div>
           ))}
-          <MoreRows total={files.length} />
+          <MoreRows
+            total={files.length}
+            shown={queueLimit}
+            onShowMore={() => setQueueLimit(l => l + LIST_RENDER_CAP)}
+          />
         </div>
 
         {report && report.samples.length > 0 && !running && (

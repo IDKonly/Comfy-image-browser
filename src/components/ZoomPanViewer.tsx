@@ -1,7 +1,18 @@
 import { useState, useRef, useEffect, useMemo, memo } from "react";
 import { ZoomIn, ZoomOut, Maximize, Scan, Scissors } from "lucide-react";
 import { assetSrc } from "../api";
-import { Thumbnail, acquireThumbnail, notifyMainImageChange, PREVIEW_THUMB_SIZE } from "./Thumbnail";
+import * as ThumbMod from "./Thumbnail";
+
+const { Thumbnail, acquireThumbnail, notifyMainImageChange, PREVIEW_THUMB_SIZE } = ThumbMod;
+const optThumbExport = <K extends keyof typeof ThumbMod>(k: K): (typeof ThumbMod)[K] | undefined => {
+  try {
+    return ThumbMod[k];
+  } catch {
+    return undefined;
+  }
+};
+
+const normPath = (p: string | undefined) => (p ? p.replace(/\\/g, '/').toLowerCase() : undefined);
 
 interface ZoomPanViewerProps {
   images: any[];
@@ -21,13 +32,38 @@ interface ZoomPanViewerProps {
  * thumbnail immediately so navigation never flashes a blank frame while the heavy
  * full-resolution original decodes behind it. Fades out once the original is ready.
  */
-const PreviewThumb = ({ path, reloadTimestamp, hidden, style }: {
-  path: string; reloadTimestamp: number; hidden: boolean; style?: React.CSSProperties;
+const PreviewThumb = ({ path, mtime, reloadTimestamp, hidden, style }: {
+  path: string; mtime?: number; reloadTimestamp: number; hidden: boolean; style?: React.CSSProperties;
 }) => {
-  const [src, setSrc] = useState<string | null>(null);
+  const gridSize = optThumbExport('GRID_THUMB_SIZE') ?? 512;
+  const getCached = optThumbExport('cachedThumbUrl');
+  const reqThumbUrl = optThumbExport('requestThumbUrl');
+  const initialHit =
+    getCached?.(path, PREVIEW_THUMB_SIZE, mtime, reloadTimestamp) ??
+    getCached?.(path, gridSize, mtime, reloadTimestamp) ??
+    null;
+  const [src, setSrc] = useState<string | null>(initialHit);
   useEffect(() => {
+    const previewHit = getCached?.(path, PREVIEW_THUMB_SIZE, mtime, reloadTimestamp) ?? null;
+    if (previewHit) {
+      setSrc(previewHit);
+      return;
+    }
+    const gridHit = getCached?.(path, gridSize, mtime, reloadTimestamp) ?? null;
+    setSrc(gridHit);
     let active = true;
-    setSrc(null);
+    if (typeof reqThumbUrl === 'function') {
+      const request = reqThumbUrl(path, PREVIEW_THUMB_SIZE, 'main', mtime, reloadTimestamp);
+      request.url
+        .then(resolved => {
+          if (active) setSrc(resolved);
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+        request.release();
+      };
+    }
     // First in line: this is the image on screen. Let go once the viewer moves on, so stepping
     // quickly through a folder doesn't leave a preview queued for every image skipped.
     const request = acquireThumbnail(path, PREVIEW_THUMB_SIZE, 'main');
@@ -41,7 +77,7 @@ const PreviewThumb = ({ path, reloadTimestamp, hidden, style }: {
       active = false;
       request.release();
     };
-  }, [path, reloadTimestamp]);
+  }, [path, mtime, reloadTimestamp, gridSize, getCached, reqThumbUrl]);
 
   if (!src) return null;
   return (
@@ -68,9 +104,10 @@ export const ZoomPanViewer = memo(({
   // same image on screen (a new file arriving) is not a change of image. What to warm next is
   // App's prefetcher's business (useImagePrefetcher).
   useEffect(() => {
-    if (shownPath === lastPath.current) return;
+    const normShown = normPath(shownPath);
+    if (normShown === lastPath.current) return;
     notifyMainImageChange(batchMode ? 50 : 400);
-    lastPath.current = shownPath;
+    lastPath.current = normShown;
   }, [shownPath, batchMode]);
 
   // DOM 스테이지 제한 (총 5장)
@@ -95,7 +132,7 @@ export const ZoomPanViewer = memo(({
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  const dragStartRef = useRef({ x: 0, y: 0 });
 
   // Progressive loading: track whether the current full-res original has decoded so we
   // can keep the thumbnail base layer visible until then (no blank flash / late pop-in).
@@ -103,7 +140,7 @@ export const ZoomPanViewer = memo(({
   const [currentLoaded, setCurrentLoaded] = useState(false);
   const currentImgRef = useRef<HTMLImageElement>(null);
 
-  useEffect(() => { setScale(1); setPosition({ x: 0, y: 0 }); }, [currentIndex, batchMode, images[currentIndex]?.path]);
+  useEffect(() => { setScale(1); setPosition({ x: 0, y: 0 }); }, [shownPath, batchMode]);
 
   useEffect(() => {
     setCurrentLoaded(false);
@@ -124,8 +161,10 @@ export const ZoomPanViewer = memo(({
     if (!el || batchMode) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (e.deltaY === 0) return;
       const { scale: s, position: p } = view.current;
-      const next = Math.min(Math.max(0.1, s - Math.sign(e.deltaY) * 0.15), 10);
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const next = Math.min(Math.max(0.1, s * factor), 10);
       if (next === s) return;
       // Cursor relative to the stage centre, which is where the untransformed image is centred.
       const r = el.getBoundingClientRect();
@@ -140,39 +179,62 @@ export const ZoomPanViewer = memo(({
   }, [batchMode]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (batchMode) return;
+    if (batchMode || e.button !== 0) return;
     e.preventDefault();
+    dragStartRef.current = { x: e.clientX - position.x, y: e.clientY - position.y };
     setIsDragging(true);
-    setDragStart({ x: e.clientX - position.x, y: e.clientY - position.y });
   };
 
-  const handleMouseMove = (e: React.MouseEvent) => {
+  useEffect(() => {
     if (!isDragging || batchMode) return;
-    setPosition({ x: e.clientX - dragStart.x, y: e.clientY - dragStart.y });
+    const onMouseMove = (e: MouseEvent) => {
+      setPosition({ x: e.clientX - dragStartRef.current.x, y: e.clientY - dragStartRef.current.y });
+    };
+    const stopDrag = () => setIsDragging(false);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', stopDrag);
+    window.addEventListener('blur', stopDrag);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', stopDrag);
+      window.removeEventListener('blur', stopDrag);
+    };
+  }, [isDragging, batchMode]);
+
+  const applyToolbarZoom = (nextScale: number) => {
+    const { scale: s, position: p } = view.current;
+    const next = Math.min(Math.max(0.1, nextScale), 10);
+    if (next === s) return;
+    const k = next / s;
+    setScale(next);
+    setPosition({ x: p.x * k, y: p.y * k });
   };
 
   const [displayBatch, setDisplayBatch] = useState<{current: any[], range: [number, number] | null}>({current: [], range: null});
   const [isTransitioning, setIsTransitioning] = useState(false);
+  const displayBatchRef = useRef(displayBatch);
+  displayBatchRef.current = displayBatch;
 
   useEffect(() => {
     if (!batchMode) {
-        if (displayBatch.current.length > 0 || displayBatch.range !== null) {
+        if (displayBatchRef.current.current.length > 0 || displayBatchRef.current.range !== null) {
             setDisplayBatch({current: [], range: null});
         }
         return;
     }
     
     if (batchRange) {
-        // 이미 표시 중인 범위와 이미지가 모두 같다면 업데이트 스킵
-        const currentBatchPaths = displayBatch.current.map(img => img.path).join('|');
+        const prev = displayBatchRef.current;
+        // 이미 표시 중인 범위와 이미지(경로 및 mtime)가 모두 같다면 업데이트 스킵
+        const currentBatchKeys = prev.current.map(img => `${img.path}|${img.mtime}`).join('\0');
         const newBatchIdxs = [];
         for (let i = batchRange[0]; i <= batchRange[1]; i++) newBatchIdxs.push(i);
-        const newBatchPaths = newBatchIdxs.map(idx => images[idx]?.path).filter(Boolean).join('|');
+        const newBatchKeys = newBatchIdxs.map(idx => images[idx]).filter(Boolean).map(img => `${img.path}|${img.mtime}`).join('\0');
 
-        if (displayBatch.range && 
-            displayBatch.range[0] === batchRange[0] && 
-            displayBatch.range[1] === batchRange[1] &&
-            currentBatchPaths === newBatchPaths
+        if (prev.range && 
+            prev.range[0] === batchRange[0] && 
+            prev.range[1] === batchRange[1] &&
+            currentBatchKeys === newBatchKeys
         ) {
             return;
         }
@@ -190,7 +252,7 @@ export const ZoomPanViewer = memo(({
         }, 50); 
         return () => clearTimeout(timer);
     }
-  }, [batchMode, batchRange, images, displayBatch.range, displayBatch.current]);
+  }, [batchMode, batchRange, images]);
 
   // The tiles on show. The next batch is warmed by App's prefetcher (useImagePrefetcher).
   const batchTiles = useMemo(
@@ -206,13 +268,13 @@ export const ZoomPanViewer = memo(({
       {!batchMode && (
         <div className="absolute top-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 bg-solid-panel/80 backdrop-blur-md rounded-full border border-white/10 opacity-0 group-hover:opacity-100 transition-all duration-300 z-50 shadow-2xl translate-y-2 group-hover:translate-y-0">
             {/* Equal steps both ways: −0.5 / +0.2 meant zooming out and back in never returned to 100%. */}
-            <button onClick={() => setScale(s => Math.max(0.1, s - 0.25))} title="Zoom out" aria-label="Zoom out" className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomOut className="w-4 h-4 text-white" /></button>
+            <button onClick={() => applyToolbarZoom(view.current.scale - 0.25)} title="Zoom out" aria-label="Zoom out" className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomOut className="w-4 h-4 text-white" /></button>
             <span className="text-[10px] font-mono text-neutral-400 w-10 text-center select-none">{Math.round(scale * 100)}%</span>
-            <button onClick={() => setScale(s => Math.min(10, s + 0.25))} title="Zoom in" aria-label="Zoom in" className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomIn className="w-4 h-4 text-white" /></button>
+            <button onClick={() => applyToolbarZoom(view.current.scale + 0.25)} title="Zoom in" aria-label="Zoom in" className="p-2 hover:bg-white/10 rounded-full transition-colors"><ZoomIn className="w-4 h-4 text-white" /></button>
             <div className="w-px h-4 bg-white/10 mx-1" />
             <button onClick={() => { setScale(1); setPosition({x:0,y:0}); }} title="Fit to view (reset zoom and position)" aria-label="Fit to view" className="p-2 hover:bg-white/10 rounded-full transition-colors"><Maximize className="w-4 h-4 text-white" /></button>
             {/* A separate "reset" button used to sit here doing exactly what Fit does. */}
-            <button onClick={() => { if (scale === 1) setScale(2); else { setScale(1); setPosition({x:0,y:0}); } }} title="Toggle 200% / fit" aria-label="Toggle 200% zoom" className="p-2 hover:bg-white/10 rounded-full transition-colors"><Scan className="w-4 h-4 text-white" /></button>
+            <button onClick={() => { if (view.current.scale === 1) applyToolbarZoom(2); else { setScale(1); setPosition({x:0,y:0}); } }} title="Toggle 200% / fit" aria-label="Toggle 200% zoom" className="p-2 hover:bg-white/10 rounded-full transition-colors"><Scan className="w-4 h-4 text-white" /></button>
             <div className="w-px h-4 bg-white/10 mx-1" />
             <button onClick={onBatchCrop} title="Batch crop this image" aria-label="Batch crop" className="p-2 hover:bg-blue-600/50 hover:text-white rounded-full transition-all text-blue-400"><Scissors className="w-4 h-4" /></button>
         </div>
@@ -240,13 +302,13 @@ export const ZoomPanViewer = memo(({
       ) : (
         <div
           className="relative w-full h-full flex items-center justify-center cursor-grab active:cursor-grabbing"
-          onMouseDown={handleMouseDown} onMouseMove={handleMouseMove}
-          onMouseUp={() => setIsDragging(false)} onMouseLeave={() => setIsDragging(false)}
+          onMouseDown={handleMouseDown}
           onContextMenu={(e) => currentPath && onImageContextMenu?.(e, currentPath)}
         >
           {currentPath && (
             <PreviewThumb
               path={currentPath}
+              mtime={images[currentIndex]?.mtime}
               reloadTimestamp={reloadTimestamp}
               hidden={currentLoaded}
               style={{ transform: `translate(${position.x}px, ${position.y}px) scale(${scale})` }}
@@ -264,6 +326,7 @@ export const ZoomPanViewer = memo(({
                 // @ts-ignore
                 fetchpriority={isCurrent ? "high" : "low"}
                 onLoad={isCurrent ? () => setCurrentLoaded(true) : undefined}
+                onError={isCurrent ? () => setCurrentLoaded(true) : undefined}
                 className={`absolute max-w-full max-h-full object-contain transition-all duration-150 will-change-transform shadow-[0_0_50px_rgba(0,0,0,0.5)] select-none
                   ${isCurrent ? `${currentLoaded ? 'opacity-100' : 'opacity-0'} z-20 scale-100` : 'opacity-0 z-0 scale-95 pointer-events-none'}
                 `}

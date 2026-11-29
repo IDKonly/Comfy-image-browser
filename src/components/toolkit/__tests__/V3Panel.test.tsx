@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   v3ComfyStatus: vi.fn(),
   v3ComfySend: vi.fn(),
   dialogOpen: vi.fn(),
+  dialogConfirm: vi.fn(),
   showToast: vi.fn(),
   settingsGet: vi.fn(),
   settingsSet: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/plugin-dialog', () => ({
   open: mocks.dialogOpen,
   save: vi.fn(),
+  confirm: mocks.dialogConfirm,
 }));
 
 vi.mock('../../Toast', () => ({
@@ -88,6 +90,7 @@ const sampleStatus = {
 describe('V3Panel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.dialogConfirm.mockResolvedValue(true);
     mocks.settingsGet.mockResolvedValue(null);
     mocks.listen.mockResolvedValue(() => {});
     mocks.v3Produce.mockResolvedValue(['1girl, solo, hatsune miku, outdoors, smile']);

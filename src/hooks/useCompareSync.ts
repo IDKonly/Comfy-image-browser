@@ -46,7 +46,11 @@ export const useCompareSync = ({ isComparing, images, currentIndex, batchMap }: 
   useEffect(() => {
     if (!isComparing || !compareFollow) return;
     const current = images[currentIndex];
-    if (current) setCompareSlot(0, current.path);
+    if (!current) return;
+    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+    const slot0 = useAppStore.getState().compareSlots[0];
+    if (slot0 && norm(slot0) === norm(current.path)) return;
+    setCompareSlot(0, current.path);
   }, [isComparing, compareFollow, images, currentIndex, setCompareSlot]);
 
   // Keep the library cursor on the pair's left-hand image, so the Inspector, the grid

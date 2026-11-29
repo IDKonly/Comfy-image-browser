@@ -70,7 +70,10 @@ function useImageSizes(images: ImageInfo[], focus: number): number {
           console.error("Image sizes failed", e);
           return;
         }
-        chunk.forEach((i, k) => dimsCache.set(dimsKey(images[i]), dims[k] ?? [0, 0]));
+        chunk.forEach((i, k) => {
+          const d = dims[k];
+          if (d && d[0] > 0 && d[1] > 0) dimsCache.set(dimsKey(images[i]), d);
+        });
         if (!cancelled) setVersion(v => v + 1);
       }
     })();
@@ -226,6 +229,7 @@ export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, r
   const [scrollTop, setScrollTop] = useState(0);
   const [isLocked, setIsLocked] = useState(true);
   const programmatic = useRef(false);
+  const progFrame = useRef(0);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -249,9 +253,14 @@ export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, r
   const scrollToY = useCallback((y: number) => {
     const el = scrollRef.current;
     if (!el) return;
-    const target = Math.max(0, Math.min(y, layout.height - el.clientHeight));
+    const target = Math.max(0, Math.min(y, Math.max(0, layout.height - el.clientHeight)));
     if (Math.abs(el.scrollTop - target) < 1) return;
     programmatic.current = true;
+    if (progFrame.current) cancelAnimationFrame(progFrame.current);
+    progFrame.current = requestAnimationFrame(() => {
+      progFrame.current = 0;
+      programmatic.current = false;
+    });
     el.scrollTop = target;
     setScrollTop(target);
   }, [layout.height]);
@@ -275,19 +284,35 @@ export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, r
   useLayoutEffect(() => {
     const prev = prevLayout.current;
     prevLayout.current = { layout, images };
-    if (!size.width || !images.length) return;
+    if (!images.length) {
+      if (scrollRef.current && scrollRef.current.scrollTop !== 0) scrollToY(0);
+      if (!isPeaking) setIsLocked(true);
+      return;
+    }
+    if (!size.width) return;
     if (isLocked && !isPeaking) { centerOn(currentIndex); return; }
     const el = scrollRef.current;
     if (!prev || !el || prev.layout === layout || !prev.layout.y.length) return;
     const a = anchorAt(prev.layout, el.scrollTop);
-    if (a < 0) return;
-    const b = prev.images === images ? a : images.findIndex(img => img.path === prev.images[a].path);
-    if (b >= 0) scrollToY(layout.y[b] - (prev.layout.y[a] - el.scrollTop));
+    if (a < 0) {
+      if (prev.images !== images) {
+        scrollToY(0);
+        if (!isPeaking) setIsLocked(true);
+      }
+      return;
+    }
+    const b = prev.images === images ? a : images.findIndex(img => normalizePath(img.path) === normalizePath(prev.images[a].path));
+    if (b >= 0) {
+      scrollToY(layout.y[b] - (prev.layout.y[a] - el.scrollTop));
+    } else {
+      scrollToY(0);
+      if (!isPeaking) setIsLocked(true);
+    }
   }, [layout, images, isLocked, isPeaking, currentIndex, size.width, centerOn, scrollToY]);
 
   const frame = useRef(0);
   const onScroll = useCallback(() => {
-    if (programmatic.current) { programmatic.current = false; return; }
+    if (programmatic.current) return;
     setIsLocked(false);
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
@@ -295,7 +320,10 @@ export const ImageGrid = ({ images, currentIndex, batchRange, setCurrentIndex, r
       if (scrollRef.current) setScrollTop(scrollRef.current.scrollTop);
     });
   }, []);
-  useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
+  useEffect(() => () => {
+    if (frame.current) cancelAnimationFrame(frame.current);
+    if (progFrame.current) cancelAnimationFrame(progFrame.current);
+  }, []);
 
   // Latest props for the tiles' click handler, so the handler itself never changes identity and
   // the memoised tiles don't all re-render with each navigation.

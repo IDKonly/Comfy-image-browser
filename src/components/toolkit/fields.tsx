@@ -194,7 +194,27 @@ export const GroupLabel = ({ children }: { children: React.ReactNode }) => (
 export const LIST_RENDER_CAP = 500;
 
 /** The note closing a list cut at `LIST_RENDER_CAP`; nothing when the list fits. */
-export const MoreRows = ({ total }: { total: number }) =>
-  total > LIST_RENDER_CAP ? (
-    <p className={`${LABEL} px-1.5 py-1`}>+{(total - LIST_RENDER_CAP).toLocaleString()} more not shown</p>
-  ) : null;
+export const MoreRows = ({ total, shown = LIST_RENDER_CAP, onShowMore, step = LIST_RENDER_CAP }: {
+  total: number;
+  shown?: number;
+  onShowMore?: () => void;
+  step?: number;
+}) => {
+  const remaining = total - shown;
+  if (remaining <= 0) return null;
+  const nextCount = Math.min(step, remaining);
+  return onShowMore ? (
+    <div className="flex items-center gap-2 px-1.5 py-1">
+      <span className={LABEL}>+{remaining.toLocaleString()} more not shown</span>
+      <button
+        type="button"
+        onClick={onShowMore}
+        className="text-[9px] font-black uppercase tracking-wide text-blue-400 hover:text-blue-300"
+      >
+        Show next {nextCount.toLocaleString()}
+      </button>
+    </div>
+  ) : (
+    <p className={`${LABEL} px-1.5 py-1`}>+{remaining.toLocaleString()} more not shown</p>
+  );
+};

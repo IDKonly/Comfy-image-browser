@@ -26,8 +26,34 @@ const joinServerPath = (parent: string, name: string) => {
   const sep = parent.includes("\\") && !parent.includes("/") ? "\\" : "/";
   return parent.replace(/[\\/]+$/, "") + sep + name;
 };
-const parentOf = (p: string) => p.replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "");
+const parentOf = (p: string) => {
+  const clean = p.replace(/[\\/]+$/, "");
+  const parent = clean.replace(/[\\/][^\\/]*$/, "");
+  if (/^[A-Za-z]:$/.test(parent)) return parent + "/";
+  if (!parent && p.startsWith("/")) return "/";
+  return parent;
+};
 const baseName = (p: string) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+const normFolder = (p: string) => {
+  const s = p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return s === "" && p.replace(/\\/g, "/").startsWith("/") ? "/" : s;
+};
+const isUnderRoot = (p: string, root: string) => {
+  const pNorm = normFolder(p);
+  const normRoot = normFolder(root);
+  if (!normRoot) return false;
+  return normRoot === "/" ? pNorm.startsWith("/") : (pNorm === normRoot || pNorm.startsWith(normRoot + "/"));
+};
+const INVALID_FOLDER_CHARS = /[<>:"/\\|?*\x00-\x1f]/;
+const validateFolderName = (name: string): string | null => {
+  if (name === "." || name === ".." || name.startsWith(".") || name.startsWith("_")) {
+    return "Folder names can't be . or .. or start with . or _";
+  }
+  if (INVALID_FOLDER_CHARS.test(name)) {
+    return 'Folder names can\'t contain < > : " / \\ | ? * or control characters';
+  }
+  return null;
+};
 
 interface NasMoveDialogProps {
   showToast: (msg: string, type: "success" | "error" | "info") => void;
@@ -59,8 +85,7 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
         if (cancelled) return;
         setRoots(r);
         const last = readPref(LAST_FOLDER_KEY);
-        const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
-        const underRoot = last && r.some(root => norm(last) === norm(root) || norm(last).startsWith(norm(root) + "/"));
+        const underRoot = last && r.some(root => isUnderRoot(last, root));
         setFolder(underRoot ? last : r[0] ?? null);
       })
       .catch(e => { if (!cancelled) setError(String(e)); });
@@ -87,10 +112,9 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
 
   const root = useMemo(() => {
     if (!folder || !roots) return null;
-    const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
-    return roots.find(r => norm(folder) === norm(r) || norm(folder).startsWith(norm(r) + "/")) ?? null;
+    return roots.find(r => isUnderRoot(folder, r)) ?? null;
   }, [folder, roots]);
-  const atRoot = !!root && folder?.replace(/[\\/]+$/, "") === root.replace(/[\\/]+$/, "");
+  const atRoot = !!root && !!folder && normFolder(folder) === normFolder(root);
   const busy = progress !== null;
 
   if (!paths) return null;
@@ -99,8 +123,9 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
   const enterNew = () => {
     const name = newName.trim();
     if (!folder || !name) return;
-    if (/[\\/]/.test(name) || name.startsWith(".") || name.startsWith("_")) {
-      showToast("Folder names can't contain slashes or start with . or _", "error");
+    const err = validateFolderName(name);
+    if (err) {
+      showToast(err, "error");
       return;
     }
     setFolder(joinServerPath(folder, name));
@@ -109,11 +134,23 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
 
   const start = async () => {
     if (!folder) return;
-    writePref(LAST_FOLDER_KEY, folder);
+    let targetFolder = folder;
+    const pendingName = newName.trim();
+    if (pendingName) {
+      const err = validateFolderName(pendingName);
+      if (err) {
+        showToast(err, "error");
+        return;
+      }
+      targetFolder = joinServerPath(folder, pendingName);
+      setFolder(targetFolder);
+      setNewName("");
+    }
+    writePref(LAST_FOLDER_KEY, targetFolder);
     writePref(DELETE_LOCAL_KEY, deleteLocal ? "1" : "0");
     setProgress({ done: 0, total: paths.length });
     try {
-      const result = await api.nasMove(paths, folder, deleteLocal);
+      const result = await api.nasMove(paths, targetFolder, deleteLocal);
       if (deleteLocal && result.moved.length > 0) {
         // Out of the listing here: the files are gone from this machine.
         const gone = new Set(result.moved.map(m => m.from.replace(/\\/g, "/").toLowerCase()));
@@ -125,7 +162,7 @@ export const NasMoveDialog = ({ showToast }: NasMoveDialogProps) => {
         if (state.checkedIndices.length > 0) state.clearChecks();
       }
       const verb = deleteLocal ? "Moved" : "Copied";
-      const where = baseName(folder);
+      const where = baseName(targetFolder);
       if (result.failed.length === 0) {
         showToast(`${verb} ${result.moved.length} image(s) to NAS/${where}`, "success");
       } else {

@@ -1,17 +1,10 @@
 import { useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { open, confirm } from '@tauri-apps/plugin-dialog';
 import { ArrowLeftRight, FileImage, FolderOpen, FolderTree, X } from 'lucide-react';
 import { useToast } from '../Toast';
-import { api } from '../../api';
+import { api, type ConvertResult } from '../../api';
 import { LABEL, BAR_BTN, BAR_BTN_GHOST, BAR_BTN_PRIMARY, ICON_BTN_DANGER, HOVER_TOOLS, SEGMENT, SEGMENT_BTN } from '../ui/tokens';
 import { SliderField, ToggleField, RunButton, StatusBox, GroupLabel, LIST_RENDER_CAP, MoreRows } from './fields';
-
-interface ConvertResult {
-  converted: string[];
-  skipped: string[];
-  errors: string[];
-}
 
 type Mode = 'to_webp' | 'to_png';
 
@@ -40,6 +33,8 @@ export const ConverterPanel = () => {
   const [recursive, setRecursive] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null as ConvertResult | null);
+  const [queueLimit, setQueueLimit] = useState(LIST_RENDER_CAP);
+  const [convertedLimit, setConvertedLimit] = useState(LIST_RENDER_CAP);
   const { showToast } = useToast();
 
   const srcExt = mode === 'to_webp' ? '.png' : '.webp';
@@ -48,6 +43,8 @@ export const ConverterPanel = () => {
     setMode(next);
     setFiles([]);
     setResult(null);
+    setQueueLimit(LIST_RENDER_CAP);
+    setConvertedLimit(LIST_RENDER_CAP);
   };
 
   const addFiles = async () => {
@@ -90,10 +87,11 @@ export const ConverterPanel = () => {
     ))) return;
     setRunning(true);
     setResult(null);
+    setConvertedLimit(LIST_RENDER_CAP);
     try {
-      const res: ConvertResult = mode === 'to_webp'
-        ? await invoke('convert_to_webp', { paths: files, quality, lossless, deleteOriginal })
-        : await invoke('convert_to_png', { paths: files, deleteOriginal });
+      const res = mode === 'to_webp'
+        ? await api.convertToWebp(files, quality, lossless, deleteOriginal)
+        : await api.convertToPng(files, deleteOriginal);
 
       setResult(res);
       showToast(
@@ -198,14 +196,14 @@ export const ConverterPanel = () => {
             <FolderTree className="w-3 h-3" /> Sub
           </button>
           {files.length > 0 && (
-            <button onClick={() => setFiles([])} className={`${BAR_BTN} ${BAR_BTN_GHOST}`}>Clear</button>
+            <button onClick={() => { setFiles([]); setQueueLimit(LIST_RENDER_CAP); }} className={`${BAR_BTN} ${BAR_BTN_GHOST}`}>Clear</button>
           )}
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-1">
           {files.length === 0 ? (
             <p className={`${LABEL} p-1`}>No {srcExt} files — add them with Files or Folder</p>
-          ) : files.slice(0, LIST_RENDER_CAP).map(f => (
+          ) : files.slice(0, queueLimit).map(f => (
             <div key={f} className="group flex items-center gap-1.5 px-1.5 h-[20px] max-lg:h-10 rounded hover:bg-white/5">
               <span className="flex-1 min-w-0 text-[10px] font-mono text-neutral-400 truncate" title={f}>
                 {f.split(/[\\/]/).pop()}
@@ -217,18 +215,26 @@ export const ConverterPanel = () => {
               </div>
             </div>
           ))}
-          <MoreRows total={files.length} />
+          <MoreRows
+            total={files.length}
+            shown={queueLimit}
+            onShowMore={() => setQueueLimit(l => l + LIST_RENDER_CAP)}
+          />
         </div>
 
         {result && result.converted.length > 0 && !running && (
           <div className="shrink-0 max-h-40 overflow-y-auto scrollbar-thin border-t border-white/5 p-2">
             <GroupLabel>Converted ({result.converted.length})</GroupLabel>
-            {result.converted.slice(0, LIST_RENDER_CAP).map(f => (
+            {result.converted.slice(0, convertedLimit).map(f => (
               <p key={f} className="text-[10px] font-mono text-green-300/70 truncate px-1" title={f}>
                 {f.split(/[\\/]/).pop()}
               </p>
             ))}
-            <MoreRows total={result.converted.length} />
+            <MoreRows
+              total={result.converted.length}
+              shown={convertedLimit}
+              onShowMore={() => setConvertedLimit(l => l + LIST_RENDER_CAP)}
+            />
           </div>
         )}
       </div>

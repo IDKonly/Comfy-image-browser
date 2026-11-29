@@ -290,10 +290,12 @@ export const Thumbnail = ({ path, mtime, reloadTimestamp, className, onClick, on
           // for an upscale — into the tile whenever another view of the same image unmounted.
           if (err instanceof ThumbnailCancelled) return;
           console.error("Thumbnail failed", path, err);
-          if (active && pathRef.current === path && showsOriginalOnFailure) {
-             setSrc(assetSrc(path, reloadTimestamp));
-             setLoadedPath(path);
-             setLoading(false);
+          if (active && pathRef.current === path) {
+            if (showsOriginalOnFailure) {
+              setSrc(assetSrc(path, reloadTimestamp));
+              setLoadedPath(path);
+            }
+            setLoading(false);
           }
         });
     };
@@ -329,15 +331,23 @@ export const Thumbnail = ({ path, mtime, reloadTimestamp, className, onClick, on
           draggable={false}
           className={`w-full h-full ${fit === "cover" ? 'object-cover' : 'object-contain'} transition-all duration-300 ${!isCorrectPath || loading ? 'opacity-40 scale-95 blur-sm' : 'opacity-100 scale-100 blur-0'} animate-in fade-in`}
           onError={() => {
-             if (!showsOriginalOnFailure) return;
-             const fallback = assetSrc(path);
+             thumbUrlCache.delete(thumbCacheKey(path, GRID_THUMB_SIZE, mtime, reloadTimestamp));
+             if (!showsOriginalOnFailure) {
+                setLoading(false);
+                return;
+             }
+             const fallback = assetSrc(path, reloadTimestamp);
              if (src !== fallback) {
                 setSrc(fallback);
+                setLoadedPath(path);
+                setLoading(false);
+             } else {
+                setLoading(false);
              }
           }}
         />
       )}
-      {(!src || loading) && (
+      {loading && (
         <div className="absolute inset-0 flex items-center justify-center z-10">
           <div className="w-5 h-5 border-2 border-white/10 border-t-blue-500 rounded-full animate-spin" />
         </div>
