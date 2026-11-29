@@ -1,0 +1,897 @@
+"""Tier 1 E2E tests for FA7: AI Composer, ComfyUI HTTP & Resident ML Worker."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+from tests.e2e.fixtures.generator import make_png
+from tests.e2e.fixtures.sample_prompts import WORKSHOP_RULES
+from tests.e2e.lib.oracles import JsonRpcClient
+from tests.e2e.lib.targets import TargetRegistry
+from tests.e2e.lib.workspace import TempWorkspace, alloc_port, e2e_test
+
+
+def _v3_data_dir(ws: TempWorkspace) -> Path:
+    return ws.app_data_dir / "com.kill9.comfyview" / "preference-lab" / "v3"
+
+
+def _v3_env(
+    ws: TempWorkspace,
+    reg: TargetRegistry,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    tools = str(reg.tools_dir)
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    py_path = f"{tools}{os.pathsep}{existing_pp}" if existing_pp else tools
+    overrides: dict[str, str] = {
+        "PYTHONPATH": py_path,
+        "COMFYVIEW_TOOLS_DIR": tools,
+    }
+    py = reg.get("python")
+    if py.path is not None:
+        overrides["COMFYVIEW_PYTHON"] = str(py.path)
+    if extra:
+        overrides.update(extra)
+    env = ws.env(overrides)
+    assert env["APPDATA"] == str(ws.app_data_dir)
+    return env
+
+
+def _seed_synthetic_suite(
+    ws: TempWorkspace,
+    suite_dir: Path,
+    critic_path: Path,
+    seed: int = 20261129,
+) -> None:
+    """Create a tiny valid CPU-runnable MultiLoRAGPT + critic suite inside `ws`."""
+    tools_dir = str((ws.repo_root / "tools").resolve())
+    exp_multicast = str((ws.repo_root / "experiments" / "multicast").resolve())
+    exp_autoloop = str((ws.repo_root / "experiments" / "autoloop").resolve())
+    for p in (tools_dir, exp_multicast, exp_autoloop):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+    import torch  # type: ignore[import-not-found]
+    from v3.failure_ml import InteractionCriticNet, _save_critic_checkpoint  # type: ignore[import-not-found]
+    from v3.lm import GIVEN, SPECIAL, build_comp_tables  # type: ignore[import-not-found]
+    from v3.lora_lm import MultiLoRAGPT  # type: ignore[import-not-found]
+
+    torch.manual_seed(seed)
+
+    scene_tags = [
+        "blue eyes",
+        "silver hair",
+        "school uniform",
+        "classroom",
+        "smile",
+        "standing",
+        "looking at viewer",
+        "indoors",
+        "day",
+        "long hair",
+    ]
+    tags_dir = ws.app_data_dir / "com.kill9.comfyview" / "tags"
+    tags_dir.mkdir(parents=True, exist_ok=True)
+    (tags_dir / "danbooru.csv").write_text(
+        "\n".join(f"{t.replace(' ', '_')},0,10000," for t in ["1girl", "1boy", "solo", *scene_tags]) + "\n",
+        encoding="utf-8",
+    )
+    vocab = SPECIAL + GIVEN + scene_tags
+    corpus = [
+        {
+            "cast": "solo",
+            "rating": "sfw",
+            "stage": None,
+            "tags": ["silver hair", "blue eyes", "school uniform", "smile", "classroom"],
+            "steps": [0, 0, 4, 7, 2],
+            "split": "ts",
+        },
+        {
+            "cast": "solo",
+            "rating": "sfw",
+            "stage": None,
+            "tags": ["silver hair", "blue eyes", "long hair", "standing", "indoors", "day"],
+            "steps": [0, 0, 0, 5, 2, 2],
+            "split": "keep",
+        },
+        {
+            "cast": "pair",
+            "rating": "sfw",
+            "stage": None,
+            "tags": ["silver hair", "blue eyes", "school uniform", "looking at viewer", "classroom"],
+            "steps": [0, 0, 4, 6, 2],
+            "split": "keep",
+        },
+        {
+            "cast": "pair",
+            "rating": "sfw",
+            "stage": None,
+            "tags": ["silver hair", "blue eyes", "standing", "smile", "indoors"],
+            "steps": [0, 0, 5, 7, 2],
+            "split": "ts",
+        },
+    ]
+    comp_meta = build_comp_tables(vocab, corpus)
+
+    suite_dir.mkdir(parents=True, exist_ok=True)
+    corpus_payload = {
+        "vocab": vocab,
+        "comp_meta": comp_meta,
+        "corpus": corpus,
+    }
+    (suite_dir / "corpus.json").write_text(
+        json.dumps(corpus_payload, ensure_ascii=False), encoding="utf-8"
+    )
+
+    net = MultiLoRAGPT(len(vocab), comp_meta)
+    torch.save(
+        {
+            "model": net.state_dict(),
+            "vocab": vocab,
+            "comp_meta": comp_meta,
+            "retrained": {"at": "2026-11-29 12:00"},
+        },
+        suite_dir / "best.pt",
+    )
+    for sp in ("ts", "keep", "fail"):
+        torch.save(net.loras[sp].state_dict(), suite_dir / f"lora_{sp}.pt")
+
+    policy = {
+        "exploit": {
+            "w_ts": 0.3,
+            "w_keep": 0.7,
+            "w_fail": 0.6,
+            "w_ml_step": 0.8,
+            "novel_bonus": 1.4,
+        },
+        "explore_arms": {
+            "explore_ts": {
+                "w_ts": 0.7,
+                "w_keep": 0.3,
+                "w_fail": 0.6,
+                "w_ml_step": 0.8,
+                "novel_bonus": 1.8,
+            }
+        },
+        "arm_stats": {"exploit": {"n": 1, "k": 1}, "explore_ts": {"n": 1, "k": 0}},
+    }
+    (suite_dir / "policy.json").write_text(
+        json.dumps(policy, ensure_ascii=False), encoding="utf-8"
+    )
+
+    critic_vocab = ["<pad>"] + scene_tags
+    critic_meta = build_comp_tables(critic_vocab)
+    critic_net = InteractionCriticNet(len(critic_vocab), critic_meta)
+    _save_critic_checkpoint(
+        critic_net,
+        critic_vocab,
+        critic_meta,
+        {},
+        n_rows=4,
+        out_path=str(critic_path),
+        trained_rounds={"r8"},
+        oos_metrics={"trash_auc": 0.75, "keep_auc": 0.75},
+    )
+
+
+def _start_mock_comfyui(port: int) -> tuple[http.server.ThreadingHTTPServer, list[dict[str, Any]], threading.Thread]:
+    recorded_prompts: list[dict[str, Any]] = []
+    lock = threading.Lock()
+
+    class MockComfyHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/queue":
+                body = json.dumps(
+                    {
+                        "queue_running": [["run-1", {}]],
+                        "queue_pending": [["pend-1", {}], ["pend-2", {}]],
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            if self.path == "/prompt":
+                payload = json.loads(raw.decode("utf-8"))
+                with lock:
+                    idx = len(recorded_prompts) + 1
+                    recorded_prompts.append(payload)
+                resp = json.dumps({"prompt_id": f"mock-pid-{idx}"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), MockComfyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, recorded_prompts, thread
+
+
+@e2e_test(tier=1, area="FA7")
+class TestFa7AiComposerMl(unittest.TestCase):
+    """Happy-path E2E coverage for AI Composer resident worker, ComfyUI HTTP, and retrain/rollback."""
+
+    def test_t1_fa7_01_resident_ml_worker_health_and_produce_range(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        worker_info = reg.require("ml-worker")
+        assert py_info.path is not None and worker_info.path is not None
+
+        with TempWorkspace() as ws:
+            suite_dir = _v3_data_dir(ws) / "lm_lora_suite"
+            critic_path = ws.app_data_dir / "isolated_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, critic_path)
+
+            env = _v3_env(ws, reg, {"COMFYVIEW_FAILURE_ML_PATH": str(critic_path)})
+            with JsonRpcClient(
+                [py_info.path, "-X", "utf8", "-u", worker_info.path],
+                cwd=ws.repo_root,
+                env=env,
+                tracker=ws.tracker,
+            ) as client:
+                p1 = client.call("ping", timeout=30.0)
+                self.assertIsInstance(p1, dict)
+                self.assertTrue(p1.get("ok"))
+                pid1 = int(p1["pid"])
+                self.assertGreater(pid1, 0)
+
+                st0 = client.call("status", timeout=15.0)
+                self.assertIsInstance(st0, dict)
+                self.assertTrue(st0.get("ok"))
+                self.assertFalse(st0.get("busy"))
+                self.assertEqual(st0.get("loaded"), [])
+
+                common_params = {
+                    "suite_dir": str(suite_dir),
+                    "critic_path": str(critic_path),
+                    "device": "cpu",
+                    "no_qwen_reranker": True,
+                    "no_ledger": True,
+                }
+
+                res_min = client.call(
+                    "produce",
+                    {"count": 10, "pair_share": 0.5, "seed": 101, **common_params},
+                    timeout=60.0,
+                )
+                prompts_min = res_min.get("prompts", res_min if isinstance(res_min, list) else [])
+                self.assertEqual(len(prompts_min), 10)
+                self.assertTrue(all(isinstance(p, str) and p.strip() for p in prompts_min))
+
+                st1 = client.call("status", timeout=15.0)
+                self.assertTrue(st1.get("ok"))
+                self.assertTrue(st1.get("loaded"), f"Expected non-empty loaded list after produce: {st1!r}")
+
+                res_max = client.call(
+                    "produce",
+                    {"count": 2000, "pair_share": 0.5, "seed": 202, **common_params},
+                    timeout=180.0,
+                )
+                prompts_max = res_max.get("prompts", res_max if isinstance(res_max, list) else [])
+                self.assertEqual(len(prompts_max), 2000)
+
+                uv = client.call("unload_vram", timeout=30.0)
+                self.assertTrue(uv.get("unloaded"))
+                st2 = client.call("status", timeout=15.0)
+                self.assertEqual(st2.get("loaded"), [])
+
+                p2 = client.call("ping", timeout=15.0)
+                self.assertEqual(int(p2["pid"]), pid1, "Resident worker PID must stay identical")
+
+    def test_t1_fa7_02_workshop_filter_subtraction_of_exceptions(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        worker_info = reg.require("ml-worker")
+        assert py_info.path is not None and worker_info.path is not None
+
+        remove_tags = [str(t) for t in WORKSHOP_RULES["removeTags"]]  # type: ignore[index]
+        exempt_tags = set(str(t) for t in WORKSHOP_RULES["exemptTags"])  # type: ignore[index]
+        effective_ban = [t for t in remove_tags if t not in exempt_tags]
+        self.assertEqual(effective_ban, ["masterpiece", "highres"])
+        self.assertNotIn("best quality", effective_ban)
+
+        with TempWorkspace() as ws:
+            suite_dir = _v3_data_dir(ws) / "lm_lora_suite"
+            critic_path = ws.app_data_dir / "isolated_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, critic_path)
+
+            env = _v3_env(ws, reg, {"COMFYVIEW_FAILURE_ML_PATH": str(critic_path)})
+            with JsonRpcClient(
+                [py_info.path, "-X", "utf8", "-u", worker_info.path],
+                cwd=ws.repo_root,
+                env=env,
+                tracker=ws.tracker,
+            ) as client:
+                p1 = client.call("ping", timeout=30.0)
+                self.assertTrue(p1.get("ok"))
+                pid1 = int(p1["pid"])
+                self.assertGreater(pid1, 0)
+
+                common_params = {
+                    "suite_dir": str(suite_dir),
+                    "critic_path": str(critic_path),
+                    "device": "cpu",
+                    "no_qwen_reranker": True,
+                    "no_ledger": True,
+                }
+                res = client.call(
+                    "produce",
+                    {
+                        "count": 10,
+                        "pair_share": 0.0,
+                        "must": ["smile"],
+                        "ban": effective_ban + ["school uniform"],
+                        "seed": 303,
+                        **common_params,
+                    },
+                    timeout=60.0,
+                )
+                prompts = res.get("prompts", res if isinstance(res, list) else [])
+                self.assertEqual(len(prompts), 10)
+                for p in prompts:
+                    tags = [t.strip().lower() for t in p.split(",")]
+                    self.assertNotIn("school uniform", tags)
+                    self.assertNotIn("masterpiece", tags)
+                    self.assertNotIn("highres", tags)
+
+                # Verify excepted tag is NOT banned when passed in must
+                res_exc = client.call(
+                    "produce",
+                    {
+                        "count": 10,
+                        "pair_share": 0.0,
+                        "must": ["blue eyes"],
+                        "ban": effective_ban,
+                        "seed": 304,
+                        **common_params,
+                    },
+                    timeout=60.0,
+                )
+                prompts_exc = res_exc.get("prompts", res_exc if isinstance(res_exc, list) else [])
+                self.assertTrue(
+                    all("blue eyes" in [t.strip().lower() for t in p.split(",")] for p in prompts_exc),
+                    f"Expected non-banned tag preserved: {prompts_exc[:2]}",
+                )
+                p2 = client.call("ping", timeout=15.0)
+                self.assertEqual(int(p2["pid"]), pid1)
+
+    def test_t1_fa7_03_comfyui_status_and_send_http_client(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        reg.require("v3-comfy-send")
+        assert py_info.path is not None
+
+        port = alloc_port()
+        server, recorded, _ = _start_mock_comfyui(port)
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            with TempWorkspace() as ws:
+                env = _v3_env(ws, reg)
+                st_proc = subprocess.run(
+                    [str(py_info.path), "-X", "utf8", "-m", "v3.comfy_send", "status", "--url", base_url, "--json"],
+                    cwd=str(ws.repo_root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(st_proc.returncode, 0, st_proc.stderr)
+                st_json = json.loads(st_proc.stdout)
+                self.assertTrue(st_json["reachable"])
+                self.assertEqual(st_json["running"], 1)
+                self.assertEqual(st_json["pending"], 2)
+
+                template_path = ws.temp_dir / "template_api.json"
+                template = {
+                    "94": {
+                        "class_type": "TextQueueLine",
+                        "inputs": {"text": "old line 1\nold line 2", "index": 1},
+                    },
+                    "55": {
+                        "class_type": "RuleBasedPromptModifier",
+                        "inputs": {"original_prompt": ["6", 0]},
+                    },
+                    "6": {
+                        "class_type": "CLIPTextEncode",
+                        "inputs": {"text": "placeholder", "clip": ["4", 1]},
+                    },
+                    "7": {
+                        "class_type": "CLIPTextEncode",
+                        "inputs": {"text": "lowres", "clip": ["4", 1]},
+                    },
+                    "5": {
+                        "class_type": "EmptyLatentImage",
+                        "inputs": {"width": 512, "height": 512, "batch_size": 1},
+                    },
+                    "3": {
+                        "class_type": "KSampler",
+                        "inputs": {
+                            "seed": 1,
+                            "steps": 20,
+                            "cfg": 7.0,
+                            "positive": ["55", 0],
+                            "negative": ["7", 0],
+                            "latent_image": ["5", 0],
+                        },
+                    },
+                    "9": {
+                        "class_type": "SaveImage",
+                        "inputs": {"filename_prefix": "ComfyUI", "images": ["3", 0]},
+                    },
+                }
+                template_path.write_text(json.dumps(template), encoding="utf-8")
+
+                prompts_file = ws.temp_dir / "prompts.txt"
+                prompts_file.write_text(
+                    "1girl, yuuka (blue archive), silver hair\n1boy, knight, starry sky\n",
+                    encoding="utf-8",
+                )
+
+                sd_proc = subprocess.run(
+                    [
+                        str(py_info.path),
+                        "-X",
+                        "utf8",
+                        "-m",
+                        "v3.comfy_send",
+                        "send",
+                        "--prompts-file",
+                        str(prompts_file),
+                        "--url",
+                        base_url,
+                        "--template",
+                        str(template_path),
+                        "--subfolder",
+                        "auto screening/v3auto/{date}",
+                        "--width",
+                        "896",
+                        "--height",
+                        "1152",
+                        "--seed",
+                        "42",
+                        "--json",
+                        "--json-progress",
+                    ],
+                    cwd=str(ws.repo_root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(sd_proc.returncode, 0, sd_proc.stderr)
+                self.assertIn("PROGRESS 50.0", sd_proc.stderr)
+                self.assertIn("PROGRESS 100.0", sd_proc.stderr)
+
+                sd_json = json.loads(sd_proc.stdout)
+                self.assertEqual(sd_json["queued"], 2)
+                self.assertEqual(sd_json["failed"], 0)
+                self.assertEqual(sd_json["total"], 2)
+                self.assertEqual(len(recorded), 2)
+
+                g0 = recorded[0]["prompt"]
+                self.assertNotIn("94", g0, "TextQueueLine must be removed")
+                self.assertNotIn("55", g0, "RuleBasedPromptModifier must be bypassed/removed")
+                self.assertEqual(g0["3"]["inputs"]["positive"], ["6", 0])
+                self.assertEqual(g0["6"]["inputs"]["text"], r"1girl, yuuka \(blue archive\), silver hair")
+                self.assertEqual(g0["5"]["inputs"]["width"], 896)
+                self.assertEqual(g0["5"]["inputs"]["height"], 1152)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_t1_fa7_04_retrain_folders_mark_scan_and_verify_staged_pass(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        reg.require("v3-lora-retrain")
+        assert py_info.path is not None
+
+        with TempWorkspace() as ws:
+            v3_dir = _v3_data_dir(ws)
+            suite_dir = v3_dir / "lm_lora_suite"
+            staged_dir = v3_dir / "lm_lora_suite_next"
+            cur_critic = ws.app_data_dir / "cur_critic.pt"
+            stg_critic = ws.app_data_dir / "stg_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, cur_critic)
+            shutil.copytree(suite_dir, staged_dir)
+            shutil.copy2(cur_critic, stg_critic)
+
+            # Seed isolated requests_*.jsonl so `scan` stays strictly inside ws.app_data_dir
+            req_dir = ws.app_data_dir / "com.kill9.comfyview" / "preference-lab" / "solo"
+            req_dir.mkdir(parents=True, exist_ok=True)
+            (req_dir / "requests_2026-10-15.jsonl").write_text("", encoding="utf-8")
+
+            # Seed sorted folder with _Keep / _Trash / root PNGs
+            batch_dir = ws.output_dir / "batch_sorted_01"
+            (batch_dir / "_Keep").mkdir(parents=True, exist_ok=True)
+            (batch_dir / "_Trash").mkdir(parents=True, exist_ok=True)
+            (batch_dir / "_Keep" / "k1.png").write_bytes(make_png(16, 16))
+            (batch_dir / "_Trash" / "t1.png").write_bytes(make_png(16, 16))
+            (batch_dir / "p1.png").write_bytes(make_png(16, 16))
+
+            env = _v3_env(ws, reg)
+
+            f_proc = subprocess.run(
+                [str(py_info.path), "-X", "utf8", "-m", "v3.lora_retrain", "folders", "--json"],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(f_proc.returncode, 0, f_proc.stderr)
+            f_json = json.loads(f_proc.stdout)
+            for key in ("active_model", "snapshots", "policy", "folders", "history"):
+                self.assertIn(key, f_json)
+
+            # Mark --done and verify DB + JSON response, then --undone
+            m_done = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "v3.lora_retrain",
+                    "mark",
+                    "--folder",
+                    str(batch_dir),
+                    "--done",
+                    "--json",
+                ],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(m_done.returncode, 0, m_done.stderr)
+            done_res = json.loads(m_done.stdout)
+            self.assertTrue(done_res["done"])
+            self.assertEqual(done_res["n_keep"], 1)
+            self.assertEqual(done_res["n_trash"], 1)
+            self.assertEqual(done_res["n_root"], 1)
+
+            db_path = v3_dir / "v3.sqlite"
+            con = sqlite3.connect(str(db_path))
+            try:
+                cnt = con.execute("SELECT COUNT(*) FROM sorted_folder").fetchone()[0]
+                self.assertEqual(cnt, 1)
+            finally:
+                con.close()
+
+            m_undone = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "v3.lora_retrain",
+                    "mark",
+                    "--folder",
+                    str(batch_dir),
+                    "--undone",
+                    "--json",
+                ],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(m_undone.returncode, 0, m_undone.stderr)
+            self.assertFalse(json.loads(m_undone.stdout)["done"])
+
+            # Verify scan CLI executes cleanly on isolated corpus
+            s_proc = subprocess.run(
+                [str(py_info.path), "-X", "utf8", "-m", "v3.lora_retrain", "scan", "--no-near-copies", "--json"],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(s_proc.returncode, 0, s_proc.stderr)
+            scan_json = json.loads(s_proc.stdout)
+            self.assertIn("policy", scan_json)
+            self.assertIn("checked_folders", scan_json)
+
+            # Verify offline safety gate passes for healthy metrics in isolated subprocess
+            gate_code = (
+                "import json, sys; "
+                "from v3.lora_retrain import verify_staged; "
+                "ok, reasons, sim = verify_staged("
+                "sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], "
+                "{'keep_nll': {'old': 2.2, 'new': 2.1}, 'dpo': {'skipped': False, 'pref_acc': 0.65}, "
+                "'critic': {'old_trash_auc': 0.75, 'new_trash_auc': 0.76, 'old_keep_auc': 0.74, 'new_keep_auc': 0.75}}, "
+                "device='cpu', sim_n=4, seed=20261129); "
+                "print(json.dumps({'ok': ok, 'reasons': reasons, 'sim': sim}))"
+            )
+            g_proc = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-X",
+                    "utf8",
+                    "-c",
+                    gate_code,
+                    str(suite_dir),
+                    str(staged_dir),
+                    str(cur_critic),
+                    str(stg_critic),
+                ],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(g_proc.returncode, 0, g_proc.stderr)
+            g_json = json.loads(g_proc.stdout)
+            self.assertTrue(g_json["ok"], f"Expected safety gate pass, got reasons={g_json['reasons']}")
+            self.assertEqual(g_json["reasons"], [])
+
+    def test_t1_fa7_05_retrain_snapshot_list_and_atomic_rollback(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        reg.require("v3-lora-retrain")
+        assert py_info.path is not None
+
+        with TempWorkspace() as ws:
+            v3_dir = _v3_data_dir(ws)
+            suite_dir = v3_dir / "lm_lora_suite"
+            suite_dir.mkdir(parents=True, exist_ok=True)
+            snap_name = "prev_20261129_120000"
+            snap_dir = suite_dir / snap_name
+            snap_dir.mkdir(parents=True, exist_ok=True)
+
+            active_files = {
+                "corpus.json": b'{"version": "active"}',
+                "best.pt": b"ACTIVE_BEST_WEIGHTS",
+                "lora_ts.pt": b"ACTIVE_TS",
+                "lora_keep.pt": b"ACTIVE_KEEP",
+                "lora_fail.pt": b"ACTIVE_FAIL",
+                "policy.json": b'{"exploit": {"w_ts": 0.9}}',
+            }
+            snap_files = {
+                "corpus.json": b'{"version": "snapshot"}',
+                "best.pt": b"SNAPSHOT_BEST_WEIGHTS",
+                "lora_ts.pt": b"SNAP_TS",
+                "lora_keep.pt": b"SNAP_KEEP",
+                "lora_fail.pt": b"SNAP_FAIL",
+                "policy.json": b'{"exploit": {"w_ts": 0.3}}',
+            }
+            for fname, data in active_files.items():
+                (suite_dir / fname).write_bytes(data)
+            for fname, data in snap_files.items():
+                (snap_dir / fname).write_bytes(data)
+
+            env = _v3_env(ws, reg)
+
+            f_proc = subprocess.run(
+                [str(py_info.path), "-X", "utf8", "-m", "v3.lora_retrain", "folders", "--json"],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(f_proc.returncode, 0, f_proc.stderr)
+            f_json = json.loads(f_proc.stdout)
+            snap_names = [s["name"] for s in f_json["snapshots"]]
+            self.assertIn(snap_name, snap_names)
+
+            rb_proc = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "v3.lora_retrain",
+                    "rollback",
+                    "--snapshot",
+                    snap_name,
+                    "--json",
+                ],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(rb_proc.returncode, 0, rb_proc.stderr)
+            rb_json = json.loads(rb_proc.stdout)
+            self.assertEqual(rb_json["status"], "rolled_back")
+            self.assertEqual(rb_json["restored"], snap_name)
+            self.assertTrue(str(rb_json["backup"]).startswith("prev_before_rollback_"))
+
+            for fname, expected in snap_files.items():
+                self.assertEqual((suite_dir / fname).read_bytes(), expected, fname)
+            backup_dir = suite_dir / rb_json["backup"]
+            self.assertTrue(backup_dir.is_dir())
+            for fname, old_bytes in active_files.items():
+                self.assertEqual((backup_dir / fname).read_bytes(), old_bytes, fname)
+
+            tmp_leftovers = [p.name for p in suite_dir.iterdir() if p.name.endswith(".tmp")]
+            self.assertEqual(tmp_leftovers, [], f"Found .tmp leftovers: {tmp_leftovers}")
+
+            con = sqlite3.connect(str(v3_dir / "v3.sqlite"))
+            try:
+                rows = con.execute(
+                    "SELECT status, snapshot_dir FROM retrain_history WHERE status = 'rollback'"
+                ).fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0][1], rb_json["backup"])
+            finally:
+                con.close()
+
+            # Also verify atomic critic + reranker rollback in isolated ws paths
+            ws_critic = ws.app_data_dir / "isolated_kb" / "failure_ml.pt"
+            ws_reranker = ws.app_data_dir / "isolated_kb" / "qwen_reranker.pt"
+            ws_critic.parent.mkdir(parents=True, exist_ok=True)
+            ws_critic.write_bytes(b"ACTIVE_CRITIC")
+            ws_reranker.write_bytes(b"ACTIVE_RERANKER")
+            snap2 = suite_dir / "prev_20261129_120500"
+            snap2.mkdir(parents=True, exist_ok=True)
+            for fname, data in snap_files.items():
+                (snap2 / fname).write_bytes(data)
+            (snap2 / "failure_ml.pt").write_bytes(b"SNAP_CRITIC")
+            (snap2 / "qwen_reranker.pt").write_bytes(b"SNAP_RERANKER")
+
+            rb_py = (
+                "import json, sys; "
+                "from v3.lora_retrain import rollback_snapshot; "
+                "from v3.store import connect; "
+                "res = rollback_snapshot(sys.argv[1], suite_dir=sys.argv[2], "
+                "critic_path=sys.argv[3], reranker_path=sys.argv[4], con=connect()); "
+                "print(json.dumps(res))"
+            )
+            rb2 = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-X",
+                    "utf8",
+                    "-c",
+                    rb_py,
+                    "prev_20261129_120500",
+                    str(suite_dir),
+                    str(ws_critic),
+                    str(ws_reranker),
+                ],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(rb2.returncode, 0, rb2.stderr)
+            self.assertEqual(ws_critic.read_bytes(), b"SNAP_CRITIC")
+            self.assertEqual(ws_reranker.read_bytes(), b"SNAP_RERANKER")
+            self.assertEqual(
+                [p.name for p in ws_critic.parent.iterdir() if p.name.endswith(".tmp")],
+                [],
+            )
+
+    def test_t1_fa7_06_v3_store_appdata_wal_isolation_and_prompt_engine_crate(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        reg.require("v3-produce")
+        cargo_info = reg.require("cargo")
+        reg.require("prompt-engine")
+        assert py_info.path is not None and cargo_info.path is not None
+
+        real_appdata = os.environ.get("APPDATA", "")
+        real_v3_db = (
+            Path(real_appdata) / "com.kill9.comfyview" / "preference-lab" / "v3" / "v3.sqlite"
+            if real_appdata
+            else None
+        )
+        before_mtime = real_v3_db.stat().st_mtime if real_v3_db and real_v3_db.exists() else None
+
+        with TempWorkspace() as ws:
+            env = _v3_env(ws, reg)
+            proc = subprocess.run(
+                [str(py_info.path), "-X", "utf8", "-m", "v3.jobs", "status"],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            iso_db = _v3_data_dir(ws) / "v3.sqlite"
+            self.assertTrue(iso_db.is_file(), f"Expected isolated v3.sqlite at {iso_db}")
+            con = sqlite3.connect(str(iso_db))
+            try:
+                mode = str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                self.assertEqual(mode, "wal")
+                tables = {
+                    r[0]
+                    for r in con.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                expected_tables = {
+                    "prompt",
+                    "render",
+                    "tagger",
+                    "label",
+                    "job",
+                    "generated_prompt",
+                    "sorted_folder",
+                    "retrain_history",
+                }
+                self.assertTrue(expected_tables.issubset(tables), f"Missing tables: {expected_tables - tables}")
+            finally:
+                con.close()
+
+            if before_mtime is not None and real_v3_db is not None:
+                self.assertEqual(real_v3_db.stat().st_mtime, before_mtime)
+
+            cargo_target = os.environ.get("COMFYVIEW_E2E_CARGO_TARGET_DIR", "").strip() or str(
+                reg.repo_root / "target_test_e2e"
+            )
+            cargo_env = ws.cargo_env({"CARGO_TARGET_DIR": cargo_target})
+            cargo_proc = subprocess.run(
+                [str(cargo_info.path), "test", "-p", "prompt-engine", "--lib"],
+                cwd=str(ws.repo_root),
+                env=cargo_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=300,
+                check=False,
+            )
+            self.assertEqual(
+                cargo_proc.returncode,
+                0,
+                f"cargo test -p prompt-engine --lib failed:\n{cargo_proc.stdout}\n{cargo_proc.stderr}",
+            )
+            self.assertIn("test result: ok", cargo_proc.stdout)
