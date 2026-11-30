@@ -19,28 +19,25 @@ export const splitCommaTrimNonEmpty = (input: string): string[] =>
 
 /** Remove unbalanced leading `{` or trailing `}` from a tag string (mirrors `comfy_core::paths::remove_unbalanced_braces`). */
 export const removeUnbalancedBraces = (s: string): string => {
-  const trimmed = s.trim();
-  if (!trimmed) return '';
-  const chars = Array.from(trimmed);
+  let cur = s.trim();
+  if (!cur) return '';
   for (;;) {
     let openCount = 0;
     let closeCount = 0;
-    for (const c of chars) {
+    for (const c of cur) {
       if (c === '{') openCount++;
       else if (c === '}') closeCount++;
     }
     if (openCount === closeCount) break;
-    let changed = false;
-    if (openCount > closeCount && chars[0] === '{') {
-      chars.shift();
-      changed = true;
-    } else if (closeCount > openCount && chars[chars.length - 1] === '}') {
-      chars.pop();
-      changed = true;
+    if (openCount > closeCount && cur.startsWith('{')) {
+      cur = cur.slice(1).trimStart();
+    } else if (closeCount > openCount && cur.endsWith('}')) {
+      cur = cur.slice(0, -1).trimEnd();
+    } else {
+      break;
     }
-    if (!changed) break;
   }
-  return chars.join('').trim();
+  return cur.trim();
 };
 
 const isControlChar = (ch: string): boolean => {

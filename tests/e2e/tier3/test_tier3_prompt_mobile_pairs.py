@@ -1537,6 +1537,24 @@ class TestTier3PromptMobilePairs(unittest.TestCase):
                     try:
                         cdp.call("Runtime.enable")
                         cdp.call("Page.enable")
+                        page_ready = False
+                        end_p = time.monotonic() + 10.0
+                        while time.monotonic() < end_p:
+                            try:
+                                st = cdp.eval_js(
+                                    """(() => ({
+                                        readyState: document.readyState,
+                                        authCount: document.querySelectorAll('#authList button, #authList .folder-row, #authList > *').length
+                                    }))()"""
+                                )
+                                if st and st.get("readyState") == "complete" and int(st.get("authCount") or 0) > 0:
+                                    page_ready = True
+                                    break
+                            except RuntimeError:
+                                pass
+                            time.sleep(0.1)
+                        self.assertTrue(page_ready, "Root folder list did not render in mobile SPA")
+
                         bg_card = cdp.eval_js(
                             "getComputedStyle(document.documentElement).getPropertyValue('--bg-card').trim()"
                         )
@@ -1555,17 +1573,28 @@ class TestTier3PromptMobilePairs(unittest.TestCase):
                         ready = False
                         end_r = time.monotonic() + 10.0
                         while time.monotonic() < end_r:
-                            info = cdp.eval_js(
-                                """(() => ({
-                                    hidden: document.getElementById('gridView')?.classList.contains('hidden') ?? true,
-                                    sortVal: document.getElementById('gridSort')?.value || '',
-                                    liveOn: document.getElementById('liveBtn')?.classList.contains('live-on') ?? false,
-                                    tiles: document.querySelectorAll('#grid .tile').length
-                                }))()"""
-                            )
-                            if info and not info["hidden"] and info["sortVal"] == "name" and info["liveOn"] and info["tiles"] >= 2:
-                                ready = True
-                                break
+                            try:
+                                info = cdp.eval_js(
+                                    """(() => ({
+                                        readyState: document.readyState,
+                                        hidden: document.getElementById('gridView')?.classList.contains('hidden') ?? true,
+                                        sortVal: document.getElementById('gridSort')?.value || '',
+                                        liveOn: document.getElementById('liveBtn')?.classList.contains('live-on') ?? false,
+                                        tiles: document.querySelectorAll('#grid .tile').length
+                                    }))()"""
+                                )
+                                if (
+                                    info
+                                    and info.get("readyState") == "complete"
+                                    and not info["hidden"]
+                                    and info["sortVal"] == "name"
+                                    and info["liveOn"]
+                                    and info["tiles"] >= 2
+                                ):
+                                    ready = True
+                                    break
+                            except RuntimeError:
+                                pass
                             time.sleep(0.1)
                         self.assertTrue(ready, "Mobile grid view did not initialize with sort=name & live=1")
 

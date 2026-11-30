@@ -116,6 +116,355 @@ pub fn read_metadata<P: AsRef<Path>>(path: P) -> Result<ImageMetadata, String> {
     extract_metadata_inner(path.as_ref(), false).map(|e| e.metadata)
 }
 
+/// Strictly verify container integrity (PNG chunk CRCs & `IEND`, JPEG framing & `EOI`,
+/// WebP RIFF bounds & chunks) before returning extracted metadata. Never falls back to
+/// `brute_force_search` and returns `Err` for empty, truncated, corrupt, or unsupported files.
+pub fn read_metadata_verified(path: &Path) -> Result<ImageMetadata, String> {
+    let mut file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat file: {}", e))?
+        .len();
+    if file_len == 0 {
+        return Err("Empty image file".to_string());
+    }
+
+    let mut head = [0u8; 12];
+    let head_read = {
+        let mut total = 0usize;
+        while total < head.len() {
+            match file.read(&mut head[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("Failed to read file header: {}", e)),
+            }
+        }
+        total
+    };
+
+    if head_read >= 8 && head[..8] == [137, 80, 78, 71, 13, 10, 26, 10] {
+        file.seek(SeekFrom::Start(8))
+            .map_err(|e| format!("Failed to seek PNG: {}", e))?;
+        return read_png_verified(file, file_len);
+    }
+
+    if head_read >= 2 && head[0] == 0xff && head[1] == 0xd8 {
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("Failed to rewind JPEG: {}", e))?;
+        let mut buf = Vec::with_capacity(file_len as usize);
+        file.read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read JPEG: {}", e))?;
+        return read_jpeg_verified(&buf);
+    }
+
+    if head_read >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("Failed to rewind WebP: {}", e))?;
+        let mut buf = Vec::with_capacity(file_len as usize);
+        file.read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read WebP: {}", e))?;
+        return read_webp_verified(&buf);
+    }
+
+    Err("Unsupported or unrecognized image format".to_string())
+}
+
+fn read_png_verified(file: File, file_len: u64) -> Result<ImageMetadata, String> {
+    const MAX_TEXT_CHUNK: u32 = 64 * 1024 * 1024;
+    let mut reader = BufReader::new(file);
+    let mut pos: u64 = 8;
+    let mut chunks: HashMap<String, String> = HashMap::new();
+    let mut saw_ihdr = false;
+    let mut saw_iend = false;
+    let mut scratch = [0u8; 64 * 1024];
+
+    while pos < file_len {
+        let mut header = [0u8; 8];
+        reader
+            .read_exact(&mut header)
+            .map_err(|e| format!("Truncated PNG chunk header: {}", e))?;
+        pos += 8;
+
+        let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let kind = [header[4], header[5], header[6], header[7]];
+        if !kind.iter().all(|b| b.is_ascii_alphabetic()) {
+            return Err("Invalid PNG chunk type".to_string());
+        }
+
+        let needed = u64::from(length) + 4;
+        let Some(next_pos) = pos.checked_add(needed) else {
+            return Err("PNG chunk length overflow".to_string());
+        };
+        if next_pos > file_len {
+            return Err(format!(
+                "Truncated or implausible PNG {} chunk (length {})",
+                String::from_utf8_lossy(&kind),
+                length
+            ));
+        }
+
+        if &kind == b"IHDR" {
+            if length != 13 {
+                return Err(format!("Invalid PNG IHDR length: {}", length));
+            }
+            saw_ihdr = true;
+        } else if !saw_ihdr {
+            return Err("PNG missing leading IHDR chunk".to_string());
+        }
+
+        if &kind == b"IEND" && length != 0 {
+            return Err(format!("Invalid PNG IEND length: {}", length));
+        }
+
+        let mut crc = flate2::Crc::new();
+        crc.update(&kind);
+
+        if matches!(&kind, b"tEXt" | b"iTXt" | b"zTXt") {
+            if length > MAX_TEXT_CHUNK {
+                return Err("PNG text chunk exceeds size limit".to_string());
+            }
+            let mut data = vec![0u8; length as usize];
+            reader
+                .read_exact(&mut data)
+                .map_err(|e| format!("Truncated PNG text chunk: {}", e))?;
+            crc.update(&data);
+            if let Some(key) = data.split(|&b| b == 0).next() {
+                let key = String::from_utf8_lossy(key).to_string();
+                let kind_str = std::str::from_utf8(&kind).unwrap_or("");
+                if let Some(text) = parse_png_chunk(kind_str, &data) {
+                    chunks.entry(key).or_insert(text);
+                }
+            }
+        } else {
+            let mut remaining = length as usize;
+            while remaining > 0 {
+                let to_read = remaining.min(scratch.len());
+                reader
+                    .read_exact(&mut scratch[..to_read])
+                    .map_err(|e| format!("Truncated PNG chunk payload: {}", e))?;
+                crc.update(&scratch[..to_read]);
+                remaining -= to_read;
+            }
+        }
+
+        let mut crc_bytes = [0u8; 4];
+        reader
+            .read_exact(&mut crc_bytes)
+            .map_err(|e| format!("Truncated PNG chunk CRC: {}", e))?;
+        let expected_crc = u32::from_be_bytes(crc_bytes);
+        let actual_crc = crc.sum();
+        if actual_crc != expected_crc {
+            return Err(format!(
+                "Corrupt PNG chunk CRC in {}: expected {:#010x}, got {:#010x}",
+                String::from_utf8_lossy(&kind),
+                expected_crc,
+                actual_crc
+            ));
+        }
+
+        pos = next_pos;
+        if &kind == b"IEND" {
+            saw_iend = true;
+            break;
+        }
+    }
+
+    if !saw_ihdr {
+        return Err("Corrupt PNG: missing IHDR chunk".to_string());
+    }
+    if !saw_iend {
+        return Err("Truncated PNG: missing IEND chunk".to_string());
+    }
+
+    Ok(metadata_from_chunks(&chunks, graph_fallback_enabled()).unwrap_or_default())
+}
+
+pub(crate) fn verify_jpeg_container(buf: &[u8]) -> Result<(), String> {
+    if buf.len() < 4 || buf[0] != 0xff || buf[1] != 0xd8 {
+        return Err("Invalid JPEG signature".to_string());
+    }
+
+    let mut i = 2usize;
+    let mut saw_sos = false;
+    let mut saw_eoi = false;
+
+    while i < buf.len() {
+        if buf[i] != 0xff {
+            return Err("Corrupt JPEG marker framing".to_string());
+        }
+        while i < buf.len() && buf[i] == 0xff {
+            i += 1;
+        }
+        if i >= buf.len() {
+            return Err("Truncated JPEG marker".to_string());
+        }
+        let marker = buf[i];
+        i += 1;
+
+        if marker == 0x00 {
+            return Err("Invalid stuffed 0xFF00 outside JPEG scan data".to_string());
+        }
+        if marker == 0xd9 {
+            saw_eoi = true;
+            break;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+
+        if i + 2 > buf.len() {
+            return Err("Truncated JPEG segment length".to_string());
+        }
+        let seg_len = u16::from_be_bytes([buf[i], buf[i + 1]]) as usize;
+        if seg_len < 2 {
+            return Err("Invalid JPEG segment length".to_string());
+        }
+        let Some(seg_end) = i.checked_add(seg_len) else {
+            return Err("JPEG segment length overflow".to_string());
+        };
+        if seg_end > buf.len() {
+            return Err("Truncated JPEG segment".to_string());
+        }
+        i = seg_end;
+
+        if marker == 0xda {
+            saw_sos = true;
+            // Scan entropy-coded data until a real marker (not 0x00 stuffing or RST0..RST7).
+            loop {
+                let Some(rel_ff) = buf[i..].iter().position(|&b| b == 0xff) else {
+                    return Err("Truncated JPEG scan data (missing EOI)".to_string());
+                };
+                i += rel_ff;
+                while i < buf.len() && buf[i] == 0xff {
+                    i += 1;
+                }
+                if i >= buf.len() {
+                    return Err("Truncated JPEG at trailing 0xFF (missing EOI)".to_string());
+                }
+                let next_marker = buf[i];
+                if next_marker == 0x00 || (0xd0..=0xd7).contains(&next_marker) {
+                    i += 1;
+                    continue;
+                }
+                // Rewind one byte onto the preceding 0xFF for the outer marker loop.
+                i -= 1;
+                break;
+            }
+        }
+    }
+
+    if !saw_sos || !saw_eoi {
+        return Err("Incomplete JPEG container (missing SOS or EOI)".to_string());
+    }
+
+    Ok(())
+}
+
+fn read_jpeg_verified(buf: &[u8]) -> Result<ImageMetadata, String> {
+    verify_jpeg_container(buf)?;
+    let chunks = extract_jpeg_chunks(buf);
+    Ok(metadata_from_chunks(&chunks, graph_fallback_enabled()).unwrap_or_default())
+}
+
+pub(crate) fn verify_webp_container(buf: &[u8]) -> Result<usize, String> {
+    if buf.len() < 12 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"WEBP" {
+        return Err("Invalid WebP RIFF header".to_string());
+    }
+    let riff_size = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+    if riff_size < 4 {
+        return Err("Invalid WebP RIFF size".to_string());
+    }
+    let Some(riff_end) = riff_size.checked_add(8) else {
+        return Err("WebP RIFF size overflow".to_string());
+    };
+    if riff_end > buf.len() {
+        return Err("Truncated WebP RIFF container".to_string());
+    }
+
+    let mut at = 12usize;
+    let mut saw_image_chunk = false;
+    while at < riff_end {
+        if at + 8 > riff_end {
+            return Err("Truncated WebP chunk header".to_string());
+        }
+        let fourcc = &buf[at..at + 4];
+        let chunk_size =
+            u32::from_le_bytes([buf[at + 4], buf[at + 5], buf[at + 6], buf[at + 7]]) as usize;
+        let data_start = at + 8;
+        let Some(data_end) = data_start.checked_add(chunk_size) else {
+            return Err("WebP chunk size overflow".to_string());
+        };
+        if data_end > riff_end {
+            return Err("Truncated WebP chunk payload".to_string());
+        }
+
+        if !matches!(
+            fourcc,
+            b"VP8 " | b"VP8L" | b"VP8X" | b"EXIF" | b"XMP " | b"ICCP" | b"ALPH" | b"ANIM" | b"ANMF"
+        ) {
+            return Err(format!(
+                "Unsupported or corrupt WebP chunk FourCC: {:?}",
+                String::from_utf8_lossy(fourcc)
+            ));
+        }
+
+        match fourcc {
+            b"VP8X" => {
+                if chunk_size != 10 {
+                    return Err("Invalid WebP VP8X chunk size".to_string());
+                }
+                saw_image_chunk = true;
+            }
+            b"VP8L" => {
+                if chunk_size < 5 || buf[data_start] != 0x2f {
+                    return Err("Invalid WebP VP8L bitstream header".to_string());
+                }
+                saw_image_chunk = true;
+            }
+            b"VP8 " => {
+                if chunk_size < 3 {
+                    return Err("Invalid WebP VP8 bitstream header".to_string());
+                }
+                saw_image_chunk = true;
+            }
+            _ => {}
+        }
+
+        let padded_end = data_end.saturating_add(chunk_size & 1);
+        at = if padded_end <= riff_end {
+            padded_end
+        } else {
+            data_end
+        };
+    }
+
+    if !saw_image_chunk {
+        return Err("Corrupt WebP: no VP8/VP8L/VP8X chunk".to_string());
+    }
+
+    Ok(riff_end)
+}
+
+pub(crate) fn validate_image_container_bytes(bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("Empty image file".to_string());
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        return verify_jpeg_container(bytes);
+    }
+    if bytes.starts_with(b"RIFF") {
+        return verify_webp_container(bytes).map(|_| ());
+    }
+    Ok(())
+}
+
+fn read_webp_verified(buf: &[u8]) -> Result<ImageMetadata, String> {
+    let riff_end = verify_webp_container(buf)?;
+    let chunks = extract_webp_chunks(&buf[..riff_end]);
+    Ok(metadata_from_chunks(&chunks, graph_fallback_enabled()).unwrap_or_default())
+}
+
 pub fn extract_metadata<P: AsRef<Path>>(path: P) -> Result<ExtractedImageMeta, String> {
     extract_metadata_inner(path.as_ref(), true)
 }
@@ -2079,5 +2428,171 @@ mod tests {
         assert_eq!((jmeta.width, jmeta.height), (80, 40));
         assert_eq!(jmeta.metadata.prompt.as_deref(), Some("1girl, jpeg_ok"));
         assert_eq!(jmeta.metadata.steps, Some(18));
+    }
+
+    fn verified_png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc.sum().to_be_bytes());
+        out
+    }
+
+    fn valid_crc_png(chunks: &[(&str, &str)]) -> Vec<u8> {
+        let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&16u32.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&16u32.to_be_bytes());
+        ihdr[8] = 8; // bit depth
+        ihdr[9] = 6; // RGBA
+        png.extend(verified_png_chunk(b"IHDR", &ihdr));
+        for (key, text) in chunks {
+            let mut data = key.as_bytes().to_vec();
+            data.push(0);
+            data.extend_from_slice(text.as_bytes());
+            png.extend(verified_png_chunk(b"tEXt", &data));
+        }
+        png.extend(verified_png_chunk(b"IDAT", &[0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01]));
+        png.extend(verified_png_chunk(b"IEND", &[]));
+        png
+    }
+
+    #[test]
+    fn read_metadata_verified_accepts_valid_png_jpeg_and_webp() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Valid PNG with metadata (and trailing iTXt after IDAT)
+        let png_path = dir.path().join("valid.png");
+        let mut png_bytes = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&32u32.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&32u32.to_be_bytes());
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+        png_bytes.extend(verified_png_chunk(b"IHDR", &ihdr));
+        png_bytes.extend(verified_png_chunk(b"IDAT", &[1, 2, 3, 4]));
+        png_bytes.extend(verified_png_chunk(
+            b"iTXt",
+            &itxt("parameters", "1girl, verified\nSteps: 20", false, "", ""),
+        ));
+        png_bytes.extend(verified_png_chunk(b"IEND", &[]));
+        std::fs::write(&png_path, png_bytes).unwrap();
+        let pmeta = read_metadata_verified(&png_path).unwrap();
+        assert_eq!(pmeta.prompt.as_deref(), Some("1girl, verified"));
+        assert_eq!(pmeta.steps, Some(20));
+
+        // Plain PNG with no text chunks is valid and returns empty metadata
+        let plain_png = dir.path().join("plain.png");
+        std::fs::write(&plain_png, valid_crc_png(&[])).unwrap();
+        assert_eq!(read_metadata_verified(&plain_png).unwrap().prompt, None);
+
+        // 2. Valid JPEG with EXIF
+        let jpg_path = dir.path().join("valid.jpg");
+        let jimg = image::RgbImage::new(16, 16);
+        let mut jpg_bytes = Vec::new();
+        jimg.write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let mut jp = Jpeg::from_bytes(jpg_bytes.into()).unwrap();
+        jp.set_exif(Some(Bytes::from(crate::convert::build_exif_bytes(
+            "",
+            "",
+            "1girl, jpeg_verified\nSteps: 12",
+        ))));
+        std::fs::write(&jpg_path, jp.encoder().bytes().as_ref()).unwrap();
+        let jmeta = read_metadata_verified(&jpg_path).unwrap();
+        assert_eq!(jmeta.prompt.as_deref(), Some("1girl, jpeg_verified"));
+        assert_eq!(jmeta.steps, Some(12));
+
+        // 3. Valid WebP with EXIF
+        let webp_path = dir.path().join("valid.webp");
+        let wimg = image::RgbImage::new(16, 16);
+        let raw_webp = webp::Encoder::from_rgb(wimg.as_raw(), 16, 16)
+            .encode_simple(true, 75.0)
+            .unwrap()
+            .to_vec();
+        let mut wp = WebP::from_bytes(raw_webp.into()).unwrap();
+        wp.set_exif(Some(Bytes::from(crate::convert::build_exif_bytes(
+            "",
+            "",
+            "1girl, webp_verified\nSteps: 15",
+        ))));
+        std::fs::write(&webp_path, wp.encoder().bytes().as_ref()).unwrap();
+        let wmeta = read_metadata_verified(&webp_path).unwrap();
+        assert_eq!(wmeta.prompt.as_deref(), Some("1girl, webp_verified"));
+        assert_eq!(wmeta.steps, Some(15));
+    }
+
+    #[test]
+    fn read_metadata_verified_rejects_bad_crc_truncated_and_corrupt_files() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Bad CRC-32 on tEXt chunk (even though structure and IEND are intact)
+        let bad_crc_path = dir.path().join("bad_crc.png");
+        let mut bad_crc = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&16u32.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&16u32.to_be_bytes());
+        bad_crc.extend(verified_png_chunk(b"IHDR", &ihdr));
+        let mut bad_text = verified_png_chunk(b"tEXt", b"parameters\0corrupt crc prompt");
+        let last = bad_text.len() - 1;
+        bad_text[last] ^= 0xFF;
+        bad_crc.extend(bad_text);
+        bad_crc.extend(verified_png_chunk(b"IDAT", &[1, 2, 3, 4]));
+        bad_crc.extend(verified_png_chunk(b"IEND", &[]));
+        std::fs::write(&bad_crc_path, &bad_crc).unwrap();
+        let err = read_metadata_verified(&bad_crc_path).unwrap_err();
+        assert!(err.contains("CRC"), "expected CRC error, got: {err}");
+
+        // 2. Truncated PNG (mid-chunk) & PNG missing IEND & implausible chunk length
+        let valid = valid_crc_png(&[("parameters", "1girl, test")]);
+        let trunc_mid = dir.path().join("trunc_mid.png");
+        std::fs::write(&trunc_mid, &valid[..40]).unwrap();
+        assert!(read_metadata_verified(&trunc_mid).is_err());
+
+        let no_iend = dir.path().join("no_iend.png");
+        std::fs::write(&no_iend, &valid[..valid.len() - 12]).unwrap();
+        assert!(read_metadata_verified(&no_iend).is_err());
+
+        let bogus_len = dir.path().join("bogus_len.png");
+        let mut bogus = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        bogus.extend(verified_png_chunk(b"IHDR", &ihdr));
+        bogus.extend_from_slice(&0x7FFF_FFFFu32.to_be_bytes());
+        bogus.extend_from_slice(b"tEXtparameters\0oops");
+        std::fs::write(&bogus_len, bogus).unwrap();
+        assert!(read_metadata_verified(&bogus_len).is_err());
+
+        // 3. Truncated JPEG (missing EOI)
+        let jimg = image::RgbImage::new(16, 16);
+        let mut jpg_bytes = Vec::new();
+        jimg.write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let trunc_jpg = dir.path().join("trunc.jpg");
+        std::fs::write(&trunc_jpg, &jpg_bytes[..jpg_bytes.len() - 2]).unwrap();
+        assert!(read_metadata_verified(&trunc_jpg).is_err());
+
+        // 4. Truncated WebP (RIFF size exceeds file length)
+        let wimg = image::RgbImage::new(16, 16);
+        let mut raw_webp = webp::Encoder::from_rgb(wimg.as_raw(), 16, 16)
+            .encode_simple(true, 75.0)
+            .unwrap()
+            .to_vec();
+        let inflated = (u32::from_le_bytes([raw_webp[4], raw_webp[5], raw_webp[6], raw_webp[7]]) + 512)
+            .to_le_bytes();
+        raw_webp[4..8].copy_from_slice(&inflated);
+        let trunc_webp = dir.path().join("trunc.webp");
+        std::fs::write(&trunc_webp, &raw_webp).unwrap();
+        assert!(read_metadata_verified(&trunc_webp).is_err());
+
+        // 5. Empty file and corrupt non-image bytes (even containing "parameters" text)
+        let empty = dir.path().join("empty.png");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(read_metadata_verified(&empty).is_err());
+
+        let garbage = dir.path().join("garbage.png");
+        std::fs::write(&garbage, b"NOT_AN_IMAGE parameters\0 1girl, secret").unwrap();
+        assert!(read_metadata_verified(&garbage).is_err());
     }
 }

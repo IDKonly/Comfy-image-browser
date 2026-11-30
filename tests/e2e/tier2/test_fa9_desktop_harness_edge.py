@@ -18,27 +18,7 @@ from tests.e2e.lib.workspace import TempWorkspace, e2e_test, repo_root
 
 
 def _cargo_env(ws: TempWorkspace, extra: dict[str, str] | None = None) -> dict[str, str]:
-    merged: dict[str, str] = {}
-    rustup_home = os.environ.get("RUSTUP_HOME", "").strip() or str(Path.home() / ".rustup")
-    cargo_home = os.environ.get("CARGO_HOME", "").strip() or str(Path.home() / ".cargo")
-    if Path(rustup_home).is_dir():
-        merged["RUSTUP_HOME"] = rustup_home
-    if Path(cargo_home).is_dir():
-        merged["CARGO_HOME"] = cargo_home
-    out = ws.env(merged)
-    for key in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
-        val = os.environ.get(key)
-        if val:
-            out[key] = val
-    out.setdefault("SCCACHE_SERVER_PORT", "4231")
-    if not out["SCCACHE_SERVER_PORT"].strip():
-        out["SCCACHE_SERVER_PORT"] = "4231"
-    sccache_dir = os.environ.get("SCCACHE_DIR", "").strip()
-    if sccache_dir:
-        out["SCCACHE_DIR"] = sccache_dir
-    if extra:
-        out.update(extra)
-    return out
+    return ws.cargo_env(extra)
 
 
 def _node_cmd(info: TargetInfo, tool_name: str, *args: str) -> list[str]:
@@ -271,7 +251,12 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
 
             s_oracle = SettingsOracle(ws.app_data_dir)
             s_oracle.assert_no_temp_artifacts()
-            self.assertEqual(s_oracle.data.get("viewer", {}).get("viewMode"), "Compare")
+            viewer = s_oracle.data.get("viewer", {})
+            self.assertTrue(
+                viewer.get("viewMode") == "Compare"
+                or (viewer.get("viewMode") == "Batch" and viewer.get("batchSubMode") == "compare"),
+                f"Expected Compare mode persisted in settings.json, got viewer={viewer!r}",
+            )
             self.assertTrue(s_oracle.data.get("viewer", {}).get("compareFollow"))
             self.assertAlmostEqual(
                 float(s_oracle.data.get("workshop", {}).get("threshold", 0.0)),

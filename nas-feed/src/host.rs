@@ -139,21 +139,34 @@ impl Inner {
         }
 
         for chunk in todo.chunks(200) {
-            let read: Vec<(&str, i64, Option<String>)> = chunk
-                .iter()
-                .map(|(name, mtime)| {
-                    let prompt = comfy_core::metadata::read_metadata(Path::new(folder).join(name))
-                        .ok()
-                        .and_then(|m| m.prompt);
-                    (name.as_str(), *mtime, prompt)
-                })
-                .collect();
+            let mut verified_ok: Vec<(&str, i64, Option<String>)> = Vec::new();
+            let mut failed: Vec<&str> = Vec::new();
+            for (name, mtime) in chunk {
+                let path = Path::new(folder).join(name);
+                match comfy_core::metadata::read_metadata_verified(&path) {
+                    Ok(m) => verified_ok.push((name.as_str(), *mtime, m.prompt)),
+                    Err(_) => {
+                        if cached.contains_key(name) {
+                            failed.push(name.as_str());
+                        }
+                    }
+                }
+            }
+            if verified_ok.is_empty() && failed.is_empty() {
+                continue;
+            }
             let mut db = self.db.lock().unwrap();
             if let Ok(tx) = db.transaction() {
-                for (name, mtime, prompt) in read {
+                for (name, mtime, prompt) in verified_ok {
                     let _ = tx.execute(
                         "INSERT OR REPLACE INTO prompts (folder, name, mtime, prompt) VALUES (?1, ?2, ?3, ?4)",
                         params![folder, name, mtime, prompt],
+                    );
+                }
+                for name in failed {
+                    let _ = tx.execute(
+                        "DELETE FROM prompts WHERE folder = ?1 AND name = ?2",
+                        params![folder, name],
                     );
                 }
                 let _ = tx.commit();
@@ -247,7 +260,7 @@ impl FeedHost for NasHost {
     }
 
     fn read_metadata(&self, path: &Path) -> Result<comfy_core::types::ImageMetadata, String> {
-        comfy_core::metadata::read_metadata(path)
+        comfy_core::metadata::read_metadata_verified(path)
     }
 
     fn thumbnail_file(&self, path: &str, size: u32) -> Result<PathBuf, String> {
@@ -352,5 +365,45 @@ mod tests {
         assert_eq!(after.len(), 1);
         host.wait_for_index(folder);
         assert_eq!(host.inner.cached(&folder_key(folder)).len(), 1);
+    }
+
+    #[test]
+    fn corrupt_png_returns_err_and_is_not_cached_as_sfw() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = NasHost::open(&tmp.path().join("p.db")).unwrap();
+        let dir = tmp.path().join("out");
+        fs::create_dir_all(&dir).unwrap();
+
+        let good_path = dir.join("good.png");
+        png(&good_path);
+
+        // Corrupt PNG: valid PNG signature + IHDR + tEXt with corrupted CRC + IDAT + IEND
+        let bad_path = dir.join("corrupt.png");
+        let mut raw = fs::read(&good_path).unwrap();
+        // Flip the last byte of the first chunk's CRC (right after PNG sig 8 + IHDR len 4 + type 4 + 13 data = 29, CRC at 29..33)
+        raw[32] ^= 0xFF;
+        fs::write(&bad_path, &raw).unwrap();
+
+        assert!(host.read_metadata(&good_path).is_ok());
+        assert!(host.read_metadata(&bad_path).is_err());
+
+        let folder = dir.to_str().unwrap();
+        let _ = host.folder_prompts(folder);
+        host.wait_for_index(folder);
+
+        let cached = host.inner.cached(&folder_key(folder));
+        assert!(cached.contains_key("good.png"));
+        assert!(
+            !cached.contains_key("corrupt.png"),
+            "corrupt PNG must not be cached with prompt = NULL"
+        );
+
+        let prompts = host.folder_prompts(folder);
+        host.wait_for_index(folder);
+        let bad_norm = comfy_core::normalize_path(&bad_path.to_string_lossy());
+        assert!(
+            !prompts.contains_key(&bad_norm),
+            "corrupt PNG must not appear in folder_prompts as Some(None)"
+        );
     }
 }

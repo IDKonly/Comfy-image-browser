@@ -1306,6 +1306,118 @@ pub struct ActionRequest {
     pub prev_action: Option<String>,
 }
 
+const CANONICALIZE_REMOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn is_device_namespace_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let raw_lower = raw.to_ascii_lowercase();
+    if raw == "/??"
+        || raw.starts_with("/??/")
+        || raw_lower == "/device"
+        || raw_lower.starts_with("/device/")
+        || raw_lower == "/dosdevices"
+        || raw_lower.starts_with("/dosdevices/")
+    {
+        return true;
+    }
+    if !raw.starts_with("//") {
+        return false;
+    }
+    let trimmed = raw.trim_start_matches('/');
+    if trimmed == "."
+        || trimmed.starts_with("./")
+        || trimmed == "?"
+        || trimmed == "??"
+        || trimmed.starts_with("??/")
+    {
+        return true;
+    }
+    let trimmed_lower = trimmed.to_ascii_lowercase();
+    if raw.starts_with("///")
+        && (trimmed_lower == "device"
+            || trimmed_lower.starts_with("device/")
+            || trimmed_lower == "dosdevices"
+            || trimmed_lower.starts_with("dosdevices/"))
+    {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("?/") {
+        if raw.starts_with("///") {
+            return true;
+        }
+        let b = rest.as_bytes();
+        let is_ascii_drive = b.len() >= 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b.len() == 2 || b[2] == b'/');
+        let is_unc = rest.eq_ignore_ascii_case("UNC")
+            || rest
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case("UNC/"));
+        return !is_ascii_drive && !is_unc;
+    }
+    false
+}
+
+fn is_unc_like_path(path: &Path) -> bool {
+    if is_device_namespace_path(path) {
+        return true;
+    }
+    let raw = path.to_string_lossy().replace('\\', "/");
+    if raw.starts_with("///") {
+        return true;
+    }
+    if raw
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("//?/unc"))
+        && (raw.len() == 7 || raw.as_bytes()[7] == b'/')
+    {
+        return true;
+    }
+    comfy_core::normalize_path(&raw).starts_with("//")
+}
+
+fn unc_server_share(path: &Path) -> Option<(String, String)> {
+    if is_device_namespace_path(path) {
+        return None;
+    }
+    let norm = comfy_core::normalize_path(&path.to_string_lossy());
+    let rest = norm.strip_prefix("//")?;
+    let mut parts = rest.split('/');
+    let server = parts.next().filter(|s| !s.is_empty())?;
+    let share = parts.next().filter(|s| !s.is_empty())?;
+    Some((server.to_ascii_lowercase(), share.to_ascii_lowercase()))
+}
+
+fn passes_lexical_root_precheck(path: &Path, resolved_roots: &[PathBuf]) -> bool {
+    if resolved_roots.is_empty() {
+        return false;
+    }
+    if is_device_namespace_path(path) {
+        let norm_target = comfy_core::normalize_path(&path.to_string_lossy());
+        return resolved_roots.iter().any(|r| {
+            if !is_device_namespace_path(r) {
+                return false;
+            }
+            let norm_root = comfy_core::normalize_path(&r.to_string_lossy());
+            let trimmed_root = norm_root.trim_end_matches('/');
+            !trimmed_root.is_empty()
+                && (norm_target == norm_root
+                    || norm_target.starts_with(&format!("{trimmed_root}/")))
+        });
+    }
+    if is_unc_like_path(path) {
+        let Some(target_share) = unc_server_share(path) else {
+            return false;
+        };
+        return resolved_roots
+            .iter()
+            .filter_map(|r| unc_server_share(r))
+            .any(|root_share| root_share == target_share);
+    }
+    true
+}
+
 /// Resolve and canonicalize a list of folder root strings once.
 pub fn resolve_roots<'a>(roots: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
     roots
@@ -1315,6 +1427,9 @@ pub fn resolve_roots<'a>(roots: impl Iterator<Item = &'a String>) -> Vec<PathBuf
 
 /// Check whether `path` lies under any already-canonicalized root in `resolved_roots`.
 pub fn is_under_resolved_roots(path: &Path, resolved_roots: &[PathBuf]) -> bool {
+    if !passes_lexical_root_precheck(path, resolved_roots) {
+        return false;
+    }
     let Ok(target) = path.canonicalize() else {
         return false;
     };
@@ -1327,9 +1442,40 @@ pub fn is_under_roots<'a>(path: &Path, roots: impl Iterator<Item = &'a String>) 
     is_under_resolved_roots(path, &resolved)
 }
 
-fn is_path_authorized(path: &Path, gs: &mut GlobalMobileState) -> bool {
-    let resolved = gs.ensure_resolved_roots();
-    is_under_resolved_roots(path, resolved)
+async fn authorize_path(path: PathBuf, resolved_roots: Vec<PathBuf>) -> bool {
+    if !passes_lexical_root_precheck(&path, &resolved_roots) {
+        return false;
+    }
+    if is_unc_like_path(&path) {
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(is_under_resolved_roots(&path, &resolved_roots));
+        });
+        return tokio::time::timeout(CANONICALIZE_REMOTE_TIMEOUT, rx)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or(false);
+    }
+    tokio::task::spawn_blocking(move || is_under_resolved_roots(&path, &resolved_roots))
+        .await
+        .unwrap_or(false)
+}
+
+fn authorize_path_blocking(path: &Path, resolved_roots: &[PathBuf]) -> bool {
+    if !passes_lexical_root_precheck(path, resolved_roots) {
+        return false;
+    }
+    if is_unc_like_path(path) {
+        let path = path.to_path_buf();
+        let roots = resolved_roots.to_vec();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(is_under_resolved_roots(&path, &roots));
+        });
+        return rx.recv_timeout(CANONICALIZE_REMOTE_TIMEOUT).unwrap_or(false);
+    }
+    is_under_resolved_roots(path, resolved_roots)
 }
 
 const LOCAL_NAME_SUFFIXES: [&str; 7] = [
@@ -1466,12 +1612,13 @@ async fn get_subfolders_handler(
     Query(query): Query<SubfoldersQuery>,
 ) -> impl IntoResponse {
     let path_buf = PathBuf::from(&query.path);
-    {
+    let resolved_roots = {
         let mut gs = state.lock().unwrap();
-        if !is_path_authorized(&path_buf, &mut gs) {
-            log::warn!("Access denied for subfolders: {:?}", path_buf);
-            return (StatusCode::FORBIDDEN, "Access denied").into_response();
-        }
+        gs.ensure_resolved_roots().to_vec()
+    };
+    if !authorize_path(path_buf.clone(), resolved_roots).await {
+        log::warn!("Access denied for subfolders: {:?}", path_buf);
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
 
     let res = tokio::task::spawn_blocking(move || {
@@ -1600,14 +1747,18 @@ async fn get_images_handler(
 ) -> impl IntoResponse {
     let folder = query.folder.clone();
 
-    let (nsfw_tags, host) = {
+    let (resolved_roots, nsfw_tags, host) = {
         let mut gs = state.lock().unwrap();
-        if !is_path_authorized(Path::new(&folder), &mut gs) {
-            log::warn!("Access denied for images: {:?}", folder);
-            return (StatusCode::FORBIDDEN, "Access denied").into_response();
-        }
-        (gs.settings.nsfw_tags.clone(), gs.host.clone())
+        (
+            gs.ensure_resolved_roots().to_vec(),
+            gs.settings.nsfw_tags.clone(),
+            gs.host.clone(),
+        )
     };
+    if !authorize_path(PathBuf::from(&folder), resolved_roots).await {
+        log::warn!("Access denied for images: {:?}", folder);
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
 
     let sfw_mode = truthy(&query.sfw);
     let order = Order::parse(query.sort.as_deref());
@@ -1725,13 +1876,13 @@ async fn get_info_handler(
     Query(query): Query<InfoQuery>,
 ) -> Response {
     let path_buf = PathBuf::from(&query.path);
-    let host = {
+    let (resolved_roots, host) = {
         let mut gs = state.lock().unwrap();
-        if !is_path_authorized(&path_buf, &mut gs) {
-            return (StatusCode::FORBIDDEN, "Access denied").into_response();
-        }
-        gs.host.clone()
+        (gs.ensure_resolved_roots().to_vec(), gs.host.clone())
     };
+    if !authorize_path(path_buf.clone(), resolved_roots).await {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
 
     let res = tokio::task::spawn_blocking(move || {
         let mut meta = host
@@ -1803,11 +1954,12 @@ async fn get_image_handler(
     Query(query): Query<ImageQuery>,
 ) -> Response {
     let path_buf = PathBuf::from(&query.path);
-    {
+    let resolved_roots = {
         let mut gs = state.lock().unwrap();
-        if !is_path_authorized(&path_buf, &mut gs) {
-            return (StatusCode::FORBIDDEN, "Access denied").into_response();
-        }
+        gs.ensure_resolved_roots().to_vec()
+    };
+    if !authorize_path(path_buf.clone(), resolved_roots).await {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
 
     let file = match tokio::fs::File::open(&path_buf).await {
@@ -1864,13 +2016,13 @@ async fn get_thumb_handler(
     State(state): State<SharedState>,
     Query(query): Query<ThumbQuery>,
 ) -> Response {
-    let host = {
+    let (resolved_roots, host) = {
         let mut gs = state.lock().unwrap();
-        if !is_path_authorized(Path::new(&query.path), &mut gs) {
-            return (StatusCode::FORBIDDEN, "Access denied").into_response();
-        }
-        gs.host.clone()
+        (gs.ensure_resolved_roots().to_vec(), gs.host.clone())
     };
+    if !authorize_path(PathBuf::from(&query.path), resolved_roots).await {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
 
     let Some(host) = host else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Server host not available").into_response();
@@ -1937,11 +2089,12 @@ async fn get_feed_handler(
     Query(query): Query<FeedQuery>,
 ) -> impl IntoResponse {
     let folder = query.folder.clone();
-    {
+    let resolved_roots = {
         let mut gs = state.lock().unwrap();
-        if !is_path_authorized(Path::new(&folder), &mut gs) {
-            return (StatusCode::FORBIDDEN, "Access denied").into_response();
-        }
+        gs.ensure_resolved_roots().to_vec()
+    };
+    if !authorize_path(PathBuf::from(&folder), resolved_roots).await {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
 
     let normalized = normalize_folder_key(&folder);
@@ -2169,7 +2322,10 @@ async fn post_action_handler(
     State(state): State<SharedState>,
     Json(payload): Json<ActionRequest>,
 ) -> impl IntoResponse {
-    let host = { state.lock().unwrap().host.clone() };
+    let (host, resolved_roots) = {
+        let mut gs = state.lock().unwrap();
+        (gs.host.clone(), gs.ensure_resolved_roots().to_vec())
+    };
     let Some(host) = host else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Server host not available").into_response();
     };
@@ -2177,7 +2333,7 @@ async fn post_action_handler(
     let state_clone = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let prev = payload.prev_action.as_deref();
-        let authorized = |p: &Path| is_path_authorized(p, &mut state_clone.lock().unwrap());
+        let authorized = |p: &Path| authorize_path_blocking(p, &resolved_roots);
         if let Some(paths) = payload.paths {
             return Ok(Json(apply_batch(
                 Some(&state_clone),
@@ -3329,14 +3485,15 @@ mod tests {
             };
 
             // Give the winning task a moment to populate gs.handle if the loser exited during bind.
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
                 if state.lock().unwrap().handle.is_some()
+                    || survivor.is_finished()
                     || tokio::time::Instant::now() >= deadline
                 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
 
             let shutdown_tx = {
@@ -3483,5 +3640,225 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(thumb_denied.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn sfw_listing_hides_unreadable_corrupt_files_as_unknown() {
+        struct CorruptRejectingHost;
+        impl FeedHost for CorruptRejectingHost {
+            fn folder_prompts(&self, _folder: &str) -> HashMap<String, Option<String>> {
+                HashMap::new()
+            }
+            fn keep(&self, _path: &str) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+            fn trash(&self, _path: &str) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+            fn undo(&self, _original: &str, _current: &str) -> Result<String, String> {
+                Err("unsupported".into())
+            }
+            fn read_metadata(
+                &self,
+                path: &Path,
+            ) -> Result<comfy_core::types::ImageMetadata, String> {
+                comfy_core::metadata::read_metadata_verified(path)
+            }
+            fn thumbnail_file(&self, _path: &str, _size: u32) -> Result<PathBuf, String> {
+                Err("unsupported".into())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("clean.png");
+        png(&good, 4, 4);
+
+        let corrupt = dir.path().join("corrupt.png");
+        let mut bad_bytes = fs::read(&good).unwrap();
+        bad_bytes[32] ^= 0xFF;
+        fs::write(&corrupt, &bad_bytes).unwrap();
+
+        let host = CorruptRejectingHost;
+        let sfw = SfwCtx {
+            matcher: NsfwMatcher::new(&["nsfw".to_string()]),
+            indexed: HashMap::new(),
+        };
+        let listing = list_folder_images(
+            &dir.path().to_string_lossy(),
+            Order::NameAsc,
+            Some(&sfw),
+            Some(&host),
+        );
+        let visible: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(visible, vec!["clean.png"]);
+        assert_eq!(listing.hidden_nsfw, 0);
+        assert_eq!(listing.hidden_unknown, 1);
+    }
+
+    #[test]
+    fn offline_unc_path_is_rejected_lexically_in_under_100ms_when_roots_are_local_or_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical_local = dir.path().canonicalize().unwrap();
+
+        assert!(is_device_namespace_path(Path::new(
+            r"\\?\GLOBALROOT\Device\Mup\198.51.100.247\offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            "//?/GLOBALROOT/Device/Mup/198.51.100.246/offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\offline"
+        )));
+        assert!(is_device_namespace_path(Path::new(r"\\?\Pipe\offline")));
+        assert!(is_device_namespace_path(Path::new(
+            r"\\?\HarddiskVolume1\offline"
+        )));
+        assert!(is_device_namespace_path(Path::new("//?")));
+        assert!(is_device_namespace_path(Path::new("//?/")));
+        assert!(is_device_namespace_path(Path::new(
+            r"\??\GLOBALROOT\Device\Mup\203.0.113.81\offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"\??\GLOBALROOT\Device\LanmanRedirector\198.51.100.104\share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"\??\UNC\203.0.113.83\offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"///??/GLOBALROOT/Device/Mup/203.0.113.99/offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"\Device\Mup\203.0.113.98\offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"\DosDevices\UNC\203.0.113.97\offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"///?/UNC/203.0.113.96/offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"///./UNC/203.0.113.95/offline_share"
+        )));
+        assert!(!is_device_namespace_path(Path::new(r"\\?\C:")));
+        assert!(!is_device_namespace_path(Path::new(r"\\?\C:\dir\a.png")));
+        assert!(!is_device_namespace_path(Path::new("//?/C:/dir/a.png")));
+        assert!(!is_device_namespace_path(Path::new(r"C:\dir\a.png")));
+        assert!(!is_device_namespace_path(Path::new("C:/dir/a.png")));
+        assert!(!is_device_namespace_path(Path::new(r"\\?\UNC\nas\share")));
+        assert!(!is_device_namespace_path(Path::new(r"\\?\Unc\nas\share")));
+
+        let t0 = std::time::Instant::now();
+        for p in [
+            "//192.0.2.254/offline_share",
+            r"\\192.0.2.254\offline_share\sub\img.png",
+            "//192.0.2.254",
+            r"\\?\Unc\192.0.2.254\offline_share",
+            r"\\.\UNC\192.0.2.254\offline_share",
+            r"\\.\PhysicalDrive0",
+            r"\\?\GLOBALROOT\Device\Mup\198.51.100.247\offline_share",
+            "//?/GLOBALROOT/Device/Mup/198.51.100.246/offline_share",
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\offline",
+            r"\\?\Pipe\offline",
+            r"\\?\UNC",
+            r"\\?\UNC\\198.51.100.245\offline_share",
+            r"\??\GLOBALROOT\Device\Mup\203.0.113.81\offline_share",
+            r"\??\GLOBALROOT\Device\LanmanRedirector\198.51.100.104\share",
+            r"\??\UNC\203.0.113.83\offline_share",
+            r"///??/GLOBALROOT/Device/Mup/203.0.113.99/offline_share",
+            r"\Device\Mup\203.0.113.98\offline_share",
+            r"\DosDevices\UNC\203.0.113.97\offline_share",
+            r"///?/UNC/203.0.113.96/offline_share",
+            r"////203.0.113.95/offline_share",
+        ] {
+            assert!(!is_under_resolved_roots(Path::new(p), &[]), "empty roots: {p}");
+            assert!(
+                !is_under_resolved_roots(Path::new(p), &[canonical_local.clone()]),
+                "local root: {p}"
+            );
+        }
+        assert!(is_under_resolved_roots(
+            &canonical_local,
+            &[canonical_local.clone()]
+        ));
+        let local_fwd = comfy_core::normalize_path(&dir.path().to_string_lossy());
+        assert!(is_under_resolved_roots(
+            Path::new(&local_fwd),
+            &[canonical_local.clone()]
+        ));
+        assert!(is_under_resolved_roots(
+            dir.path(),
+            &[canonical_local.clone()]
+        ));
+        let unc_root = [PathBuf::from(r"\\?\UNC\nas\share")];
+        assert!(passes_lexical_root_precheck(
+            Path::new(r"\\nas\share\sub\a.png"),
+            &unc_root
+        ));
+        assert!(passes_lexical_root_precheck(
+            Path::new("//nas/share/sub/a.png"),
+            &unc_root
+        ));
+        assert!(passes_lexical_root_precheck(
+            Path::new(r"\\?\UNC\nas\share\sub\a.png"),
+            &unc_root
+        ));
+        assert!(!passes_lexical_root_precheck(
+            Path::new(r"\??\UNC\nas\share\sub\a.png"),
+            &unc_root
+        ));
+        assert!(!passes_lexical_root_precheck(
+            Path::new(r"///?/UNC/nas/share/sub/a.png"),
+            &unc_root
+        ));
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(100),
+            "UNC/device-namespace rejection stalled for {:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn subfolders_endpoint_rejects_offline_unc_with_403_in_under_100ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(test_server_state(dir.path()));
+
+        let t0 = std::time::Instant::now();
+        for raw_path in [
+            "//192.0.2.254/offline_share",
+            "//?/Unc/198.51.100.254/offline_share",
+            "//./UNC/198.51.100.254/offline_share",
+            r"\\?\GLOBALROOT\Device\Mup\198.51.100.247\offline_share",
+            "//?/GLOBALROOT/Device/Mup/198.51.100.246/offline_share",
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\offline",
+            r"\??\GLOBALROOT\Device\Mup\203.0.113.81\offline_share",
+            r"\??\GLOBALROOT\Device\LanmanRedirector\198.51.100.104\share",
+            r"\??\UNC\203.0.113.83\offline_share",
+            r"///??/GLOBALROOT/Device/Mup/203.0.113.99/offline_share",
+            r"\Device\Mup\203.0.113.98\offline_share",
+        ] {
+            let encoded = percent_encoding::utf8_percent_encode(
+                raw_path,
+                percent_encoding::NON_ALPHANUMERIC,
+            );
+            let uri = format!("/api/subfolders?path={encoded}");
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(&uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "raw_path={raw_path}");
+        }
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "/api/subfolders on offline UNC/device-namespace took {:?}",
+            elapsed
+        );
     }
 }

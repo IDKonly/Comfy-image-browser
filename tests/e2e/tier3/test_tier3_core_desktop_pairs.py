@@ -497,7 +497,7 @@ fn main() {{
     let os_store = SecretStore::os();
     os_store.set_mobile_password({json.dumps(secret_pw)}).unwrap();
     assert_eq!(os_store.get_mobile_password().unwrap().as_deref(), Some({json.dumps(secret_pw)}));
-    println!("{{\\"ok\\": true}}");
+    println!("{{}}", "{{\\"ok\\": true}}");
 }}
 """
             try:
@@ -604,6 +604,39 @@ fn main() {{
                 self.assertIn("live_jelly.png", names)
                 self.assertNotIn("unlink_me.png", names)
 
+                # Wait for desktop watcher + RESCAN_SETTLE to reconcile SQLite + FTS5
+                db_deadline = time.monotonic() + 12.0
+                fts_ready = False
+                unlink_pruned = False
+                while time.monotonic() < db_deadline:
+                    try:
+                        with SqliteV3Oracle(db_path, timeout=1.0) as poll_oracle:
+                            fts_hits = {
+                                r["name"]
+                                for r in poll_oracle.query_fts("bioluminescent_jellyfish")
+                            }
+                            db_names = {
+                                r["name"]
+                                for r in poll_oracle.conn.execute(
+                                    "SELECT name FROM images"
+                                ).fetchall()
+                            }
+                            fts_ready = "live_jelly.png" in fts_hits
+                            unlink_pruned = "unlink_me.png" not in db_names
+                            if fts_ready and unlink_pruned:
+                                break
+                    except Exception:
+                        pass
+                    time.sleep(0.15)
+                self.assertTrue(
+                    fts_ready,
+                    "Timed out waiting for watcher FTS5 indexing of live_jelly.png",
+                )
+                self.assertTrue(
+                    unlink_pruned,
+                    "Timed out waiting for watcher DB pruning of unlink_me.png",
+                )
+
                 # 2. Keep + Trash + Undo reconciliation
                 self.assertEqual(client.post_action("keep", path=str(keep_p).replace("\\", "/")).status, 200)
                 self.assertTrue((ws.library_dir / "_Keep" / "keep_me.png").is_file())
@@ -616,6 +649,35 @@ fn main() {{
                     200,
                 )
                 self.assertTrue(trash_p.is_file())
+
+                # Ensure Keep/Trash/Undo DB updates are committed/settled before terminate
+                keep_dst_norm = f"{norm_lib}/_Keep/keep_me.png"
+                settle_deadline = time.monotonic() + 10.0
+                settled = False
+                while time.monotonic() < settle_deadline:
+                    try:
+                        with SqliteV3Oracle(db_path, timeout=1.0) as poll_oracle:
+                            paths = {
+                                r["path"]
+                                for r in poll_oracle.conn.execute(
+                                    "SELECT path FROM images"
+                                ).fetchall()
+                            }
+                            if (
+                                keep_dst_norm in paths
+                                and f"{norm_lib}/keep_me.png" not in paths
+                                and norm_trash in paths
+                                and f"{norm_lib}/_Trash/trash_me.png" not in paths
+                            ):
+                                settled = True
+                                break
+                    except Exception:
+                        pass
+                    time.sleep(0.1)
+                self.assertTrue(
+                    settled,
+                    "Timed out waiting for Keep/Trash/Undo DB reconciliation before terminate",
+                )
             finally:
                 ws.tracker.terminate(proc)
 
@@ -626,12 +688,26 @@ fn main() {{
 
                 fts_names = {r["name"] for r in oracle.query_fts("bioluminescent_jellyfish")}
                 self.assertEqual(fts_names, {"live_jelly.png"})
-                all_names = {
-                    r["name"] for r in oracle.conn.execute("SELECT name FROM images").fetchall()
+                lib_names = {
+                    r["name"]
+                    for r in oracle.conn.execute(
+                        "SELECT name FROM images WHERE folder = ? COLLATE NOCASE",
+                        (norm_lib,),
+                    ).fetchall()
                 }
-                self.assertNotIn("unlink_me.png", all_names)
-                self.assertNotIn("keep_me.png", all_names)
-                self.assertIn("trash_me.png", all_names)
+                self.assertNotIn("unlink_me.png", lib_names)
+                self.assertNotIn("keep_me.png", lib_names)
+                self.assertIn("trash_me.png", lib_names)
+                self.assertIn("live_jelly.png", lib_names)
+
+                all_paths = {
+                    r["path"] for r in oracle.conn.execute("SELECT path FROM images").fetchall()
+                }
+                self.assertIn(f"{norm_lib}/_Keep/keep_me.png", all_paths)
+                self.assertIn(f"{norm_lib}/trash_me.png", all_paths)
+                self.assertIn(f"{norm_lib}/live_jelly.png", all_paths)
+                self.assertNotIn(f"{norm_lib}/keep_me.png", all_paths)
+                self.assertNotIn(f"{norm_lib}/unlink_me.png", all_paths)
 
     @e2e_test(tier=3, area=("FA2", "FA4"))
     def test_t3_04_fa2_fa4_trailing_itxt_webp_exif_korean_graph_to_fts5_similarity(self) -> None:

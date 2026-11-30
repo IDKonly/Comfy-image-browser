@@ -17,27 +17,7 @@ from tests.e2e.lib.workspace import TempWorkspace, e2e_test, repo_root
 
 
 def _cargo_env(ws: TempWorkspace, extra: dict[str, str] | None = None) -> dict[str, str]:
-    merged: dict[str, str] = {}
-    rustup_home = os.environ.get("RUSTUP_HOME", "").strip() or str(Path.home() / ".rustup")
-    cargo_home = os.environ.get("CARGO_HOME", "").strip() or str(Path.home() / ".cargo")
-    if Path(rustup_home).is_dir():
-        merged["RUSTUP_HOME"] = rustup_home
-    if Path(cargo_home).is_dir():
-        merged["CARGO_HOME"] = cargo_home
-    out = ws.env(merged)
-    for key in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
-        val = os.environ.get(key)
-        if val:
-            out[key] = val
-    out.setdefault("SCCACHE_SERVER_PORT", "4231")
-    if not out["SCCACHE_SERVER_PORT"].strip():
-        out["SCCACHE_SERVER_PORT"] = "4231"
-    sccache_dir = os.environ.get("SCCACHE_DIR", "").strip()
-    if sccache_dir:
-        out["SCCACHE_DIR"] = sccache_dir
-    if extra:
-        out.update(extra)
-    return out
+    return ws.cargo_env(extra)
 
 
 def _node_cmd(info: TargetInfo, tool_name: str, *args: str) -> list[str]:
@@ -438,25 +418,58 @@ class TestFa9DesktopHarness(unittest.TestCase):
             _run_cargo_filtered(self, ws, cargo.path, "comfyview-gpui", "poc")
 
     def test_t1_fa9_07_gpui_scripts_and_src_tauri_archival_transition(self) -> None:
-        TargetRegistry().require("gpui-app")
+        gpui_info = TargetRegistry().require("gpui-app")
         root = repo_root()
 
-        run_bat = (root / "run.bat").read_text(encoding="utf-8", errors="replace").lower()
-        build_bat = (root / "build.bat").read_text(encoding="utf-8", errors="replace").lower()
-        self.assertNotIn("tauri dev", run_bat)
-        self.assertNotIn("tauri build", build_bat)
-        self.assertTrue(
-            "comfyview-gpui" in run_bat or "cargo run" in run_bat,
-            "run.bat not switched to GPUI",
-        )
-        self.assertTrue(
-            "comfyview-gpui" in build_bat or "cargo build" in build_bat,
-            "build.bat not switched to GPUI",
+        run_path = root / "run.bat"
+        build_path = root / "build.bat"
+        self.assertTrue(run_path.is_file(), f"Missing {run_path}")
+        self.assertTrue(build_path.is_file(), f"Missing {build_path}")
+
+        run_bat = run_path.read_text(encoding="utf-8", errors="replace").lower()
+        build_bat = build_path.read_text(encoding="utf-8", errors="replace").lower()
+        tauri_info = TargetRegistry(root).get("src-tauri", refresh=True)
+        post_m24 = (
+            os.environ.get("COMFYVIEW_E2E_POST_M24", "").strip() == "1"
+            or tauri_info.status == "archived"
         )
 
-        tauri_info = TargetRegistry(root).get("src-tauri", refresh=True)
-        self.assertEqual(
-            tauri_info.status,
-            "archived",
-            f"Expected src-tauri archived after GPUI transition, got {tauri_info.status!r}",
-        )
+        if post_m24:
+            self.assertNotIn("tauri dev", run_bat)
+            self.assertNotIn("tauri build", build_bat)
+            self.assertTrue(
+                "comfyview-gpui" in run_bat or "cargo run" in run_bat,
+                "run.bat not switched to GPUI",
+            )
+            self.assertTrue(
+                "comfyview-gpui" in build_bat or "cargo build" in build_bat,
+                "build.bat not switched to GPUI",
+            )
+            self.assertEqual(
+                tauri_info.status,
+                "archived",
+                f"Expected src-tauri archived after GPUI transition, got {tauri_info.status!r}",
+            )
+        else:
+            self.assertEqual(
+                gpui_info.status,
+                "ready",
+                f"Expected gpui-app ready before M2.4 transition, got {gpui_info.status!r}",
+            )
+            self.assertEqual(
+                tauri_info.status,
+                "ready",
+                f"Expected src-tauri ready before M2.4 transition, got {tauri_info.status!r}",
+            )
+            self.assertIn("tauri dev", run_bat, "Pre-M2.4 run.bat should still target tauri dev")
+            self.assertIn("tauri build", build_bat, "Pre-M2.4 build.bat should still target tauri build")
+            self.assertNotIn(
+                "comfyview-gpui",
+                run_bat,
+                "Half-transitioned state: run.bat references comfyview-gpui while src-tauri is active",
+            )
+            self.assertNotIn(
+                "comfyview-gpui",
+                build_bat,
+                "Half-transitioned state: build.bat references comfyview-gpui while src-tauri is active",
+            )

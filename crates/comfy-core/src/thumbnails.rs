@@ -902,6 +902,7 @@ pub fn fit_dimensions(src_w: u32, src_h: u32, target_size: u32) -> (u32, u32) {
 
 /// Decode image bytes, using `jpeg-decoder` DCT 1/2, 1/4, 1/8 downscaling for large JPEGs.
 fn decode_for_thumbnail(bytes: &[u8], target_size: u32) -> Result<DynamicImage, String> {
+    crate::metadata::validate_image_container_bytes(bytes)?;
     if bytes.starts_with(&[0xFF, 0xD8]) {
         if let Some(img) = try_decode_jpeg_scaled(bytes, target_size) {
             return Ok(img);
@@ -1383,5 +1384,71 @@ mod tests {
         let late = Arc::new(Condvar::new());
         token.register_waiter(&late);
         assert!(token.0.waiters.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn truncated_jpeg_missing_eoi_and_bad_riff_webp_are_rejected_without_part_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let sched = ThumbScheduler::new(ThumbConfig {
+            cache_dir: cache.path().to_path_buf(),
+            max_cache_bytes: 64 * 1024 * 1024,
+            max_concurrent_decodes: 2,
+        });
+
+        // 1. Valid JPEG vs truncated JPEG missing trailing EOI (0xFF 0xD9)
+        let rgb = RgbImage::new(32, 32);
+        let mut valid_jpg = Vec::new();
+        rgb.write_to(&mut Cursor::new(&mut valid_jpg), image::ImageFormat::Jpeg)
+            .unwrap();
+        assert!(decode_for_thumbnail(&valid_jpg, 16).is_ok());
+
+        let trunc_eoi_bytes = &valid_jpg[..valid_jpg.len() - 2];
+        assert!(decode_for_thumbnail(trunc_eoi_bytes, 16).is_err());
+
+        let trunc_eoi_path = dir.path().join("trunc_eoi.jpg");
+        fs::write(&trunc_eoi_path, trunc_eoi_bytes).unwrap();
+        let trunc_eoi_str = trunc_eoi_path.to_string_lossy().to_string();
+        assert!(sched
+            .request_file(&trunc_eoi_str, 16, ThumbPriority::Main, None)
+            .is_err());
+        assert!(sched
+            .request_rgba(&trunc_eoi_str, 16, ThumbPriority::Main, None)
+            .is_err());
+
+        // 2. Valid WebP vs WebP with inflated RIFF size mismatch
+        let valid_webp = webp::Encoder::from_rgb(rgb.as_raw(), 32, 32)
+            .encode_simple(true, 75.0)
+            .unwrap()
+            .to_vec();
+        assert!(decode_for_thumbnail(&valid_webp, 16).is_ok());
+
+        let mut bad_riff_bytes = valid_webp;
+        let inflated = (u32::from_le_bytes([
+            bad_riff_bytes[4],
+            bad_riff_bytes[5],
+            bad_riff_bytes[6],
+            bad_riff_bytes[7],
+        ]) + 1024)
+            .to_le_bytes();
+        bad_riff_bytes[4..8].copy_from_slice(&inflated);
+        assert!(decode_for_thumbnail(&bad_riff_bytes, 16).is_err());
+
+        let bad_riff_path = dir.path().join("bad_riff.webp");
+        fs::write(&bad_riff_path, &bad_riff_bytes).unwrap();
+        let bad_riff_str = bad_riff_path.to_string_lossy().to_string();
+        assert!(sched
+            .request_file(&bad_riff_str, 16, ThumbPriority::Main, None)
+            .is_err());
+        assert!(sched
+            .request_rgba(&bad_riff_str, 16, ThumbPriority::Main, None)
+            .is_err());
+
+        let leftovers: Vec<_> = fs::read_dir(cache.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("part"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover .part files: {:?}", leftovers);
     }
 }

@@ -453,7 +453,7 @@ class TestFa8MobileNasFeed(unittest.TestCase):
             (root / "nsfw_pos.png").write_bytes(
                 make_a1111_png(positive="1girl, nsfw, bedroom", negative="lowres")
             )
-            (root / "neg_only_nsfw.png").write_bytes(
+            (root / "neg_only_blocked.png").write_bytes(
                 make_a1111_png(positive="1girl, starry sky, lantern", negative="nsfw, nude, explicit")
             )
             (root / "corrupt_unreadable.png").write_bytes(make_corrupt("bad_crc_png"))
@@ -465,7 +465,7 @@ class TestFa8MobileNasFeed(unittest.TestCase):
 
             page = client.get_images(auth_root, sfw=True).json()
             visible_names = {e["name"] for e in page["images"]}
-            self.assertEqual(visible_names, {"sfw_clean.png", "neg_only_nsfw.png"})
+            self.assertEqual(visible_names, {"sfw_clean.png", "neg_only_blocked.png"})
             self.assertGreaterEqual(page["hiddenNsfw"], 1)
             self.assertGreaterEqual(page["hiddenUnknown"], 1)
 

@@ -1008,10 +1008,10 @@ fn run_verify_step(
     window: &mut Window,
     cx: &mut App,
 ) {
-    // Frame 0: let the initial window settle, then run Items 1, 2, 5 and spawn Item 4 HTTP roundtrips.
+    // Frame 0: let the initial window settle, run Items 1 & 5, spawn Item 4 HTTP roundtrips,
+    // and run Item 2 asynchronously via `window.spawn` + timer yields before starting Item 3 frames.
     if step == 0 {
         let item1 = ime::run_live_ime_check(window, cx);
-        let item2 = selectable_text::run_live_selectable_text_check(window, cx);
         let item5 = win32_shell::run_live_win32_shell_check(window, cx);
         let mem_before = masonry::process_memory_bytes();
 
@@ -1054,24 +1054,42 @@ fn run_verify_step(
         {
             let mut s = session.borrow_mut();
             s.item1 = Some(item1);
-            s.item2 = Some(item2);
             s.item5 = Some(item5);
             s.mem_before = mem_before;
             s.bridge_rx = Some(rx);
-            s.last_frame_at = Some(Instant::now());
         }
 
         app_entity.update(cx, |app, cx| {
             app.verify_stage_label =
-                format!("Verifying Item 3 (120 DX11 frames) + Item 4 (Tokio HTTP)...");
-            app.masonry_state
-                .borrow()
-                .scroll_handle
-                .set_offset(point(px(0.0), px(0.0)));
+                "Verifying Item 2 (SelectableText OS clipboard roundtrip)...".to_string();
             cx.notify();
         });
 
-        schedule_verify_step(session, 1, window);
+        let session_for_item2 = Rc::clone(&session);
+        let app_entity_for_item2 = app_entity.clone();
+        window
+            .spawn(cx, async move |async_cx: &mut AsyncWindowContext| {
+                let item2 = selectable_text::run_live_selectable_text_check_async(async_cx).await;
+                {
+                    let mut s = session_for_item2.borrow_mut();
+                    s.item2 = Some(item2);
+                    s.last_frame_at = Some(Instant::now());
+                }
+                let _ = async_cx.update(|window, cx| {
+                    app_entity_for_item2.update(cx, |app, cx| {
+                        app.verify_stage_label =
+                            "Verifying Item 3 (120 DX11 frames) + Item 4 (Tokio HTTP)..."
+                                .to_string();
+                        app.masonry_state
+                            .borrow()
+                            .scroll_handle
+                            .set_offset(point(px(0.0), px(0.0)));
+                        cx.notify();
+                    });
+                    schedule_verify_step(session_for_item2, 1, window);
+                });
+            })
+            .detach();
         return;
     }
 

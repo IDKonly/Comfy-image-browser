@@ -2,12 +2,12 @@
 
 use crate::PocItemStatus;
 use gpui_kit::{
-    actions, div, fill, point, px, rgba, size, App, AppContext, Bounds, ClipboardItem, Context,
-    CursorStyle, DispatchPhase, Element, ElementId, FocusHandle, Focusable, Font, Global,
-    GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, Interactivity,
-    IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, SharedString, Size, StyleRefinement, Styled, TextAlign, TextRun,
-    Window, WrappedLine,
+    actions, div, fill, point, px, rgba, size, App, AppContext, AsyncWindowContext, Bounds,
+    ClipboardItem, Context, CursorStyle, DispatchPhase, Element, ElementId, FocusHandle,
+    Focusable, Font, Global, GlobalElementId, Hitbox, Hsla, InspectorElementId,
+    InteractiveElement, Interactivity, IntoElement, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Size,
+    StyleRefinement, Styled, TextAlign, TextRun, Window, WrappedLine,
 };
 use smallvec::SmallVec;
 use std::cell::RefCell;
@@ -19,8 +19,9 @@ actions!(selectable_text, [Copy, SelectAll]);
 
 pub const KEY_CONTEXT: &str = "SelectableText";
 const NEWLINE_HIGHLIGHT_WIDTH: Pixels = px(6.0);
-const CLIPBOARD_MAX_RETRIES: usize = 8;
-const CLIPBOARD_RETRY_DELAYS_MS: [u64; CLIPBOARD_MAX_RETRIES] = [5, 7, 9, 11, 13, 15, 15, 15];
+const CLIPBOARD_MAX_RETRIES: usize = 12;
+const CLIPBOARD_RETRY_DELAYS_MS: [u64; CLIPBOARD_MAX_RETRIES] =
+    [5, 10, 15, 20, 25, 35, 50, 60, 70, 80, 80, 80];
 
 struct KeyBindingsInstalled;
 impl Global for KeyBindingsInstalled {}
@@ -1104,30 +1105,361 @@ pub(crate) fn clipboard_matches(written: &str, read_back: Option<&str>) -> bool 
     actual == normalized
 }
 
-pub(crate) fn write_clipboard_with_retry(text: &str, cx: &mut App) -> bool {
+#[cfg(target_os = "windows")]
+mod win32_clip_ffi {
+    use std::ffi::c_void;
+
+    pub(crate) const WTS_CURRENT_SESSION: u32 = u32::MAX;
+    pub(crate) const WTS_SESSION_INFO_EX: i32 = 25;
+    pub(crate) const WTS_SESSIONSTATE_LOCK: i32 = 0;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(crate) struct WtsInfoExLevel1W {
+        pub session_id: u32,
+        pub session_state: i32,
+        pub session_flags: i32,
+        pub win_station_name: [u16; 33],
+        pub user_name: [u16; 21],
+        pub domain_name: [u16; 18],
+        pub logon_time: i64,
+        pub connect_time: i64,
+        pub disconnect_time: i64,
+        pub last_input_time: i64,
+        pub current_time: i64,
+        pub incoming_bytes: u32,
+        pub outgoing_bytes: u32,
+        pub incoming_frames: u32,
+        pub outgoing_frames: u32,
+        pub incoming_compressed_bytes: u32,
+        pub outgoing_compressed_bytes: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(crate) struct WtsInfoExW {
+        pub level: u32,
+        pub level1: WtsInfoExLevel1W,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub(crate) fn GetClipboardSequenceNumber() -> u32;
+        pub(crate) fn GetOpenClipboardWindow() -> *mut c_void;
+        pub(crate) fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+        pub(crate) fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub(crate) fn GetLastError() -> u32;
+    }
+
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        pub(crate) fn WTSQuerySessionInformationW(
+            h_server: *mut c_void,
+            session_id: u32,
+            wts_info_class: i32,
+            pp_buffer: *mut *mut c_void,
+            p_bytes_returned: *mut u32,
+        ) -> i32;
+        pub(crate) fn WTSFreeMemory(p_memory: *mut c_void);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriteRetryAction {
+    Matched,
+    RetryReadOnly,
+    RetryWriteAndRead,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Win32ClipboardDiagnostics {
+    pub last_error: Option<u32>,
+    pub open_clipboard_window: Option<String>,
+    pub clipboard_seq_before: Option<u32>,
+    pub clipboard_seq_after: Option<u32>,
+    pub session_locked: Option<bool>,
+}
+
+pub(crate) fn current_clipboard_sequence_number() -> u32 {
+    #[cfg(target_os = "windows")]
+    {
+        unsafe { win32_clip_ffi::GetClipboardSequenceNumber() }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
+}
+
+pub(crate) fn clipboard_sequence_changed(seq_before: u32, seq_after: u32) -> bool {
+    seq_after != 0 && seq_after != seq_before
+}
+
+pub(crate) fn decide_write_retry_action(
+    expected: &str,
+    read_back: Option<&str>,
+    seq_before: u32,
+    seq_after: u32,
+    track_sequence: bool,
+) -> WriteRetryAction {
+    if clipboard_matches(expected, read_back) {
+        return WriteRetryAction::Matched;
+    }
+    if track_sequence && clipboard_sequence_changed(seq_before, seq_after) {
+        WriteRetryAction::RetryReadOnly
+    } else {
+        WriteRetryAction::RetryWriteAndRead
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn probe_win32_session_locked() -> Option<bool> {
+    let mut buf: *mut std::ffi::c_void = std::ptr::null_mut();
+    let mut bytes_returned: u32 = 0;
+    let ok = unsafe {
+        win32_clip_ffi::WTSQuerySessionInformationW(
+            std::ptr::null_mut(),
+            win32_clip_ffi::WTS_CURRENT_SESSION,
+            win32_clip_ffi::WTS_SESSION_INFO_EX,
+            &mut buf,
+            &mut bytes_returned,
+        )
+    };
+    if ok == 0 || buf.is_null() {
+        return None;
+    }
+    let locked = if (bytes_returned as usize) >= std::mem::size_of::<win32_clip_ffi::WtsInfoExW>() {
+        let info = unsafe { &*(buf as *const win32_clip_ffi::WtsInfoExW) };
+        if info.level == 1 {
+            Some(info.level1.session_flags == win32_clip_ffi::WTS_SESSIONSTATE_LOCK)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    unsafe { win32_clip_ffi::WTSFreeMemory(buf) };
+    locked
+}
+
+pub(crate) fn probe_win32_clipboard_diagnostics(
+    seq_before: u32,
+    seq_after: u32,
+) -> Win32ClipboardDiagnostics {
+    #[cfg(target_os = "windows")]
+    {
+        let open_hwnd = unsafe { win32_clip_ffi::GetOpenClipboardWindow() } as usize;
+        let open_clipboard_window = if open_hwnd == 0 {
+            None
+        } else {
+            Some(format!("0x{open_hwnd:X}"))
+        };
+        let last_error = if unsafe { win32_clip_ffi::OpenClipboard(std::ptr::null_mut()) } != 0 {
+            unsafe {
+                let _ = win32_clip_ffi::CloseClipboard();
+            }
+            None
+        } else {
+            Some(unsafe { win32_clip_ffi::GetLastError() })
+        };
+        let session_locked = probe_win32_session_locked();
+        Win32ClipboardDiagnostics {
+            last_error,
+            open_clipboard_window,
+            clipboard_seq_before: Some(seq_before),
+            clipboard_seq_after: Some(seq_after),
+            session_locked,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (seq_before, seq_after);
+        Win32ClipboardDiagnostics::default()
+    }
+}
+
+pub(crate) fn format_clipboard_failure_summary(
+    partial_roundtrip_ok: bool,
+    full_roundtrip_ok: bool,
+    diag: &Win32ClipboardDiagnostics,
+) -> String {
+    let last_error_str = match diag.last_error {
+        Some(5) => "5(ERROR_ACCESS_DENIED)".to_string(),
+        Some(code) => code.to_string(),
+        None => "none".to_string(),
+    };
+    let owner_str = diag.open_clipboard_window.as_deref().unwrap_or("none");
+    let seq_before_str = diag
+        .clipboard_seq_before
+        .map_or_else(|| "none".to_string(), |v| v.to_string());
+    let seq_after_str = diag
+        .clipboard_seq_after
+        .map_or_else(|| "none".to_string(), |v| v.to_string());
+    let locked_str = diag
+        .session_locked
+        .map_or_else(|| "unknown".to_string(), |v| v.to_string());
+    let unlock_hint = if diag.session_locked == Some(true) {
+        " — unlock Windows workstation before running --poc-verify"
+    } else {
+        ""
+    };
+    format!(
+        "live selectable_text verification failed (partial_roundtrip_ok={partial_roundtrip_ok}, full_roundtrip_ok={full_roundtrip_ok}, last_error={last_error_str}, open_clipboard_window={owner_str}, clipboard_seq={seq_before_str}->{seq_after_str}, session_locked={locked_str}{unlock_hint})"
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn write_clipboard_with_retry_ops<W, R, S, D>(
+    text: &str,
+    track_sequence: bool,
+    delays_ms: &[u64],
+    mut write_fn: W,
+    mut read_fn: R,
+    mut seq_fn: S,
+    mut delay_fn: D,
+) -> (bool, Option<String>)
+where
+    W: FnMut(&str),
+    R: FnMut() -> Option<String>,
+    S: FnMut() -> u32,
+    D: FnMut(u64),
+{
+    let mut seq_before = seq_fn();
+    write_fn(text);
+    let mut last_read = read_fn();
+    if clipboard_matches(text, last_read.as_deref()) {
+        return (true, last_read);
+    }
+
+    for &delay_ms in delays_ms {
+        delay_fn(delay_ms);
+
+        last_read = read_fn();
+        let seq_now = seq_fn();
+        match decide_write_retry_action(
+            text,
+            last_read.as_deref(),
+            seq_before,
+            seq_now,
+            track_sequence,
+        ) {
+            WriteRetryAction::Matched => return (true, last_read),
+            WriteRetryAction::RetryReadOnly => continue,
+            WriteRetryAction::RetryWriteAndRead => {
+                seq_before = seq_now;
+                write_fn(text);
+                last_read = read_fn();
+                if clipboard_matches(text, last_read.as_deref()) {
+                    return (true, last_read);
+                }
+            }
+        }
+    }
+
+    (false, last_read)
+}
+
+pub(crate) fn write_clipboard_with_retry_detailed(
+    text: &str,
+    cx: &mut App,
+) -> (bool, Option<String>) {
+    let mut seq_before = current_clipboard_sequence_number();
     cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-    let initial_read = cx.read_from_clipboard().and_then(|item| item.text());
-    if clipboard_matches(text, initial_read.as_deref()) {
-        return true;
+    let mut last_read = cx.read_from_clipboard().and_then(|item| item.text());
+    if clipboard_matches(text, last_read.as_deref()) {
+        return (true, last_read);
     }
 
     for &delay_ms in &CLIPBOARD_RETRY_DELAYS_MS {
         std::thread::sleep(Duration::from_millis(delay_ms));
 
-        // First check whether the previous write actually landed and only the read was contended.
-        let read_back = cx.read_from_clipboard().and_then(|item| item.text());
-        if clipboard_matches(text, read_back.as_deref()) {
-            return true;
-        }
-
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-        let retry_read = cx.read_from_clipboard().and_then(|item| item.text());
-        if clipboard_matches(text, retry_read.as_deref()) {
-            return true;
+        last_read = cx.read_from_clipboard().and_then(|item| item.text());
+        let seq_now = current_clipboard_sequence_number();
+        match decide_write_retry_action(
+            text,
+            last_read.as_deref(),
+            seq_before,
+            seq_now,
+            cfg!(target_os = "windows"),
+        ) {
+            WriteRetryAction::Matched => return (true, last_read),
+            WriteRetryAction::RetryReadOnly => continue,
+            WriteRetryAction::RetryWriteAndRead => {
+                seq_before = seq_now;
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                last_read = cx.read_from_clipboard().and_then(|item| item.text());
+                if clipboard_matches(text, last_read.as_deref()) {
+                    return (true, last_read);
+                }
+            }
         }
     }
 
-    false
+    (false, last_read)
+}
+
+pub(crate) fn write_clipboard_with_retry(text: &str, cx: &mut App) -> bool {
+    write_clipboard_with_retry_detailed(text, cx).0
+}
+
+pub(crate) async fn write_clipboard_with_retry_async(
+    text: &str,
+    async_cx: &mut AsyncWindowContext,
+) -> (bool, Option<String>) {
+    let mut seq_before = current_clipboard_sequence_number();
+    let Ok(mut last_read) = async_cx.update(|_window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }) else {
+        return (false, None);
+    };
+    if clipboard_matches(text, last_read.as_deref()) {
+        return (true, last_read);
+    }
+
+    for &delay_ms in &CLIPBOARD_RETRY_DELAYS_MS {
+        async_cx
+            .background_executor()
+            .timer(Duration::from_millis(delay_ms))
+            .await;
+
+        let Ok(read_back) =
+            async_cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        else {
+            return (false, last_read);
+        };
+        last_read = read_back;
+        let seq_now = current_clipboard_sequence_number();
+        match decide_write_retry_action(
+            text,
+            last_read.as_deref(),
+            seq_before,
+            seq_now,
+            cfg!(target_os = "windows"),
+        ) {
+            WriteRetryAction::Matched => return (true, last_read),
+            WriteRetryAction::RetryReadOnly => continue,
+            WriteRetryAction::RetryWriteAndRead => {
+                seq_before = seq_now;
+                let Ok(retry_read) = async_cx.update(|_window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                }) else {
+                    return (false, last_read);
+                };
+                last_read = retry_read;
+                if clipboard_matches(text, last_read.as_deref()) {
+                    return (true, last_read);
+                }
+            }
+        }
+    }
+
+    (false, last_read)
 }
 
 pub(crate) fn read_clipboard_text_with_retry(expected: Option<&str>, cx: &mut App) -> Option<String> {
@@ -1162,10 +1494,21 @@ pub fn verify_stub() -> PocItemStatus {
     )
 }
 
-/// Live Windows GPUI window verification for PoC Item 2 (`SelectableText`):
-/// shapes a multi-line ASCII + Korean UTF-8 prompt, hit-tests forward and backward
-/// selections, writes to the real OS clipboard, and verifies exact roundtrip equality.
-pub fn run_live_selectable_text_check(window: &mut Window, cx: &mut App) -> PocItemStatus {
+struct LiveSelectableSetup {
+    state: gpui_kit::Entity<SelectableTextState>,
+    sample_prompt: &'static str,
+    line_count: usize,
+    visual_rows: usize,
+    forward_rects: usize,
+    backward_rects: usize,
+    backward_raw: Option<(usize, usize)>,
+    forward_text: String,
+}
+
+fn prepare_live_selectable_text_check(
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<LiveSelectableSetup, PocItemStatus> {
     let sample_prompt =
         "masterpiece, best quality, 1girl, blue_eyes\n한국어 프롬프트 테스트, 고해상도 일러스트레이션, soft lighting across wrapped line";
 
@@ -1209,16 +1552,16 @@ pub fn run_live_selectable_text_check(window: &mut Window, cx: &mut App) -> PocI
     });
 
     let Some(forward_text) = forward_slice else {
-        return PocItemStatus::fail(
+        return Err(PocItemStatus::fail(
             2,
             "selectable_text",
             "forward hit-test selection produced empty slice",
             serde_json::json!({ "line_count": line_count, "visual_rows": visual_rows }),
-        );
+        ));
     };
 
     if Some(forward_text.as_str()) != backward_slice.as_deref() {
-        return PocItemStatus::fail(
+        return Err(PocItemStatus::fail(
             2,
             "selectable_text",
             "forward and backward selections diverged",
@@ -1227,36 +1570,80 @@ pub fn run_live_selectable_text_check(window: &mut Window, cx: &mut App) -> PocI
                 "backward": backward_slice,
                 "backward_raw": backward_raw,
             }),
-        );
+        ));
     }
 
-    // 3. Real OS clipboard roundtrip for partial UTF-8 (ASCII + Korean) slice
-    let copied = SelectableTextState::copy_to_clipboard(&state, cx);
-    let read_back = read_clipboard_text_with_retry(Some(forward_text.as_str()), cx);
-    let partial_roundtrip_ok =
-        copied && clipboard_matches(forward_text.as_str(), read_back.as_deref());
+    Ok(LiveSelectableSetup {
+        state,
+        sample_prompt,
+        line_count,
+        visual_rows,
+        forward_rects,
+        backward_rects,
+        backward_raw,
+        forward_text,
+    })
+}
 
-    // 4. Full select-all + OS clipboard roundtrip
-    state.update(cx, |s, cx| s.select_all(cx));
-    let full_copied = SelectableTextState::copy_to_clipboard(&state, cx);
-    let full_read_back = read_clipboard_text_with_retry(Some(sample_prompt), cx);
-    let full_roundtrip_ok =
-        full_copied && clipboard_matches(sample_prompt, full_read_back.as_deref());
-
-    if line_count >= 2 && visual_rows >= 3 && forward_rects > 0 && backward_rects > 0 && partial_roundtrip_ok && full_roundtrip_ok {
+#[allow(clippy::too_many_arguments)]
+fn finalize_live_selectable_text_check(
+    setup: &LiveSelectableSetup,
+    copied: bool,
+    read_back: Option<String>,
+    partial_roundtrip_ok: bool,
+    full_copied: bool,
+    full_read_back: Option<String>,
+    full_roundtrip_ok: bool,
+    seq_before: u32,
+    seq_after: u32,
+) -> PocItemStatus {
+    if setup.line_count >= 2
+        && setup.visual_rows >= 3
+        && setup.forward_rects > 0
+        && setup.backward_rects > 0
+        && partial_roundtrip_ok
+        && full_roundtrip_ok
+    {
         PocItemStatus::pass(
             2,
             "selectable_text",
             "shaped multi-line UTF-8 text, verified forward/backward hit-test selection and OS clipboard roundtrip",
             serde_json::json!({
-                "line_count": line_count,
-                "visual_rows": visual_rows,
-                "forward_rects": forward_rects,
-                "backward_rects": backward_rects,
-                "backward_is_reversed": backward_raw.is_some_and(|(a, h)| a > h),
-                "partial_slice": forward_text,
+                "line_count": setup.line_count,
+                "visual_rows": setup.visual_rows,
+                "forward_rects": setup.forward_rects,
+                "backward_rects": setup.backward_rects,
+                "backward_is_reversed": setup.backward_raw.is_some_and(|(a, h)| a > h),
+                "partial_slice": setup.forward_text,
                 "partial_roundtrip_ok": partial_roundtrip_ok,
                 "full_roundtrip_ok": full_roundtrip_ok,
+            }),
+        )
+    } else if !(partial_roundtrip_ok && full_roundtrip_ok) {
+        let diag = probe_win32_clipboard_diagnostics(seq_before, seq_after);
+        let summary =
+            format_clipboard_failure_summary(partial_roundtrip_ok, full_roundtrip_ok, &diag);
+        PocItemStatus::fail(
+            2,
+            "selectable_text",
+            summary,
+            serde_json::json!({
+                "line_count": setup.line_count,
+                "visual_rows": setup.visual_rows,
+                "forward_rects": setup.forward_rects,
+                "backward_rects": setup.backward_rects,
+                "partial_slice": setup.forward_text,
+                "read_back": read_back,
+                "full_read_back": full_read_back,
+                "partial_copied": copied,
+                "full_copied": full_copied,
+                "partial_roundtrip_ok": partial_roundtrip_ok,
+                "full_roundtrip_ok": full_roundtrip_ok,
+                "last_error": diag.last_error,
+                "open_clipboard_window": diag.open_clipboard_window,
+                "clipboard_seq_before": diag.clipboard_seq_before,
+                "clipboard_seq_after": diag.clipboard_seq_after,
+                "session_locked": diag.session_locked,
             }),
         )
     } else {
@@ -1265,11 +1652,11 @@ pub fn run_live_selectable_text_check(window: &mut Window, cx: &mut App) -> PocI
             "selectable_text",
             "live selectable_text verification failed",
             serde_json::json!({
-                "line_count": line_count,
-                "visual_rows": visual_rows,
-                "forward_rects": forward_rects,
-                "backward_rects": backward_rects,
-                "partial_slice": forward_text,
+                "line_count": setup.line_count,
+                "visual_rows": setup.visual_rows,
+                "forward_rects": setup.forward_rects,
+                "backward_rects": setup.backward_rects,
+                "partial_slice": setup.forward_text,
                 "read_back": read_back,
                 "full_read_back": full_read_back,
                 "partial_copied": copied,
@@ -1279,6 +1666,109 @@ pub fn run_live_selectable_text_check(window: &mut Window, cx: &mut App) -> PocI
             }),
         )
     }
+}
+
+/// Live Windows GPUI window verification for PoC Item 2 (`SelectableText`):
+/// shapes a multi-line ASCII + Korean UTF-8 prompt, hit-tests forward and backward
+/// selections, writes to the real OS clipboard, and verifies exact roundtrip equality.
+pub fn run_live_selectable_text_check(window: &mut Window, cx: &mut App) -> PocItemStatus {
+    let setup = match prepare_live_selectable_text_check(window, cx) {
+        Ok(setup) => setup,
+        Err(fail) => return fail,
+    };
+
+    let seq_before = current_clipboard_sequence_number();
+
+    // 3. Real OS clipboard roundtrip for partial UTF-8 (ASCII + Korean) slice
+    let (copied, read_back) = match setup.state.read(cx).selected_text() {
+        Some(selected) => write_clipboard_with_retry_detailed(&selected, cx),
+        None => (false, None),
+    };
+    let partial_roundtrip_ok =
+        copied && clipboard_matches(setup.forward_text.as_str(), read_back.as_deref());
+
+    // 4. Full select-all + OS clipboard roundtrip
+    setup.state.update(cx, |s, cx| s.select_all(cx));
+    let (full_copied, full_read_back) = match setup.state.read(cx).selected_text() {
+        Some(selected) => write_clipboard_with_retry_detailed(&selected, cx),
+        None => (false, None),
+    };
+    let full_roundtrip_ok =
+        full_copied && clipboard_matches(setup.sample_prompt, full_read_back.as_deref());
+
+    let seq_after = current_clipboard_sequence_number();
+
+    finalize_live_selectable_text_check(
+        &setup,
+        copied,
+        read_back,
+        partial_roundtrip_ok,
+        full_copied,
+        full_read_back,
+        full_roundtrip_ok,
+        seq_before,
+        seq_after,
+    )
+}
+
+/// Async UI-yielding variant of [`run_live_selectable_text_check`] for `--poc-verify`.
+/// Yields between clipboard retries using `background_executor().timer(...)` outside any
+/// `AppCell` borrow so GPUI safely pumps Win32 messages without re-entrancy.
+pub async fn run_live_selectable_text_check_async(
+    async_cx: &mut AsyncWindowContext,
+) -> PocItemStatus {
+    let setup = match async_cx.update(prepare_live_selectable_text_check) {
+        Ok(Ok(setup)) => setup,
+        Ok(Err(fail)) => return fail,
+        Err(err) => {
+            return PocItemStatus::fail(
+                2,
+                "selectable_text",
+                format!("live selectable_text setup failed: {err}"),
+                serde_json::json!({}),
+            );
+        }
+    };
+
+    let seq_before = current_clipboard_sequence_number();
+
+    // 3. Real OS clipboard roundtrip for partial UTF-8 (ASCII + Korean) slice
+    let partial_selected = async_cx.read_entity(&setup.state, |s, _| s.selected_text());
+    let (copied, read_back) = match partial_selected {
+        Some(selected) => write_clipboard_with_retry_async(&selected, async_cx).await,
+        None => (false, None),
+    };
+    let partial_roundtrip_ok =
+        copied && clipboard_matches(setup.forward_text.as_str(), read_back.as_deref());
+
+    // 4. Full select-all + OS clipboard roundtrip
+    let full_selected = async_cx
+        .update(|_window, cx| {
+            setup.state.update(cx, |s, cx| s.select_all(cx));
+            setup.state.read(cx).selected_text()
+        })
+        .ok()
+        .flatten();
+    let (full_copied, full_read_back) = match full_selected {
+        Some(selected) => write_clipboard_with_retry_async(&selected, async_cx).await,
+        None => (false, None),
+    };
+    let full_roundtrip_ok =
+        full_copied && clipboard_matches(setup.sample_prompt, full_read_back.as_deref());
+
+    let seq_after = current_clipboard_sequence_number();
+
+    finalize_live_selectable_text_check(
+        &setup,
+        copied,
+        read_back,
+        partial_roundtrip_ok,
+        full_copied,
+        full_read_back,
+        full_roundtrip_ok,
+        seq_before,
+        seq_after,
+    )
 }
 
 #[cfg(test)]
@@ -1648,5 +2138,199 @@ mod tests {
             .expect("dragged selection");
         assert!(!dragged.ends_with('\r'), "dragged selection has orphan CR: {dragged:?}");
         assert_eq!(dragged, "\r\n한글 테스트");
+    }
+
+    #[test]
+    fn test_clipboard_retry_budget_and_sequence_number_decisions() {
+        assert_eq!(CLIPBOARD_MAX_RETRIES, 12);
+        assert_eq!(CLIPBOARD_RETRY_DELAYS_MS.len(), 12);
+        let total_ms: u64 = CLIPBOARD_RETRY_DELAYS_MS.iter().sum();
+        assert!(
+            (490..=560).contains(&total_ms),
+            "expected ~490-530ms retry budget, got {total_ms}ms"
+        );
+
+        assert!(!clipboard_sequence_changed(100, 100));
+        assert!(!clipboard_sequence_changed(100, 0));
+        assert!(!clipboard_sequence_changed(0, 0));
+        assert!(clipboard_sequence_changed(100, 101));
+        assert!(clipboard_sequence_changed(u32::MAX, 1));
+
+        assert_eq!(
+            decide_write_retry_action("abc", Some("abc"), 10, 10, true),
+            WriteRetryAction::Matched
+        );
+        assert_eq!(
+            decide_write_retry_action("abc", None, 10, 11, true),
+            WriteRetryAction::RetryReadOnly
+        );
+        assert_eq!(
+            decide_write_retry_action("abc", Some("stale"), 10, 10, true),
+            WriteRetryAction::RetryWriteAndRead
+        );
+        assert_eq!(
+            decide_write_retry_action("abc", None, 10, 11, false),
+            WriteRetryAction::RetryWriteAndRead
+        );
+
+        // Case 1: OS sequence number advances on first write, read transiently contends 3 times.
+        // Write MUST only be called once (never re-triggering WM_CLIPBOARDUPDATE).
+        let seq = std::cell::Cell::new(40u32);
+        let mut write_calls = 0usize;
+        let mut read_calls = 0usize;
+        let mut slept = Vec::new();
+        let (ok, read_back) = write_clipboard_with_retry_ops(
+            "한국어 clip",
+            true,
+            &CLIPBOARD_RETRY_DELAYS_MS,
+            |_| {
+                write_calls += 1;
+                seq.set(seq.get() + 1);
+            },
+            || {
+                read_calls += 1;
+                if read_calls >= 4 {
+                    Some("한국어 clip".to_string())
+                } else {
+                    None
+                }
+            },
+            || seq.get(),
+            |d| slept.push(d),
+        );
+        assert!(ok);
+        assert_eq!(read_back.as_deref(), Some("한국어 clip"));
+        assert_eq!(write_calls, 1, "write must not be re-called once sequence advanced");
+        assert_eq!(read_calls, 4);
+        assert_eq!(slept, vec![5, 10, 15]);
+
+        // Case 2: Initial write fails (seq stays unchanged), second write succeeds (seq advances),
+        // then read contends once more before succeeding without a third write.
+        let seq2 = std::cell::Cell::new(70u32);
+        let mut write_calls2 = 0usize;
+        let mut read_calls2 = 0usize;
+        let (ok2, read_back2) = write_clipboard_with_retry_ops(
+            "retry write",
+            true,
+            &CLIPBOARD_RETRY_DELAYS_MS,
+            |_| {
+                write_calls2 += 1;
+                if write_calls2 >= 2 {
+                    seq2.set(seq2.get() + 1);
+                }
+            },
+            || {
+                read_calls2 += 1;
+                if read_calls2 >= 5 {
+                    Some("retry write".to_string())
+                } else {
+                    None
+                }
+            },
+            || seq2.get(),
+            |_| {},
+        );
+        assert!(ok2);
+        assert_eq!(read_back2.as_deref(), Some("retry write"));
+        assert_eq!(write_calls2, 2);
+        assert_eq!(read_calls2, 5);
+    }
+
+    #[test]
+    fn test_win32_clipboard_diagnostics_summary_and_details() {
+        let locked_diag = Win32ClipboardDiagnostics {
+            last_error: Some(5),
+            open_clipboard_window: None,
+            clipboard_seq_before: Some(12),
+            clipboard_seq_after: Some(12),
+            session_locked: Some(true),
+        };
+        let summary = format_clipboard_failure_summary(false, false, &locked_diag);
+        assert!(summary.contains("last_error=5(ERROR_ACCESS_DENIED)"));
+        assert!(summary.contains("open_clipboard_window=none"));
+        assert!(summary.contains("clipboard_seq=12->12"));
+        assert!(summary.contains("session_locked=true"));
+        assert!(summary.contains("unlock Windows workstation"));
+
+        let owner_diag = Win32ClipboardDiagnostics {
+            last_error: Some(1418),
+            open_clipboard_window: Some("0x1234".to_string()),
+            clipboard_seq_before: Some(12),
+            clipboard_seq_after: Some(13),
+            session_locked: Some(false),
+        };
+        let owner_summary = format_clipboard_failure_summary(true, false, &owner_diag);
+        assert!(owner_summary.contains("last_error=1418"));
+        assert!(owner_summary.contains("open_clipboard_window=0x1234"));
+        assert!(owner_summary.contains("clipboard_seq=12->13"));
+        assert!(owner_summary.contains("session_locked=false"));
+        assert!(!owner_summary.contains("unlock Windows workstation"));
+
+        // Verify probe returns deterministic struct without panicking on host.
+        let probed = probe_win32_clipboard_diagnostics(1, 2);
+        assert_eq!(probed.clipboard_seq_before, Some(1));
+        assert_eq!(probed.clipboard_seq_after, Some(2));
+    }
+
+    #[gpui_kit::test]
+    fn test_live_selectable_text_check_sync_and_async_in_test_app_context(cx: &mut TestAppContext) {
+        let (mut vcx, _view, state) =
+            mount_selectable_text("placeholder", size(px(420.), px(240.)), cx);
+
+        // Verify failure finalizer includes all Win32 diagnostic keys when roundtrip is false.
+        let setup = vcx
+            .update(|window, cx| prepare_live_selectable_text_check(window, cx))
+            .expect("setup ok");
+        let fail_status = finalize_live_selectable_text_check(
+            &setup,
+            false,
+            None,
+            false,
+            false,
+            None,
+            false,
+            10,
+            10,
+        );
+        assert!(!fail_status.passed);
+        assert!(fail_status.details.get("last_error").is_some());
+        assert!(fail_status.details.get("open_clipboard_window").is_some());
+        assert_eq!(fail_status.details["clipboard_seq_before"], 10);
+        assert_eq!(fail_status.details["clipboard_seq_after"], 10);
+        assert!(fail_status.details.get("session_locked").is_some());
+        assert!(fail_status.summary.contains("session_locked="));
+
+        // Verify sync and async live checks pass under TestAppContext mock clipboard
+        // and omit failure-only diagnostic keys on pass.
+        let sync_status = vcx.update(|window, cx| run_live_selectable_text_check(window, cx));
+        assert!(sync_status.passed, "sync status failed: {sync_status:?}");
+        assert!(sync_status.details.get("last_error").is_none());
+
+        let async_slot: Rc<RefCell<Option<PocItemStatus>>> = Rc::new(RefCell::new(None));
+        let async_slot_writer = Rc::clone(&async_slot);
+        vcx.update(|window, cx| {
+            window
+                .spawn(cx, async move |async_cx: &mut AsyncWindowContext| {
+                    let status = run_live_selectable_text_check_async(async_cx).await;
+                    *async_slot_writer.borrow_mut() = Some(status);
+                })
+                .detach();
+        });
+        vcx.run_until_parked();
+        let async_status = async_slot
+            .borrow_mut()
+            .take()
+            .expect("async selectable_text check completed");
+        assert!(async_status.passed, "async status failed: {async_status:?}");
+        assert_eq!(async_status.details["partial_roundtrip_ok"], true);
+        assert_eq!(async_status.details["full_roundtrip_ok"], true);
+        assert!(async_status.details.get("last_error").is_none());
+
+        // Also exercise copy_to_clipboard + read_clipboard_text_with_retry on TestAppContext.
+        state.update(&mut vcx, |s, cx| s.select_all(cx));
+        let copied = cx.update(|app| SelectableTextState::copy_to_clipboard(&state, app));
+        assert!(copied);
+        let read_back = cx.update(|app| read_clipboard_text_with_retry(Some("placeholder"), app));
+        assert_eq!(read_back.as_deref(), Some("placeholder"));
     }
 }

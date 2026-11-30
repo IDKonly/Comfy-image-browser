@@ -31,18 +31,33 @@ class TestFA6TaxonomyAndRecombinerEdge(unittest.TestCase):
             repo_posix = reg.repo_root.resolve().as_posix()
             comp_path, comp_sym = resolve_taxonomy_component(reg.repo_root)
             tsx = f"""
-import {{ describe, it, expect, beforeEach }} from 'vitest';
-import {{ render, screen, fireEvent }} from '@testing-library/react';
+import {{ describe, it, expect, vi, beforeEach, afterEach }} from 'vitest';
+import {{ render, screen, fireEvent, waitFor }} from '@testing-library/react';
+import {{ api }} from '{repo_posix}/src/api';
 import {{ ToastProvider }} from '{repo_posix}/src/components/Toast';
 import {{ {comp_sym} }} from '{comp_path}';
 
 describe('FA6 active subset deletion safety', () => {{
+  let patchSpy: ReturnType<typeof vi.spyOn>;
+
   beforeEach(() => {{
-    localStorage.clear();
-    localStorage.setItem('.settings.json:subsets', JSON.stringify([
-      {{ id: 101, name: 'ActiveGroup', keywords: [], excludeKeywords: [] }},
-      {{ id: 102, name: 'FallbackGroup', keywords: [], excludeKeywords: [] }},
-    ]));
+    vi.spyOn(api, 'getSettings').mockResolvedValue({{
+      classifier: {{
+        subsets: [
+          {{ id: 101, name: 'ActiveGroup', keywords: [], excludeKeywords: [] }},
+          {{ id: 102, name: 'FallbackGroup', keywords: [], excludeKeywords: [] }},
+        ],
+        wordGroups: [],
+        registers: [],
+        lastPreset: 'default',
+      }},
+    }} as any);
+    patchSpy = vi.spyOn(api, 'patchSettings').mockResolvedValue({{}} as any);
+    vi.spyOn(api, 'computeReach').mockResolvedValue(null as any);
+  }});
+
+  afterEach(() => {{
+    vi.restoreAllMocks();
   }});
 
   it('handles deleting the active dictActiveSubsetId without crashing or leaving dangling state', async () => {{
@@ -67,16 +82,32 @@ describe('FA6 active subset deletion safety', () => {{
 
       // No uncaught JS/React runtime error AND FallbackGroup took over cleanly
       expect(windowErrors).toEqual([]);
-      const storedAfterDelete = JSON.parse(localStorage.getItem('.settings.json:subsets') || '[]');
-      expect(storedAfterDelete.length).toBe(1);
-      expect(storedAfterDelete[0].id).toBe(102);
-      expect(storedAfterDelete[0].keywords).toContain('1girl');
+      expect(screen.queryByRole('button', {{ name: 'Target group ActiveGroup' }})).toBeNull();
+      expect(screen.getByRole('button', {{ name: 'Target group FallbackGroup' }})).toBeTruthy();
+
+      const getSubsetSnapshots = () =>
+        patchSpy.mock.calls
+          .map(c => (c[0] as any)?.classifier?.subsets)
+          .filter((s): s is any[] => Array.isArray(s));
+
+      await waitFor(() => {{
+        const latest = getSubsetSnapshots().at(-1);
+        expect(latest).toBeDefined();
+        expect(latest!.length).toBe(1);
+        expect(latest![0].id).toBe(102);
+        expect(latest![0].keywords).toContain('1girl');
+      }});
 
       // Also delete the last remaining subset and toggle a tag -> zero uncaught errors
       const deleteFallbackBtn = screen.getByRole('button', {{ name: 'Delete FallbackGroup' }});
       fireEvent.click(deleteFallbackBtn);
       fireEvent.click(tagBtn);
       expect(windowErrors).toEqual([]);
+
+      await waitFor(() => {{
+        const latest = getSubsetSnapshots().at(-1);
+        expect(latest).toEqual([]);
+      }});
     }} finally {{
       window.removeEventListener('error', onErr);
     }}
@@ -92,21 +123,35 @@ describe('FA6 active subset deletion safety', () => {{
             repo_posix = reg.repo_root.resolve().as_posix()
             comp_path, comp_sym = resolve_taxonomy_component(reg.repo_root)
             tsx = f"""
-import {{ describe, it, expect, beforeEach }} from 'vitest';
-import {{ render, screen, fireEvent }} from '@testing-library/react';
+import {{ describe, it, expect, vi, beforeEach, afterEach }} from 'vitest';
+import {{ render, screen, fireEvent, waitFor }} from '@testing-library/react';
+import {{ api }} from '{repo_posix}/src/api';
 import {{ ToastProvider }} from '{repo_posix}/src/components/Toast';
 import {{ {comp_sym} }} from '{comp_path}';
 import {{ subsetClaims }} from '{repo_posix}/src/components/tagclassifier/classify';
 
 describe('FA6 pure {{var}} keyword toggle safety', () => {{
+  let patchSpy: ReturnType<typeof vi.spyOn>;
+
   beforeEach(() => {{
-    localStorage.clear();
-    localStorage.setItem('.settings.json:subsets', JSON.stringify([
-      {{ id: 1, name: 'HairGroup', keywords: [], excludeKeywords: [] }},
-    ]));
-    localStorage.setItem('.settings.json:wordGroups', JSON.stringify([
-      {{ id: 1, name: 'hair', words: ['long hair', 'short hair'] }},
-    ]));
+    vi.spyOn(api, 'getSettings').mockResolvedValue({{
+      classifier: {{
+        subsets: [
+          {{ id: 1, name: 'HairGroup', keywords: [], excludeKeywords: [] }},
+        ],
+        wordGroups: [
+          {{ id: 1, name: 'hair', words: ['long hair', 'short hair'] }},
+        ],
+        registers: [],
+        lastPreset: 'default',
+      }},
+    }} as any);
+    patchSpy = vi.spyOn(api, 'patchSettings').mockResolvedValue({{}} as any);
+    vi.spyOn(api, 'computeReach').mockResolvedValue(null as any);
+  }});
+
+  afterEach(() => {{
+    vi.restoreAllMocks();
   }});
 
   it('never writes empty string "" when toggling a pure {{var}} tag like {{hair}}', async () => {{
@@ -122,11 +167,21 @@ describe('FA6 pure {{var}} keyword toggle safety', () => {{
     const varChip = await screen.findByRole('button', {{ name: /Toggle tag \\{{hair\\}}/i }});
     fireEvent.click(varChip);
 
-    const stored = JSON.parse(localStorage.getItem('.settings.json:subsets') || '[]');
-    expect(stored.length).toBe(1);
-    expect(stored[0].keywords).not.toContain('');
+    let latestSubsets: any[] = [];
+    await waitFor(() => {{
+      const snaps = patchSpy.mock.calls
+        .map(c => (c[0] as any)?.classifier?.subsets)
+        .filter((s): s is any[] => Array.isArray(s));
+      const latest = snaps.at(-1);
+      expect(latest).toBeDefined();
+      expect(latest!.length).toBe(1);
+      expect(latest![0].keywords).toContain('{{hair}}');
+      expect(latest![0].keywords).not.toContain('');
+      latestSubsets = latest!;
+    }});
+
     // Verify "" never hijacks unrelated tags in LibraryView or subsetClaims
-    expect(subsetClaims('blue eyes', stored[0])).toBe(false);
+    expect(subsetClaims('blue eyes', latestSubsets[0])).toBe(false);
     const blueEyesChip = screen.getByRole('button', {{ name: /Toggle tag blue eyes/i }});
     expect(blueEyesChip.getAttribute('title') || '').not.toContain('Covered by a broader include rule');
   }});

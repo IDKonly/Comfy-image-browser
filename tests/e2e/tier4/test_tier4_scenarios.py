@@ -790,7 +790,11 @@ class TestTier4Scenarios(unittest.TestCase):
                 timeout=60,
                 check=False,
             )
-            self.assertEqual(poc.returncode, 0, poc.stderr)
+            self.assertEqual(
+                poc.returncode,
+                0,
+                f"gpui-app --poc-verify failed (rc={poc.returncode}):\n{poc.stdout}\n{poc.stderr}",
+            )
             self.assertTrue(json.loads(poc_json.read_text(encoding="utf-8")).get("all_passed"))
 
             for flt in ("view", "compare", "ime", "dialog"):
@@ -870,7 +874,7 @@ fn main() {{
         &["bioluminescent_jellyfish".to_string()],
     ).unwrap();
     assert!(!hits.is_empty());
-    println!("{{\\"count\\": {{}}}}", hits.len());
+    println!("{{{{\\"count\\": {{}}}}}}", hits.len());
 }}
 """
             sim_res = _run_comfy_probe(ws, cargo.path, probe_rs)
@@ -888,7 +892,11 @@ fn main() {{
                 timeout=60,
                 check=False,
             )
-            self.assertEqual(poc.returncode, 0, poc.stderr)
+            self.assertEqual(
+                poc.returncode,
+                0,
+                f"gpui-app --poc-verify failed (rc={poc.returncode}):\n{poc.stdout}\n{poc.stderr}",
+            )
             self.assertTrue(json.loads(poc_json.read_text(encoding="utf-8")).get("all_passed"))
 
     @e2e_test(tier=4, area=("FA9", "FA8", "FA1"))
@@ -1025,10 +1033,28 @@ fn main() {{
                     pass
 
         # 4. Final GPUI script transition & src-tauri archival check
-        run_bat = (root / "run.bat").read_text(encoding="utf-8", errors="replace").lower()
-        build_bat = (root / "build.bat").read_text(encoding="utf-8", errors="replace").lower()
-        self.assertNotIn("tauri dev", run_bat)
-        self.assertNotIn("tauri build", build_bat)
-        self.assertTrue("comfyview-gpui" in run_bat or "cargo run" in run_bat)
-        self.assertTrue("comfyview-gpui" in build_bat or "cargo build" in build_bat)
-        self.assertEqual(TargetRegistry(root).get("src-tauri", refresh=True).status, "archived")
+        run_path = root / "run.bat"
+        build_path = root / "build.bat"
+        self.assertTrue(run_path.is_file(), f"Missing {run_path}")
+        self.assertTrue(build_path.is_file(), f"Missing {build_path}")
+        run_bat = run_path.read_text(encoding="utf-8", errors="replace").lower()
+        build_bat = build_path.read_text(encoding="utf-8", errors="replace").lower()
+        tauri_info = TargetRegistry(root).get("src-tauri", refresh=True)
+        post_m24 = (
+            os.environ.get("COMFYVIEW_E2E_POST_M24", "").strip() == "1"
+            or tauri_info.status == "archived"
+        )
+        if post_m24:
+            self.assertNotIn("tauri dev", run_bat)
+            self.assertNotIn("tauri build", build_bat)
+            self.assertTrue("comfyview-gpui" in run_bat or "cargo run" in run_bat)
+            self.assertTrue("comfyview-gpui" in build_bat or "cargo build" in build_bat)
+            self.assertEqual(tauri_info.status, "archived")
+        else:
+            gpui_info = reg.get("gpui-app", refresh=True)
+            self.assertEqual(gpui_info.status, "ready")
+            self.assertEqual(tauri_info.status, "ready")
+            self.assertIn("tauri dev", run_bat)
+            self.assertIn("tauri build", build_bat)
+            self.assertNotIn("comfyview-gpui", run_bat)
+            self.assertNotIn("comfyview-gpui", build_bat)

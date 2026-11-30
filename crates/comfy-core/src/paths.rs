@@ -10,11 +10,8 @@ pub fn normalize_path(path: &str) -> String {
         return String::new();
     }
     let s = path.replace('\\', "/");
-    let s = if let Some(rest) = s
-        .strip_prefix("//?/UNC/")
-        .or_else(|| s.strip_prefix("//?/unc/"))
-    {
-        format!("//{}", rest)
+    let s = if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("//?/UNC/")) {
+        format!("//{}", &s[8..])
     } else if let Some(rest) = s.strip_prefix("//?/") {
         rest.to_string()
     } else {
@@ -232,35 +229,32 @@ pub fn check_picked_file(path: &Path) -> Result<PathBuf, String> {
 
 /// Remove unbalanced leading `{` or trailing `}` from a tag string.
 pub fn remove_unbalanced_braces(s: &str) -> String {
-    let s = s.trim();
+    // Match ECMAScript `String.prototype.trim()` semantics (strips U+FEFF BOM, preserves U+0085 NEL)
+    // for 1:1 parity with `src/components/wildcardtools/utils.ts`.
+    let is_es_ws = |c: char| (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}';
+    let mut s = s.trim_matches(is_es_ws);
     if s.is_empty() {
         return String::new();
     }
 
-    let mut chars: Vec<char> = s.chars().collect();
     loop {
-        let open_count = chars.iter().filter(|&&c| c == '{').count();
-        let close_count = chars.iter().filter(|&&c| c == '}').count();
+        let open_count = s.chars().filter(|&c| c == '{').count();
+        let close_count = s.chars().filter(|&c| c == '}').count();
 
         if open_count == close_count {
             break;
         }
 
-        let mut changed = false;
-        if open_count > close_count && chars.first() == Some(&'{') {
-            chars.remove(0);
-            changed = true;
-        } else if close_count > open_count && chars.last() == Some(&'}') {
-            chars.pop();
-            changed = true;
-        }
-
-        if !changed {
+        if open_count > close_count && s.starts_with('{') {
+            s = s[1..].trim_start_matches(is_es_ws);
+        } else if close_count > open_count && s.ends_with('}') {
+            s = s[..s.len() - 1].trim_end_matches(is_es_ws);
+        } else {
             break;
         }
     }
 
-    chars.into_iter().collect::<String>().trim().to_string()
+    s.trim_matches(is_es_ws).to_string()
 }
 
 /// True when the slice immediately following `'<'` is a `<3` heart emoticon (`"<3"`, `"<3, ..."`,
@@ -406,6 +400,11 @@ mod tests {
             normalize_path(r"\\?\UNC\nas\share\folder\a.png"),
             "//nas/share/folder/a.png"
         );
+        assert_eq!(
+            normalize_path(r"\\?\Unc\nas\share\a.png"),
+            "//nas/share/a.png"
+        );
+        assert_eq!(normalize_path(r"\\?\uNc\nas\share\"), "//nas/share/");
         assert_eq!(
             normalize_path("//nas/share//sub///img.webp"),
             "//nas/share/sub/img.webp"
@@ -588,5 +587,26 @@ mod tests {
         assert!(!is_prompt_syntax_token(">_<"));
         assert!(!is_prompt_syntax_token("<>"));
         assert!(!is_prompt_syntax_token("1girl"));
+    }
+
+    #[test]
+    fn remove_unbalanced_braces_trims_exposed_whitespace_between_outer_braces() {
+        let balanced = remove_unbalanced_braces("{{tag}, tag}}, a { b } }");
+        assert_eq!(balanced, "{{tag}, tag}}, a { b");
+        assert_eq!(
+            balanced.matches('{').count(),
+            balanced.matches('}').count()
+        );
+        assert_eq!(remove_unbalanced_braces("{ { a { b }"), "a { b }");
+        assert_eq!(remove_unbalanced_braces("  { { tag }  "), "{ tag }");
+        assert_eq!(remove_unbalanced_braces("  "), "");
+        assert_eq!(
+            remove_unbalanced_braces("\u{feff}{ { tag }\u{feff}"),
+            "{ tag }"
+        );
+        assert_eq!(
+            remove_unbalanced_braces("{ \u{0085} { tag }"),
+            "\u{0085} { tag }"
+        );
     }
 }

@@ -25,7 +25,7 @@ class TestFA5WorkshopAndBatchEdge(unittest.TestCase):
     """Boundary, corner-case, and negative E2E tests for FA5."""
 
     def test_edge_01_workshop_settings_empty_numeric_rejects_nan(self) -> None:
-        """Clearing Max words / Min tags / Max depth inputs must never emit NaN or null."""
+        """Clearing or invalidating Max words / Min tags / Max depth never emits NaN/null and reverts on blur."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa5_t2_01_") as ws:
             repo_posix = reg.repo_root.resolve().as_posix()
@@ -58,7 +58,7 @@ const makeFilter = () => ({{
 }});
 
 describe('FA5 WorkshopSettings numeric input bounds', () => {{
-  it('never emits NaN or null when max_words, min_tags, or max_depth is cleared', () => {{
+  it('emits zero NaN/null calls on empty/invalid inputs, reverts on blur, and commits valid integers', () => {{
     const onFilterChange = vi.fn();
     render(
       <WorkshopSettings
@@ -69,21 +69,57 @@ describe('FA5 WorkshopSettings numeric input bounds', () => {{
       />
     );
 
-    const maxWords = screen.getByLabelText('Max words per tag');
-    const minTags = screen.getByLabelText('Min tags per group');
-    const maxDepth = screen.getByLabelText('Max recursive depth');
+    const maxWords = screen.getByLabelText('Max words per tag') as HTMLInputElement;
+    const minTags = screen.getByLabelText('Min tags per group') as HTMLInputElement;
+    const maxDepth = screen.getByLabelText('Max recursive depth') as HTMLInputElement;
 
+    // 1) Clearing to '' emits zero calls and reverts to safe defaults on blur
     fireEvent.change(maxWords, {{ target: {{ value: '' }} }});
     fireEvent.change(minTags, {{ target: {{ value: '' }} }});
     fireEvent.change(maxDepth, {{ target: {{ value: '' }} }});
+    expect(onFilterChange).not.toHaveBeenCalled();
+
+    fireEvent.blur(maxWords);
+    fireEvent.blur(minTags);
+    fireEvent.blur(maxDepth);
+    expect(maxWords.value).toBe('5');
+    expect(minTags.value).toBe('2');
+    expect(maxDepth.value).toBe('4');
+    expect(onFilterChange).not.toHaveBeenCalled();
+
+    // 2) Negative / non-numeric / decimal inputs emit zero calls and revert on blur
+    for (const [el, expected] of [
+      [maxWords, '5'],
+      [minTags, '2'],
+      [maxDepth, '4'],
+    ] as const) {{
+      for (const bad of ['-3', 'abc', '1.5']) {{
+        fireEvent.change(el, {{ target: {{ value: bad }} }});
+        expect(onFilterChange).not.toHaveBeenCalled();
+        fireEvent.blur(el);
+        expect(el.value).toBe(expected);
+        expect(onFilterChange).not.toHaveBeenCalled();
+      }}
+    }}
+
+    // 3) Valid non-negative integers emit 3 finite non-null integer calls
+    fireEvent.change(maxWords, {{ target: {{ value: '0' }} }});
+    fireEvent.change(minTags, {{ target: {{ value: '8' }} }});
+    fireEvent.change(maxDepth, {{ target: {{ value: '3' }} }});
 
     expect(onFilterChange).toHaveBeenCalledTimes(3);
+    expect(onFilterChange.mock.calls[0][0].max_words).toBe(0);
+    expect(onFilterChange.mock.calls[1][0].min_tags).toBe(8);
+    expect(onFilterChange.mock.calls[2][0].max_depth).toBe(3);
+
     for (const call of onFilterChange.mock.calls) {{
       const next = call[0];
       for (const field of ['max_words', 'min_tags', 'max_depth'] as const) {{
         expect(next[field]).not.toBeNull();
+        expect(next[field]).not.toBeUndefined();
         expect(Number.isNaN(next[field])).toBe(false);
         expect(Number.isFinite(next[field])).toBe(true);
+        expect(Number.isInteger(next[field])).toBe(true);
         expect(next[field]).toBeGreaterThanOrEqual(0);
       }}
     }}
@@ -142,41 +178,72 @@ describe('FA5 <3 and <lora:...> token isolation', () => {{
             balanced = tok_res["balanced"]
             self.assertEqual(balanced.count("{"), balanced.count("}"))
 
-            # Case-sensitive exact_match vs case-insensitive simple_exclusions
+            # M1.2 / GPUI case-insensitive & normalize_tag boundary (exact_match, partial_match, exceptions)
+            base_filter = {
+                "partial_match": ["CENSOR"],
+                "exact_match": ["solo", "blue_skirt"],
+                "exceptions": ["Censored_Keep"],
+                "max_words": 0,
+                "min_tags": 1,
+                "max_depth": 4,
+                "simple_mode": False,
+                "simple_exclusions": [],
+                "mix_mode": False,
+                "mix_depth": 0,
+                "mix_tandem_min_branches": 2,
+                "mix_tandem_ratio": 0.5,
+                "preserve_order": True,
+                "use_enhanced": False,
+                "drop_categories": [],
+                "identity_groups": [],
+                "abstract_facets": [],
+                "min_post_count": 0,
+            }
             case_res = run_prompt_engine_probe(
+                ws,
+                reg,
+                "workshop_filter",
+                {
+                    "prompts": [
+                        "1girl, Solo, solo, Blue Skirt, mosaic censoring, censored keep"
+                    ],
+                    "filter": base_filter,
+                },
+            )
+            self.assertEqual(len(case_res["lines"]), 1)
+            case_tags = [t.strip() for t in case_res["lines"][0].split(",") if t.strip()]
+            self.assertNotIn("Solo", case_tags)
+            self.assertNotIn("solo", case_tags)
+            self.assertNotIn("Blue Skirt", case_tags)
+            self.assertNotIn("mosaic censoring", case_tags)
+            self.assertIn("censored keep", case_tags)
+            self.assertIn("1girl", case_tags)
+
+            # simple_mode=True uses case-insensitive simple_exclusions and ignores exact_match
+            simple_res = run_prompt_engine_probe(
                 ws,
                 reg,
                 "workshop_filter",
                 {
                     "prompts": ["1girl, Solo, solo"],
                     "filter": {
+                        **base_filter,
                         "partial_match": [],
-                        "exact_match": ["solo"],
+                        "exact_match": ["1girl"],
                         "exceptions": [],
-                        "max_words": 0,
-                        "min_tags": 1,
-                        "max_depth": 4,
-                        "simple_mode": False,
+                        "simple_mode": True,
                         "simple_exclusions": ["SOLO"],
-                        "mix_mode": False,
-                        "mix_depth": 0,
-                        "mix_tandem_min_branches": 2,
-                        "mix_tandem_ratio": 0.5,
-                        "preserve_order": True,
-                        "use_enhanced": False,
-                        "drop_categories": [],
-                        "identity_groups": [],
-                        "abstract_facets": [],
-                        "min_post_count": 0,
                     },
                 },
             )
-            case_tags = [t.strip() for t in case_res["lines"][0].split(",") if t.strip()]
-            self.assertIn("Solo", case_tags)
-            self.assertNotIn("solo", case_tags)
+            self.assertEqual(len(simple_res["lines"]), 1)
+            simple_tags = [t.strip() for t in simple_res["lines"][0].split(",") if t.strip()]
+            self.assertNotIn("Solo", simple_tags)
+            self.assertNotIn("solo", simple_tags)
+            self.assertIn("1girl", simple_tags)
 
     def test_edge_03_prune_covered_entries_partial_match_and_exceptions(self) -> None:
-        """Verify pruneCoveredEntries removes rule-covered entries while honoring exceptions & partials."""
+        """Verify pruneCoveredEntries prunes only rule-covered exact_match entries and preserves exceptions & all partial_match."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa5_t2_03_") as ws:
             repo_posix = reg.repo_root.resolve().as_posix()
@@ -184,8 +251,6 @@ describe('FA5 <3 and <lora:...> token isolation', () => {{
 import {{ describe, it, expect, vi, beforeEach, afterEach }} from 'vitest';
 import {{ render, screen, fireEvent, waitFor }} from '@testing-library/react';
 import {{ api }} from '{repo_posix}/src/api';
-import {{ settingsStore }} from '{repo_posix}/src/api/settings';
-import * as workshopFilterSync from '{repo_posix}/src/store/workshopFilterSync';
 import {{ ToastProvider }} from '{repo_posix}/src/components/Toast';
 import {{ WildcardTools }} from '{repo_posix}/src/components/WildcardTools';
 import {{ useAppStore }} from '{repo_posix}/src/store/useAppStore';
@@ -217,10 +282,7 @@ describe('FA5 pruneCoveredEntries boundary behavior', () => {{
     vi.spyOn(api, 'readFilterFile').mockResolvedValue('');
     vi.spyOn(api, 'writeFilterFile').mockResolvedValue(undefined);
     vi.spyOn(api, 'getTagCounts').mockResolvedValue({{}});
-    vi.spyOn(settingsStore, 'get').mockResolvedValue(null);
-    vi.spyOn(settingsStore, 'set').mockResolvedValue(undefined);
-    vi.spyOn(settingsStore, 'save').mockResolvedValue(undefined);
-    vi.spyOn(workshopFilterSync, 'hasSavedWorkshopFilter').mockResolvedValue(true);
+    vi.spyOn(api, 'computeReach').mockResolvedValue(null as any);
 
     useAppStore.getState().setWorkshopFilter({{
       partial_match: ['blonde hair', 'watermark'],
@@ -244,13 +306,23 @@ describe('FA5 pruneCoveredEntries boundary behavior', () => {{
       result_order: 'source',
       order_seed: 1,
     }});
+
+    vi.spyOn(api, 'getSettings').mockResolvedValue({{
+      workshop: {{
+        threshold: 0.5,
+        recursive: false,
+        filterSavedAt: 1,
+        filter: useAppStore.getState().workshopFilter,
+      }},
+    }} as any);
+    vi.spyOn(api, 'patchSettings').mockResolvedValue({{}} as any);
   }});
 
   afterEach(() => {{
     vi.restoreAllMocks();
   }});
 
-  it('prunes covered exact/partial entries, preserves exceptions and uncovered partials', async () => {{
+  it('prunes covered exact_match entries while preserving exceptions, uncovered exact_match, and all partial_match entries', async () => {{
     render(
       <ToastProvider>
         <WildcardTools onClose={{() => {{}}}} images={{[]}} currentIndex={{0}} batchRange={{null}} />
@@ -266,9 +338,9 @@ describe('FA5 pruneCoveredEntries boundary behavior', () => {{
     await waitFor(() => {{
       const next = useAppStore.getState().workshopFilter;
       expect(next.exact_match).not.toContain('aris (blue archive)');
-      expect(next.partial_match).not.toContain('blonde hair');
       expect(next.exact_match).toContain('hoshino (blue archive)');
       expect(next.exact_match).toContain('custom_keep_exact');
+      expect(next.partial_match).toContain('blonde hair');
       expect(next.partial_match).toContain('watermark');
     }});
   }});

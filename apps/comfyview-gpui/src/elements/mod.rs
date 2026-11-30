@@ -207,26 +207,7 @@ pub fn paint_badge(
 }
 
 fn remove_unbalanced_braces(s: &str) -> String {
-    let mut chars: Vec<char> = s.trim().chars().collect();
-    loop {
-        let open_count = chars.iter().filter(|&&c| c == '{').count();
-        let close_count = chars.iter().filter(|&&c| c == '}').count();
-        if open_count == close_count {
-            break;
-        }
-        let mut changed = false;
-        if open_count > close_count && chars.first() == Some(&'{') {
-            chars.remove(0);
-            changed = true;
-        } else if close_count > open_count && chars.last() == Some(&'}') {
-            chars.pop();
-            changed = true;
-        }
-        if !changed {
-            break;
-        }
-    }
-    chars.into_iter().collect::<String>().trim().to_string()
+    comfy_core::paths::remove_unbalanced_braces(s)
 }
 
 fn is_heart_emoticon_after_lt(rest: &str) -> bool {
@@ -321,5 +302,20 @@ mod tests {
         assert!(rgba_buffer_to_render_image(0, 0, vec![]).is_err());
         assert!(rgba_buffer_to_render_image(0, 4, vec![]).is_err());
         assert!(rgba_buffer_to_render_image(4, 0, vec![]).is_err());
+    }
+
+    #[test]
+    fn remove_unbalanced_braces_balances_spaced_outer_braces() {
+        let balanced = remove_unbalanced_braces("{{tag}, tag}}, a { b } }");
+        assert_eq!(balanced, "{{tag}, tag}}, a { b");
+        assert_eq!(
+            balanced.matches('{').count(),
+            balanced.matches('}').count()
+        );
+        assert_eq!(remove_unbalanced_braces("{ { a { b }"), "a { b }");
+        assert_eq!(
+            split_prompt_tags_pure("{ { a { b }, <3"),
+            vec!["a { b }", "<3"]
+        );
     }
 }

@@ -11,12 +11,28 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
 pub const CURRENT_SETTINGS_VERSION: u32 = 1;
 
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+static PATH_WRITE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn acquire_path_write_lock(target_path: &Path) -> Arc<Mutex<()>> {
+    let canonical = target_path
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .map(|p| p.join(target_path.file_name().unwrap_or_default()))
+        .unwrap_or_else(|| target_path.to_path_buf());
+    let key = crate::paths::normalize_path(&canonical.to_string_lossy()).to_ascii_lowercase();
+    let map_mutex = PATH_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = map_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
 
 pub use crate::nsfw::default_nsfw_tags;
 
@@ -696,10 +712,12 @@ impl SettingsStore {
 
     fn save_atomic_locked(&self, settings: &AppSettings) -> Result<(), String> {
         std::fs::create_dir_all(&self.app_data_dir).map_err(|e| e.to_string())?;
+        let target_path = self.settings_path();
+        let path_lock = acquire_path_write_lock(&target_path);
+        let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
         let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!("{}.tmp.{}.{}", SETTINGS_FILE_NAME, std::process::id(), seq);
         let tmp_path = self.app_data_dir.join(tmp_name);
-        let target_path = self.settings_path();
 
         let data = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
         let write_result = (|| -> Result<(), String> {
@@ -707,15 +725,16 @@ impl SettingsStore {
             file.write_all(&data).map_err(|e| e.to_string())?;
             file.sync_all().map_err(|e| e.to_string())?;
             drop(file);
-            for attempt in 0..5u32 {
+            for attempt in 0..20u32 {
                 match std::fs::rename(&tmp_path, &target_path) {
                     Ok(()) => return Ok(()),
                     Err(e)
-                        if attempt < 4
+                        if attempt < 19
                             && (e.kind() == std::io::ErrorKind::PermissionDenied
-                                || e.raw_os_error() == Some(32)) =>
+                                || matches!(e.raw_os_error(), Some(5 | 32))) =>
                     {
-                        std::thread::sleep(std::time::Duration::from_millis(2 * (attempt as u64 + 1)));
+                        let backoff_ms = ((attempt as u64 + 1) * 5).min(50);
+                        std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
                     }
                     Err(e) => return Err(e.to_string()),
                 }

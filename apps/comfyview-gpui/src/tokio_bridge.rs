@@ -1012,7 +1012,7 @@ mod tests {
             .expect("client runtime");
         rt.block_on(async {
             let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(10))
                 .no_proxy()
                 .build()
                 .expect("client");

@@ -344,9 +344,11 @@ class TestWorkspaceAndProcessUtils(unittest.TestCase):
                 c_env = ws.cargo_env()
                 self.assertEqual(c_env["SCCACHE_SERVER_PORT"], "4231")
                 self.assertEqual(c_env["COMFYVIEW_APP_DATA_DIR"], str(ws.app_data_dir))
-                self.assertEqual(c_env["TMP"], str(ws.temp_dir))
-                self.assertEqual(c_env["TEMP"], str(ws.temp_dir))
-                self.assertEqual(c_env["TMPDIR"], str(ws.temp_dir))
+                expected_cargo_tmp = (ws.repo_root / "target_test_e2e" / ".tmp").resolve()
+                self.assertTrue(expected_cargo_tmp.is_dir())
+                self.assertEqual(Path(c_env["TMP"]).resolve(), expected_cargo_tmp)
+                self.assertEqual(Path(c_env["TEMP"]).resolve(), expected_cargo_tmp)
+                self.assertEqual(Path(c_env["TMPDIR"]).resolve(), expected_cargo_tmp)
                 self.assertEqual(
                     Path(c_env["CARGO_TARGET_DIR"]).resolve(),
                     (ws.repo_root / "target_test_e2e").resolve(),

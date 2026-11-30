@@ -54,4 +54,14 @@ describe('splitPromptTags & isPromptSyntaxToken (Rust comfy_core::paths parity)'
     expect(removeUnbalancedBraces('{{tag}')).toBe('{tag}');
     expect(removeUnbalancedBraces('tag}')).toBe('tag');
   });
+
+  it('trims exposed whitespace between nested unbalanced outer braces (FA5 test_edge_02)', () => {
+    const balancedRight = removeUnbalancedBraces('{{tag}, tag}}, a { b } }');
+    expect(balancedRight).toBe('{{tag}, tag}}, a { b');
+    expect(balancedRight.match(/\{/g)?.length).toBe(balancedRight.match(/\}/g)?.length);
+
+    const balancedLeft = removeUnbalancedBraces('{ { a { b }');
+    expect(balancedLeft).toBe('a { b }');
+    expect(balancedLeft.match(/\{/g)?.length).toBe(balancedLeft.match(/\}/g)?.length);
+  });
 });

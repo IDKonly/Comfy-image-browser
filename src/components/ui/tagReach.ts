@@ -83,7 +83,7 @@ export const useTagReach = (uniqueTags: string[]): Map<string, number> => {
 
   useEffect(() => {
     if (uniqueTags.length === 0) {
-      setReach(new Map());
+      setReach((prev) => (prev.size === 0 ? prev : new Map()));
       return;
     }
     if (typeof api?.computeReach !== "function") {
@@ -91,7 +91,17 @@ export const useTagReach = (uniqueTags: string[]): Map<string, number> => {
       return;
     }
     let cancelled = false;
-    api.computeReach(uniqueTags)
+    let req: Promise<Record<string, number>> | undefined;
+    try {
+      req = api.computeReach(uniqueTags);
+    } catch {
+      req = undefined;
+    }
+    if (!req || typeof req.then !== "function") {
+      setReach(computeReach(uniqueTags));
+      return;
+    }
+    Promise.resolve(req)
       .then((rec) => {
         if (cancelled) return;
         if (rec && typeof rec === "object") {

@@ -17,27 +17,7 @@ from tests.e2e.lib.workspace import TempWorkspace, alloc_port, e2e_test
 
 
 def _cargo_env(ws: TempWorkspace, extra: dict[str, str] | None = None) -> dict[str, str]:
-    merged: dict[str, str] = {}
-    rustup_home = os.environ.get("RUSTUP_HOME", "").strip() or str(Path.home() / ".rustup")
-    cargo_home = os.environ.get("CARGO_HOME", "").strip() or str(Path.home() / ".cargo")
-    if Path(rustup_home).is_dir():
-        merged["RUSTUP_HOME"] = rustup_home
-    if Path(cargo_home).is_dir():
-        merged["CARGO_HOME"] = cargo_home
-    out = ws.env(merged)
-    for key in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
-        val = os.environ.get(key)
-        if val:
-            out[key] = val
-    out.setdefault("SCCACHE_SERVER_PORT", "4231")
-    if not out["SCCACHE_SERVER_PORT"].strip():
-        out["SCCACHE_SERVER_PORT"] = "4231"
-    sccache_dir = os.environ.get("SCCACHE_DIR", "").strip()
-    if sccache_dir:
-        out["SCCACHE_DIR"] = sccache_dir
-    if extra:
-        out.update(extra)
-    return out
+    return ws.cargo_env(extra)
 
 
 def _run_comfy_probe(
@@ -100,12 +80,14 @@ def _spawn_gpui_mobile(
     port: int,
     *,
     min_rows: int = 1,
+    recursive: bool = False,
     timeout: float = 25.0,
 ) -> tuple[subprocess.Popen[bytes], MobileFeedClient, Path]:
     norm = str(folder).replace("\\", "/")
     (ws.app_data_dir / "settings.json").write_text(
         json.dumps(
             {
+                "viewer": {"recursive": recursive},
                 "session": {"recentFolders": [norm]},
                 "mobileServer": {
                     "enabled": True,
@@ -136,6 +118,8 @@ def _spawn_gpui_mobile(
     client = MobileFeedClient("127.0.0.1", port)
     db_path = ws.app_data_dir / ".image_manager_v3.db"
     deadline = time.monotonic() + timeout
+    last_cnt: int | None = None
+    last_status: int | None = None
     while time.monotonic() < deadline:
         rc = proc.poll()
         if rc is not None and rc != 0:
@@ -145,13 +129,26 @@ def _spawn_gpui_mobile(
         if db_path.is_file():
             try:
                 with SqliteV3Oracle(db_path, timeout=1.0) as oracle:
-                    cnt = oracle.conn.execute("SELECT COUNT(*) FROM images").fetchone()[0]
-                    if cnt >= min_rows and client.get_state().status == 200:
-                        return proc, client, db_path
+                    last_cnt = int(oracle.conn.execute("SELECT COUNT(*) FROM images").fetchone()[0])
+            except Exception:
+                pass
+        if last_cnt is not None and last_cnt >= min_rows:
+            try:
+                last_status = client.get_state().status
+                if last_status == 200:
+                    return proc, client, db_path
             except Exception:
                 pass
         time.sleep(0.15)
-    raise AssertionError(f"Timed out waiting for gpui-app mobile server on port {port}")
+    if last_status is None:
+        try:
+            last_status = client.get_state().status
+        except Exception:
+            pass
+    raise AssertionError(
+        f"Timed out waiting for gpui-app (db_rows={last_cnt}, min_rows={min_rows}, "
+        f"mobile_port={port}, mobile_status={last_status})"
+    )
 
 
 @e2e_test(tier=2, area="FA3")
@@ -169,7 +166,7 @@ class TestFa3ScannerFileOpsEdge(unittest.TestCase):
             self.assertEqual(len(created), 4)
 
             proc, client, db_path = _spawn_gpui_mobile(
-                ws, gpui.path, ko_base, port, min_rows=1
+                ws, gpui.path, ko_base, port, min_rows=1, recursive=True
             )
             try:
                 target = created[0]

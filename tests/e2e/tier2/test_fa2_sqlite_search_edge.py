@@ -20,27 +20,7 @@ from tests.e2e.lib.workspace import TempWorkspace, e2e_test
 
 
 def _cargo_env(ws: TempWorkspace, extra: dict[str, str] | None = None) -> dict[str, str]:
-    merged: dict[str, str] = {}
-    rustup_home = os.environ.get("RUSTUP_HOME", "").strip() or str(Path.home() / ".rustup")
-    cargo_home = os.environ.get("CARGO_HOME", "").strip() or str(Path.home() / ".cargo")
-    if Path(rustup_home).is_dir():
-        merged["RUSTUP_HOME"] = rustup_home
-    if Path(cargo_home).is_dir():
-        merged["CARGO_HOME"] = cargo_home
-    out = ws.env(merged)
-    for key in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
-        val = os.environ.get(key)
-        if val:
-            out[key] = val
-    out.setdefault("SCCACHE_SERVER_PORT", "4231")
-    if not out["SCCACHE_SERVER_PORT"].strip():
-        out["SCCACHE_SERVER_PORT"] = "4231"
-    sccache_dir = os.environ.get("SCCACHE_DIR", "").strip()
-    if sccache_dir:
-        out["SCCACHE_DIR"] = sccache_dir
-    if extra:
-        out.update(extra)
-    return out
+    return ws.cargo_env(extra)
 
 
 def _run_comfy_probe(
@@ -171,8 +151,26 @@ def _spawn_gpui_wait_db(
     folder: Path,
     *,
     min_rows: int = 0,
+    recursive: bool = False,
     timeout: float = 25.0,
 ) -> tuple[subprocess.Popen[bytes], Path]:
+    if recursive:
+        settings_path = ws.app_data_dir / "settings.json"
+        settings: dict[str, object] = {}
+        if settings_path.is_file():
+            try:
+                loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    settings = loaded
+            except Exception:
+                settings = {}
+        viewer = settings.get("viewer")
+        if not isinstance(viewer, dict):
+            viewer = {}
+            settings["viewer"] = viewer
+        viewer["recursive"] = True
+        settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
     stdout_log = ws.temp_dir / f"gpui_t2_fa2_out_{time.monotonic_ns()}.log"
     stderr_log = ws.temp_dir / f"gpui_t2_fa2_err_{time.monotonic_ns()}.log"
     out_f = stdout_log.open("wb")
@@ -295,7 +293,7 @@ fn main() {{
         with TempWorkspace() as ws:
             generate_corpus_10k(ws.library_dir, count=300, subdirs=4, batch_size=5)
             proc, db_path = _spawn_gpui_wait_db(
-                ws, gpui.path, ws.library_dir, min_rows=50, timeout=30.0
+                ws, gpui.path, ws.library_dir, min_rows=50, recursive=True, timeout=30.0
             )
             try:
                 def _ro_reader(_idx: int) -> int:
@@ -373,7 +371,9 @@ fn main() {{
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(make_a1111_png(positive=f"1girl, {p.stem}"))
 
-            proc, db_path = _spawn_gpui_wait_db(ws, gpui.path, ws.library_dir, min_rows=6)
+            proc, db_path = _spawn_gpui_wait_db(
+                ws, gpui.path, ws.library_dir, min_rows=6, recursive=True
+            )
             ws.tracker.terminate(proc)
 
             day_prefix = str(ws.library_dir / "day").replace("\\", "/")

@@ -71,7 +71,7 @@ impl FeedHost for AppFeedHost {
         {
             return Ok(meta);
         }
-        Ok(comfy_core::metadata::extract_metadata(&path_str)?.metadata)
+        comfy_core::metadata::read_metadata_verified(path)
     }
 
     fn thumbnail_file(&self, path: &str, size: u32) -> Result<PathBuf, String> {

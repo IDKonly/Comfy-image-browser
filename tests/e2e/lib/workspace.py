@@ -251,12 +251,19 @@ class TempWorkspace:
         *,
         inherit: bool = True,
     ) -> dict[str, str]:
-        """Build a subprocess env for `cargo`/`sccache` keeping TMP/APP_DATA/CARGO_TARGET_DIR isolated."""
+        """Build a subprocess env for `cargo`/`sccache` using a persistent cargo .tmp dir."""
         env_map = self.env(inherit=inherit)
         for key in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME", "SCCACHE_DIR"):
             val = os.environ.get(key, "").strip()
             if val:
                 env_map[key] = val
+
+        cargo_tmp = cargo_target_dir(self.repo_root) / ".tmp"
+        cargo_tmp.mkdir(parents=True, exist_ok=True)
+        cargo_tmp_str = str(cargo_tmp)
+        env_map["TMP"] = cargo_tmp_str
+        env_map["TEMP"] = cargo_tmp_str
+        env_map["TMPDIR"] = cargo_tmp_str
 
         rustup_home = os.environ.get("RUSTUP_HOME", "").strip()
         if not rustup_home:

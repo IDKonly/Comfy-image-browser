@@ -70,7 +70,7 @@ impl FeedHost for GpuiFeedHost {
         {
             return Ok(meta);
         }
-        Ok(metadata::extract_metadata(&path_str)?.metadata)
+        metadata::read_metadata_verified(path)
     }
 
     fn thumbnail_file(&self, path: &str, size: u32) -> Result<PathBuf, String> {
