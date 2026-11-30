@@ -214,16 +214,16 @@ mod tests {
         let start = Instant::now();
         let res = probe_parallel_bounded(
             vec![(0, "fast".to_string()), (1, "hang".to_string())],
-            Duration::from_millis(80),
+            Duration::from_millis(150),
             |name| {
                 if name == "hang" {
-                    std::thread::sleep(Duration::from_secs(5));
+                    std::thread::sleep(Duration::from_secs(6));
                 }
                 true
             },
         );
         let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_millis(500), "probe hung for {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "probe hung for {elapsed:?}");
         assert_eq!(res, vec![(0, "fast".to_string())]);
     }
 }

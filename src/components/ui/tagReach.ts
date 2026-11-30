@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 
 /**
@@ -73,50 +73,53 @@ export const computeReach = (uniqueTags: string[]): Map<string, number> => {
  * synchronous JS `computeReach` if the IPC command is unavailable or fails.
  */
 export const useTagReach = (uniqueTags: string[]): Map<string, number> => {
+  const tagsKey = JSON.stringify(uniqueTags);
+  const stableTags = useMemo(() => uniqueTags, [tagsKey]);
+
   const [reach, setReach] = useState<Map<string, number>>(() =>
-    uniqueTags.length === 0
+    stableTags.length === 0
       ? new Map()
       : typeof api?.computeReach === "function"
         ? new Map()
-        : computeReach(uniqueTags)
+        : computeReach(stableTags)
   );
 
   useEffect(() => {
-    if (uniqueTags.length === 0) {
+    if (stableTags.length === 0) {
       setReach((prev) => (prev.size === 0 ? prev : new Map()));
       return;
     }
     if (typeof api?.computeReach !== "function") {
-      setReach(computeReach(uniqueTags));
+      setReach(computeReach(stableTags));
       return;
     }
     let cancelled = false;
     let req: Promise<Record<string, number>> | undefined;
     try {
-      req = api.computeReach(uniqueTags);
+      req = api.computeReach(stableTags);
     } catch {
       req = undefined;
     }
     if (!req || typeof req.then !== "function") {
-      setReach(computeReach(uniqueTags));
+      setReach(computeReach(stableTags));
       return;
     }
     Promise.resolve(req)
       .then((rec) => {
         if (cancelled) return;
-        if (rec && typeof rec === "object") {
+        if (rec && typeof rec === "object" && !Array.isArray(rec)) {
           setReach(new Map(Object.entries(rec)));
         } else {
-          setReach(computeReach(uniqueTags));
+          setReach(computeReach(stableTags));
         }
       })
       .catch(() => {
-        if (!cancelled) setReach(computeReach(uniqueTags));
+        if (!cancelled) setReach(computeReach(stableTags));
       });
     return () => {
       cancelled = true;
     };
-  }, [uniqueTags]);
+  }, [stableTags]);
 
   return reach;
 };

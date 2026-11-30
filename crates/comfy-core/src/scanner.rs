@@ -5,7 +5,7 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
@@ -24,8 +24,31 @@ use crate::types::{ImageInfo, SortMethod};
 
 static CURRENT_SCAN_ID: AtomicU64 = AtomicU64::new(0);
 static CURRENT_FOCUS_INDEX: AtomicU64 = AtomicU64::new(0);
-static LAST_LISTING: Mutex<Option<(String, Vec<ImageInfo>)>> = Mutex::new(None);
+static LAST_LISTING: Mutex<Vec<(String, Vec<ImageInfo>)>> = Mutex::new(Vec::new());
 static SUGGESTION_TAGS: Mutex<Vec<FolderTags>> = Mutex::new(Vec::new());
+
+struct WatcherHostEntry {
+    gen_id: u64,
+    slot: Arc<Mutex<Arc<dyn ScannerHost>>>,
+}
+
+static NEXT_WATCHER_GEN: AtomicU64 = AtomicU64::new(1);
+static WATCHER_HOSTS: OnceLock<Mutex<HashMap<usize, WatcherHostEntry>>> = OnceLock::new();
+
+fn watcher_hosts() -> &'static Mutex<HashMap<usize, WatcherHostEntry>> {
+    WATCHER_HOSTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Derives the `WATCHER_HOSTS` map key from `watcher_state`'s pointer address.
+///
+/// **Address-stability invariant:** Callers MUST keep `WatcherState` at a stable memory
+/// address (e.g., heap-pinned inside `Arc<WatcherState>`, `Arc<Host>`, or Tauri managed `State`)
+/// for its entire watched lifetime. Moving a stack-allocated `WatcherState` after
+/// [`update_watcher_for_scan`] would orphan its `WATCHER_HOSTS` entry and prevent future
+/// `same_scope` rescans from updating the active [`ScannerHost`] slot.
+fn watcher_registry_key(watcher_state: &WatcherState) -> usize {
+    watcher_state as *const WatcherState as usize
+}
 
 const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 const MAX_DELTA: usize = 2000;
@@ -84,6 +107,9 @@ pub trait ScannerHost: Send + Sync + 'static {
     fn watcher_snapshot(&self, folder_str: &str) -> Option<(bool, SortMethod)>;
     fn with_db(&self, f: &mut dyn FnMut(&DbState));
     fn emit(&self, event: ScanEvent);
+    fn is_current(&self) -> bool {
+        true
+    }
 }
 
 /// Direct in-process [`ScannerHost`] for GPUI and tests.
@@ -134,6 +160,13 @@ impl Default for FolderWatcher {
     }
 }
 
+/// Synchronized active folder watcher state.
+///
+/// **Address-stability invariant:** When passed to [`update_watcher_for_scan`] or
+/// [`prepare_scan_directory`], `WatcherState` MUST remain heap-pinned at a fixed memory address
+/// (e.g., inside `Arc<WatcherState>`, an `Arc`-wrapped host struct, or Tauri managed `State`) for
+/// its watched lifetime, because the internal `WATCHER_HOSTS` registry keys active
+/// [`ScannerHost`] slots by `watcher_state as *const WatcherState as usize`.
 #[derive(Default)]
 pub struct WatcherState(pub Mutex<FolderWatcher>);
 
@@ -220,7 +253,10 @@ pub fn listing_delta(folder: &str, prev: &[ImageInfo], next: &[ImageInfo]) -> Op
 }
 
 fn remember_listing(key: String, images: &[ImageInfo]) {
-    *LAST_LISTING.lock().unwrap() = Some((key, images.to_vec()));
+    let mut last = LAST_LISTING.lock().unwrap_or_else(|e| e.into_inner());
+    last.retain(|(k, _)| k != &key);
+    last.insert(0, (key, images.to_vec()));
+    last.truncate(8);
 }
 
 fn cmp_images(a: &ImageInfo, b: &ImageInfo, method: SortMethod) -> CmpOrdering {
@@ -434,19 +470,39 @@ fn spawn_rescan_worker(
     spawn_rescan_worker_batch(queue, settle, move |_, _| rescan())
 }
 
-struct StopOnDrop(Arc<RescanQueue>);
+struct StopOnDrop {
+    queue: Arc<RescanQueue>,
+    registry_cleanup: Option<(usize, u64)>,
+}
 
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.stopped.store(true, Ordering::SeqCst);
-        self.0.wake.notify_all();
+impl StopOnDrop {
+    fn new(queue: Arc<RescanQueue>, registry_cleanup: Option<(usize, u64)>) -> Self {
+        Self {
+            queue,
+            registry_cleanup,
+        }
     }
 }
 
-fn setup_watcher<H: ScannerHost>(
-    host: Arc<H>,
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.queue.stopped.store(true, Ordering::SeqCst);
+        self.queue.wake.notify_all();
+        if let Some((key, gen_id)) = self.registry_cleanup {
+            if let Ok(mut map) = watcher_hosts().lock() {
+                if map.get(&key).is_some_and(|e| e.gen_id == gen_id) {
+                    map.remove(&key);
+                }
+            }
+        }
+    }
+}
+
+fn setup_watcher_with_slot(
+    slot: Arc<Mutex<Arc<dyn ScannerHost>>>,
     path: &Path,
     is_recursive: bool,
+    registry_cleanup: Option<(usize, u64)>,
 ) -> notify::Result<RecommendedWatcher> {
     let queue = RescanQueue::new();
     let p = path.to_string_lossy().to_string();
@@ -463,12 +519,16 @@ fn setup_watcher<H: ScannerHost>(
     }
 
     {
-        let host = Arc::clone(&host);
+        let slot = Arc::clone(&slot);
         let p_clone = p.clone();
         let folder_clone = folder_str.clone();
         spawn_rescan_worker_batch(queue.clone(), RESCAN_SETTLE, move |full, paths| {
+            let active_host = { slot.lock().unwrap_or_else(|e| e.into_inner()).clone() };
+            if !active_host.is_current() {
+                return;
+            }
             rescan_watched_folder_with_batch(
-                host.as_ref(),
+                active_host.as_ref(),
                 &p_clone,
                 &folder_clone,
                 full,
@@ -477,7 +537,7 @@ fn setup_watcher<H: ScannerHost>(
         });
     }
 
-    let stop = StopOnDrop(queue.clone());
+    let stop = StopOnDrop::new(queue.clone(), registry_cleanup);
     let root_for_cb = folder_str;
     let mut watcher = RecommendedWatcher::new(
         move |res: notify::Result<notify::Event>| {
@@ -552,17 +612,19 @@ pub fn rescan_watched_folder_with_batch(
     mut full_rescan: bool,
     dirty_paths: Vec<PathBuf>,
 ) {
+    if !host.is_current() {
+        return;
+    }
     let Some((is_recursive, sort_method)) = host.watcher_snapshot(folder_str) else {
         return;
     };
 
     let key = listing_key(folder_str, is_recursive, sort_method);
     let prev_listing = {
-        let last = LAST_LISTING.lock().unwrap();
-        match last.as_ref() {
-            Some((k, prev)) if *k == key => Some(prev.clone()),
-            _ => None,
-        }
+        let last = LAST_LISTING.lock().unwrap_or_else(|e| e.into_inner());
+        last.iter()
+            .find(|(k, _)| k == &key)
+            .map(|(_, prev)| prev.clone())
     };
     if prev_listing.is_none() || dirty_paths.len() > MAX_DELTA {
         full_rescan = true;
@@ -663,6 +725,9 @@ pub fn rescan_watched_folder_with_batch(
                     next.insert(pos, u.clone());
                 }
 
+                if !host.is_current() {
+                    return;
+                }
                 let delta = listing_delta(folder_str, &prev, &next);
                 match delta {
                     None => {}
@@ -726,15 +791,17 @@ pub fn rescan_watched_folder_with_batch(
         std::thread::sleep(Duration::from_millis(300));
     }
 
+    if !host.is_current() {
+        return;
+    }
     let mut images = disk_entries.clone();
     sort_images(&mut images, sort_method);
 
     let delta = {
-        let last = LAST_LISTING.lock().unwrap();
-        match last.as_ref() {
-            Some((k, prev)) if *k == key => Some(listing_delta(folder_str, prev, &images)),
-            _ => None,
-        }
+        let last = LAST_LISTING.lock().unwrap_or_else(|e| e.into_inner());
+        last.iter()
+            .find(|(k, _)| k == &key)
+            .map(|(_, prev)| listing_delta(folder_str, prev, &images))
     };
     let changed: Option<HashSet<String>> = match &delta {
         Some(Some(d)) => Some(
@@ -816,8 +883,15 @@ pub fn rescan_watched_folder_with_batch(
 
 /// Safely replace or update the active watcher for `(root, is_recursive, method)`.
 ///
-/// Never clears `ws.watcher` or mutates `ws.current_path` before `setup_watcher` succeeds,
-/// and skips watcher recreation when only `sort_method` changed.
+/// Never clears `ws.watcher` or mutates `ws.current_path` before `setup_watcher_with_slot` succeeds,
+/// and skips watcher recreation when `(root_str, is_recursive)` is unchanged while still swapping
+/// the active [`ScannerHost`] slot and updating `current_sort` (provided `host.is_current()` holds
+/// under the `WatcherState` lock).
+///
+/// **Address-stability invariant:** `watcher_state` MUST remain heap-pinned at a stable memory
+/// address for its watched lifetime (e.g., `Arc<WatcherState>` or Tauri managed `State`), because
+/// the internal `WATCHER_HOSTS` registry keys each watcher's [`ScannerHost`] slot by
+/// `watcher_state as *const WatcherState as usize`.
 pub fn update_watcher_for_scan<H: ScannerHost>(
     watcher_state: &WatcherState,
     host: Arc<H>,
@@ -826,37 +900,61 @@ pub fn update_watcher_for_scan<H: ScannerHost>(
     is_recursive: bool,
     method: SortMethod,
 ) {
-    let (need_watcher, only_sort_changed) = {
-        let ws = watcher_state.0.lock().unwrap();
+    if !host.is_current() {
+        return;
+    }
+    let key = watcher_registry_key(watcher_state);
+    let host_dyn: Arc<dyn ScannerHost> = host;
+
+    {
+        let mut ws = watcher_state.0.lock().unwrap();
+        if !host_dyn.is_current() {
+            return;
+        }
         let same_scope = ws.current_path.as_deref() == Some(root_str)
             && ws.current_recursive == Some(is_recursive)
             && ws.watcher.is_some();
         if same_scope {
-            (false, ws.current_sort != Some(method))
-        } else {
-            (true, false)
-        }
-    };
-
-    if only_sort_changed {
-        let mut ws = watcher_state.0.lock().unwrap();
-        if ws.current_path.as_deref() == Some(root_str)
-            && ws.current_recursive == Some(is_recursive)
-        {
             ws.current_sort = Some(method);
+            let existing_slot = watcher_hosts()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .map(|e| Arc::clone(&e.slot));
+            if let Some(slot) = existing_slot {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = host_dyn;
+            }
+            return;
         }
-    } else if need_watcher {
-        match setup_watcher(host, root, is_recursive) {
-            Ok(w) => {
+    }
+
+    let gen_id = NEXT_WATCHER_GEN.fetch_add(1, Ordering::Relaxed);
+    let slot = Arc::new(Mutex::new(Arc::clone(&host_dyn)));
+    match setup_watcher_with_slot(Arc::clone(&slot), root, is_recursive, Some((key, gen_id))) {
+        Ok(w) => {
+            if !host_dyn.is_current() {
+                drop(w);
+                return;
+            }
+            let old_watcher = {
                 let mut ws = watcher_state.0.lock().unwrap();
-                ws.watcher = Some(w);
+                if !host_dyn.is_current() {
+                    drop(w);
+                    return;
+                }
+                watcher_hosts()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key, WatcherHostEntry { gen_id, slot });
                 ws.current_path = Some(root_str.to_string());
                 ws.current_recursive = Some(is_recursive);
                 ws.current_sort = Some(method);
-            }
-            Err(e) => {
-                log::error!("Failed to start watcher: {}", e);
-            }
+                ws.watcher.replace(w)
+            };
+            drop(old_watcher);
+        }
+        Err(e) => {
+            log::error!("Failed to start watcher: {}", e);
         }
     }
 }
@@ -1159,7 +1257,10 @@ pub async fn scan_directory_impl<H: ScannerHost>(
     };
 
     tokio::task::spawn_blocking(move || {
-        finalize_scan_directory(
+        if !host.is_current() {
+            return Err("Scan superseded".to_string());
+        }
+        Ok(finalize_scan_directory(
             host,
             root_str,
             target_str,
@@ -1167,10 +1268,10 @@ pub async fn scan_directory_impl<H: ScannerHost>(
             method,
             is_forced,
             disk_entries,
-        )
+        ))
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 
 /// The images in `paths` (files, and folders walked excluding `_Trash`/`_Keep`), indexing the
@@ -1724,7 +1825,7 @@ mod rescan_worker_tests {
             r.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(60));
         });
-        let stop = StopOnDrop(queue.clone());
+        let stop = StopOnDrop::new(queue.clone(), None);
 
         let start = Instant::now();
         let mut marks = 0usize;
@@ -2030,6 +2131,7 @@ mod scanner_regression_tests {
 
     #[test]
     fn background_indexer_and_similarity_search_populate_v3_and_use_selection() {
+        let _listing_guard = LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         let lib = dir.path().join("idx");
         for i in 0..5 {
@@ -2181,5 +2283,512 @@ mod scanner_regression_tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn consecutive_same_scope_scans_deliver_live_watcher_delta_to_latest_host() {
+        use std::sync::atomic::AtomicUsize;
+
+        let _listing_guard = LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().unwrap();
+        let lib = dir.path().join("same_scope_watch");
+        let first = lib.join("01_alpha.png");
+        write_test_png(&first, 16, 16, "1girl, alpha");
+        let folder_str = normalize_folder_scope(&lib.to_string_lossy());
+
+        let db = Arc::new(DbState::with(DB::open(&dir.path().join("watch.db")).unwrap()));
+        let watcher = Arc::new(WatcherState::default());
+        let active_gen = Arc::new(AtomicU64::new(1));
+        let dropped_stale = Arc::new(AtomicUsize::new(0));
+        let gen1_index_done = Arc::new(AtomicBool::new(false));
+        let gen2_deltas = Arc::new(Mutex::new(Vec::<FolderDelta>::new()));
+        let gen3_deltas = Arc::new(Mutex::new(Vec::<FolderDelta>::new()));
+        let gen3_meta_chunks = Arc::new(AtomicUsize::new(0));
+
+        let make_gen_host = |host_gen: u64,
+                             deltas_out: Arc<Mutex<Vec<FolderDelta>>>,
+                             meta_out: Arc<AtomicUsize>,
+                             index_done_out: Option<Arc<AtomicBool>>| {
+            let active_gen = Arc::clone(&active_gen);
+            let dropped_stale = Arc::clone(&dropped_stale);
+            Arc::new(DirectScannerHost {
+                watcher: Arc::clone(&watcher),
+                db: Arc::clone(&db),
+                sink: Some(Arc::new(move |ev| {
+                    if active_gen.load(Ordering::Acquire) != host_gen {
+                        if matches!(
+                            ev,
+                            ScanEvent::FolderDelta(_) | ScanEvent::FolderUpdated(_)
+                        ) {
+                            dropped_stale.fetch_add(1, Ordering::SeqCst);
+                        }
+                        return;
+                    }
+                    match ev {
+                        ScanEvent::FolderDelta(d) => deltas_out.lock().unwrap().push(d),
+                        ScanEvent::MetadataChunkUpdated => {
+                            meta_out.fetch_add(1, Ordering::SeqCst);
+                        }
+                        ScanEvent::IndexProgress(p) if !p.is_indexing => {
+                            if let Some(flag) = &index_done_out {
+                                flag.store(true, Ordering::Release);
+                            }
+                        }
+                        _ => {}
+                    }
+                })),
+            })
+        };
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // Scan 1: NameAsc with host1 (gen 1)
+        let host1 = make_gen_host(
+            1,
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(AtomicUsize::new(0)),
+            Some(Arc::clone(&gen1_index_done)),
+        );
+        let r1 = rt
+            .block_on(scan_directory_impl(
+                Arc::clone(&watcher),
+                host1,
+                folder_str.clone(),
+                Some(SortMethod::NameAsc),
+                Some(false),
+                Some(false),
+            ))
+            .unwrap();
+        assert_eq!(r1.images.len(), 1);
+
+        // Wait deterministically for Scan 1's detached background indexer to finish so it cannot
+        // race subsequent scans and `01_alpha.png` is committed to `watch.db` (making Scan 2/3
+        // background indexing a no-op).
+        let idx_deadline = Instant::now() + Duration::from_secs(6);
+        while !gen1_index_done.load(Ordering::Acquire) && Instant::now() < idx_deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            gen1_index_done.load(Ordering::Acquire),
+            "Scan 1 background indexer must finish before Scan 2 starts"
+        );
+
+        // Scan 2: same folder & recursive=false, SortMethod changed to Newest (gen 2)
+        active_gen.store(2, Ordering::Release);
+        let host2 = make_gen_host(
+            2,
+            Arc::clone(&gen2_deltas),
+            Arc::new(AtomicUsize::new(0)),
+            None,
+        );
+        let r2 = rt
+            .block_on(scan_directory_impl(
+                Arc::clone(&watcher),
+                host2,
+                folder_str.clone(),
+                Some(SortMethod::Newest),
+                Some(false),
+                Some(false),
+            ))
+            .unwrap();
+        assert_eq!(r2.images.len(), 1);
+
+        // Scan 3: same folder, same recursive=false, same SortMethod::Newest (ReloadFolder equivalent, gen 3)
+        active_gen.store(3, Ordering::Release);
+        let host3 = make_gen_host(
+            3,
+            Arc::clone(&gen3_deltas),
+            Arc::clone(&gen3_meta_chunks),
+            None,
+        );
+        let r3 = rt
+            .block_on(scan_directory_impl(
+                Arc::clone(&watcher),
+                host3,
+                folder_str.clone(),
+                Some(SortMethod::Newest),
+                Some(false),
+                Some(false),
+            ))
+            .unwrap();
+        assert_eq!(r3.images.len(), 1);
+
+        // Wait past RESCAN_SETTLE (300ms) so any initial OS watcher burst settles before resetting
+        // stale counters and triggering the live file addition.
+        std::thread::sleep(RESCAN_SETTLE + Duration::from_millis(100));
+        dropped_stale.store(0, Ordering::SeqCst);
+        let second = lib.join("02_beta.png");
+        write_test_png(&second, 20, 20, "1girl, beta");
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            let got_add = gen3_deltas
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.added.iter().any(|(_, i)| i.name == "02_beta.png") && d.total == 2);
+            if got_add && gen3_meta_chunks.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        assert!(
+            gen3_deltas
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.added.iter().any(|(_, i)| i.name == "02_beta.png") && d.total == 2),
+            "expected latest host3 (gen=3) to receive live FolderDelta for 02_beta.png; gen2_deltas={:?}, dropped_stale={}",
+            gen2_deltas.lock().unwrap(),
+            dropped_stale.load(Ordering::SeqCst)
+        );
+        assert!(
+            gen3_meta_chunks.load(Ordering::SeqCst) >= 1,
+            "expected MetadataChunkUpdated on host3 after live file add"
+        );
+        assert_eq!(
+            dropped_stale.load(Ordering::SeqCst),
+            0,
+            "superseded host1/host2 sinks must not receive live watcher callbacks after host3 took over"
+        );
+
+        // Delete 01_alpha.png and confirm removal delta also arrives on host3.
+        fs::remove_file(&first).unwrap();
+        let deadline_del = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline_del {
+            let got_rem = gen3_deltas
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| !d.removed.is_empty() && d.total == 1);
+            if got_rem {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            gen3_deltas
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.removed.iter().any(|p| p.ends_with("01_alpha.png")) && d.total == 1),
+            "expected FolderDelta removing 01_alpha.png on host3"
+        );
+    }
+
+    #[test]
+    fn scope_change_drops_superseded_watcher_events_and_switches_to_new_scope() {
+        let _listing_guard = LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().unwrap();
+        let folder_a = dir.path().join("folder_a");
+        let folder_b = dir.path().join("folder_b");
+        write_test_png(&folder_a.join("a1.png"), 16, 16, "1girl, a1");
+        write_test_png(&folder_b.join("b1.png"), 16, 16, "1girl, b1");
+
+        let norm_a = normalize_folder_scope(&folder_a.to_string_lossy());
+        let norm_b = normalize_folder_scope(&folder_b.to_string_lossy());
+
+        let db = Arc::new(DbState::with(DB::open(&dir.path().join("scope.db")).unwrap()));
+        let watcher = Arc::new(WatcherState::default());
+        let events_a = Arc::new(Mutex::new(Vec::<ScanEvent>::new()));
+        let events_b = Arc::new(Mutex::new(Vec::<ScanEvent>::new()));
+
+        let host_a = Arc::new(DirectScannerHost {
+            watcher: Arc::clone(&watcher),
+            db: Arc::clone(&db),
+            sink: Some(Arc::new({
+                let events_a = Arc::clone(&events_a);
+                move |ev| events_a.lock().unwrap().push(ev)
+            })),
+        });
+        let host_b = Arc::new(DirectScannerHost {
+            watcher: Arc::clone(&watcher),
+            db: Arc::clone(&db),
+            sink: Some(Arc::new({
+                let events_b = Arc::clone(&events_b);
+                move |ev| events_b.lock().unwrap().push(ev)
+            })),
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(scan_directory_impl(
+            Arc::clone(&watcher),
+            host_a,
+            norm_a.clone(),
+            Some(SortMethod::NameAsc),
+            Some(false),
+            Some(false),
+        ))
+        .unwrap();
+
+        rt.block_on(scan_directory_impl(
+            Arc::clone(&watcher),
+            host_b,
+            norm_b.clone(),
+            Some(SortMethod::NameAsc),
+            Some(false),
+            Some(false),
+        ))
+        .unwrap();
+
+        events_a.lock().unwrap().clear();
+        events_b.lock().unwrap().clear();
+        std::thread::sleep(Duration::from_millis(80));
+
+        // Mutate stale folder_a and active folder_b; only folder_b delta should be delivered.
+        write_test_png(&folder_a.join("a2_stale.png"), 16, 16, "1girl, stale");
+        write_test_png(&folder_b.join("b2_live.png"), 16, 16, "1girl, live");
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            let got_b = events_b.lock().unwrap().iter().any(|ev| {
+                matches!(ev, ScanEvent::FolderDelta(d) if d.added.iter().any(|(_, i)| i.name == "b2_live.png"))
+            });
+            if got_b {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        assert!(
+            events_b.lock().unwrap().iter().any(|ev| {
+                matches!(ev, ScanEvent::FolderDelta(d) if d.added.iter().any(|(_, i)| i.name == "b2_live.png"))
+            }),
+            "active folder_b watcher must deliver FolderDelta for b2_live.png"
+        );
+        assert!(
+            !events_a.lock().unwrap().iter().any(|ev| {
+                matches!(ev, ScanEvent::FolderDelta(_) | ScanEvent::FolderUpdated(_))
+            }),
+            "stale folder_a watcher must NOT deliver FolderDelta/FolderUpdated after switching to folder_b"
+        );
+    }
+
+    #[test]
+    fn same_scope_superseded_host_does_not_clobber_active_slot_or_sort() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct TestGenHost {
+            inner: DirectScannerHost,
+            gen_id: u64,
+            active_gen: Arc<AtomicU64>,
+            pause_first_check:
+                Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+        }
+
+        impl ScannerHost for TestGenHost {
+            fn watcher_snapshot(&self, folder_str: &str) -> Option<(bool, SortMethod)> {
+                self.inner.watcher_snapshot(folder_str)
+            }
+
+            fn with_db(&self, f: &mut dyn FnMut(&DbState)) {
+                self.inner.with_db(f);
+            }
+
+            fn emit(&self, event: ScanEvent) {
+                self.inner.emit(event);
+            }
+
+            fn is_current(&self) -> bool {
+                if let Some((tx, rx)) = self.pause_first_check.lock().unwrap().take() {
+                    let _ = tx.send(());
+                    let _ = rx.recv();
+                    return true;
+                }
+                self.active_gen.load(Ordering::Acquire) == self.gen_id
+            }
+        }
+
+        let _listing_guard = LISTING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().unwrap();
+        let lib = dir.path().join("toctou_same_scope");
+        let first = lib.join("01_alpha.png");
+        write_test_png(&first, 16, 16, "1girl, alpha");
+        let folder_str = normalize_folder_scope(&lib.to_string_lossy());
+
+        let db = Arc::new(DbState::with(DB::open(&dir.path().join("toctou.db")).unwrap()));
+        let watcher = Arc::new(WatcherState::default());
+        let active_gen = Arc::new(AtomicU64::new(1));
+
+        let host1 = Arc::new(TestGenHost {
+            inner: DirectScannerHost {
+                watcher: Arc::clone(&watcher),
+                db: Arc::clone(&db),
+                sink: None,
+            },
+            gen_id: 1,
+            active_gen: Arc::clone(&active_gen),
+            pause_first_check: Mutex::new(None),
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // Install initial live watcher for `folder_str` (`same_scope` baseline).
+        rt.block_on(scan_directory_impl(
+            Arc::clone(&watcher),
+            host1,
+            folder_str.clone(),
+            Some(SortMethod::NameAsc),
+            Some(false),
+            Some(false),
+        ))
+        .unwrap();
+
+        // Prepare superseded host2 (gen 2, SortMethod::Newest) that passes the unlocked pre-check
+        // while active_gen == 2, then blocks before acquiring `watcher.0.lock()`.
+        active_gen.store(2, Ordering::Release);
+        let host2_events = Arc::new(Mutex::new(Vec::<ScanEvent>::new()));
+        let (precheck_tx, precheck_rx) = std::sync::mpsc::channel::<()>();
+        let (proceed_tx, proceed_rx) = std::sync::mpsc::channel::<()>();
+        let host2 = Arc::new(TestGenHost {
+            inner: DirectScannerHost {
+                watcher: Arc::clone(&watcher),
+                db: Arc::clone(&db),
+                sink: Some(Arc::new({
+                    let host2_events = Arc::clone(&host2_events);
+                    move |ev| host2_events.lock().unwrap().push(ev)
+                })),
+            },
+            gen_id: 2,
+            active_gen: Arc::clone(&active_gen),
+            pause_first_check: Mutex::new(Some((precheck_tx, proceed_rx))),
+        });
+
+        let stale_thread = {
+            let watcher = Arc::clone(&watcher);
+            let host2 = Arc::clone(&host2);
+            let lib = lib.clone();
+            let folder_str = folder_str.clone();
+            std::thread::spawn(move || {
+                update_watcher_for_scan(
+                    &watcher,
+                    host2,
+                    &lib,
+                    &folder_str,
+                    false,
+                    SortMethod::Newest,
+                );
+            })
+        };
+
+        // Wait until host2 has passed `if !host.is_current()` before `watcher.0.lock()`.
+        precheck_rx.recv().unwrap();
+
+        // Meanwhile, newer active host3 (gen 3, SortMethod::Oldest) wins and installs itself.
+        active_gen.store(3, Ordering::Release);
+        let host3_deltas = Arc::new(Mutex::new(Vec::<FolderDelta>::new()));
+        let host3_meta = Arc::new(AtomicUsize::new(0));
+        let host3 = Arc::new(TestGenHost {
+            inner: DirectScannerHost {
+                watcher: Arc::clone(&watcher),
+                db: Arc::clone(&db),
+                sink: Some(Arc::new({
+                    let host3_deltas = Arc::clone(&host3_deltas);
+                    let host3_meta = Arc::clone(&host3_meta);
+                    move |ev| match ev {
+                        ScanEvent::FolderDelta(d) => host3_deltas.lock().unwrap().push(d),
+                        ScanEvent::MetadataChunkUpdated => {
+                            host3_meta.fetch_add(1, Ordering::SeqCst);
+                        }
+                        _ => {}
+                    }
+                })),
+            },
+            gen_id: 3,
+            active_gen: Arc::clone(&active_gen),
+            pause_first_check: Mutex::new(None),
+        });
+        rt.block_on(scan_directory_impl(
+            Arc::clone(&watcher),
+            Arc::clone(&host3),
+            folder_str.clone(),
+            Some(SortMethod::Oldest),
+            Some(false),
+            Some(false),
+        ))
+        .unwrap();
+
+        // Release preempted host2 so it acquires `watcher.0.lock()` on `same_scope` while superseded.
+        let _ = proceed_tx.send(());
+        stale_thread.join().unwrap();
+
+        // Also exercise calling `update_watcher_for_scan` directly with an already-superseded host.
+        update_watcher_for_scan(
+            &watcher,
+            host2,
+            &lib,
+            &folder_str,
+            false,
+            SortMethod::NameDesc,
+        );
+
+        // Verify `ws.current_sort` and `WATCHER_HOSTS`'s `slot` remain bound to `host3`.
+        assert_eq!(
+            watcher.0.lock().unwrap().current_sort,
+            Some(SortMethod::Oldest),
+            "superseded host2 must not overwrite ws.current_sort"
+        );
+        let host3_dyn: Arc<dyn ScannerHost> = Arc::clone(&host3) as Arc<dyn ScannerHost>;
+        let slot_host = {
+            let key = watcher_registry_key(&watcher);
+            let map = watcher_hosts().lock().unwrap();
+            let slot = map.get(&key).expect("WATCHER_HOSTS entry must exist");
+            let current = slot.slot.lock().unwrap().clone();
+            current
+        };
+        assert!(
+            slot_host.is_current(),
+            "WATCHER_HOSTS slot must still hold active host3"
+        );
+        assert!(
+            Arc::ptr_eq(&slot_host, &host3_dyn),
+            "WATCHER_HOSTS slot must still point to host3, not superseded host2"
+        );
+
+        // Verify live watcher events still route to host3 rather than being silenced.
+        std::thread::sleep(Duration::from_millis(120));
+        let second = lib.join("02_beta.png");
+        write_test_png(&second, 20, 20, "1girl, beta");
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            let got_add = host3_deltas
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.added.iter().any(|(_, i)| i.name == "02_beta.png") && d.total == 2);
+            if got_add && host3_meta.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        assert!(
+            host3_deltas
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.added.iter().any(|(_, i)| i.name == "02_beta.png") && d.total == 2),
+            "active host3 must receive live FolderDelta after superseded same_scope call"
+        );
+        assert!(
+            host3_meta.load(Ordering::SeqCst) >= 1,
+            "active host3 must receive MetadataChunkUpdated after live file add"
+        );
+        assert!(
+            host2_events.lock().unwrap().is_empty(),
+            "superseded host2 must receive zero watcher events"
+        );
     }
 }

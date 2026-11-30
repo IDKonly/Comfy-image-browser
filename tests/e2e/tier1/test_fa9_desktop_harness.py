@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import time
 import unittest
@@ -278,21 +279,32 @@ class TestFa9DesktopHarness(unittest.TestCase):
                     stderr=err_f,
                 )
 
-            deadline = time.monotonic() + 20.0
+            deadline = time.monotonic() + 25.0
             settings_file = ws.app_data_dir / "settings.json"
             db_file = ws.app_data_dir / ".image_manager_v3.db"
+            ready = False
             while time.monotonic() < deadline:
-                if settings_file.is_file() and db_file.is_file():
-                    break
                 rc = proc.poll()
                 if rc is not None and rc != 0:
                     raise AssertionError(
                         f"gpui-app crashed ({rc}): {err_log.read_text(encoding='utf-8', errors='replace')}"
                     )
+                if settings_file.is_file() and db_file.is_file():
+                    try:
+                        with SqliteV3Oracle(db_file, timeout=1.0) as oracle:
+                            mode_row = oracle.conn.execute("PRAGMA journal_mode").fetchone()
+                            mode = str(mode_row[0]).lower() if mode_row else ""
+                            cnt = oracle.conn.execute("SELECT COUNT(*) FROM images").fetchone()[0]
+                            if mode == "wal" and cnt >= 2:
+                                ready = True
+                                break
+                    except sqlite3.OperationalError:
+                        pass
                 time.sleep(0.15)
 
             self.assertTrue(settings_file.is_file(), "GPUI app failed to write isolated settings.json")
             self.assertTrue(db_file.is_file(), "GPUI app failed to initialize .image_manager_v3.db")
+            self.assertTrue(ready, "Timed out waiting for SQLite WAL mode and >= 2 indexed images")
             ws.tracker.terminate(proc)
 
             SettingsOracle(ws.app_data_dir).assert_no_temp_artifacts()

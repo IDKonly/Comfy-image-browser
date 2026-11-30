@@ -431,8 +431,30 @@ fn main() {{
             os.utime(mut_path, (new_mtime, new_mtime))
 
             proc2, db_path = _spawn_gpui_wait_db(ws, gpui.path, ws.library_dir, min_rows=3)
-            time.sleep(0.8)
+            mut_norm = str(mut_path).replace("\\", "/")
+            deadline = time.monotonic() + 25.0
+            reindexed = False
+            while time.monotonic() < deadline:
+                rc2 = proc2.poll()
+                if rc2 is not None and rc2 != 0:
+                    raise AssertionError(f"gpui-app crashed during reindex ({rc2})")
+                try:
+                    with SqliteV3Oracle(db_path, timeout=1.0) as oracle:
+                        cur_tags = [
+                            r[0]
+                            for r in oracle.conn.execute(
+                                "SELECT t.tag FROM image_tags t JOIN images i ON i.id = t.image_id WHERE i.path = ?",
+                                (mut_norm,),
+                            ).fetchall()
+                        ]
+                        if "frown" in cur_tags and "smile" not in cur_tags:
+                            reindexed = True
+                            break
+                except sqlite3.OperationalError:
+                    pass
+                time.sleep(0.15)
             ws.tracker.terminate(proc2)
+            self.assertTrue(reindexed, "Timed out waiting for mutable.png reindex to update tags to 'frown'")
 
             with SqliteV3Oracle(db_path) as oracle:
                 _assert_comfy_v3_schema(self, oracle)

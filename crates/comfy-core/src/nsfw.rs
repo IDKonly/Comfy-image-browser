@@ -198,7 +198,9 @@ pub fn plan_nsfw_moves(
 
     let mut to_move = Vec::new();
     for img in images {
-        if is_already_in_nsfw_folder(&root_scope, &img.path) {
+        if crate::file_ops::has_bucket_ancestor(Path::new(&img.path))
+            || is_already_in_nsfw_folder(&root_scope, &img.path)
+        {
             continue;
         }
         if matcher.is_nsfw(img.prompt.as_deref(), Some(&img.name)) {
@@ -328,5 +330,61 @@ mod tests {
         // Also guard against partial folder-name prefix matches (`.../foo` vs `.../foobar/nsfw/sub/c.png`).
         assert!(!is_already_in_nsfw_folder("C:/foo", "c:/foobar/nsfw/sub/c.png"));
         assert!(is_already_in_nsfw_folder("C:/foo", "c:/FOO/nsfw/sub/c.png"));
+    }
+
+    #[test]
+    fn recursive_plan_nsfw_moves_excludes_trash_and_keep_buckets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        for sub in ["_Trash", "sub/_trash", "_Keep", "sub/_KEEP", "loose", "_Keep_notes"] {
+            std::fs::create_dir_all(root.join(sub)).unwrap();
+        }
+        let db = DbState::with(DB::open(&dir.path().join("idx.db")).unwrap());
+
+        let p_loose = normalize_path(&root.join("loose/a.png").to_string_lossy());
+        let p_keep_notes = normalize_path(&root.join("_Keep_notes/keep_me.png").to_string_lossy());
+        let p_trash = normalize_path(&root.join("_Trash/t.png").to_string_lossy());
+        let p_trash_sub = normalize_path(&root.join("sub/_trash/t2.png").to_string_lossy());
+        let p_keep = normalize_path(&root.join("_Keep/k.png").to_string_lossy());
+        let p_keep_sub = normalize_path(&root.join("sub/_KEEP/k2.png").to_string_lossy());
+
+        let m_nsfw = ImageMetadata {
+            prompt: Some("1girl, nude".into()),
+            ..Default::default()
+        };
+        let infos: Vec<ImageInfo> = [
+            (&p_loose, "a.png"),
+            (&p_keep_notes, "keep_me.png"),
+            (&p_trash, "t.png"),
+            (&p_trash_sub, "t2.png"),
+            (&p_keep, "k.png"),
+            (&p_keep_sub, "k2.png"),
+        ]
+        .into_iter()
+        .map(|(p, name)| ImageInfo {
+            path: p.clone(),
+            name: name.into(),
+            mtime: 1,
+            size: 10,
+        })
+        .collect();
+
+        db.write(|conn| {
+            let batch: Vec<(&ImageInfo, ImageMetadata)> =
+                infos.iter().map(|i| (i, m_nsfw.clone())).collect();
+            conn.insert_images_batch(batch).map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        let matcher = NsfwMatcher::new(&default_nsfw_tags());
+        let plan = plan_nsfw_moves(&db, &root, true, &matcher).unwrap();
+        assert_eq!(plan.scanned, 6);
+        assert_eq!(plan.to_move.len(), 2);
+        assert!(plan.to_move.contains(&p_loose));
+        assert!(plan.to_move.contains(&p_keep_notes));
+        assert!(!plan.to_move.contains(&p_trash));
+        assert!(!plan.to_move.contains(&p_trash_sub));
+        assert!(!plan.to_move.contains(&p_keep));
+        assert!(!plan.to_move.contains(&p_keep_sub));
     }
 }

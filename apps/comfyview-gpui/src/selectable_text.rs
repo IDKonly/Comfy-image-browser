@@ -1209,7 +1209,7 @@ pub(crate) fn decide_write_retry_action(
     if clipboard_matches(expected, read_back) {
         return WriteRetryAction::Matched;
     }
-    if track_sequence && clipboard_sequence_changed(seq_before, seq_after) {
+    if track_sequence && read_back.is_none() && clipboard_sequence_changed(seq_before, seq_after) {
         WriteRetryAction::RetryReadOnly
     } else {
         WriteRetryAction::RetryWriteAndRead
@@ -2234,6 +2234,62 @@ mod tests {
         assert_eq!(read_back2.as_deref(), Some("retry write"));
         assert_eq!(write_calls2, 2);
         assert_eq!(read_calls2, 5);
+
+        // Case 3: All 12 retries exhausted (seq never advances, read_back stays None) -> (false, None) after 13 writes.
+        let mut write_calls3 = 0usize;
+        let mut read_calls3 = 0usize;
+        let mut slept3 = Vec::new();
+        let (ok3, read_back3) = write_clipboard_with_retry_ops(
+            "exhausted",
+            true,
+            &CLIPBOARD_RETRY_DELAYS_MS,
+            |_| {
+                write_calls3 += 1;
+            },
+            || {
+                read_calls3 += 1;
+                None
+            },
+            || 55u32,
+            |d| slept3.push(d),
+        );
+        assert!(!ok3);
+        assert_eq!(read_back3, None);
+        assert_eq!(write_calls3, 13, "expected 1 initial + 12 retry writes = 13");
+        assert_eq!(read_calls3, 25, "expected 1 initial + 12*(pre-check + post-write) = 25 reads");
+        assert_eq!(slept3.len(), CLIPBOARD_MAX_RETRIES);
+
+        // Case 4: Third-party clipboard overwrite (`seq` 1 -> 2 with `"other"`) must NOT trap loop in RetryReadOnly;
+        // subsequent retry sees `Some("other")`, re-writes `"hello"`, and recovers cleanly.
+        assert_eq!(
+            decide_write_retry_action("hello", Some("other"), 1, 2, true),
+            WriteRetryAction::RetryWriteAndRead
+        );
+        let seq4 = std::cell::Cell::new(1u32);
+        let clip4 = std::cell::RefCell::new(Option::<String>::None);
+        let mut write_calls4 = 0usize;
+        let (ok4, read_back4) = write_clipboard_with_retry_ops(
+            "hello",
+            true,
+            &CLIPBOARD_RETRY_DELAYS_MS,
+            |text| {
+                write_calls4 += 1;
+                if write_calls4 == 1 {
+                    // Simulate third-party process overwriting clipboard right after our first write (`seq` 1 -> 2).
+                    seq4.set(2);
+                    *clip4.borrow_mut() = Some("other".to_string());
+                } else {
+                    seq4.set(seq4.get() + 1);
+                    *clip4.borrow_mut() = Some(text.to_string());
+                }
+            },
+            || clip4.borrow().clone(),
+            || seq4.get(),
+            |_| {},
+        );
+        assert!(ok4);
+        assert_eq!(read_back4.as_deref(), Some("hello"));
+        assert_eq!(write_calls4, 2, "must re-write after third-party overwrite");
     }
 
     #[test]
@@ -2265,6 +2321,20 @@ mod tests {
         assert!(owner_summary.contains("clipboard_seq=12->13"));
         assert!(owner_summary.contains("session_locked=false"));
         assert!(!owner_summary.contains("unlock Windows workstation"));
+
+        let locked_with_owner_diag = Win32ClipboardDiagnostics {
+            last_error: Some(5),
+            open_clipboard_window: Some("0x5678".to_string()),
+            clipboard_seq_before: Some(21),
+            clipboard_seq_after: Some(22),
+            session_locked: Some(true),
+        };
+        let combined_summary = format_clipboard_failure_summary(false, false, &locked_with_owner_diag);
+        assert!(combined_summary.contains("last_error=5(ERROR_ACCESS_DENIED)"));
+        assert!(combined_summary.contains("open_clipboard_window=0x5678"));
+        assert!(combined_summary.contains("clipboard_seq=21->22"));
+        assert!(combined_summary.contains("session_locked=true"));
+        assert!(combined_summary.contains("unlock Windows workstation before running --poc-verify"));
 
         // Verify probe returns deterministic struct without panicking on host.
         let probed = probe_win32_clipboard_diagnostics(1, 2);

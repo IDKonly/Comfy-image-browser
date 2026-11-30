@@ -56,6 +56,19 @@ pub fn has_trash_ancestor(path: &Path) -> bool {
     dirs.split('/').any(|seg| seg.eq_ignore_ascii_case("_trash"))
 }
 
+/// True when any ancestor directory segment of `path` is `_Trash` or `_Keep` (case-insensitive).
+///
+/// Checks only directory segments (never the filename itself), so `C:/out/_Keep/sub/a.png`
+/// returns `true` while `C:/out/my_keep.png` and `C:/out/_Trash_notes/a.png` return `false`.
+pub(crate) fn has_bucket_ancestor(path: &Path) -> bool {
+    let norm = normalize_path(&path.to_string_lossy());
+    let Some((dirs, _file)) = norm.rsplit_once('/') else {
+        return false;
+    };
+    dirs.split('/')
+        .any(|seg| seg.eq_ignore_ascii_case("_trash") || seg.eq_ignore_ascii_case("_keep"))
+}
+
 /// Pick a destination path inside `dir` for `file_name`, appending `_1`, `_2`, … if a
 /// file with that name already exists.
 pub fn unique_dest(dir: &Path, file_name: &std::ffi::OsStr) -> Result<PathBuf, String> {
@@ -435,6 +448,9 @@ fn plan_auto_classify(
 
     for img in images {
         let img_path = Path::new(&img.path);
+        if has_bucket_ancestor(img_path) {
+            continue;
+        }
         let img_parent = img_path
             .parent()
             .map(|p| normalize_folder_scope(&p.to_string_lossy()).to_lowercase())
@@ -857,5 +873,65 @@ mod tests {
         assert!(f.dir.join("nsfw/bad.png").exists());
         assert!(Path::new(&p_clean).exists());
         assert!(Path::new(&p_nested).exists());
+    }
+
+    #[test]
+    fn recursive_auto_classify_and_preview_never_pull_files_from_trash_or_keep() {
+        let f = Fixture::new();
+        fs::create_dir_all(f.dir.join("cat_girl")).unwrap();
+        let p_normal = f.write("loose/nested/cat_girl_loose.png", b"loose");
+        let p_trash = f.write("_Trash/cat_girl_trashed.png", b"trash");
+        let p_trash_nested = f.write("sub/_trash/nested_trashed.png", b"trash2");
+        let p_keep = f.write("_Keep/cat_girl_kept.png", b"keep");
+        let p_keep_nested = f.write("sub/_KEEP/nested_kept.png", b"keep2");
+        // Filename containing `_trash` outside a bucket dir MUST still be classified.
+        let p_tricky_name = f.write("my_trash_cat.png", b"tricky");
+
+        let meta_cat = ImageMetadata {
+            prompt: Some("1girl, cat_girl, smile".into()),
+            ..Default::default()
+        };
+        let rows: Vec<ImageInfo> = [
+            (&p_normal, "cat_girl_loose.png"),
+            (&p_trash, "cat_girl_trashed.png"),
+            (&p_trash_nested, "nested_trashed.png"),
+            (&p_keep, "cat_girl_kept.png"),
+            (&p_keep_nested, "nested_kept.png"),
+            (&p_tricky_name, "my_trash_cat.png"),
+        ]
+        .into_iter()
+        .map(|(p, name)| ImageInfo {
+            path: p.clone(),
+            name: name.into(),
+            mtime: 1,
+            size: 5,
+        })
+        .collect();
+
+        f.db.write(|db| {
+            let batch: Vec<(&ImageInfo, ImageMetadata)> =
+                rows.iter().map(|i| (i, meta_cat.clone())).collect();
+            db.insert_images_batch(batch).map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        let preview = preview_auto_classify(&f.db, &f.dir, true).unwrap();
+        assert_eq!(preview.total_moved, 2);
+        assert_eq!(preview.folder_summary.get("cat_girl"), Some(&2));
+
+        let res = auto_classify(&f.db, &f.dir, true).unwrap();
+        assert_eq!(res.total_moved, 2);
+        assert_eq!(res.folder_summary.get("cat_girl"), Some(&2));
+
+        assert!(f.dir.join("cat_girl/cat_girl_loose.png").exists());
+        assert!(f.dir.join("cat_girl/my_trash_cat.png").exists());
+        assert!(!Path::new(&p_normal).exists());
+        assert!(!Path::new(&p_tricky_name).exists());
+
+        // Trashed and kept images remain untouched in their buckets.
+        assert!(Path::new(&p_trash).exists());
+        assert!(Path::new(&p_trash_nested).exists());
+        assert!(Path::new(&p_keep).exists());
+        assert!(Path::new(&p_keep_nested).exists());
     }
 }

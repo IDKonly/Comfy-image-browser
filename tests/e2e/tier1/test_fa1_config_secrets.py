@@ -583,9 +583,31 @@ fn main() {{
 
             proc1, _, _ = _spawn_gpui(ws, gpui.path, [str(ko_dir)])
             settings_path = ws.app_data_dir / "settings.json"
-            _wait_for_paths((settings_path,), proc1, timeout=20.0)
-            time.sleep(0.8)
-            ws.tracker.terminate(proc1)
+            try:
+                _wait_for_paths((settings_path,), proc1, timeout=20.0)
+                recent_deadline = time.monotonic() + 10.0
+                last_recent: object = None
+                while time.monotonic() < recent_deadline:
+                    try:
+                        data = json.loads(settings_path.read_text(encoding="utf-8"))
+                        recent = data.get("session", {}).get("recentFolders", [])
+                        last_recent = recent
+                        if isinstance(recent, list) and expected_norm in recent:
+                            break
+                    except (OSError, json.JSONDecodeError):
+                        pass
+                    rc = proc1.poll()
+                    if rc is not None and rc != 0:
+                        raise AssertionError(
+                            f"gpui-app exited unexpectedly with code {rc} before persisting recentFolders"
+                        )
+                    time.sleep(0.05)
+                else:
+                    self.fail(
+                        f"Timed out waiting for {expected_norm!r} in session.recentFolders; last={last_recent!r}"
+                    )
+            finally:
+                ws.tracker.terminate(proc1)
 
             oracle1 = SettingsOracle(ws.app_data_dir)
             oracle1.assert_no_temp_artifacts()

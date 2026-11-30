@@ -10,8 +10,11 @@ pub fn normalize_path(path: &str) -> String {
         return String::new();
     }
     let s = path.replace('\\', "/");
-    let s = if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("//?/UNC/")) {
-        format!("//{}", &s[8..])
+    let s = if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("//?/UNC"))
+        && (s.len() == 7 || s.as_bytes()[7] == b'/')
+    {
+        let rest = s[7..].trim_start_matches('/');
+        format!("//{rest}")
     } else if let Some(rest) = s.strip_prefix("//?/") {
         rest.to_string()
     } else {
@@ -413,6 +416,29 @@ mod tests {
         assert_eq!(normalize_path("/"), "/");
         assert_eq!(normalize_path("//"), "//");
         assert_eq!(normalize_path(""), "");
+    }
+
+    #[test]
+    fn normalize_path_handles_bare_and_extra_slash_unc_extended_prefixes() {
+        assert_eq!(normalize_path("//?/UNC"), "//");
+        assert_eq!(normalize_path(r"\\?\UNC"), "//");
+        assert_eq!(normalize_path("//?/unc"), "//");
+        assert_eq!(normalize_path("//?/UNC/"), "//");
+        assert_eq!(normalize_path(r"\\?\UNC\\\"), "//");
+        assert_eq!(normalize_path("//?/UNC//server/share"), "//server/share");
+        assert_eq!(normalize_path(r"\\?\UNC\\nas\share"), "//nas/share");
+        assert_eq!(
+            normalize_path("//?/uNc///nas//share//sub///a.png"),
+            "//nas/share/sub/a.png"
+        );
+        // Distinct non-UNC prefix starting with `UNC_` is not treated as UNC.
+        assert_eq!(normalize_path(r"\\?\UNC_drive\a.png"), "UNC_drive/a.png");
+        assert!(is_root_scope(&normalize_path(r"\\?\UNC")));
+        assert_eq!(normalize_folder_scope("//?/UNC"), "//");
+        assert_eq!(
+            normalize_folder_scope(r"\\?\UNC\\nas\share\"),
+            "//nas/share"
+        );
     }
 
     #[test]

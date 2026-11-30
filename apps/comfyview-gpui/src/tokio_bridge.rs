@@ -252,6 +252,11 @@ fn shutdown_runtime_with_hooks(
                                 }
                                 Err(_) => {
                                     handle.abort();
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_millis(100),
+                                        &mut handle,
+                                    )
+                                    .await;
                                     log::warn!(
                                         "AppTokioRuntime shutdown hook '{name}' timed out after {per_hook_timeout:?}"
                                     );
@@ -321,12 +326,19 @@ impl TokioBridge {
         let rt_handle = runtime
             .runtime_handle()
             .context("AppTokioRuntime missing handle")?;
-        let listener = rt_handle
-            .block_on(tokio::net::TcpListener::bind(SocketAddr::from((
-                [127, 0, 0, 1],
-                0,
-            ))))
-            .context("failed to bind Tokio TcpListener on 127.0.0.1:0")?;
+        // Use `std::net::TcpListener::bind` (which sets `WSA_FLAG_NO_HANDLE_INHERIT` atomically
+        // on Windows) instead of `tokio::net::TcpListener::bind` (`mio` uses `socket()` without
+        // `NO_HANDLE_INHERIT`) so concurrent `Command::spawn` calls cannot inherit the listener.
+        let std_listener = std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .context("failed to bind std TcpListener on 127.0.0.1:0")?;
+        std_listener
+            .set_nonblocking(true)
+            .context("failed to set TcpListener nonblocking")?;
+        let listener = {
+            let _enter = rt_handle.enter();
+            tokio::net::TcpListener::from_std(std_listener)
+                .context("failed to adopt TcpListener into Tokio runtime")?
+        };
         let bound_addr = listener
             .local_addr()
             .context("failed to read bound TcpListener address")?;
@@ -347,12 +359,15 @@ impl TokioBridge {
                 Box::pin(async move {
                     let _ = shutdown_tx.send(());
                     let mut task = server_task;
-                    if tokio::time::timeout(Duration::from_secs(2), &mut task)
+                    if tokio::time::timeout(Duration::from_millis(1500), &mut task)
                         .await
                         .is_err()
                     {
                         task.abort();
-                        log::warn!("TokioBridge server task did not finish within 2s; aborted");
+                        let _ = tokio::time::timeout(Duration::from_millis(250), &mut task).await;
+                        log::warn!(
+                            "TokioBridge server task did not finish within 1.5s; aborted"
+                        );
                     }
                 })
             }),
@@ -523,6 +538,7 @@ pub async fn verify_roundtrip_async(addr: SocketAddr, requests: usize) -> Result
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
+        .pool_max_idle_per_host(0)
         .no_proxy()
         .build()
         .context("build reqwest Client")?;
@@ -726,10 +742,12 @@ pub fn run_live_bridge_roundtrip(addr: SocketAddr, count: usize) -> RoundtripMet
         }
     };
 
-    match client_rt.block_on(verify_roundtrip_async(addr, count)) {
+    let metrics = match client_rt.block_on(verify_roundtrip_async(addr, count)) {
         Ok(metrics) => metrics,
         Err(err) => failed_metrics(addr, count, err.to_string()),
-    }
+    };
+    client_rt.shutdown_timeout(Duration::from_secs(2));
+    metrics
 }
 
 fn failed_metrics(addr: SocketAddr, count: usize, error: String) -> RoundtripMetrics {
@@ -955,6 +973,7 @@ mod tests {
                 let res = rt.block_on(async move {
                     let client = reqwest::Client::builder()
                         .timeout(Duration::from_secs(5))
+                        .pool_max_idle_per_host(0)
                         .no_proxy()
                         .build()?;
                     let url = format!("http://{addr}/api/poc-status");
@@ -974,6 +993,7 @@ mod tests {
                     }
                     Ok(out)
                 });
+                rt.shutdown_timeout(Duration::from_secs(2));
                 let _ = done_tx.send_blocking(res);
             })
             .expect("spawn burst thread");
@@ -1013,6 +1033,7 @@ mod tests {
         rt.block_on(async {
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
+                .pool_max_idle_per_host(0)
                 .no_proxy()
                 .build()
                 .expect("client");
@@ -1042,6 +1063,7 @@ mod tests {
                 .expect("GET /api/poc-status after channel close");
             assert_eq!(status.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
         });
+        rt.shutdown_timeout(Duration::from_secs(2));
 
         bridge.shutdown(Duration::from_secs(2));
         // Second shutdown call must be a safe no-op.

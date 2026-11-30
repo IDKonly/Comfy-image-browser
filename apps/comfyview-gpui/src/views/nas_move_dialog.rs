@@ -4,7 +4,9 @@
 //! `AlertDialog`, `nas_move` progress bar, partial-failure summary, and `settings.nas` persistence.
 
 use std::cell::Cell;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -315,10 +317,34 @@ impl NasMoveModel {
     }
 }
 
+trait NasBrowserClient: Send + Sync {
+    fn roots(&self) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send>>;
+    fn subfolders(
+        &self,
+        path: String,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NasFolder>, String>> + Send>>;
+}
+
+struct LiveNasBrowserClient;
+
+impl NasBrowserClient for LiveNasBrowserClient {
+    fn roots(&self) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send>> {
+        Box::pin(nas_client::nas_roots())
+    }
+
+    fn subfolders(
+        &self,
+        path: String,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NasFolder>, String>> + Send>> {
+        Box::pin(async move { nas_client::nas_subfolders(&path).await })
+    }
+}
+
 pub struct NasMoveDialogController {
     services: Arc<CoreServices>,
     sink: ActionSink,
     tokio_rt: Arc<AppTokioRuntime>,
+    nas_client: Arc<dyn NasBrowserClient>,
     model: NasMoveModel,
     focus_handle: FocusHandle,
     new_folder_input: Entity<InputState>,
@@ -331,6 +357,29 @@ impl NasMoveDialogController {
         services: Arc<CoreServices>,
         sink: ActionSink,
         tokio_rt: Arc<AppTokioRuntime>,
+        source_paths: Vec<String>,
+        open_root: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_client(
+            services,
+            sink,
+            tokio_rt,
+            Arc::new(LiveNasBrowserClient),
+            source_paths,
+            open_root,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_client(
+        services: Arc<CoreServices>,
+        sink: ActionSink,
+        tokio_rt: Arc<AppTokioRuntime>,
+        nas_client: Arc<dyn NasBrowserClient>,
         source_paths: Vec<String>,
         open_root: Option<PathBuf>,
         window: &mut Window,
@@ -349,12 +398,14 @@ impl NasMoveDialogController {
             cx.new(|cx| SelectState::new(SearchableVec::new(Vec::new()), None, window, cx));
 
         let mut subs = Vec::new();
-        subs.push(cx.subscribe(
+        subs.push(cx.subscribe_in(
             &root_select,
-            |this: &mut Self, _, ev: &SelectEvent<SearchableVec<String>>, cx| {
+            window,
+            |this: &mut Self, _, ev: &SelectEvent<SearchableVec<String>>, window, cx| {
                 if let SelectEvent::Confirm(Some(root)) = ev {
                     this.model.folder = Some(root.clone());
                     this.model.subfolders.clear();
+                    this.load_subfolders(root.clone(), window, cx);
                     cx.notify();
                 }
             },
@@ -373,6 +424,7 @@ impl NasMoveDialogController {
             services,
             sink,
             tokio_rt,
+            nas_client,
             model,
             focus_handle: cx.focus_handle(),
             new_folder_input,
@@ -403,7 +455,11 @@ impl NasMoveDialogController {
     fn connect_and_load_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let last_folder = self.services.settings.get().nas.last_folder;
         let weak = cx.entity().downgrade();
-        if let Ok(join) = self.tokio_rt.spawn_on_tokio(nas_client::nas_roots()) {
+        let client = Arc::clone(&self.nas_client);
+        if let Ok(join) = self
+            .tokio_rt
+            .spawn_on_tokio(async move { client.roots().await })
+        {
             cx.spawn_in(window, async move |_, cx| {
                 let res = match join.await {
                     Ok(r) => r,
@@ -443,9 +499,10 @@ impl NasMoveDialogController {
         self.model.loading_folders = true;
         let weak = cx.entity().downgrade();
         let req_folder = folder.clone();
+        let client = Arc::clone(&self.nas_client);
         if let Ok(join) = self
             .tokio_rt
-            .spawn_on_tokio(async move { nas_client::nas_subfolders(&req_folder).await })
+            .spawn_on_tokio(async move { client.subfolders(req_folder).await })
         {
             cx.spawn_in(window, async move |_, cx| {
                 let res = join.await;
@@ -1144,5 +1201,166 @@ mod tests {
         assert!(msg.contains("Copied 1 of 3 to NAS/day1"));
         assert!(msg.contains("timeout"));
         assert!(msg.contains("1 not tried"));
+    }
+
+    #[gpui_kit::test]
+    fn nas_move_dialog_root_select_confirm_reloads_subfolders_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        struct MockNasClient {
+            calls: Mutex<Vec<String>>,
+        }
+        impl NasBrowserClient for MockNasClient {
+            fn roots(&self) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send>> {
+                Box::pin(async move { Ok(vec!["/images".to_string(), "/archive".to_string()]) })
+            }
+
+            fn subfolders(
+                &self,
+                path: String,
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<NasFolder>, String>> + Send>> {
+                self.calls.lock().unwrap().push(path.clone());
+                Box::pin(async move {
+                    let list = match path.as_str() {
+                        "/images" => vec![NasFolder {
+                            path: "/images/day1".to_string(),
+                            name: "day1".to_string(),
+                        }],
+                        "/archive" => vec![
+                            NasFolder {
+                                path: "/archive/2026".to_string(),
+                                name: "2026".to_string(),
+                            },
+                            NasFolder {
+                                path: "/archive/keep".to_string(),
+                                name: "keep".to_string(),
+                            },
+                        ],
+                        _ => Vec::new(),
+                    };
+                    Ok(list)
+                })
+            }
+        }
+
+        struct Harness {
+            ctrl: Entity<NasMoveDialogController>,
+        }
+        impl gpui_kit::Render for Harness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let body = self.ctrl.update(cx, |c, cx| c.render_body(window, cx));
+                div().size_full().child(body)
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            CoreServices::init_in_dir_with_secrets(
+                app_dir.path().to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let mock = Arc::new(MockNasClient {
+            calls: Mutex::new(Vec::new()),
+        });
+        let sink: ActionSink = Rc::new(|_, _, _| {});
+
+        let wh = cx.open_window(gpui_kit::size(px(640.), px(520.)), {
+            let core = Arc::clone(&core);
+            let tokio_rt = Arc::clone(&tokio_rt);
+            let mock_dyn: Arc<dyn NasBrowserClient> = Arc::clone(&mock) as Arc<dyn NasBrowserClient>;
+            move |window, cx| {
+                let ctrl = cx.new(|cx| {
+                    NasMoveDialogController::new_with_client(
+                        core,
+                        sink,
+                        tokio_rt,
+                        mock_dyn,
+                        vec!["C:/out/1.png".to_string()],
+                        None,
+                        window,
+                        cx,
+                    )
+                });
+                Harness { ctrl }
+            }
+        });
+        let ctrl = wh.root(cx).unwrap().read_with(cx, |h, _| h.ctrl.clone());
+        let mut vcx = gpui_kit::VisualTestContext::from_window(wh.into(), cx);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            vcx.run_until_parked();
+            let ready = ctrl.read_with(&vcx, |c, _| {
+                c.model.roots.is_some()
+                    && !c.model.loading_folders
+                    && !c.model.subfolders.is_empty()
+            });
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        ctrl.read_with(&vcx, |c, _| {
+            assert_eq!(c.model.folder.as_deref(), Some("/images"));
+            assert_eq!(
+                c.model
+                    .subfolders
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["day1"]
+            );
+        });
+
+        // Switch NAS root via SelectEvent::Confirm on `root_select`
+        vcx.update(|_window, cx| {
+            let sel = ctrl.read(cx).root_select.clone();
+            sel.update(cx, |_, cx| {
+                cx.emit(SelectEvent::Confirm(Some("/archive".to_string())));
+            });
+        });
+
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline2 {
+            vcx.run_until_parked();
+            let ready = ctrl.read_with(&vcx, |c, _| {
+                c.model.folder.as_deref() == Some("/archive")
+                    && !c.model.loading_folders
+                    && c.model.subfolders.len() == 2
+            });
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        ctrl.read_with(&vcx, |c, _| {
+            assert_eq!(c.model.folder.as_deref(), Some("/archive"));
+            assert!(!c.model.loading_folders);
+            assert_eq!(
+                c.model
+                    .subfolders
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["2026", "keep"]
+            );
+        });
+        let recorded = mock.calls.lock().unwrap().clone();
+        assert_eq!(recorded, vec!["/images".to_string(), "/archive".to_string()]);
     }
 }

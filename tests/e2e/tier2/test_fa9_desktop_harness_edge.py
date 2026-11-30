@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import time
 import unittest
@@ -132,10 +133,27 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
             err1 = ws.temp_dir / "fa9_empty.err"
             with out1.open("wb") as o1, err1.open("wb") as e1:
                 p1 = ws.spawn([str(gpui.path), str(empty_dir)], env=ws.env(), stdout=o1, stderr=e1)
-            time.sleep(1.0)
-            rc1 = p1.poll()
-            if rc1 is not None and rc1 != 0:
-                self.fail(f"GPUI crashed on empty dir ({rc1}): {err1.read_text(encoding='utf-8', errors='replace')}")
+            settings_file = ws.app_data_dir / "settings.json"
+            db_path = ws.app_data_dir / ".image_manager_v3.db"
+            deadline = time.monotonic() + 20.0
+            ready1 = False
+            while time.monotonic() < deadline:
+                rc1 = p1.poll()
+                if rc1 is not None and rc1 != 0:
+                    self.fail(f"GPUI crashed on empty dir ({rc1}): {err1.read_text(encoding='utf-8', errors='replace')}")
+                if settings_file.is_file() and db_path.is_file():
+                    try:
+                        with SqliteV3Oracle(db_path, timeout=1.0) as oracle:
+                            mode_row = oracle.conn.execute("PRAGMA journal_mode").fetchone()
+                            mode = str(mode_row[0]).lower() if mode_row else ""
+                            oracle.conn.execute("SELECT COUNT(*) FROM images").fetchone()
+                            if mode == "wal":
+                                ready1 = True
+                                break
+                    except sqlite3.OperationalError:
+                        pass
+                time.sleep(0.15)
+            self.assertTrue(ready1, "Timed out waiting for GPUI empty-dir settings.json and WAL schema init")
             ws.tracker.terminate(p1)
 
             # (b) Directory containing corrupt media files
@@ -472,18 +490,23 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
             stale_exe.parent.mkdir(parents=True, exist_ok=True)
             stale_exe.write_bytes(b"stale")
 
-            reg = TargetRegistry(fake_repo)
-            self.assertEqual(reg.get("src-tauri", refresh=True).status, "archived")
-            self.assertEqual(reg.get("gpui-app", refresh=True).status, "awaiting_build")
-            with self.assertRaises(TargetNotReadyError):
-                reg.require("gpui-app")
-
-            old_override = os.environ.get("COMFYVIEW_E2E_GPUI_BIN")
-            os.environ["COMFYVIEW_E2E_GPUI_BIN"] = str(ws.root / "nonexistent_gpui.exe")
+            old_target_dir = os.environ.pop("COMFYVIEW_E2E_CARGO_TARGET_DIR", None)
+            old_override = os.environ.pop("COMFYVIEW_E2E_GPUI_BIN", None)
             try:
+                reg = TargetRegistry(fake_repo)
+                self.assertEqual(reg.get("src-tauri", refresh=True).status, "archived")
+                self.assertEqual(reg.get("gpui-app", refresh=True).status, "awaiting_build")
+                with self.assertRaises(TargetNotReadyError):
+                    reg.require("gpui-app")
+
+                os.environ["COMFYVIEW_E2E_GPUI_BIN"] = str(ws.root / "nonexistent_gpui.exe")
                 with self.assertRaises(TargetConfigError):
                     reg.get("gpui-app", refresh=True)
             finally:
+                if old_target_dir is None:
+                    os.environ.pop("COMFYVIEW_E2E_CARGO_TARGET_DIR", None)
+                else:
+                    os.environ["COMFYVIEW_E2E_CARGO_TARGET_DIR"] = old_target_dir
                 if old_override is None:
                     os.environ.pop("COMFYVIEW_E2E_GPUI_BIN", None)
                 else:

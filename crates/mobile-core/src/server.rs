@@ -98,15 +98,17 @@ pub struct FeedWatch {
 pub struct AuthorizedRoots {
     source_keys: Vec<String>,
     resolved: Vec<PathBuf>,
+    resolved_by_key: HashMap<String, PathBuf>,
 }
 
 impl AuthorizedRoots {
     pub fn from_iter<'a>(roots: impl Iterator<Item = &'a String>) -> Self {
         let source_keys: Vec<String> = roots.cloned().collect();
-        let resolved = resolve_roots(source_keys.iter());
+        let (resolved, resolved_by_key) = resolve_roots_with_map(source_keys.iter(), None);
         Self {
             source_keys,
             resolved,
+            resolved_by_key,
         }
     }
 
@@ -114,13 +116,36 @@ impl AuthorizedRoots {
         &self.resolved
     }
 
-    fn refresh_if_needed<'a>(&mut self, roots: impl Iterator<Item = &'a String>) -> &[PathBuf] {
-        let next: Vec<String> = roots.cloned().collect();
-        if self.source_keys != next {
-            self.resolved = resolve_roots(next.iter());
-            self.source_keys = next;
+    fn retain_keys(&mut self, next_keys: &[String]) {
+        let keep: HashSet<&str> = next_keys.iter().map(String::as_str).collect();
+        self.resolved_by_key
+            .retain(|k, _| keep.contains(k.as_str()));
+        let mut retained = Vec::new();
+        let mut seen = HashSet::new();
+        for key in next_keys {
+            if let Some(p) = self.resolved_by_key.get(key) {
+                if seen.insert(p.clone()) {
+                    retained.push(p.clone());
+                }
+            }
         }
-        &self.resolved
+        self.resolved = retained;
+        self.source_keys = next_keys
+            .iter()
+            .filter(|k| self.resolved_by_key.contains_key(*k))
+            .cloned()
+            .collect();
+    }
+
+    fn apply_resolved(
+        &mut self,
+        source_keys: Vec<String>,
+        resolved: Vec<PathBuf>,
+        resolved_by_key: HashMap<String, PathBuf>,
+    ) {
+        self.source_keys = source_keys;
+        self.resolved = resolved;
+        self.resolved_by_key = resolved_by_key;
     }
 }
 
@@ -217,21 +242,17 @@ impl GlobalMobileState {
     }
 
     pub fn refresh_roots(&mut self) {
-        self.authorized_roots = AuthorizedRoots::from_iter(
-            self.settings
-                .authorized_folders
-                .iter()
-                .chain(self.state.recent_folders.iter()),
-        );
-    }
-
-    fn ensure_resolved_roots(&mut self) -> &[PathBuf] {
-        self.authorized_roots.refresh_if_needed(
-            self.settings
-                .authorized_folders
-                .iter()
-                .chain(self.state.recent_folders.iter()),
-        )
+        let next_keys: Vec<String> = self
+            .settings
+            .authorized_folders
+            .iter()
+            .chain(self.state.recent_folders.iter())
+            .cloned()
+            .collect();
+        let (resolved, resolved_by_key) =
+            resolve_roots_with_map(next_keys.iter(), Some(&self.authorized_roots));
+        self.authorized_roots
+            .apply_resolved(next_keys, resolved, resolved_by_key);
     }
 }
 
@@ -315,9 +336,37 @@ impl MobileServerController {
         recent_folders: Vec<String>,
         auth: Option<Arc<Auth>>,
     ) -> Result<MobileServerStatus, String> {
+        self.apply_settings_with_resolver(
+            settings,
+            recent_folders,
+            auth,
+            CANONICALIZE_REMOTE_TIMEOUT,
+            canonicalize_root_blocking,
+        )
+        .await
+    }
+
+    async fn apply_settings_with_resolver<F>(
+        &self,
+        settings: MobileServerSettings,
+        recent_folders: Vec<String>,
+        auth: Option<Arc<Auth>>,
+        remote_timeout: std::time::Duration,
+        canonicalize_fn: F,
+    ) -> Result<MobileServerStatus, String>
+    where
+        F: Fn(&Path) -> Option<PathBuf> + Send + Sync + Clone + 'static,
+    {
         let _guard = self.op_lock.lock().await;
 
-        let (stop_or_restart, already_running_same) = {
+        let next_keys: Vec<String> = settings
+            .authorized_folders
+            .iter()
+            .chain(recent_folders.iter())
+            .cloned()
+            .collect();
+
+        let (stop_or_restart, already_running_same, prev_roots, needs_resolve) = {
             let mut gs = self.state.lock().unwrap();
             let same_endpoint = gs.settings.port == settings.port
                 && gs.settings.local_only == settings.local_only;
@@ -325,15 +374,44 @@ impl MobileServerController {
             gs.settings = settings.clone();
             gs.state.recent_folders = recent_folders;
             gs.state.authorized_folders = settings.authorized_folders.clone();
-            gs.refresh_roots();
-            if !settings.enabled {
-                (was_running, false)
-            } else if was_running && same_endpoint {
-                (false, true)
+            let needs_resolve = gs.authorized_roots.source_keys != next_keys;
+            let prev = if needs_resolve {
+                let prev = gs.authorized_roots.clone();
+                gs.authorized_roots.retain_keys(&next_keys);
+                Some(prev)
             } else {
-                (was_running, false)
+                None
+            };
+            if !settings.enabled {
+                (was_running, false, prev, needs_resolve)
+            } else if was_running && same_endpoint {
+                (false, true, prev, needs_resolve)
+            } else {
+                (was_running, false, prev, needs_resolve)
             }
         };
+
+        if needs_resolve {
+            let (resolved, resolved_by_key) = resolve_roots_async_with(
+                &next_keys,
+                prev_roots.as_ref(),
+                remote_timeout,
+                canonicalize_fn,
+            )
+            .await;
+            let mut gs = self.state.lock().unwrap();
+            let current_keys: Vec<String> = gs
+                .settings
+                .authorized_folders
+                .iter()
+                .chain(gs.state.recent_folders.iter())
+                .cloned()
+                .collect();
+            if current_keys == next_keys {
+                gs.authorized_roots
+                    .apply_resolved(next_keys, resolved, resolved_by_key);
+            }
+        }
 
         if stop_or_restart {
             self.stop_locked().await;
@@ -453,9 +531,16 @@ async fn bind_listener(
         SocketAddr::from(([0, 0, 0, 0], port))
     };
     log::info!("Mobile server starting on {}", addr);
-    let listener = tokio::net::TcpListener::bind(&addr)
-        .await
+    // Use `std::net::TcpListener::bind` (which sets `WSA_FLAG_NO_HANDLE_INHERIT` atomically
+    // on Windows) instead of `tokio::net::TcpListener::bind` (`mio` uses `socket()` without
+    // `NO_HANDLE_INHERIT`) so child processes spawned while serving cannot inherit the listener.
+    let std_listener = std::net::TcpListener::bind(addr)
         .map_err(|e| format!("Failed to bind to {}: {}", addr, e))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to set nonblocking on {}: {}", addr, e))?;
+    let listener = tokio::net::TcpListener::from_std(std_listener)
+        .map_err(|e| format!("Failed to adopt listener for {}: {}", addr, e))?;
     let bound_addr = listener.local_addr().unwrap_or(addr);
     Ok((listener, bound_addr))
 }
@@ -1309,36 +1394,32 @@ pub struct ActionRequest {
 const CANONICALIZE_REMOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
 
 fn is_device_namespace_path(path: &Path) -> bool {
-    let raw = path.to_string_lossy().replace('\\', "/");
-    let raw_lower = raw.to_ascii_lowercase();
-    if raw == "/??"
-        || raw.starts_with("/??/")
-        || raw_lower == "/device"
-        || raw_lower.starts_with("/device/")
-        || raw_lower == "/dosdevices"
-        || raw_lower.starts_with("/dosdevices/")
+    let raw_str = path.to_string_lossy();
+    let has_backslash = raw_str.contains('\\');
+    let raw = raw_str.replace('\\', "/");
+    let trimmed = raw.trim_start_matches('/');
+    let trimmed_lower = trimmed.to_ascii_lowercase();
+
+    let is_nt_object_name = trimmed == "??"
+        || trimmed.starts_with("??/")
+        || trimmed_lower == "device"
+        || trimmed_lower.starts_with("device/")
+        || trimmed_lower == "dosdevices"
+        || trimmed_lower.starts_with("dosdevices/");
+
+    // On Windows, `/device/...`, `//device/...`, `///device/...`, `\Device\...`, etc. are all
+    // NT object / device-namespace paths. On non-Windows (POSIX), a single leading `/` like
+    // `/device/photos` is a valid local directory, whereas `//device/...`, `///...`, or
+    // backslash-prefixed `\Device\...` / `\??\...` are Windows device-namespace forms.
+    if raw.starts_with('/') && is_nt_object_name && (cfg!(windows) || raw.starts_with("//") || has_backslash)
     {
         return true;
     }
+
     if !raw.starts_with("//") {
         return false;
     }
-    let trimmed = raw.trim_start_matches('/');
-    if trimmed == "."
-        || trimmed.starts_with("./")
-        || trimmed == "?"
-        || trimmed == "??"
-        || trimmed.starts_with("??/")
-    {
-        return true;
-    }
-    let trimmed_lower = trimmed.to_ascii_lowercase();
-    if raw.starts_with("///")
-        && (trimmed_lower == "device"
-            || trimmed_lower.starts_with("device/")
-            || trimmed_lower == "dosdevices"
-            || trimmed_lower.starts_with("dosdevices/"))
-    {
+    if trimmed == "." || trimmed.starts_with("./") || trimmed == "?" {
         return true;
     }
     if let Some(rest) = trimmed.strip_prefix("?/") {
@@ -1389,6 +1470,27 @@ fn unc_server_share(path: &Path) -> Option<(String, String)> {
     Some((server.to_ascii_lowercase(), share.to_ascii_lowercase()))
 }
 
+fn safe_normalized_unc_fallback(root: &str) -> Option<PathBuf> {
+    let p = Path::new(root);
+    if is_device_namespace_path(p) || unc_server_share(p).is_none() {
+        return None;
+    }
+    let norm = comfy_core::normalize_folder_scope(root);
+    let rest = norm.strip_prefix("//")?;
+    if cfg!(windows) {
+        Some(PathBuf::from(format!(r"\\?\UNC\{}", rest.replace('/', r"\"))))
+    } else {
+        Some(PathBuf::from(norm))
+    }
+}
+
+fn canonicalize_root_blocking(path: &Path) -> Option<PathBuf> {
+    if is_device_namespace_path(path) {
+        return None;
+    }
+    path.canonicalize().ok()
+}
+
 fn passes_lexical_root_precheck(path: &Path, resolved_roots: &[PathBuf]) -> bool {
     if resolved_roots.is_empty() {
         return false;
@@ -1418,11 +1520,181 @@ fn passes_lexical_root_precheck(path: &Path, resolved_roots: &[PathBuf]) -> bool
     true
 }
 
+fn resolve_roots_with_map<'a>(
+    roots: impl Iterator<Item = &'a String>,
+    prev: Option<&AuthorizedRoots>,
+) -> (Vec<PathBuf>, HashMap<String, PathBuf>) {
+    let keys: Vec<String> = roots.cloned().collect();
+    let mut resolved_by_key: HashMap<String, PathBuf> = HashMap::new();
+    let mut remote_rxs: Vec<(String, std::sync::mpsc::Receiver<Option<PathBuf>>)> = Vec::new();
+    let mut seen_keys = HashSet::new();
+
+    for key in &keys {
+        if !seen_keys.insert(key.clone()) {
+            continue;
+        }
+        let p = Path::new(key);
+        if is_device_namespace_path(p) {
+            continue;
+        }
+        if is_unc_like_path(p) {
+            let key_clone = key.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(canonicalize_root_blocking(Path::new(&key_clone)));
+            });
+            remote_rxs.push((key.clone(), rx));
+        } else if let Some(canon) = canonicalize_root_blocking(p) {
+            resolved_by_key.insert(key.clone(), canon);
+        }
+    }
+
+    if !remote_rxs.is_empty() {
+        let deadline = std::time::Instant::now() + CANONICALIZE_REMOTE_TIMEOUT;
+        for (key, rx) in remote_rxs {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(remaining) {
+                Ok(Some(canon)) => {
+                    resolved_by_key.insert(key, canon);
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    if let Some(fallback) = prev
+                        .and_then(|p| p.resolved_by_key.get(&key).cloned())
+                        .or_else(|| safe_normalized_unc_fallback(&key))
+                    {
+                        resolved_by_key.insert(key, fallback);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut resolved = Vec::new();
+    let mut seen_paths = HashSet::new();
+    for key in &keys {
+        if let Some(p) = resolved_by_key.get(key) {
+            if seen_paths.insert(p.clone()) {
+                resolved.push(p.clone());
+            }
+        }
+    }
+    (resolved, resolved_by_key)
+}
+
+async fn resolve_roots_async_with<F>(
+    keys: &[String],
+    prev: Option<&AuthorizedRoots>,
+    remote_timeout: std::time::Duration,
+    canonicalize_fn: F,
+) -> (Vec<PathBuf>, HashMap<String, PathBuf>)
+where
+    F: Fn(&Path) -> Option<PathBuf> + Send + Sync + Clone + 'static,
+{
+    let mut unique_keys = Vec::new();
+    let mut seen = HashSet::new();
+    for key in keys {
+        if seen.insert(key.clone()) {
+            unique_keys.push(key.clone());
+        }
+    }
+
+    let prev_map = prev.map(|p| p.resolved_by_key.clone()).unwrap_or_default();
+    let futs = unique_keys.into_iter().map(|key| {
+        let canon_fn = canonicalize_fn.clone();
+        let prev_entry = prev_map.get(&key).cloned();
+        async move {
+            let p = Path::new(&key);
+            if is_device_namespace_path(p) {
+                return (key, None);
+            }
+            let is_remote = is_unc_like_path(p);
+            let key_for_task = key.clone();
+            let resolved = if is_remote {
+                // Run blocking remote/SMB `canonicalize()` on a detached OS thread rather than
+                // Tokio's `spawn_blocking` pool so `Runtime::drop` never stalls 21s on shutdown.
+                let (tx, rx) = oneshot::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(canon_fn(Path::new(&key_for_task)));
+                });
+                match tokio::time::timeout(remote_timeout, rx).await {
+                    Ok(Ok(res)) => res,
+                    Ok(Err(_)) | Err(_) => {
+                        prev_entry.or_else(|| safe_normalized_unc_fallback(&key))
+                    }
+                }
+            } else {
+                tokio::task::spawn_blocking(move || canon_fn(Path::new(&key_for_task)))
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            (key, resolved)
+        }
+    });
+
+    let results = futures_util::future::join_all(futs).await;
+    let mut resolved_by_key = HashMap::new();
+    for (key, res) in results {
+        if let Some(path) = res {
+            resolved_by_key.insert(key, path);
+        }
+    }
+
+    let mut resolved = Vec::new();
+    let mut seen_paths = HashSet::new();
+    for key in keys {
+        if let Some(p) = resolved_by_key.get(key) {
+            if seen_paths.insert(p.clone()) {
+                resolved.push(p.clone());
+            }
+        }
+    }
+    (resolved, resolved_by_key)
+}
+
+async fn ensure_roots_async(state: &SharedState) -> Vec<PathBuf> {
+    let (next_keys, prev_roots) = {
+        let gs = state.lock().unwrap();
+        let next_keys: Vec<String> = gs
+            .settings
+            .authorized_folders
+            .iter()
+            .chain(gs.state.recent_folders.iter())
+            .cloned()
+            .collect();
+        if gs.authorized_roots.source_keys == next_keys {
+            return gs.authorized_roots.resolved.clone();
+        }
+        (next_keys, gs.authorized_roots.clone())
+    };
+
+    let (resolved, resolved_by_key) = resolve_roots_async_with(
+        &next_keys,
+        Some(&prev_roots),
+        CANONICALIZE_REMOTE_TIMEOUT,
+        canonicalize_root_blocking,
+    )
+    .await;
+
+    let mut gs = state.lock().unwrap();
+    let current_keys: Vec<String> = gs
+        .settings
+        .authorized_folders
+        .iter()
+        .chain(gs.state.recent_folders.iter())
+        .cloned()
+        .collect();
+    if current_keys == next_keys {
+        gs.authorized_roots
+            .apply_resolved(next_keys, resolved.clone(), resolved_by_key);
+    }
+    resolved
+}
+
 /// Resolve and canonicalize a list of folder root strings once.
 pub fn resolve_roots<'a>(roots: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
-    roots
-        .filter_map(|r| Path::new(r).canonicalize().ok())
-        .collect()
+    resolve_roots_with_map(roots, None).0
 }
 
 /// Check whether `path` lies under any already-canonicalized root in `resolved_roots`.
@@ -1430,8 +1702,21 @@ pub fn is_under_resolved_roots(path: &Path, resolved_roots: &[PathBuf]) -> bool 
     if !passes_lexical_root_precheck(path, resolved_roots) {
         return false;
     }
-    let Ok(target) = path.canonicalize() else {
-        return false;
+    let target = if is_unc_like_path(path) {
+        let p = path.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(p.canonicalize().ok());
+        });
+        let Ok(Some(t)) = rx.recv_timeout(CANONICALIZE_REMOTE_TIMEOUT) else {
+            return false;
+        };
+        t
+    } else {
+        let Ok(t) = path.canonicalize() else {
+            return false;
+        };
+        t
     };
     resolved_roots.iter().any(|r| target.starts_with(r))
 }
@@ -1449,7 +1734,11 @@ async fn authorize_path(path: PathBuf, resolved_roots: Vec<PathBuf>) -> bool {
     if is_unc_like_path(&path) {
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(is_under_resolved_roots(&path, &resolved_roots));
+            let ok = path
+                .canonicalize()
+                .ok()
+                .is_some_and(|target| resolved_roots.iter().any(|r| target.starts_with(r)));
+            let _ = tx.send(ok);
         });
         return tokio::time::timeout(CANONICALIZE_REMOTE_TIMEOUT, rx)
             .await
@@ -1612,10 +1901,7 @@ async fn get_subfolders_handler(
     Query(query): Query<SubfoldersQuery>,
 ) -> impl IntoResponse {
     let path_buf = PathBuf::from(&query.path);
-    let resolved_roots = {
-        let mut gs = state.lock().unwrap();
-        gs.ensure_resolved_roots().to_vec()
-    };
+    let resolved_roots = ensure_roots_async(&state).await;
     if !authorize_path(path_buf.clone(), resolved_roots).await {
         log::warn!("Access denied for subfolders: {:?}", path_buf);
         return (StatusCode::FORBIDDEN, "Access denied").into_response();
@@ -1747,13 +2033,10 @@ async fn get_images_handler(
 ) -> impl IntoResponse {
     let folder = query.folder.clone();
 
-    let (resolved_roots, nsfw_tags, host) = {
-        let mut gs = state.lock().unwrap();
-        (
-            gs.ensure_resolved_roots().to_vec(),
-            gs.settings.nsfw_tags.clone(),
-            gs.host.clone(),
-        )
+    let resolved_roots = ensure_roots_async(&state).await;
+    let (nsfw_tags, host) = {
+        let gs = state.lock().unwrap();
+        (gs.settings.nsfw_tags.clone(), gs.host.clone())
     };
     if !authorize_path(PathBuf::from(&folder), resolved_roots).await {
         log::warn!("Access denied for images: {:?}", folder);
@@ -1876,10 +2159,8 @@ async fn get_info_handler(
     Query(query): Query<InfoQuery>,
 ) -> Response {
     let path_buf = PathBuf::from(&query.path);
-    let (resolved_roots, host) = {
-        let mut gs = state.lock().unwrap();
-        (gs.ensure_resolved_roots().to_vec(), gs.host.clone())
-    };
+    let resolved_roots = ensure_roots_async(&state).await;
+    let host = { state.lock().unwrap().host.clone() };
     if !authorize_path(path_buf.clone(), resolved_roots).await {
         return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
@@ -1954,10 +2235,7 @@ async fn get_image_handler(
     Query(query): Query<ImageQuery>,
 ) -> Response {
     let path_buf = PathBuf::from(&query.path);
-    let resolved_roots = {
-        let mut gs = state.lock().unwrap();
-        gs.ensure_resolved_roots().to_vec()
-    };
+    let resolved_roots = ensure_roots_async(&state).await;
     if !authorize_path(path_buf.clone(), resolved_roots).await {
         return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
@@ -2016,10 +2294,8 @@ async fn get_thumb_handler(
     State(state): State<SharedState>,
     Query(query): Query<ThumbQuery>,
 ) -> Response {
-    let (resolved_roots, host) = {
-        let mut gs = state.lock().unwrap();
-        (gs.ensure_resolved_roots().to_vec(), gs.host.clone())
-    };
+    let resolved_roots = ensure_roots_async(&state).await;
+    let host = { state.lock().unwrap().host.clone() };
     if !authorize_path(PathBuf::from(&query.path), resolved_roots).await {
         return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
@@ -2089,10 +2365,7 @@ async fn get_feed_handler(
     Query(query): Query<FeedQuery>,
 ) -> impl IntoResponse {
     let folder = query.folder.clone();
-    let resolved_roots = {
-        let mut gs = state.lock().unwrap();
-        gs.ensure_resolved_roots().to_vec()
-    };
+    let resolved_roots = ensure_roots_async(&state).await;
     if !authorize_path(PathBuf::from(&folder), resolved_roots).await {
         return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
@@ -2322,10 +2595,8 @@ async fn post_action_handler(
     State(state): State<SharedState>,
     Json(payload): Json<ActionRequest>,
 ) -> impl IntoResponse {
-    let (host, resolved_roots) = {
-        let mut gs = state.lock().unwrap();
-        (gs.host.clone(), gs.ensure_resolved_roots().to_vec())
-    };
+    let resolved_roots = ensure_roots_async(&state).await;
+    let host = { state.lock().unwrap().host.clone() };
     let Some(host) = host else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Server host not available").into_response();
     };
@@ -3095,7 +3366,9 @@ mod tests {
             behind_login(router(test_server_state(dir.path())), auth),
             false,
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
             axum::serve(
@@ -3288,7 +3561,9 @@ mod tests {
         }
 
         let app = router(state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = reqwest::Client::new();
@@ -3371,7 +3646,7 @@ mod tests {
         let controller = MobileServerController::new(state.clone());
 
         // Occupy a port to force a bind failure.
-        let blocker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let busy_port = blocker.local_addr().unwrap().port();
         let folder = dir.path().to_string_lossy().replace('\\', "/");
 
@@ -3442,7 +3717,7 @@ mod tests {
     async fn concurrent_serve_on_same_port_never_clobbers_active_server() {
         for _ in 0..3 {
             let dir = tempfile::tempdir().unwrap();
-            let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = probe.local_addr().unwrap().port();
             drop(probe);
 
@@ -3731,7 +4006,19 @@ mod tests {
             r"\Device\Mup\203.0.113.98\offline_share"
         )));
         assert!(is_device_namespace_path(Path::new(
+            "//device/Mup/203.0.113.98/offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"\\Device\Mup\203.0.113.98\offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
             r"\DosDevices\UNC\203.0.113.97\offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            "//dosdevices/UNC/203.0.113.97/offline_share"
+        )));
+        assert!(is_device_namespace_path(Path::new(
+            r"\\DosDevices\UNC\203.0.113.97\offline_share"
         )));
         assert!(is_device_namespace_path(Path::new(
             r"///?/UNC/203.0.113.96/offline_share"
@@ -3818,11 +4105,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subfolders_endpoint_rejects_offline_unc_with_403_in_under_100ms() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = router(test_server_state(dir.path()));
+    async fn subfolders_endpoint_rejects_offline_unc_with_403_without_blocking() {
+        use futures_util::FutureExt;
 
-        let t0 = std::time::Instant::now();
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_server_state(dir.path());
+        let resolved_roots = {
+            let gs = state.lock().unwrap();
+            gs.authorized_roots.resolved().to_vec()
+        };
+        let app = router(state);
+
         for raw_path in [
             "//192.0.2.254/offline_share",
             "//?/Unc/198.51.100.254/offline_share",
@@ -3835,7 +4128,22 @@ mod tests {
             r"\??\UNC\203.0.113.83\offline_share",
             r"///??/GLOBALROOT/Device/Mup/203.0.113.99/offline_share",
             r"\Device\Mup\203.0.113.98\offline_share",
+            "//device/Mup/203.0.113.98/offline_share",
+            "//dosdevices/UNC/203.0.113.97/offline_share",
         ] {
+            // Deterministic non-blocking guarantee: lexical precheck rejects before any
+            // `spawn_blocking` / `canonicalize()` syscall, and `authorize_path` resolves
+            // on its very first poll (`now_or_never()`).
+            assert!(
+                !passes_lexical_root_precheck(Path::new(raw_path), &resolved_roots),
+                "lexical precheck must reject offline/device path: {raw_path}"
+            );
+            assert_eq!(
+                authorize_path(PathBuf::from(raw_path), resolved_roots.clone()).now_or_never(),
+                Some(false),
+                "authorize_path must not yield/block on: {raw_path}"
+            );
+
             let encoded = percent_encoding::utf8_percent_encode(
                 raw_path,
                 percent_encoding::NON_ALPHANUMERIC,
@@ -3849,16 +4157,261 @@ mod tests {
                         .body(Body::empty())
                         .unwrap(),
                 )
-                .await
+                .now_or_never()
+                .expect("handler must resolve immediately with 403 without yielding to I/O")
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::FORBIDDEN, "raw_path={raw_path}");
         }
-        let elapsed = t0.elapsed();
+    }
 
+    #[test]
+    fn device_namespace_rules_cover_double_slash_and_scope_posix_paths() {
+        assert!(is_device_namespace_path(Path::new("//device/Mup/share")));
+        assert!(is_device_namespace_path(Path::new(r"\\device\Mup\share")));
+        assert!(is_device_namespace_path(Path::new("//dosdevices/UNC/nas/s")));
+        assert!(is_device_namespace_path(Path::new(
+            r"\\dosdevices\UNC\nas\s"
+        )));
+        assert!(is_device_namespace_path(Path::new("//??/GLOBALROOT/x")));
+        assert!(is_device_namespace_path(Path::new(r"\Device\Mup\share")));
+        assert!(is_device_namespace_path(Path::new(r"\DosDevices\UNC\s")));
+
+        #[cfg(windows)]
+        {
+            assert!(is_device_namespace_path(Path::new("/device/Mup/share")));
+            assert!(is_device_namespace_path(Path::new("/dosdevices/UNC/s")));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(!is_device_namespace_path(Path::new("/device/renders")));
+            assert!(!is_device_namespace_path(Path::new("/dosdevices/renders")));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn apply_settings_with_unreachable_unc_never_stalls_status_or_mutex() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_server_state(dir.path());
+        let existing_key = "//nas/existing_share".to_string();
+        let existing_resolved = dir.path().canonicalize().unwrap();
+        {
+            let mut gs = state.lock().unwrap();
+            gs.authorized_roots.resolved_by_key.insert(
+                existing_key.clone(),
+                existing_resolved.clone(),
+            );
+            gs.authorized_roots.resolved.push(existing_resolved.clone());
+            gs.authorized_roots.source_keys.push(existing_key.clone());
+        }
+
+        let controller = Arc::new(MobileServerController::new(state.clone()));
+        let offline_unc = r"\\192.0.2.254\offline_share".to_string();
+
+        // Part 1: Simulate a canonicalize() call that blocks inside `spawn_blocking` until
+        // released (simulating Windows's 21s SMB TCP timeout), verifying:
+        // - `controller.status()` returns immediately while `apply_settings` is in flight,
+        // - `apply_settings` finishes within bounded `remote_timeout`,
+        // - prior resolved root is preserved and new unreachable UNC gets safe normalized fallback.
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+        let entered_clone = entered.clone();
+        let release_rx_clone = release_rx.clone();
+
+        let ctrl_task = controller.clone();
+        let existing_for_task = existing_key.clone();
+        let offline_for_task = offline_unc.clone();
+        let apply_fut = tokio::spawn(async move {
+            ctrl_task
+                .apply_settings_with_resolver(
+                    MobileServerSettings {
+                        enabled: false,
+                        port: 0,
+                        local_only: true,
+                        authorized_folders: vec![existing_for_task, offline_for_task],
+                        nsfw_tags: Vec::new(),
+                    },
+                    Vec::new(),
+                    None,
+                    std::time::Duration::from_millis(120),
+                    move |p| {
+                        if is_unc_like_path(p) {
+                            entered_clone.store(true, std::sync::atomic::Ordering::Release);
+                            if let Some(rx) = release_rx_clone.lock().unwrap().take() {
+                                let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+                            }
+                            return None;
+                        }
+                        p.canonicalize().ok()
+                    },
+                )
+                .await
+        });
+
+        while !entered.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
         assert!(
-            elapsed < std::time::Duration::from_millis(100),
-            "/api/subfolders on offline UNC/device-namespace took {:?}",
-            elapsed
+            !apply_fut.is_finished(),
+            "apply_settings must still be waiting on bounded UNC timeout"
+        );
+        // Mutex MUST NOT be held while `spawn_blocking` canonicalizes UNC roots.
+        let _lock_check = state.try_lock().expect("GlobalMobileState mutex must be free");
+        drop(_lock_check);
+        let st_while_inflight = controller.status();
+        assert!(!st_while_inflight.running);
+
+        let apply_res = apply_fut.await.unwrap().unwrap();
+        assert!(!apply_res.running);
+        let _ = release_tx.send(());
+
+        {
+            let gs = state.lock().unwrap();
+            let resolved = gs.authorized_roots.resolved();
+            assert!(
+                resolved.contains(&existing_resolved),
+                "prior resolved root should be preserved on timeout: {resolved:?}"
+            );
+            let expected_fallback = safe_normalized_unc_fallback(&offline_unc).unwrap();
+            assert!(
+                resolved.contains(&expected_fallback),
+                "unreachable UNC should fall back to safe normalized path {expected_fallback:?}: {resolved:?}"
+            );
+        }
+
+        // Part 2: Real `apply_settings` with unreachable `\\192.0.2.254\offline_share`
+        // completes in bounded time (well under Windows's 21s SMB timeout).
+        let t_real = std::time::Instant::now();
+        let real_res = controller
+            .apply_settings(
+                MobileServerSettings {
+                    enabled: false,
+                    port: 0,
+                    local_only: true,
+                    authorized_folders: vec![
+                        dir.path().to_string_lossy().to_string(),
+                        r"\\192.0.2.254\offline_share_2".to_string(),
+                    ],
+                    nsfw_tags: Vec::new(),
+                },
+                Vec::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!real_res.running);
+        assert!(
+            t_real.elapsed() < std::time::Duration::from_secs(3),
+            "real apply_settings on offline UNC stalled for {:?}",
+            t_real.elapsed()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_frees_bound_port_even_when_child_spawned_while_listening() {
+        struct ChildGuard(Option<std::process::Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_server_state(dir.path());
+        let controller = MobileServerController::new(state);
+        let folder = dir.path().to_string_lossy().replace('\\', "/");
+
+        let status = controller
+            .apply_settings(
+                MobileServerSettings {
+                    enabled: true,
+                    port: 0,
+                    local_only: true,
+                    authorized_folders: vec![folder],
+                    nsfw_tags: Vec::new(),
+                },
+                Vec::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(status.running);
+        let port = status.bound_port.expect("ephemeral bound port");
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+
+        // Verify the server is live before spawning the child process.
+        {
+            let client = reqwest::Client::builder()
+                .pool_max_idle_per_host(0)
+                .no_proxy()
+                .build()
+                .unwrap();
+            let resp = client
+                .get(format!("http://{addr}/api/state"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        // Spawn a long-lived child with piped stdout (which forces `bInheritHandles = TRUE`
+        // on Windows `CreateProcessW`) while the mobile listener is active.
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("15");
+            c
+        };
+        let child = cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn long-lived child process");
+        let mut guard = ChildGuard(Some(child));
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            guard.0.as_mut().unwrap().try_wait().unwrap().is_none(),
+            "child process must still be alive before controller.stop()"
+        );
+
+        let stopped = controller.stop().await;
+        assert!(!stopped.running);
+        assert!(stopped.bound_port.is_none());
+
+        // Child must still be alive while we verify the port is completely closed & rebindable.
+        assert!(
+            guard.0.as_mut().unwrap().try_wait().unwrap().is_none(),
+            "child process must still be alive after controller.stop()"
+        );
+
+        let connect_err = tokio::task::spawn_blocking(move || {
+            let err = std::net::TcpStream::connect_timeout(
+                &addr,
+                std::time::Duration::from_secs(5),
+            )
+            .expect_err("port must refuse connections after controller.stop() even with live child");
+            let rebind = std::net::TcpListener::bind(addr)
+                .expect("bound port must be rebindable immediately while child is still alive");
+            drop(rebind);
+            err
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            connect_err.kind(),
+            std::io::ErrorKind::ConnectionRefused,
+            "unexpected connect error kind: {connect_err:?}"
         );
     }
 }

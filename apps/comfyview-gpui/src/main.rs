@@ -1541,6 +1541,30 @@ fn key_path_hint<'a>(state: &'a masonry::MasonryState, idx: usize, key: &masonry
         .unwrap_or("")
 }
 
+struct ShellScannerHost {
+    inner: Arc<scanner::DirectScannerHost>,
+    scan_gen: u64,
+    active_scan_gen: Arc<AtomicU64>,
+}
+
+impl scanner::ScannerHost for ShellScannerHost {
+    fn watcher_snapshot(&self, folder_str: &str) -> Option<(bool, comfy_core::types::SortMethod)> {
+        self.inner.watcher_snapshot(folder_str)
+    }
+
+    fn with_db(&self, f: &mut dyn FnMut(&DbState)) {
+        self.inner.with_db(f);
+    }
+
+    fn emit(&self, event: ScanEvent) {
+        self.inner.emit(event);
+    }
+
+    fn is_current(&self) -> bool {
+        self.active_scan_gen.load(Ordering::Acquire) == self.scan_gen
+    }
+}
+
 struct ComfyShellApp {
     core: Arc<CoreServices>,
     tokio_rt: Arc<AppTokioRuntime>,
@@ -1577,7 +1601,7 @@ struct ComfyShellApp {
     compare_state: Entity<CompareState>,
     tile_miss_cb: Option<views::sidebar::TileMissCallback>,
 
-    scan_tx: async_channel::Sender<ScanEvent>,
+    scan_tx: async_channel::Sender<(u64, ScanEvent)>,
     mobile_status_tx: async_channel::Sender<MobileServerStatus>,
     mobile_server_error: Option<String>,
     index_progress: Option<IndexProgress>,
@@ -1731,14 +1755,18 @@ impl ComfyShellApp {
             cx.observe(&compare_view, |_, _, cx| cx.notify()),
         ];
 
-        let (scan_tx, scan_rx) = tokio_rt.bridge_stream::<ScanEvent>(256);
+        let (scan_tx, scan_rx) = tokio_rt.bridge_stream::<(u64, ScanEvent)>(256);
         let (mobile_status_tx, mobile_status_rx) =
             tokio_rt.bridge_stream::<MobileServerStatus>(16);
 
         let entity = cx.entity();
-        let scan_pump = tokio_bridge::spawn_gpui_event_pump(scan_rx, &entity, cx, |ev, app, cx| {
-            app.handle_scan_event(ev, cx);
-        });
+        let scan_pump =
+            tokio_bridge::spawn_gpui_event_pump(scan_rx, &entity, cx, |(ev_gen, ev), app, cx| {
+                if ev_gen != app.scan_gen.load(Ordering::Acquire) {
+                    return;
+                }
+                app.handle_scan_event(ev, cx);
+            });
         let mobile_pump =
             tokio_bridge::spawn_gpui_event_pump(mobile_status_rx, &entity, cx, |st, app, cx| {
                 app.handle_mobile_status(st, cx);
@@ -1996,6 +2024,40 @@ impl ComfyShellApp {
         );
     }
 
+    fn make_scan_host(
+        &self,
+        scan_gen: u64,
+        expected_folder: String,
+    ) -> Arc<ShellScannerHost> {
+        let tx = self.scan_tx.clone();
+        let active_scan_gen = Arc::clone(&self.scan_gen);
+        let inner = self.core.make_scanner_host(Some(Arc::new(move |ev| {
+            if active_scan_gen.load(Ordering::Acquire) != scan_gen {
+                return;
+            }
+            match &ev {
+                ScanEvent::FolderUpdated(res)
+                    if !normalize_folder_scope(&res.folder).eq_ignore_ascii_case(&expected_folder) =>
+                {
+                    return;
+                }
+                ScanEvent::FolderDelta(delta)
+                    if !normalize_folder_scope(&delta.folder)
+                        .eq_ignore_ascii_case(&expected_folder) =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+            let _ = tx.try_send((scan_gen, ev));
+        })));
+        Arc::new(ShellScannerHost {
+            inner,
+            scan_gen,
+            active_scan_gen: Arc::clone(&self.scan_gen),
+        })
+    }
+
     fn start_folder_scan(
         &mut self,
         folder: String,
@@ -2006,19 +2068,19 @@ impl ComfyShellApp {
     ) {
         let scan_gen = self.scan_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let active_scan_gen = Arc::clone(&self.scan_gen);
-        self.pending_auto_workshop_folder = Some(normalize_folder_scope(&folder));
-        let host = self.core.make_scanner_host(Some(Arc::new({
-            let tx = self.scan_tx.clone();
-            move |ev| {
-                let _ = tx.try_send(ev);
-            }
-        })));
+        let active_scan_gen_bg = Arc::clone(&self.scan_gen);
+        let norm_target = normalize_folder_scope(&folder);
+        self.pending_auto_workshop_folder = Some(norm_target.clone());
+        let host = self.make_scan_host(scan_gen, norm_target);
         let watcher = Arc::clone(&self.core.watcher);
         let tx_err = self.scan_tx.clone();
         let weak_err = cx.entity().downgrade();
         let core_sort = sort_method.to_core();
 
         let Ok(join) = self.tokio_rt.spawn_on_tokio(async move {
+            if active_scan_gen_bg.load(Ordering::Acquire) != scan_gen {
+                return Ok(None);
+            }
             scanner::scan_directory_impl(
                 watcher,
                 host,
@@ -2028,6 +2090,7 @@ impl ComfyShellApp {
                 Some(force_reindex),
             )
             .await
+            .map(Some)
         }) else {
             self.push_toast("Background Tokio runtime unavailable", ToastLevel::Error, cx);
             return;
@@ -2035,11 +2098,12 @@ impl ComfyShellApp {
 
         cx.spawn(async move |_, async_cx: &mut AsyncApp| {
             match join.await {
-                Ok(Ok(scan_res)) => {
+                Ok(Ok(Some(scan_res))) => {
                     if active_scan_gen.load(Ordering::Acquire) == scan_gen {
-                        let _ = tx_err.try_send(ScanEvent::FolderUpdated(scan_res));
+                        let _ = tx_err.try_send((scan_gen, ScanEvent::FolderUpdated(scan_res)));
                     }
                 }
+                Ok(Ok(None)) => {}
                 Ok(Err(err)) => {
                     if active_scan_gen.load(Ordering::Acquire) == scan_gen {
                         let _ = weak_err.update(async_cx, |app, cx| {
@@ -2074,9 +2138,13 @@ impl ComfyShellApp {
                 if self.is_searching {
                     return;
                 }
-                self.scan_gen.fetch_add(1, Ordering::AcqRel);
-                self.completed_folder_scans = self.completed_folder_scans.saturating_add(1);
                 let norm_folder = normalize_folder_scope(&res.folder);
+                if let Some(active_folder) = self.session.folder_path.as_deref() {
+                    if !normalize_folder_scope(active_folder).eq_ignore_ascii_case(&norm_folder) {
+                        return;
+                    }
+                }
+                self.completed_folder_scans = self.completed_folder_scans.saturating_add(1);
                 let folder_changed = self.session.folder_path.as_deref() != Some(&norm_folder);
                 if folder_changed {
                     self.folder_epoch = self.folder_epoch.wrapping_add(1);
@@ -2231,7 +2299,10 @@ impl ComfyShellApp {
             return;
         }
         let delta_folder = normalize_folder_scope(&delta.folder);
-        if self.session.folder_path.as_deref() != Some(&delta_folder) {
+        let Some(active_folder) = self.session.folder_path.as_deref() else {
+            return;
+        };
+        if !normalize_folder_scope(active_folder).eq_ignore_ascii_case(&delta_folder) {
             return;
         }
 
@@ -5192,6 +5263,7 @@ mod comfy_shell_tests {
         // Simulate opening/scanning folder_b via ScanEvent::FolderUpdated
         vcx.update(|_window, cx| {
             shell_ent.update(cx, |app, cx| {
+                app.session.folder_path = Some(norm_b.clone());
                 app.handle_scan_event(
                     ScanEvent::FolderUpdated(comfy_core::scanner::ScanResult {
                         folder: norm_b.clone(),
@@ -6761,5 +6833,522 @@ mod comfy_shell_tests {
             assert!(!sunset_dir.join("sunset_nude.png").exists());
             assert!(!lib_dir.path().join("nsfw/sunset_nude.png").exists());
         }
+    }
+
+    #[gpui_kit::test]
+    fn comfy_shell_active_folder_b_scan_survives_stale_folder_a_updates(
+        cx: &mut TestAppContext,
+    ) {
+        use comfy_core::scanner::ScannerHost as _;
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let lib_dir = tempfile::tempdir().unwrap();
+        let folder_a = lib_dir.path().join("folder_a");
+        let folder_b = lib_dir.path().join("folder_b");
+        std::fs::create_dir_all(&folder_a).unwrap();
+        std::fs::create_dir_all(&folder_b).unwrap();
+        let img_a = folder_a.join("a1.png");
+        let img_b1 = folder_b.join("b1.png");
+        let img_b2 = folder_b.join("b2.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]))
+            .save(&img_a)
+            .unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 50, 60, 255]))
+            .save(&img_b1)
+            .unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([70, 80, 90, 255]))
+            .save(&img_b2)
+            .unwrap();
+
+        let norm_a = normalize_folder_scope(&folder_a.to_string_lossy());
+        let norm_b = normalize_folder_scope(&folder_b.to_string_lossy());
+
+        let core = Arc::new(
+            startup::CoreServices::init_in_dir_with_secrets(
+                app_dir.path().to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let (_tx, rx) = async_channel::bounded(4);
+                        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+                        let open = folder_a.clone();
+                        cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                ai,
+                                Some(open),
+                                None,
+                                Arc::new(AtomicBool::new(false)),
+                                false,
+                                false,
+                                rx,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            vcx.run_until_parked();
+            if shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans == 1));
+
+        let (gen_a, stale_host_a) = shell_ent.read_with(&vcx, |app, _| {
+            let g = app.scan_gen.load(Ordering::Acquire);
+            let h = app.make_scan_host(g, norm_a.clone());
+            (g, h)
+        });
+        assert_eq!(gen_a, 1);
+
+        // Switch to folder_b and immediately inject stale folder_a FolderUpdated events across all 3 paths:
+        // 1) stale watcher host_a.emit(...), 2) already-queued (gen_a, FolderUpdated(folder_a)) on scan_tx,
+        // 3) direct handle_scan_event(FolderUpdated(folder_a)).
+        let stale_res_a = comfy_core::scanner::ScanResult {
+            folder: norm_a.clone(),
+            images: vec![ImageInfo {
+                path: normalize_path(&img_a.to_string_lossy()),
+                name: "a1.png".to_string(),
+                mtime: 1,
+                size: 10,
+            }],
+            initial_index: 0,
+        };
+        let gen_b = vcx.update(|window, cx| {
+            shell_ent.update(cx, |app, cx| {
+                app.handle_action(
+                    ShellViewAction::OpenFolder {
+                        path: norm_b.clone(),
+                        recursive: false,
+                    },
+                    window,
+                    cx,
+                );
+                let g_b = app.scan_gen.load(Ordering::Acquire);
+                assert!(g_b > gen_a);
+
+                // Path 1: stale watcher sink from folder_a
+                stale_host_a.emit(ScanEvent::FolderUpdated(stale_res_a.clone()));
+                // Path 2: pre-queued event stamped with gen_a
+                let _ = app
+                    .scan_tx
+                    .try_send((gen_a, ScanEvent::FolderUpdated(stale_res_a.clone())));
+                // Path 3: direct FolderUpdated for folder_a while active folder is folder_b
+                app.handle_scan_event(ScanEvent::FolderUpdated(stale_res_a), cx);
+                g_b
+            })
+        });
+
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline2 {
+            vcx.run_until_parked();
+            if shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 2) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        shell_ent.read_with(&vcx, |app, _| {
+            assert_eq!(
+                app.session.folder_path.as_deref(),
+                Some(norm_b.as_str()),
+                "stale folder_a FolderUpdated must NOT revert session.folder_path"
+            );
+            assert_eq!(
+                app.scan_gen.load(Ordering::Acquire),
+                gen_b,
+                "FolderUpdated must NOT increment scan_gen or invalidate folder_b's active scan"
+            );
+            assert_eq!(app.completed_folder_scans, 2);
+            let names: Vec<&str> = app.library.images.iter().map(|i| i.name.as_str()).collect();
+            assert_eq!(names, vec!["b1.png", "b2.png"]);
+        });
+    }
+
+    fn write_settled_test_png(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([30, 120, 210, 255]))
+            .save(path)
+            .unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(10);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn comfy_shell_same_scope_rescan_preserves_live_watcher_events(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let lib_dir = tempfile::tempdir().unwrap();
+        let first_path = lib_dir.path().join("01_first.png");
+        write_settled_test_png(&first_path);
+
+        let core = Arc::new(
+            startup::CoreServices::init_in_dir_with_secrets(
+                app_dir.path().to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let (_tx, rx) = async_channel::bounded(4);
+                        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+                        let open = lib_dir.path().to_path_buf();
+                        cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                ai,
+                                Some(open),
+                                None,
+                                Arc::new(AtomicBool::new(false)),
+                                false,
+                                false,
+                                rx,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+
+        let wait_scans = |vcx: &mut VisualTestContext, target: u64| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            while std::time::Instant::now() < deadline {
+                vcx.run_until_parked();
+                if shell_ent.read_with(vcx, |app, _| app.completed_folder_scans >= target) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for completed_folder_scans >= {target} (got {})",
+                shell_ent.read_with(vcx, |app, _| app.completed_folder_scans)
+            );
+        };
+
+        wait_scans(&mut vcx, 1);
+        shell_ent.read_with(&vcx, |app, _| {
+            assert_eq!(app.scan_gen.load(Ordering::Acquire), 1);
+            assert_eq!(app.library.images.len(), 1);
+        });
+
+        // Re-scan same folder & recursive=false via SortMethod change (NameAsc -> Newest)
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |app, cx| {
+                app.handle_action(
+                    ShellViewAction::ApplySearch {
+                        query: String::new(),
+                        model: String::new(),
+                        sampler: String::new(),
+                        sort_method: app_state::SortMethod::Newest,
+                        recursive: false,
+                        search_library_folders: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_scans(&mut vcx, 2);
+
+        // Re-scan again via ReloadFolder (same folder, same recursive, same SortMethod)
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |app, cx| {
+                app.handle_action(ShellViewAction::ReloadFolder, window, cx);
+            });
+        });
+        wait_scans(&mut vcx, 3);
+        shell_ent.read_with(&vcx, |app, _| {
+            assert_eq!(app.scan_gen.load(Ordering::Acquire), 3);
+        });
+
+        // Write a new image on disk and verify live watcher FolderDelta + DB indexing arrive
+        std::thread::sleep(Duration::from_millis(80));
+        let added_path = lib_dir.path().join("02_live_added.png");
+        write_settled_test_png(&added_path);
+        let added_norm = normalize_path(&added_path.to_string_lossy());
+
+        let deadline_add = std::time::Instant::now() + Duration::from_secs(6);
+        let mut saw_added = false;
+        while std::time::Instant::now() < deadline_add {
+            vcx.run_until_parked();
+            let in_ui = shell_ent.read_with(&vcx, |app, _| {
+                app.library
+                    .images
+                    .iter()
+                    .any(|i| i.name == "02_live_added.png")
+            });
+            let in_db = core
+                .db
+                .read(|conn| {
+                    conn.conn
+                        .query_row(
+                            "SELECT width, height FROM images WHERE path = ?1 COLLATE NOCASE",
+                            [&added_norm],
+                            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                        )
+                        .map_err(|e| e.to_string())
+                })
+                .is_ok_and(|(w, h)| w == 16 && h == 16);
+            if in_ui && in_db {
+                saw_added = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            saw_added,
+            "same-scope rescans must NOT silence live watcher FolderDelta/MetadataChunkUpdated (images={:?})",
+            shell_ent.read_with(&vcx, |app, _| {
+                app.library
+                    .images
+                    .iter()
+                    .map(|i| i.name.clone())
+                    .collect::<Vec<_>>()
+            })
+        );
+
+        // Delete 01_first.png and verify live removal delta updates library.images
+        std::fs::remove_file(&first_path).unwrap();
+        let deadline_del = std::time::Instant::now() + Duration::from_secs(6);
+        let mut saw_removed = false;
+        while std::time::Instant::now() < deadline_del {
+            vcx.run_until_parked();
+            let names = shell_ent.read_with(&vcx, |app, _| {
+                app.library
+                    .images
+                    .iter()
+                    .map(|i| i.name.clone())
+                    .collect::<Vec<_>>()
+            });
+            if names == vec!["02_live_added.png".to_string()] {
+                saw_removed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            saw_removed,
+            "live watcher deletion delta should remove 01_first.png after same-scope rescans"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn comfy_shell_recursive_toggle_resets_watcher_scope_and_drops_stale_events(
+        cx: &mut TestAppContext,
+    ) {
+        use comfy_core::scanner::ScannerHost as _;
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let lib_dir = tempfile::tempdir().unwrap();
+        write_settled_test_png(&lib_dir.path().join("top.png"));
+        write_settled_test_png(&lib_dir.path().join("sub/nested_init.png"));
+        let norm_lib = normalize_folder_scope(&lib_dir.path().to_string_lossy());
+
+        let core = Arc::new(
+            startup::CoreServices::init_in_dir_with_secrets(
+                app_dir.path().to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let (_tx, rx) = async_channel::bounded(4);
+                        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+                        let open = lib_dir.path().to_path_buf();
+                        cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                ai,
+                                Some(open),
+                                None,
+                                Arc::new(AtomicBool::new(false)),
+                                false,
+                                false,
+                                rx,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+
+        let deadline1 = std::time::Instant::now() + Duration::from_secs(6);
+        while std::time::Instant::now() < deadline1 {
+            vcx.run_until_parked();
+            if shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(
+            shell_ent.read_with(&vcx, |app, _| app.library.images.len()),
+            1
+        );
+
+        let (stale_gen, stale_host) = shell_ent.read_with(&vcx, |app, _| {
+            let g = app.scan_gen.load(Ordering::Acquire);
+            let h = app.make_scan_host(g, norm_lib.clone());
+            (g, h)
+        });
+
+        // Toggle recursive=true and immediately inject stale non-recursive FolderDelta
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |app, cx| {
+                app.handle_action(
+                    ShellViewAction::ApplySearch {
+                        query: String::new(),
+                        model: String::new(),
+                        sampler: String::new(),
+                        sort_method: app_state::SortMethod::NameAsc,
+                        recursive: true,
+                        search_library_folders: false,
+                    },
+                    window,
+                    cx,
+                );
+                let stale_delta = FolderDelta {
+                    folder: norm_lib.clone(),
+                    removed: vec![normalize_path(&lib_dir.path().join("top.png").to_string_lossy())],
+                    added: Vec::new(),
+                    total: 0,
+                    checksum: 0,
+                };
+                stale_host.emit(ScanEvent::FolderDelta(stale_delta.clone()));
+                let _ = app
+                    .scan_tx
+                    .try_send((stale_gen, ScanEvent::FolderDelta(stale_delta)));
+            });
+        });
+
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(6);
+        while std::time::Instant::now() < deadline2 {
+            vcx.run_until_parked();
+            if shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans >= 2) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(
+            shell_ent.read_with(&vcx, |app, _| app.library.images.len()),
+            2,
+            "recursive=true scan must find both top.png and sub/nested_init.png and drop stale non-recursive deltas"
+        );
+
+        // Live nested write must be observed by the new recursive watcher
+        std::thread::sleep(Duration::from_millis(80));
+        write_settled_test_png(&lib_dir.path().join("sub/03_live_nested.png"));
+        let deadline3 = std::time::Instant::now() + Duration::from_secs(6);
+        let mut saw_nested = false;
+        while std::time::Instant::now() < deadline3 {
+            vcx.run_until_parked();
+            if shell_ent.read_with(&vcx, |app, _| {
+                app.library
+                    .images
+                    .iter()
+                    .any(|i| i.name == "03_live_nested.png")
+            }) {
+                saw_nested = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            saw_nested,
+            "toggling recursive=true must install recursive watcher delivering nested FolderDelta"
+        );
     }
 }

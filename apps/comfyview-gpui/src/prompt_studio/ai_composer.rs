@@ -134,6 +134,7 @@ impl SharedAiComposerService {
         if let Some(old_svc) = old_service {
             if let Some(rt) = tokio_rt {
                 let _ = rt.spawn_on_tokio(async move {
+                    let _ = old_svc.cancel_active_ml().await;
                     let _ = old_svc.shutdown_ml().await;
                 });
             }
@@ -548,6 +549,7 @@ pub struct AiComposerController {
     ml_status: MlStatusSummary,
     ml_checking: bool,
     ml_unloading: bool,
+    cancelling: bool,
 
     // Right column / Self-Improve state
     right_tab: RightTab,
@@ -851,7 +853,7 @@ impl AiComposerController {
         subs.push(cx.subscribe_in(
             &python_input,
             window,
-            |this: &mut Self, inp, ev: &InputEvent, _, cx| match ev {
+            |this: &mut Self, inp, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     let val = inp.read(cx).value().to_string();
                     if this.cfg.python != val {
@@ -871,6 +873,9 @@ impl AiComposerController {
                         this.schedule_settings_patch(cx);
                     }
                     if changed {
+                        if this.running || this.sending || this.retraining {
+                            this.cancel_active_run(window, cx);
+                        }
                         let _ = this
                             .shared_service
                             .get_or_create(&this.cfg.python, Some(&this.tokio_rt));
@@ -926,6 +931,7 @@ impl AiComposerController {
             ml_status: MlStatusSummary::default(),
             ml_checking: false,
             ml_unloading: false,
+            cancelling: false,
             right_tab: RightTab::Prompts,
             retrain_status: None,
             monitor_snapshot: None,
@@ -1003,6 +1009,10 @@ impl AiComposerController {
     pub fn sync_workshop_filter(&mut self, cx: &mut Context<Self>) {
         self.workshop_filter = self.core.settings.get().workshop.filter;
         cx.notify();
+    }
+
+    pub fn is_gpu_busy(&self) -> bool {
+        self.running || self.sending || self.ml_unloading || self.retraining || self.cancelling
     }
 
     fn current_service(&self) -> Arc<AiComposerService> {
@@ -1146,7 +1156,7 @@ impl AiComposerController {
     }
 
     fn unload_vram_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ml_unloading || self.running || self.retraining {
+        if self.is_gpu_busy() {
             return;
         }
         self.ml_unloading = true;
@@ -1209,6 +1219,9 @@ impl AiComposerController {
     }
 
     fn cancel_active_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancelling {
+            return;
+        }
         if let Some(tok) = self.produce_cancel.take() {
             tok.cancel();
         }
@@ -1237,10 +1250,12 @@ impl AiComposerController {
         self._retrain_progress_task = None;
 
         if let Some(svc) = self.shared_service.current() {
+            self.cancelling = true;
             let Ok(rx) = self
                 .tokio_rt
                 .spawn_tokio_result(async move { svc.cancel_active_ml().await })
             else {
+                self.cancelling = false;
                 self.emit_toast("Cancelled", ToastLevel::Info, window, cx);
                 cx.notify();
                 return;
@@ -1248,7 +1263,9 @@ impl AiComposerController {
             cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
                 let _ = rx.recv().await;
                 let _ = weak.update(async_cx, |this, cx| {
+                    this.cancelling = false;
                     this.refresh_ml_status(cx);
+                    cx.notify();
                 });
             })
             .detach();
@@ -1259,7 +1276,7 @@ impl AiComposerController {
     }
 
     fn run_produce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.running || self.sending {
+        if self.is_gpu_busy() {
             return;
         }
         self.sync_workshop_filter(cx);
@@ -1392,7 +1409,7 @@ impl AiComposerController {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if target_lines.is_empty() {
+        if target_lines.is_empty() || self.is_gpu_busy() {
             return;
         }
         self.send_token = self.send_token.wrapping_add(1);
@@ -1714,7 +1731,7 @@ impl AiComposerController {
     }
 
     fn run_retrain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.retraining {
+        if self.is_gpu_busy() || self.rolling_back {
             return;
         }
         self.retrain_token = self.retrain_token.wrapping_add(1);
@@ -1832,7 +1849,7 @@ impl AiComposerController {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.retraining || self.rolling_back {
+        if self.is_gpu_busy() || self.rolling_back {
             return;
         }
         let ctrl = cx.entity().downgrade();
@@ -1866,6 +1883,9 @@ impl AiComposerController {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_gpu_busy() || self.rolling_back {
+            return;
+        }
         self.rolling_back = true;
         self.status_error = None;
         cx.notify();
@@ -2032,8 +2052,11 @@ impl AiComposerController {
         } else {
             self.produce_stage.clone()
         };
-        let busy = self.running || self.sending;
-        let run_label = if self.running {
+        let busy = self.is_gpu_busy();
+        let left_job_active = self.running || self.sending;
+        let run_label = if self.cancelling {
+            "Cancelling…".to_string()
+        } else if self.running {
             match &self.active_device {
                 Some(dev) => format!(
                     "Generating ({})… {}%",
@@ -2538,7 +2561,7 @@ impl AiComposerController {
                         Button::new("ai-composer-refresh-ml")
                             .xsmall()
                             .ghost()
-                            .disabled(self.ml_checking)
+                            .disabled(self.ml_checking || self.cancelling)
                             .icon(Icon::new(AssetIconName::RefreshCw))
                             .tooltip("Query resident ML worker status")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2549,7 +2572,7 @@ impl AiComposerController {
                         Button::new("ai-composer-unload-vram")
                             .xsmall()
                             .secondary()
-                            .disabled(self.ml_unloading || self.running || self.retraining)
+                            .disabled(busy)
                             .icon(Icon::new(AssetIconName::Cpu))
                             .label(if self.ml_unloading {
                                 "Unloading…"
@@ -2586,7 +2609,7 @@ impl AiComposerController {
             .flex()
             .flex_col()
             .gap_1p5()
-            .when(busy, |this| {
+            .when(left_job_active, |this| {
                 this.child(
                     div()
                         .flex()
@@ -2603,7 +2626,7 @@ impl AiComposerController {
                         }),
                 )
             })
-            .when(!busy && self.error.is_some(), |this| {
+            .when(!left_job_active && self.error.is_some(), |this| {
                 this.child(
                     div()
                         .p_2()
@@ -2635,11 +2658,12 @@ impl AiComposerController {
                                 })),
                         ),
                     )
-                    .when(busy, |this| {
+                    .when(left_job_active, |this| {
                         this.child(
                             Button::new("ai-composer-cancel")
                                 .small()
                                 .danger()
+                                .disabled(self.cancelling)
                                 .label("Cancel")
                                 .tooltip("Cancel immediately (terminates Win32 Job Object)")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2681,7 +2705,7 @@ impl AiComposerController {
             "ai-composer-prompts-list",
             count,
             cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
-                let disabled_send = this.sending || this.running;
+                let disabled_send = this.is_gpu_busy();
                 let mut rows = Vec::with_capacity(range.len());
                 for ix in range {
                     let Some(prompt) = this.lines.get(ix).cloned() else {
@@ -3149,13 +3173,13 @@ impl AiComposerController {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Select::new(&self.retrain_device_select).small().disabled(self.retraining)),
+                            .child(Select::new(&self.retrain_device_select).small().disabled(self.is_gpu_busy())),
                     )
                     .child(
                         Button::new("ai-composer-retrain-run")
                             .small()
                             .primary()
-                            .disabled(self.retraining)
+                            .disabled(self.is_gpu_busy() || self.rolling_back)
                             .icon(Icon::new(AssetIconName::Sparkles))
                             .label(retrain_btn_label)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3167,6 +3191,7 @@ impl AiComposerController {
                             Button::new("ai-composer-retrain-cancel")
                                 .small()
                                 .danger()
+                                .disabled(self.cancelling)
                                 .label("Cancel")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.cancel_active_run(window, cx);
@@ -3341,7 +3366,7 @@ impl AiComposerController {
                                 Button::new(("ai-composer-rollback", ix))
                                     .xsmall()
                                     .ghost()
-                                    .disabled(self.retraining || self.rolling_back)
+                                    .disabled(self.is_gpu_busy() || self.rolling_back)
                                     .icon(Icon::new(AssetIconName::RotateCcw))
                                     .label("Rollback")
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -3370,7 +3395,7 @@ impl Render for AiComposerController {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prompt_count = self.lines.len();
         let right_tab = self.right_tab;
-        let busy = self.running || self.sending;
+        let busy = self.is_gpu_busy();
 
         let tab_bar = TabBar::new("ai-composer-right-tabs")
             .segmented()
@@ -3484,7 +3509,7 @@ impl Render for AiComposerController {
                 Button::new("ai-composer-refresh-improve")
                     .xsmall()
                     .ghost()
-                    .disabled(self.status_loading || self.retraining)
+                    .disabled(self.status_loading || self.is_gpu_busy())
                     .icon(Icon::new(AssetIconName::RefreshCw))
                     .label("Refresh")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -3710,5 +3735,518 @@ mod tests {
         assert!(rep.qwen_present);
         assert_eq!(rep.qwen_new_keep_auc, Some(0.74));
         assert_eq!(rep.staged_near_copy_rate, Some(0.19));
+    }
+
+    fn init_ai_composer_test_app(
+        app_dir: &std::path::Path,
+        shared_service: Arc<SharedAiComposerService>,
+        toast_log: Rc<std::cell::RefCell<Vec<(String, ToastLevel)>>>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        gpui_kit::VisualTestContext,
+        Entity<AiComposerController>,
+    ) {
+        struct Harness {
+            ctrl: Entity<AiComposerController>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.ctrl.clone())
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+
+        let core = Arc::new(
+            CoreServices::init_in_dir_with_secrets(
+                app_dir.to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        core.settings
+            .patch(serde_json::json!({
+                "aiComposer": {
+                    "comfyUrl": "http://127.0.0.1:9"
+                }
+            }))
+            .unwrap();
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let sink: ActionSink = Rc::new(move |act, _, _| {
+            if let ShellViewAction::ShowToast { message, level } = act {
+                toast_log.borrow_mut().push((message, level));
+            }
+        });
+
+        let (wh, ctrl) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    gpui_kit::WindowOptions {
+                        window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                            gpui_kit::point(px(0.), px(0.)),
+                            gpui_kit::size(px(1080.), px(760.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    {
+                        let core = Arc::clone(&core);
+                        let tokio_rt = Arc::clone(&tokio_rt);
+                        let shared_service = Arc::clone(&shared_service);
+                        move |window, cx| {
+                            let ctrl = cx.new(|cx| {
+                                AiComposerController::new(
+                                    core,
+                                    tokio_rt,
+                                    shared_service,
+                                    sink,
+                                    window,
+                                    cx,
+                                )
+                            });
+                            cx.new(|_| Harness { ctrl })
+                        }
+                    },
+                )
+            })
+            .unwrap();
+        let ctrl = ctrl.read_with(cx, |h, _| h.ctrl.clone());
+        let vcx = gpui_kit::VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+        (vcx, ctrl)
+    }
+
+    fn test_python_exe() -> String {
+        prompt_engine::ml_bridge::find_python(None, &prompt_engine::ml_bridge::tools_dir())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "python".to_string())
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_controller_busy_guard_symmetry_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            python_override: Some(
+                dir.path()
+                    .join("nonexistent_python.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        for flag_ix in 0..5 {
+            vcx.update(|window, cx| {
+                ctrl.update(cx, |this, cx| {
+                    this.running = flag_ix == 0;
+                    this.sending = flag_ix == 1;
+                    this.ml_unloading = flag_ix == 2;
+                    this.retraining = flag_ix == 3;
+                    this.cancelling = flag_ix == 4;
+                    assert!(this.is_gpu_busy());
+
+                    this.run_produce(window, cx);
+                    this.unload_vram_clicked(window, cx);
+                    this.send_to_comfy(vec!["1girl".to_string()], window, cx);
+                    this.run_retrain(window, cx);
+                    this.confirm_rollback("snap_1".to_string(), window, cx);
+
+                    assert_eq!(this.running, flag_ix == 0);
+                    assert_eq!(this.sending, flag_ix == 1);
+                    assert_eq!(this.ml_unloading, flag_ix == 2);
+                    assert_eq!(this.retraining, flag_ix == 3);
+                    assert_eq!(this.cancelling, flag_ix == 4);
+                    assert!(this.produce_cancel.is_none());
+                    assert!(this.send_cancel.is_none());
+                    assert!(this.retrain_cancel.is_none());
+                    assert!(!window.has_active_dialog(cx));
+                });
+            });
+            vcx.run_until_parked();
+        }
+
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.running = false;
+                this.sending = false;
+                this.ml_unloading = false;
+                this.retraining = false;
+                this.cancelling = false;
+                assert!(!this.is_gpu_busy());
+
+                // When `!is_running` (no ML worker spawned yet), `unload_vram_clicked` returns
+                // cleanly without panicking or spawning Python.
+                this.unload_vram_clicked(window, cx);
+                assert!(this.ml_unloading);
+            });
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline
+            && ctrl.read_with(&vcx, |this, _| this.ml_unloading || this.ml_checking)
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.ml_unloading);
+            assert!(!this.is_gpu_busy());
+        });
+        assert!(
+            toasts
+                .borrow()
+                .iter()
+                .any(|(m, _)| m == "Unloaded resident ML VRAM"),
+            "expected clean unload toast when !is_running: {:?}",
+            toasts.borrow()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_controller_produce_cancel_and_unload_vram_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let started_marker = dir.path().join("produce_started.txt");
+        let unload_marker = dir.path().join("unload_called.txt");
+        let worker_starts_marker = dir.path().join("worker_starts.txt");
+        let script = format!(
+            r#"
+import json, sys, time, pathlib, os
+started = pathlib.Path(r"{}")
+unloaded = pathlib.Path(r"{}")
+starts = pathlib.Path(r"{}")
+with starts.open("a", encoding="utf-8") as fh:
+    fh.write(f"{{os.getpid()}}\n")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "status":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "running": True, "busy": False, "loaded": ["lora_ts"], "in_flight": 0}}}}), flush=True)
+    elif m == "unload_vram":
+        unloaded.write_text("1", encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"unloaded": True}}}}), flush=True)
+    elif m == "lora_produce":
+        started.write_text("1", encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "method": "progress", "params": {{"request_id": rid, "pct": 25.0, "stage": "Generating"}}}}), flush=True)
+        time.sleep(60)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "shutdown": True}}}}), flush=True)
+        break
+"#,
+            started_marker.display(),
+            unload_marker.display(),
+            worker_starts_marker.display()
+        );
+
+        let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
+            prompt_engine::MlWorkerConfig {
+                python: Some(test_python_exe()),
+                tools_dir: None,
+                idle_unload: None,
+                request_timeout: Duration::from_secs(30),
+                custom_args: Some(vec![
+                    "-X".into(),
+                    "utf8".into(),
+                    "-u".into(),
+                    "-c".into(),
+                    script,
+                ]),
+            },
+        ));
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let svc = Arc::new(AiComposerService::with_ml_client(
+            base_cfg.clone(),
+            Arc::clone(&ml_client),
+        ));
+        let shared = Arc::new(SharedAiComposerService::with_service(base_cfg, "", svc));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.run_produce(window, cx);
+                assert!(this.running);
+                assert!(this.is_gpu_busy());
+                assert!(this.produce_cancel.is_some());
+                // Unload VRAM must be ignored while running
+                this.unload_vram_clicked(window, cx);
+                assert!(!this.ml_unloading);
+            });
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && (!started_marker.exists() || ml_client.in_flight_count() == 0)
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(started_marker.exists(), "mock ML worker should start lora_produce");
+        assert_eq!(ml_client.in_flight_count(), 1);
+
+        // (a) & (c): `cancel_active_run` enters `cancelling` synchronously, and any immediate
+        // `unload_vram_clicked` / `run_produce` while `cancelling` is active is blocked by `is_gpu_busy()`.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.cancel_active_run(window, cx);
+                assert!(!this.running);
+                assert!(this.produce_cancel.is_none());
+                assert!(this.cancelling);
+                assert!(this.is_gpu_busy());
+
+                this.unload_vram_clicked(window, cx);
+                assert!(
+                    !this.ml_unloading,
+                    "unload_vram_clicked must be blocked while cancelling is active"
+                );
+                this.run_produce(window, cx);
+                assert!(
+                    !this.running,
+                    "run_produce must be blocked while cancelling is active"
+                );
+                assert!(this.produce_cancel.is_none());
+            });
+        });
+
+        // Wait for `cancel_active_ml().await` and the follow-up `refresh_ml_status(cx)` (which
+        // brings up a fresh idle worker and clears `cancelling`) to complete.
+        let cancel_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < cancel_deadline {
+            vcx.run_until_parked();
+            let ready = ml_client.in_flight_count() == 0
+                && ctrl.read_with(&vcx, |this, _| {
+                    !this.cancelling
+                        && !this.is_gpu_busy()
+                        && !this.ml_checking
+                        && this.ml_status.running
+                });
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        assert_eq!(
+            ml_client.in_flight_count(),
+            0,
+            "cancel_active_ml must fail/clear active ML request"
+        );
+        let starts_count = std::fs::read_to_string(&worker_starts_marker)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert!(
+            starts_count >= 2,
+            "expected fresh idle ML worker after cancel_active terminated the first worker (starts={starts_count})"
+        );
+        assert!(
+            toasts.borrow().iter().any(|(m, _)| m == "Cancelled"),
+            "expected Cancelled toast: {:?}",
+            toasts.borrow()
+        );
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.cancelling);
+            assert!(!this.is_gpu_busy());
+            assert!(!this.ml_checking);
+            assert!(this.ml_status.running);
+            assert!(this.error.is_none());
+        });
+
+        // (b) Once `cancelling` clears and an active/idle worker is ready, `unload_vram_clicked`
+        // genuinely dispatches `unload_vram` JSON-RPC and `is_gpu_busy()` blocks overlapping `run_produce`.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.unload_vram_clicked(window, cx);
+                assert!(this.ml_unloading);
+                assert!(this.is_gpu_busy());
+
+                this.run_produce(window, cx);
+                assert!(
+                    !this.running,
+                    "overlapping run_produce must be blocked while ml_unloading is active"
+                );
+                assert!(this.produce_cancel.is_none());
+            });
+        });
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline2 {
+            vcx.run_until_parked();
+            let done = ctrl.read_with(&vcx, |this, _| !this.ml_unloading && !this.is_gpu_busy());
+            if done && unload_marker.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(unload_marker.exists(), "unload_vram RPC should execute after cancel");
+        assert!(
+            toasts
+                .borrow()
+                .iter()
+                .any(|(m, _)| m == "Unloaded resident ML VRAM"),
+            "expected unload toast: {:?}",
+            toasts.borrow()
+        );
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.ml_unloading);
+            assert!(!this.is_gpu_busy());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_controller_python_input_blur_cancels_active_run_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let started_marker = dir.path().join("blur_produce_started.txt");
+        let script = format!(
+            r#"
+import json, sys, time, pathlib
+started = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "status":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "running": True, "busy": False, "loaded": [], "in_flight": 0}}}}), flush=True)
+    elif m == "lora_produce":
+        started.write_text("1", encoding="utf-8")
+        time.sleep(60)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "shutdown": True}}}}), flush=True)
+        break
+"#,
+            started_marker.display()
+        );
+
+        let old_ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
+            prompt_engine::MlWorkerConfig {
+                python: Some(test_python_exe()),
+                tools_dir: None,
+                idle_unload: None,
+                request_timeout: Duration::from_secs(30),
+                custom_args: Some(vec![
+                    "-X".into(),
+                    "utf8".into(),
+                    "-u".into(),
+                    "-c".into(),
+                    script,
+                ]),
+            },
+        ));
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let old_svc = Arc::new(AiComposerService::with_ml_client(
+            base_cfg.clone(),
+            Arc::clone(&old_ml_client),
+        ));
+        let shared = Arc::new(SharedAiComposerService::with_service(
+            base_cfg,
+            "",
+            Arc::clone(&old_svc),
+        ));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) =
+            init_ai_composer_test_app(dir.path(), Arc::clone(&shared), Rc::clone(&toasts), cx);
+
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.run_produce(window, cx);
+                assert!(this.running);
+            });
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && (!started_marker.exists() || old_ml_client.in_flight_count() == 0)
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(started_marker.exists());
+        assert_eq!(old_ml_client.in_flight_count(), 1);
+
+        // Focus `python_input`, commit frame, edit value, then blur by focusing `character_input`
+        // (Note: `gpui_pre::TestPlatformWindow::is_active()` returns `false`, so headless
+        // `Window::draw` suppresses platform focus-lost events; emit `InputEvent::Blur` on
+        // `python_input` right after moving focus to exercise the real `InputEvent::Blur` subscriber.)
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.update(|window, cx| {
+            let py_in = ctrl.read(cx).python_input.clone();
+            py_in.read(cx).focus_handle(cx).focus(window, cx);
+            py_in.update(cx, |inp, cx| {
+                inp.set_value("C:/alt_venv/python.exe", window, cx);
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let py_in = ctrl.read(cx).python_input.clone();
+            assert!(
+                py_in.read(cx).focus_handle(cx).is_focused(window),
+                "python_input should be focused before blurring (focused_input={:?})",
+                gpui_kit::component::WindowExt::focused_input(window, cx).is_some()
+            );
+        });
+        vcx.update(|window, cx| {
+            let (py_in, char_in) = ctrl.read_with(cx, |this, _| {
+                (this.python_input.clone(), this.character_input.clone())
+            });
+            char_in.read(cx).focus_handle(cx).focus(window, cx);
+            py_in.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+        });
+        vcx.run_until_parked();
+
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline2
+            && (old_ml_client.in_flight_count() > 0
+                || ctrl.read_with(&vcx, |this, _| this.is_gpu_busy() || this.ml_checking))
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        vcx.run_until_parked();
+        assert_eq!(
+            shared.current_python_key().as_deref(),
+            Some("C:/alt_venv/python.exe")
+        );
+        assert_eq!(
+            old_ml_client.in_flight_count(),
+            0,
+            "changing python_input on blur must cancel the old service's active ML call immediately"
+        );
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.running);
+            assert!(this.produce_cancel.is_none());
+            assert!(!this.is_gpu_busy());
+        });
     }
 }
