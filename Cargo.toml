@@ -4,11 +4,11 @@ members = [
     "crates/comfy-core",
     "crates/prompt-engine",
     "crates/mobile-core",
-    "src-tauri",
     "nas-feed",
     "apps/comfyview-gpui",
 ]
 exclude = [
+    "archive/src-tauri",
     "experiments/preference-lab",
 ]
 

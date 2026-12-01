@@ -6,7 +6,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/comfy-core crates/comfy-core
 COPY crates/mobile-core crates/mobile-core
 COPY nas-feed nas-feed
-RUN sed -i '/"crates\/prompt-engine"/d; /"src-tauri"/d' Cargo.toml \
+RUN sed -i '/"crates\/prompt-engine"/d; /"apps\/comfyview-gpui"/d; /"src-tauri"/d' Cargo.toml \
     && cargo build --release -p nas-feed
 
 FROM debian:bookworm-slim

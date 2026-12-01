@@ -21,6 +21,7 @@ export default defineConfig(async ({ mode }) => {
       exclude: [
         "**/node_modules/**",
         "**/dist/**",
+        "**/archive/**",
         "**/src-tauri/**",
         "**/target/**",
         "**/target_test/**",
@@ -54,7 +55,7 @@ export default defineConfig(async ({ mode }) => {
           }),
       watch: {
         // 3. tell vite to ignore watching Rust/build dirs
-        ignored: ["**/src-tauri/**", "**/target/**", "**/target_test/**"],
+        ignored: ["**/archive/**", "**/src-tauri/**", "**/target/**", "**/target_test/**"],
       },
     },
   };

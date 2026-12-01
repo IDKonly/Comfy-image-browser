@@ -10,7 +10,7 @@ name = "preference-lab"
 path = "src/main.rs"
 
 [dependencies]
-comfy-view = { path = "../../src-tauri" }
+comfy-view = { path = "../../archive/src-tauri" }
 axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

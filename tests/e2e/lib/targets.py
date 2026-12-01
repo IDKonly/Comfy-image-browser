@@ -640,6 +640,7 @@ class TargetRegistry:
                 crate_dir_rel="src-tauri",
                 areas=("FA8",),
                 build_hint=f"CARGO_TARGET_DIR={self.cargo_target_dir} cargo build --manifest-path src-tauri/Cargo.toml --bin mobile-bench",
+                check_archived=True,
             )
         if name == "cargo-workspace":
             return self._discover_crate(

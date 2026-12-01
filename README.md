@@ -1,13 +1,13 @@
 # 🖼️ ComfyView
 
-**Rust 기반 고성능 AI 이미지 브라우저 & 프롬프트 워크숍 — ComfyUI / A1111 사용자를 위한 데스크톱 도구**
+**Rust + GPUI 기반 고성능 네이티브 AI 이미지 브라우저 & 프롬프트 스튜디오 — ComfyUI / A1111 사용자를 위한 데스크톱 도구**
 
-ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정리하고, 프롬프트 메타데이터를 분석해 나만의 **와일드카드**로 압축하도록 설계된 Tauri 기반 데스크톱 앱입니다. PC에서 정리하다가 침대에서 휴대폰으로 이어서 분류할 수 있는 **모바일 피드(Comfy Reels)** 도 내장되어 있습니다.
+ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정리하고, 프롬프트 메타데이터를 분석해 나만의 **와일드카드**로 압축·재조합하도록 설계된 **Rust + GPUI 네이티브 데스크톱 앱**([apps/comfyview-gpui](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/apps/comfyview-gpui))입니다. PC에서 정리하다가 휴대폰으로 이어서 분류할 수 있는 **모바일 피드(Comfy Reels)** 와 독립 NAS 서버(`nas-feed`)도 내장되어 있습니다.
 
 > ⚠️ **고지**
-> - 이 프로젝트의 코드는 대부분 바이브코딩으로 작성되었으며, 내부 알고리즘·구동 방식 등 핵심 아키텍처는 제작자가 설계했습니다.
+> - 이 프로젝트의 코드는 AI 보조 워크플로와 제작자의 아키텍처 설계를 결합해 작성·검증되었습니다.
 > - 의도치 않은 취약점이 있을 수 있으며 그 책임은 사용자에게 있습니다. 제보된 취약점은 비정기적으로 유지보수됩니다.
-> - 메타데이터(프롬프트 등) 추출은 제작자의 ComfyUI 워크플로에 맞춰 설계되어, 다른 워크플로에서의 동작은 보장하지 않습니다.
+> - 메타데이터(프롬프트 등) 추출은 제작자의 ComfyUI / A1111 워크플로에 맞춰 설계되어, 다른 커스텀 워크플로에서의 동작은 보장하지 않습니다.
 
 ---
 
@@ -16,16 +16,14 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 - [설치 및 실행](#-설치-및-실행)
 - [빠른 시작](#-빠른-시작)
 - [화면 구성](#-화면-구성)
-- [보기 모드](#-보기-모드-single--batch--peaking)
+- [보기 모드 (Single · Batch · Triage · Compare)](#-보기-모드-single--batch--triage--compare)
 - [탐색 · 인덱싱 · 실시간 갱신](#-탐색--인덱싱--실시간-갱신)
 - [검색 · 유사도 검색](#-검색--유사도-검색)
-- [파일 분류 (Keep / Trash / Undo / 이동)](#-파일-분류-keep--trash--undo--이동)
+- [파일 분류 · Folder Actions (Keep / Trash / Undo / 이동)](#-파일-분류--folder-actions-keep--trash--undo--이동)
 - [NSFW 분류](#-nsfw-분류)
 - [이미지 우클릭 메뉴](#-이미지-우클릭-메뉴)
-- [도구: Wildcard Workshop](#-도구-wildcard-workshop)
-- [도구: Tag Classifier](#-도구-tag-classifier)
-- [도구: Batch Crop](#-도구-batch-crop)
-- [Twitter(X) 공유](#-twitterx-공유)
+- [Prompt Studio (Workshop · Tag Taxonomy · Recombiner · AI Composer)](#-prompt-studio-workshop--tag-taxonomy--recombiner--ai-composer)
+- [Image Tools (Batch Crop · Converter · Shrink)](#-image-tools-batch-crop--converter--shrink)
 - [설정](#-설정)
 - [키보드 단축키](#-키보드-단축키)
 - [모바일 가이드 (Comfy Reels)](#-모바일-가이드-comfy-reels)
@@ -35,44 +33,47 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 
 ## 📦 설치 및 실행
 
-**사전 준비:** [Node.js](https://nodejs.org/) 와 [Rust](https://rustup.rs/) 가 설치되어 있어야 합니다.
+**사전 준비:** [Rust (`rustup`)](https://rustup.rs/) 가 설치되어 있어야 합니다.
+- **선택 사항 (AI Composer):** GPU 기반 프롬프트 생성/재학습(`AI Composer`)을 사용하려면 Python 3.10+ 및 PyTorch CUDA 환경(`tools/v3/ml_worker.py`)이 필요합니다.
+- **선택 사항 (레거시 테스트):** 레거시 React 단위 테스트(`npx vitest run`)를 실행할 때만 [Node.js](https://nodejs.org/) 가 필요합니다.
 
-| 작업 | Windows | 직접 실행 |
+| 작업 | Windows 스크립트 | 직접 실행 |
 |---|---|---|
-| 개발 모드 실행 | 루트의 `run.bat` 실행 | `npm install` 후 `npm run tauri dev` |
-| 설치 파일 빌드(`.msi` 등) | `build.bat` 실행 | `npm run tauri build` |
+| GPUI 네이티브 실행 | 루트의 `run.bat` 실행 | `cargo run --release -p comfyview-gpui --locked` |
+| GPUI 릴리스 빌드 | `build.bat` 실행 | `cargo build --release -p comfyview-gpui --locked` |
 
-`run.bat`은 의존성 설치와 개발 서버 구동을 자동으로 처리합니다. 첫 실행 시 Rust 컴파일로 수 분이 걸릴 수 있습니다.
+`run.bat`과 `build.bat`은 GPUI 네이티브 바이너리(`comfyview-gpui.exe`)를 직접 실행·빌드합니다. 첫 실행 시 Rust 릴리스 컴파일로 수 분이 걸릴 수 있습니다.
 
 ---
 
 ## 🚀 빠른 시작
 
 1. **Open Folder**(헤더 좌측)로 이미지 폴더를 엽니다. 하위 폴더까지 보려면 **Recursive**를 켭니다.
-2. 폴더를 처음 열면 백그라운드에서 메타데이터 인덱싱이 시작됩니다(진행 상황은 하단 푸터에 표시).
+2. 폴더를 처음 열면 백그라운드에서 메타데이터 인덱싱(`.image_manager_v3.db`)이 시작됩니다(진행 상황은 헤더/푸터에 표시).
 3. `←`/`→`로 이미지를 넘기고, `K`로 보관(`_Keep`), `Delete`로 휴지통(`_Trash`)으로 분류합니다. 실수하면 `Ctrl+Z`.
-4. 대량 정리는 `B`(Batch) 그리드 모드에서 빠르게 처리합니다.
-5. 마음에 드는 이미지들을 **Workshop**으로 보내 와일드카드를 만들거나, **Settings → Mobile**을 켜고 휴대폰으로 이어서 분류합니다.
+4. 대량 정리는 `B`(Batch) 또는 인스펙터 없는 고속 선별 뷰 `P`(Triage)에서 처리하고, 프롬프트/이미지 비교는 `C`(Compare)에서 확인합니다.
+5. **Prompt Studio**(Workshop · Tag Taxonomy · Recombiner · AI Composer)로 와일드카드·프롬프트를 만들거나, **Settings → Mobile & NSFW**를 켜고 휴대폰으로 이어서 분류합니다.
 
 ---
 
 ## 🧭 화면 구성
 
-- **헤더(상단)**: 폴더 열기 / 최근 폴더 드롭다운 / Recursive 토글 / 보기 모드 전환(Single·Batch·Peaking) / 도구(Workshop·Classifier) / 컨텍스트 액션(Random, Move NSFW, Keep, Trash) / 설정(⚙️).
-- **사이드바(좌측)**: 검색창과 필터(모델·샘플러), 태그 자동완성. 폭 조절 가능.
-- **메인 뷰(중앙)**: 현재 이미지 또는 썸네일 그리드. 줌/팬 지원.
-- **인스펙터(우측)**: 현재 이미지의 프롬프트·네거티브·모델·샘플러·시드 등 메타데이터, 유사도 검색, X 공유.
+- **헤더(상단)**: Open Folder / 최근 폴더 드롭다운 / LRI·PDI Bidi 안전 경로 브레드크럼 / Recursive 토글 / 4대 보기 모드 탭(`Single · Batch · Triage · Compare`) / **Prompt Studio** / **Image Tools** / **Folder Actions** 확인 메뉴(`Auto-Classify`, `Move NSFW`, `Move to NAS`) / Debug(`Ctrl+Alt+D`) / 설정(⚙️).
+- **사이드바(좌측)**: FTS5 고급 검색창, 필터(모델·샘플러), 태그 자동완성. 폭 조절 가능.
+- **메인 뷰(중앙)**: 현재 이미지(GPU `ZoomPan`), 10k+ 가상 Masonry 그리드, 또는 2-up/4-up Compare 패널.
+- **인스펙터(우측)**: 현재 이미지의 프롬프트·네거티브·모델·샘플러·시드 등 메타데이터, 유사도 검색(`Triage` 및 `Compare`에서는 공간 확보를 위해 자동 숨김).
 - **푸터(하단)**: 현재 위치, 총 장수, 인덱싱 진행률.
 
 ---
 
-## 🖥️ 보기 모드 (Single · Batch · Peaking)
+## 🖥️ 보기 모드 (Single · Batch · Triage · Compare)
 
-헤더의 세그먼트 컨트롤 또는 단축키로 전환합니다. 모드를 바꿔도 현재 이미지에 대한 포커스는 유지됩니다.
+헤더의 4대 평탄화 탭 또는 단축키로 전환합니다. 모드를 바꿔도 현재 이미지에 대한 포커스는 유지됩니다.
 
-- **Single** — 한 장을 크게 보며 메타데이터를 확인. 줌/팬 지원.
+- **Single** — 한 장을 크게 보며 메타데이터를 확인. 커서 앵커 GPU 줌/팬 지원.
 - **Batch (`B`)** — 가상 스크롤 썸네일 그리드. `Space`로 다중 선택 후 일괄 Keep/Trash/이동. 수천 장을 리드미컬하게 정리할 때 사용.
-- **Peaking (`P`)** — 좌측 썸네일 그리드 + 우측 고해상도 뷰어를 동시에 표시. 메타데이터에 방해받지 않고 빠르게 Keep/Trash 분류하는 데 최적화. 그리드에서 이미지를 클릭하면 우측 뷰어가 즉시 갱신되며, 선택(체크) 상태는 유지됩니다.
+- **Triage (`P`)** — 구 `Peaking` 모드를 개선한 고속 선별 뷰. 우측 인스펙터를 숨기고 넓은 가상 Masonry 그리드와 고속 Keep/Trash 단축키/타일 퀵 액션으로 메타데이터 방해 없이 빠르게 선별합니다.
+- **Compare (`C`)** — 2-up / 4-up(`A`·`B`·`C`·`D`) 동기화 비교 뷰 및 프롬프트/워크플로 Diff 패널(`CompareDiffPanel`). 중복되는 우측 인스펙터를 자동으로 숨기며, `Compare Follow`로 현재 탐색 이미지에 맞춰 유사 이미지를 즉시 페어링합니다.
 
 ---
 
@@ -94,15 +95,18 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 
 ---
 
-## 🗂️ 파일 분류 (Keep / Trash / Undo / 이동)
+## 🗂️ 파일 분류 · Folder Actions (Keep / Trash / Undo / 이동)
 
 비파괴적 분류 — 영구 삭제 대신 폴더로 이동시키므로 언제든 복구할 수 있습니다.
 
 - **Keep (`K`)**: 원본 경로 하위 `_Keep` 폴더로 이동.
-- **Trash (`Delete`)**: `_Trash`로 이동. `_Trash` 안에서 다시 Trash하면 영구 삭제됩니다.
-- **Undo (`Ctrl+Z`)**: 최근 이동 작업을 되돌립니다(최대 50회).
+- **Trash (`Delete`)**: `_Trash`로 이동. `_Trash` 안에서 다시 Trash하면 확인 후 영구 삭제됩니다.
+- **Undo (`Ctrl+Z`)**: 최근 이동 작업을 되돌립니다(최대 50회, `MoveBatchResult`로 부분 실패 시에도 정확한 항목만 복원).
 - **폴더로 이동 / 검색 결과 이동**: 선택 또는 검색 결과 전체를 지정한 이름의 하위 폴더로 이동.
-- **Auto-Classify**: 현재 폴더의 하위 폴더 이름과 이미지의 **파일명 또는 프롬프트**가 일치하면 자동으로 그 폴더로 이동시킵니다. (※ 아래 *Tag Classifier* 도구와는 다른 기능입니다.)
+- **Folder Actions 확인 메뉴** (헤더 드롭다운 — 오클릭 방지를 위해 미리보기·확인 단계 제공):
+  - **Auto-Classify**: 현재 폴더의 하위 폴더 이름과 이미지의 **파일명 또는 프롬프트**가 일치하면 미리보기 확인 후 해당 하위 폴더로 이동합니다. (`_Trash`/`_Keep` 내부 파일은 재귀 시에도 자동 제외됩니다.)
+  - **Move NSFW**: 설정된 NSFW 키워드 매칭 이미지를 확인 후 `nsfw` 하위 폴더로 이동합니다.
+  - **Move to NAS**: 선택한 이미지 또는 현재 이미지를 연결된 `nas-feed` 서버로 업로드·이동합니다.
 
 ---
 
@@ -110,9 +114,9 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 
 특정 NSFW 태그가 포함된 이미지를 한 번에 `nsfw` 하위 폴더로 모읍니다.
 
-- 헤더의 **Move NSFW** 버튼 → 현재 폴더(Recursive면 하위까지)를 스캔해, **양성 프롬프트 또는 파일명**이 설정된 NSFW 키워드와 매칭되는 이미지를 `nsfw` 폴더로 이동합니다.
+- 헤더의 **Folder Actions → Move NSFW** → 현재 폴더(Recursive면 하위까지, `_Trash`/`_Keep` 제외)를 스캔해, **양성 프롬프트 또는 파일명**이 설정된 NSFW 키워드와 매칭되는 이미지 개수를 미리 확인한 뒤 `nsfw` 폴더로 이동합니다.
 - 매칭은 **단어 경계 + 복수형** 기준입니다: `sex`는 `sex`/`sexes`에 매칭되지만 `sexy`/`unisex`에는 매칭되지 않고, `nipple`은 `nipples`도 잡습니다. **네거티브 프롬프트는 의도적으로 제외**합니다(네거티브에 넣은 `nude`는 오히려 SFW를 의미하므로).
-- 어떤 태그를 NSFW로 볼지는 **Settings → Content Filter (NSFW)** 에서 자유롭게 편집합니다. 이 목록은 모바일 **SFW 모드**와도 공유됩니다.
+- 어떤 태그를 NSFW로 볼지는 **Settings → Mobile & NSFW (Content Filter)** 에서 자유롭게 편집합니다. 이 목록은 모바일 **SFW 모드**와도 공유됩니다.
 
 ---
 
@@ -123,119 +127,67 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 - **Open file location** — 파일 탐색기에서 해당 위치를 엽니다.
 - **Copy image** — 이미지를 OS 클립보드에 복사(다른 앱에 `Ctrl+V`로 붙여넣기).
 - **Copy file path** — 파일 경로를 복사.
+- **Add to Compare (Slot A/B/C/D)** — Compare 뷰 슬롯에 즉시 배치.
 
 ---
 
-## 🪄 도구: Wildcard Workshop
+## 🪄 Prompt Studio (Workshop · Tag Taxonomy · Recombiner · AI Composer)
 
-수많은 이미지의 프롬프트를 분석해 최적화된 와일드카드 소스(`{tagA|tagB|tagC}`)를 생성하는 엔진입니다. 이미지(폴더/뷰어에서 가져오기)와 텍스트 프롬프트를 함께 입력할 수 있습니다.
+헤더의 **Prompt Studio** 오버레이에서 프롬프트 분석·정제·분류·재조합·AI 생성을 통합 제공합니다.
+
+### 1) Workshop (와일드카드 & 배치 모드)
+수많은 이미지의 프롬프트를 분석해 최적화된 와일드카드 소스(`{tagA|tagB|tagC}`)를 생성하고, 구 `Pipeline` 기능을 흡수한 **Batch 모드**로 그룹별 `.txt` 파일까지 일괄 출력합니다.
 
 - **Jaccard 유사도 분석**: 프롬프트 간 거리를 계산해 비슷한 결과물을 지능적으로 그룹화합니다.
-- **병합 모드**
-  - **Simple Mode**: 빈도가 높은 공통 태그를 추출하고 나머지를 선택지(`{A|B}`)로 결합.
-  - **Mix Mode**: 여러 프롬프트를 재귀적으로 분석해 계층적 와일드카드를 생성.
-- **Universal Base**: 모든 프롬프트에서 100% 공통인 핵심 성분을 먼저 분리해 골격을 유지.
-- **Preserve Order 모드**: 병합/정렬 없이 입력 순서를 그대로 유지해 결과를 만듭니다.
-- **Cleaning Base (공통 태그 빼기)**: 기준 이미지/태그를 지정해 모든 결과에서 공통 군더더기를 제거.
-- **태그 정제 필터**: 단어 수 제한, 포함/제외 필터, 중복 제거. **Refine Tags** 창에서 현재 후보 태그를 빈도순으로 보며 체크 한 번으로 제외할 수 있습니다.
-  - 체크박스는 **정확 일치 제외 목록(exact)만** 담당합니다. 부분 일치·단어 수 제한처럼 다른 규칙 때문에 이미 빠지는 태그는 `AUTO:PARTIAL` / `AUTO:LENGTH` 배지로 따로 표시되고, 예외 목록으로 되살아난 태그는 `EXCEPTION` 배지가 붙습니다. 즉 목록에 보이는 상태가 실제 백엔드 필터 결과와 항상 일치합니다.
-  - 목록은 현재 대상(뷰어에서 열면 그 이미지, 워크숍에서 열면 입력 전체)이 가진 태그만 보여줍니다. 다른 이미지에서 걸어둔 제외는 목록에 나타나지 않지만 그대로 유지되며, Apply 해도 사라지지 않습니다.
-- **태그 사전 규칙(Tag Rules)**: 철자 목록 대신 **태그의 "종류"**로 거르는 규칙입니다. [tagcomplete](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete)의 `danbooru.csv`(약 14만 태그: 이름·카테고리·포스트 수·별칭)를 앱 안에서 내려받아 쓰며, 사전이 설치되기 전에는 모든 규칙이 무효라 기존 동작 그대로입니다.
-  - **Drop kind**: `Character`·`Series`·`Artist`·`Meta`·`Quality`·`Syntax`·`Unknown`을 종류째 제거합니다. 사전에 없는 신규 캐릭터도 `이름 (판권)` 형태의 괄호를 보고 캐릭터로 인식합니다.
-  - **Attributes**: danbooru가 일반 태그로 분류하지만 캐릭터에 고정된 속성(머리·눈·귀/꼬리·체형·피부·인원수)을 그룹 단위로 끕니다.
-  - **Min posts**: 포스트 수가 기준 미만인 롱테일·오타 태그를 버립니다(0이면 끔).
-  - **Vary instead of drop(패싯)**: 속성을 지우는 대신 **하나의 슬롯으로 접습니다**. `<색> 머리`류가 전부 한 토큰이 되어 그것만 다르던 줄들이 병합되고, 마지막에 실제로 등장한 값들로 되돌아옵니다 — `1girl, {blonde hair|black hair|brown hair}, outdoors`. 머리·눈·옷 색, 머리 길이/스타일, 가슴 크기, 귀/꼬리 종족 등 종류별로 따로 켤 수 있습니다.
-  - **Prune covered entries**: 위 규칙이 이미 담당하는 항목을 수동 목록(exact/partial)에서 걷어냅니다. 손으로 키운 캐릭터 이름 목록을 규칙 하나로 대체하고 목록은 진짜 개인 취향만 남기기 위한 버튼입니다.
-  - 우선순위는 백엔드와 UI가 동일합니다: **Exceptions(원형 그대로 보존) → exact/partial/단어 수 → 패싯 추상화 → 사전 규칙**. 즉 예외 목록은 추상화보다도 앞서고, 패싯을 켠 속성은 사전 규칙이 지우지 못합니다.
-- **확장(Expansion) 미리보기 & 저장**: 생성한 패턴이 실제로 어떻게 치환되는지 확인하고 `.txt`로 저장.
-- **Pipeline 모드**: 위 과정을 정형화된 파이프라인으로 실행해 결과 파일을 저장.
-  - **파일명 규칙**: 출력은 평면 구조로, 파일명 앞에 `<날짜>_<카테고리>_` 접두가 붙습니다. 예: `260704_sfw_clothes.txt`, `260704_explicit_facial.txt`. 날짜(`YYMMDD`)는 실행분을 버전으로 남겨 덮어쓰기를 막고("Date Prefix" 토글로 끌 수 있음), 카테고리(`raw`/`all`/`sfw`/`nsfw`/레지스터명)는 같은 이름의 그룹 파일이 충돌하지 않게 구분합니다. "Save Raw List" 토글을 켜면 분류 전 정제 프롬프트 목록이 `<날짜>_raw.txt`로도 저장됩니다.
-  - **SFW/NSFW 분리**: 정제된 프롬프트를 저장 전에 NSFW 여부로 나눕니다. `All`(분리 안 함) · `SFW`(SFW만) · `NSFW`(NSFW만) · `Split`(양쪽을 각각 저장, 파일명 `sfw_`/`nsfw_` 접두로 구분). 판정은 Settings의 NSFW 키워드를 사용하므로 모바일 SFW 피드·"Move NSFW"와 기준이 같습니다.
-  - **장면 레지스터(Scene Registers)**: Tag Classifier의 레지스터 편집기에서 프롬프트 한 줄 전체를 "장면"(예: explicit / exposure / daily)으로 나누는 축을 정의할 수 있습니다. Subset이 태그를 주제별로 나눈다면, 레지스터는 프롬프트 전체를 우선순위 폭포수로 판정해 하나의 장면에 배정합니다. 레지스터가 정의된 프리셋으로 파이프라인을 돌리면 `<날짜>_<레지스터>_<그룹>.txt` 형태로 저장되어, 같은 장면 문맥의 조각끼리만 묶입니다. 편집기의 "Defaults" 버튼으로 explicit/exposure/daily 기본 레지스터를 시드할 수 있고, Editor 미리보기에 현재 줄이 어느 레지스터로 갈지 배지로 표시됩니다.
-- **Generator 모드(프롬프트 생성)**: 라이브러리를 기반으로 완성 프롬프트를 N개 생성합니다. 소스 폴더의 프롬프트를 현재 프리셋으로 즉석 분류해 그룹별 조각 풀을 만들고, 각 프롬프트마다 그룹별로 한 조각씩 뽑아 조립합니다. 뽑을 때 사용자 DB의 태그 공출현(PMI)으로 이미 선택된 문맥과 어울리는 조각을 우선 가중하므로 조합이 안정적입니다. **조합을 전부 열거하지 않고 정확히 N개만 샘플링**하므로 조합 폭증·과부하가 없습니다.
-  - **필수 포함 태그**: 입력한 태그를 모든 결과에 고정하고, 나머지 그룹을 그 태그와 어울리게 채웁니다(원하는 프롬프트 기반 생성). 비워 두면 순수 랜덤 N개.
-  - **장면 레지스터 필터**: 레지스터가 있는 프리셋에서는 특정 장면(예: daily)의 조각만 사용해 문맥을 고정할 수 있습니다.
-  - **Min Compatibility / Count**: 궁합 하한과 생성 개수를 조절합니다. 결과는 점수와 함께 미리보기되며 복사·저장할 수 있습니다.
-  - **샘플러 선택(Bundle / PMI)**: 조각을 어떻게 조합할지 고릅니다.
-    - **Bundle(기본)**: 코퍼스에서 **이웃 한 뭉치를 먼저 고르고** 그 안에서 그룹별로 한 조각씩 뽑습니다. 그래서 옷과 포즈가 애초에 서로 닮은 줄들에서 나옵니다. 실제 19,871장 폴더로 측정했을 때 PMI 방식 대비 **"코퍼스에 한 번도 함께 나온 적 없는 흔한 태그 쌍"이 약 2/3 감소**하고 평균 공출현 강도는 약 1/4 상승했으며, 결과의 97~99%는 여전히 서로 달랐습니다.
-    - **PMI**: 그룹별로 독립 추첨하고 공출현으로 점수를 매깁니다. 더 다양하지만 코퍼스가 만든 적 없는 조합이 더 자주 나옵니다.
-  - **Bundle width (k)**: 한 프롬프트가 이웃 몇 줄에서 조각을 빌려올지. 낮으면 보수적(일관성↑, 원본 반복↑), 높으면 과감합니다. 실측 elbow는 **k=8** 부근입니다.
-  - **De-duplicate**: 번들을 만들기 전 완전히 동일한 소스 줄을 제거합니다. 배치 생성 폴더는 중복이 많고(실제 폴더에서 **44%**), 이웃이 전부 자기 복사본인 번들은 섞을 것이 없습니다. 기본 켜짐.
-  - **Seed**: `0`이면 매 실행마다 새 배치를 뽑습니다. 숫자를 넣거나 주사위 버튼으로 방금 나온 배치의 시드를 고정하면 **그 배치를 그대로 재현**합니다. 화면 상단에 현재 배치의 시드가 표시됩니다.
-  - **Scene mix(수위 조절)**: 레지스터별 비중을 정합니다. 기본 explicit/exposure/daily 레지스터에서는 이것이 곧 수위 손잡이입니다. **전부 아니면 전무**로 동작합니다 — 슬라이더를 하나도 건드리지 않으면 모든 장면이 코퍼스 비율대로 나오고, 하나라도 움직이는 순간 슬라이더들이 믹스 전체를 결정합니다(건드리지 않은 것은 공통 기본값에서 출발). 슬라이더 옆 숫자는 **실제 배치에서 차지할 비율**이고, 0으로 내리면 그 장면은 제외됩니다. "Follow the corpus" 버튼으로 코퍼스 비율로 되돌립니다.
-    - 값이 상대 가중치인 이유: 한쪽만 슬라이더 값(0–100)을 쓰고 나머지가 코퍼스 줄 수(수천)로 폴백하면 스케일이 섞여, **슬라이더를 최대로 올려도 비중이 오히려 줄어드는** 문제가 생깁니다. 그래서 둘을 섞지 않습니다.
-    - 실제 비율은 가중치뿐 아니라 **각 레지스터가 만들 수 있는 서로 다른 프롬프트 수**에도 묶입니다(출력은 중복 제거됨). 통계의 "combos" 열이 그 상한을 보여줍니다.
-  - **실행 통계**: 결과 위에 이번 배치가 무엇인지 함께 표시됩니다 — 일관성(평균 PMI), 모순(코퍼스가 한 번도 함께 쓴 적 없는 흔한 태그 쌍 수/프롬프트), 신규성(원본 줄을 그대로 복사하지 않은 비율), 정제 코퍼스 크기와 중복률, 평균 태그 수, 레지스터별 소스 줄 수·추첨 수·도달 가능 조합 수. 신규성은 일관성의 **통제 지표**입니다 — 원본을 베끼기만 해도 일관성은 만점이 나오므로 둘을 같이 봐야 합니다.
+- **병합 모드**: **Simple Mode**(빈도 높은 공통 태그 추출 + 선택지 결합), **Mix Mode**(재귀적 계층 와일드카드 생성), **Universal Base**, **Preserve Order 모드**, **Cleaning Base (공통 태그 빼기)** 지원.
+- **태그 정제 필터 (`TagRefiner`)**: 단어 수 제한, 포함/제외 필터, 중복 제거, `AUTO:PARTIAL` / `AUTO:LENGTH` / `EXCEPTION` 배지 일치(Rust `prompt-engine` 단일 SSOT).
+- **태그 사전 규칙(Tag Rules)**: [tagcomplete](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete) `danbooru.csv` 기반 `Drop kind`, `Attributes`, `Min posts`, `Vary instead of drop(패싯)`, `Prune covered entries` 지원 (`Exceptions → exact/partial/단어 수 → 패싯 추상화 → 사전 규칙` 우선순위).
+- **확장(Expansion) 미리보기 & Batch 내보내기**: `run_workshop_batch` 단일 Rust 경로로 `<날짜>_<카테고리>_<그룹>.txt` 출력, `All / SFW / NSFW / Split` 분리, **Scene Registers** 기반 장면별 출력 지원.
 
 > 참고: 프롬프트를 태그로 분해할 때 `<lora:...>` 같은 LoRA/임베딩 토큰은 쉼표가 없어 실제 태그에 붙어 있어도 별도 토큰으로 분리되므로, 마지막 태그가 LoRA와 함께 통째로 제거되는 문제가 없습니다.
 
----
-
-## 🏷️ 도구: Tag Classifier
-
+### 2) Tag Taxonomy (구 Tag Classifier)
 프롬프트의 **태그 자체를 분류·정규화**하는 워크스테이션입니다(폴더 이동이 아니라 텍스트 가공).
 
-### 화면 구성
-
 - **헤더**: 프리셋 선택 · 저장 · 삭제 · JSON 설정 가져오기/내보내기 · 출력 패널 접기.
-- **왼쪽 레일(탭)**: 규칙 편집기 세 개가 탭으로 전환됩니다. 탭 옆 숫자는 각 목록의 항목 수입니다.
-  - **Groups(Subset)**: 포함/제외 키워드로 정의한 분류군. 위→아래 순서가 곧 폭포수 우선순위이며 `↑ ↓`로 바꿉니다.
-  - **Vars(Word Group)**: 여러 표기를 `{이름}` 하나로 병합/정규화.
-  - **Regs(Scene Registers)**: 프롬프트 한 줄 전체를 장면 단위로 나누는 축(위 Workshop 항목 참고).
-- **가운데(작업 영역)**: `Editor` / `Source` / `Library` 전환, 줄 이동·삽입·삭제, 폴더/워크숍 가져오기, `Compile`. 가운데의 `Aa − 10px +` 스테퍼로 **모든 태그 칩의 글자 크기**를 조절하며, 값은 저장됩니다.
-- **오른쪽 레일**: 컴파일 결과와 그룹별 내보내기. 헤더 버튼으로 접을 수 있습니다.
+- **왼쪽 레일(탭)**: **Groups(Subset)** (폭포수 우선순위 `↑ ↓`), **Vars(Word Group)** (`{이름}` 병합/정규화), **Regs(Scene Registers)** (장면 단위 분류 축).
+- **가운데(작업 영역)**: `Editor` / `Source` / `Library` 전환, 줄 이동·삽입·삭제, 폴더/워크숍 가져오기, `Compile`. `Aa − 10px +` 스테퍼로 태그 칩 글자 크기 조절.
+- **주요 기능**: **Flow Result** 실시간 미리보기, **Library** (`Reach` 정렬 + `compute_reach` Rust 계산 + 상위 그룹 선점 표시), `Editor / Source` 가상화 대량 편집, 프리셋 저장.
 
-### 주요 기능
+### 3) Recombiner
+분류된 프롬프트 그룹과 Scene Register, 추가 규칙(`enabledExtraRules`), `minTagCount` 임계치를 조합해 정제된 프롬프트 세트를 재조합·내보냅니다.
 
-- **Flow Result(실시간 미리보기)**: 현재 줄을 백엔드 분류 로직으로 즉시 분류해 보여줍니다(컴파일 결과와 동일한 로직). 편집기와의 경계를 드래그해 높이를 조절하거나 접을 수 있고, 레지스터가 정의돼 있으면 현재 줄이 배정될 장면이 툴바에 배지로 뜹니다.
-- **Library(태그 고르기)**: 데이터셋의 고유 태그를 격자로 펼쳐 클릭 한 번으로 대상 그룹의 포함/제외에 넣습니다.
-  - **Reach 정렬(기본)**: 그 태그를 고르면 몇 개의 태그가 함께 잡히는지(부분 문자열 기준)로 내림차순 정렬합니다. 칩 옆 숫자가 그 개수입니다. 넓은 포함 → 넓은 제외 → 예외적인 정확 태그 순으로 규칙을 쌓는 작업 순서가 그대로 위에서 아래로 읽힙니다. `A–Z`로 전환하면 사전순입니다.
-  - **상위 그룹 선점 표시**: 폭포수에서 더 위에 있는 그룹이 이미 가져가는 태그는 흐리게 표시됩니다. 그 태그를 아래 그룹에 넣어도 도달하지 않기 때문이며, 툴팁에 어느 그룹이 가져가는지 나옵니다.
-- **Editor / Source 뷰**: 한 줄씩 정밀 편집, 또는 대량 프롬프트를 통째로 붙여넣기.
-- **프리셋**: 자주 쓰는 Subset · Word Group · Register 구성을 저장/불러오기.
+### 4) AI Composer (상주 PyTorch JSON-RPC 워커)
+`tools/v3/ml_worker.py` 상주 JSON-RPC 2.0 CUDA 워커를 통해 LoRA 프롬프트 생성(`lora_produce`), 재학습(`lora_retrain`), 롤백, ComfyUI 전송을 실행합니다.
+- **유휴 VRAM 자동 언로드**: 지정된 유휴 시간 후 GPU VRAM을 자동으로 해제(`unload_vram`).
+- **즉시 취소 (Win32 Job Object)**: 실행 중 취소 시 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`로 하위 `python.exe` 프로세스를 잔존 없이 즉시 종료합니다.
 
 ---
 
-## ✂️ 도구: Batch Crop
+## ✂️ Image Tools (Batch Crop · Converter · Shrink)
 
-LoRA 학습·썸네일용으로 여러 이미지를 같은 좌표로 잘라내는 작업을 크게 단축합니다.
+헤더의 **Image Tools** 오버레이에서 이미지 후처리 도구를 실행합니다.
 
-- **스마트 스냅 가이드**: 이미지 경계나 다른 크롭 영역에 자석처럼 붙어 정밀 정렬.
-- **다중 영역 동시 조작**: 여러 크롭 박스를 동시에 선택해 이동·크기 조절.
-- **그리드 / 비율 프리셋**: 1:1·16:9 등 비율 고정, 2x2·3x3 일괄 그리드 생성.
-- **시각 보조**: 박스마다 3분할 가이드라인과 실시간 해상도(WxH) 표시.
-- **단축키**: `Mouse Drag`(영역 생성), `Shift+Drag`(축/비율 고정), `Alt+Drag`(스냅 무시), `Ctrl+C/V`(크기 복사·붙여넣기), `Delete/Backspace`(영역 삭제).
-
----
-
-## 🐦 Twitter(X) 공유
-
-인스펙터의 X 버튼 또는 `T` 단축키로 현재 이미지를 공유합니다. 두 가지 방식을 지원합니다:
-
-- **클립보드 + 브라우저** (API 키 없이): 이미지를 클립보드에 복사하고, 미리 채워진 글과 함께 X 작성 페이지를 엽니다. 브라우저에서 `Ctrl+V`로 이미지를 붙여넣으면 됩니다.
-- **API 직접 업로드** (키 입력 시): 설정에 API 키를 넣으면 바로 업로드합니다.
-
-> 🔐 API 키는 평문이 아니라 **OS 키체인(Windows 자격 증명 관리자)** 에 안전하게 저장됩니다.
-> 게시 문구 템플릿(`{phrases}` 치환)과 자동 이미지 복사 여부도 설정에서 조정합니다.
+- **Batch Crop**: LoRA 학습·썸네일용 다중 크롭 캔버스. 스마트 스냅 가이드, 다중 영역 동시 이동/리사이즈, 1:1·16:9 비율 프리셋, 2x2·3x3 그리드 생성, 3분할 가이드라인 및 실시간 해상도(WxH), `ChooseColor` 배경색 지정.
+  - **단축키**: `Mouse Drag`(영역 생성), `Shift+Drag`(축/비율 고정), `Alt+Drag`(스냅 무시), `Ctrl+C/V`(크기 복사·붙여넣기), `Delete/Backspace`(영역 삭제).
+- **Converter**: PNG ↔ WebP(손실 품질/무손실) 일괄 변환 및 메타데이터/EXIF 보존.
+- **Shrink**: 대용량 PNG/이미지의 용량 최적화 및 ComfyUI 워크플로 JSON 정리.
 
 ---
 
 ## ⚙️ 설정
 
-헤더의 ⚙️ 아이콘에서:
+헤더의 ⚙️ 아이콘에서 3개 탭으로 구성됩니다(`app_data_dir()/settings.json` 단일 저장 + OS 키체인 비밀 관리):
 
-- **Performance** — 이미지 캐시 범위(앞/뒤로 미리 캐시할 장수).
-- **Content Filter (NSFW)** — NSFW 키워드 목록 편집(뷰어 Move NSFW + 모바일 SFW 공유). 입력 후 입력란 밖을 클릭하면 적용됩니다.
-- **Mobile Connectivity** — 서버 활성화, 포트, 이 PC로 제한, 인증 폴더, 접속 URL.
-- **Keyboard Shortcuts** — 단축키 재지정.
-- **Twitter (X)** — API 키(키체인 저장), 게시 템플릿, 자동 이미지 복사.
-- **Database Management** — 인증 폴더 재인덱싱 / 전체 DB 초기화·재구축(검색이 어긋나거나 느릴 때).
+- **General & Shortcuts** — Library Folders(인증 폴더 등록/재인덱싱), Image Cache Range, Metadata Reading, Keyboard Shortcuts(한글 IME `'Process'` 방어 포함), Database Management(전체 DB 초기화/재구축).
+- **Mobile & NSFW** — Mobile Connectivity(서버 활성화, 포트, 이 PC로 제한, 접속 URL, 인증 폴더 공유) 및 Content Filter (NSFW) 키워드 편집.
+- **NAS Server** — `nas-feed` 서버 URL(`http://`·`https://` 검증), 비밀번호(OS 키체인 저장), 연결 테스트.
 
 ---
 
 ## ⌨️ 키보드 단축키
 
-브라우저 모드 기본값(설정에서 변경 가능):
+기본 단축키(General & Shortcuts 탭에서 커스텀 가능; 모달/입력창/IME 조합 중 자동 차단):
 
 | 키 | 동작 |
 |---|---|
@@ -243,14 +195,16 @@ LoRA 학습·썸네일용으로 여러 이미지를 같은 좌표로 잘라내�
 | `K` | Keep(`_Keep`로 이동) |
 | `Delete` | Trash(`_Trash`로 이동) |
 | `Ctrl + Z` | 이동 되돌리기(최대 50회) |
-| `B` | Batch 그리드 모드 토글 |
-| `P` | Peaking 모드 토글 |
-| `Space` | (Batch) 현재 이미지 선택/해제 |
+| `B` | Batch 그리드 모드 전환 |
+| `P` | Triage 모드 전환 |
+| `C` | Compare 모드 전환 |
+| `Space` | (Batch/Triage) 현재 이미지 선택/해제 |
 | `Q` | 랜덤 이미지 |
-| `T` | X(트위터) 공유 |
 | `/` | 검색창 포커스 |
+| `R` | 현재 폴더 새로고침 |
+| `Ctrl + Alt + D` | Debug Panel 토글 |
 
-배치 크롭 단축키는 위 [Batch Crop](#-도구-batch-crop) 섹션을 참고하세요.
+배치 크롭 단축키는 위 [Image Tools](#-image-tools-batch-crop--converter--shrink) 섹션을 참고하세요.
 
 ---
 
@@ -313,11 +267,12 @@ PC 앞이 아니어도 휴대폰으로 대량 이미지를 빠르게 감상·분
 
 ## 🛠️ 기술 스택
 
-- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Zustand, react-window, Lucide
-- **Backend**: Rust, Tauri v2, Axum(모바일 서버 + SSE 라이브 피드), notify(폴더 감시)
-- **Database**: SQLite (메타데이터 인덱싱·영속화)
-- **Concurrency**: Rayon, Walkdir
-- **Secrets**: OS 키체인(`keyring`)
+- **Native Desktop UI**: Rust, GPUI (`gpui-kit 0.11.0`, Direct3D 11.1 `RenderImage` GPU 텍스처 파이프라인)
+- **Workspace Core & Services**: `crates/comfy-core` (스캐너/메타데이터/썸네일/파일연산/NAS), `crates/prompt-engine` (와일드카드·재조합·Taxonomy·ComfyUI HTTP·ML 브리지), `crates/mobile-core` + `nas-feed` (Axum 모바일 서버 + SSE 라이브 피드), `notify` (폴더 감시)
+- **Database**: SQLite `v3` (`.image_manager_v3.db`, `rusqlite` bundled, `image_raw` 분리, `image_tags`, FTS5 trigram `image_fts`, `DbState::read` WAL 읽기 풀)
+- **Concurrency & Media**: `Rayon`, `Walkdir`, `fast_image_resize` (SIMD), JPEG DCT 스케일 디코드, `tokio` + `smol` 런타임 브리지
+- **AI Composer ML Worker**: `tools/v3/ml_worker.py` (PyTorch CUDA 상주 JSON-RPC 2.0 데몬, 유휴 VRAM 언로드, Win32 Job Object 즉시 취소)
+- **Settings & Secrets**: 통합 `settings.json` 원자적 저장 + OS 키체인(`keyring`)
 
 ---
 

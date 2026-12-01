@@ -1,27 +1,32 @@
 @echo off
+setlocal
 :: UTF-8 설정 (한글 깨짐 방지)
 chcp 65001 > nul
 
-echo [INFO] ComfyView Next-Gen 시작 중...
+echo [INFO] ComfyView (GPUI) 시작 중...
 
 :: 환경 체크
-where npm >nul 2>nul
+where cargo >nul 2>nul
 if %errorlevel% neq 0 (
-    echo [ERROR] npm이 설치되어 있지 않습니다. Node.js를 설치해주세요.
-    pause
-    exit /b 1
+    echo [ERROR] cargo가 설치되어 있지 않습니다. Rust^(rustup^)를 설치해주세요.
+    set "EXIT_CODE=1"
+    goto :maybe_pause
 )
 
-:: 의존성 설치 확인 및 실행
-if not exist node_modules (
-    echo [INFO] 의존성 설치 중...
-    call npm install
+echo [INFO] GPUI 네이티브 앱 실행 (cargo run --release -p comfyview-gpui --locked)...
+cargo run --release -p comfyview-gpui --locked -- %*
+set "EXIT_CODE=%errorlevel%"
+
+if %EXIT_CODE% neq 0 (
+    echo [ERROR] 프로그램 실행 중 오류가 발생했습니다. ^(exit=%EXIT_CODE%^)
+    goto :maybe_pause
 )
 
-echo [INFO] Tauri 개발 서버 실행...
-call npm run tauri dev
+exit /b 0
 
-if %errorlevel% neq 0 (
-    echo [ERROR] 프로그램 실행 중 오류가 발생했습니다.
-    pause
-)
+:maybe_pause
+if /i "%COMFYVIEW_NO_PAUSE%"=="1" goto :done
+if defined CI goto :done
+pause
+:done
+exit /b %EXIT_CODE%

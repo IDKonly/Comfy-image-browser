@@ -33,7 +33,7 @@ dist-ssr
 *.sw?
 
 temp_sidebar_log.txt
-src-tauri/target_test/
+archive/src-tauri/target_test/
 target_test/
 /target/
 experiments/preference-lab/target/

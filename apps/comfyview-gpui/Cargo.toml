@@ -55,4 +55,5 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 gpui-kit = { version = "0.11.0", features = ["test-support"] }
+rand = "0.8.5"
 tempfile = "3.25"

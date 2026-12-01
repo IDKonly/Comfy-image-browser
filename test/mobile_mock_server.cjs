@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const HTML = process.env.MOCK_HTML || path.join(ROOT, 'src-tauri', 'src', 'mobile_index.html');
+const HTML = process.env.MOCK_HTML || path.join(ROOT, 'crates', 'mobile-core', 'src', 'mobile_index.html');
 const IMG_DIR = process.env.MOCK_IMG_DIR ? path.resolve(process.env.MOCK_IMG_DIR) : path.join(ROOT, 'screenshots');
 const MOCK_TOTAL = parseInt(process.env.MOCK_TOTAL || '140', 10);   // enough to need several pages
 const NSFW_EVERY = 7;            // every Nth entry is "NSFW", to exercise SFW mode

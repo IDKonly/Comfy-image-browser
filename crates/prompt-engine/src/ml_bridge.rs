@@ -773,6 +773,10 @@ impl MlWorkerClient {
         .await
     }
 
+    fn status_timeout(&self) -> Duration {
+        self.shared.config.request_timeout
+    }
+
     pub async fn status(&self) -> Result<Value, EngineError> {
         let cancel = CancellationToken::new();
         Self::call_raw_inner(
@@ -781,7 +785,7 @@ impl MlWorkerClient {
             json!({}),
             None,
             &cancel,
-            self.shared.config.request_timeout.min(Duration::from_secs(60)),
+            self.status_timeout(),
             false,
         )
         .await
@@ -1281,6 +1285,73 @@ for line in sys.stdin:
         assert!((ev.pct - 42.0).abs() < 1e-6);
 
         let _ = client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn status_respects_request_timeout_without_60s_clamp() {
+        let long_client = MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            tools_dir: None,
+            idle_unload: None,
+            request_timeout: Duration::from_secs(600),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                r#"
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if req["method"] == "status":
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True, "cuda": {"available": False}, "loaded": []}}), flush=True)
+    elif req["method"] == "shutdown":
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}}), flush=True)
+        break
+"#.into(),
+            ]),
+        });
+        assert_eq!(long_client.status_timeout(), Duration::from_secs(600));
+        let ok_status = long_client.status().await.expect("status with 600s timeout");
+        assert_eq!(ok_status["ok"], json!(true));
+        let _ = long_client.shutdown().await;
+
+        let short_client = MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            tools_dir: None,
+            idle_unload: None,
+            request_timeout: Duration::from_millis(150),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                r#"
+import json, sys, time
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if req["method"] == "status":
+        time.sleep(2.0)
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}}), flush=True)
+"#.into(),
+            ]),
+        });
+        assert_eq!(short_client.status_timeout(), Duration::from_millis(150));
+        let err = short_client
+            .status()
+            .await
+            .expect_err("short request_timeout must apply to status()");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("status") && msg.contains("timed out"),
+            "unexpected status timeout error: {msg}"
+        );
     }
 
     #[tokio::test]
