@@ -1,6 +1,6 @@
 # Post-M2.4 Deferred Technical Debt & Hygiene Resolution
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

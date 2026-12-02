@@ -4,9 +4,13 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `init_ai_composer_test_app` deterministically drains initial `refresh_ml_status` completion (`!ml_checking`) within a bounded timeout before returning control to visual tests.
-- [ ] `-- --test-threads=1` is removed from `scripts/verify.ps1` and `.github/workflows/ci.yml` for `comfyview-gpui --lib`.
-- [ ] Full multi-threaded `cargo test -p comfyview-gpui --locked --lib` passes cleanly, and a 5-iteration multi-threaded stress pass of `ai_composer_controller_` tests achieves 5/5 passes with zero flakes.
-- [ ] Production `AI Composer` cancellation, blur, and idle VRAM unload behavior remains unchanged.
+- [x] `init_ai_composer_test_app` deterministically drains initial `refresh_ml_status` completion (`!ml_checking`) within a bounded timeout before returning control to visual tests.
+- [x] `-- --test-threads=1` is removed from `scripts/verify.ps1` and `.github/workflows/ci.yml` for `comfyview-gpui --lib`.
+- [x] Full multi-threaded `cargo test -p comfyview-gpui --locked --lib` passes cleanly, and a 5-iteration multi-threaded stress pass of `ai_composer_controller_` tests achieves 5/5 passes with zero flakes.
+- [x] Production `AI Composer` cancellation, blur, and idle VRAM unload behavior remains unchanged.
+
+## Comments
+
+- Merged via `516f7d20` (`ticket/def-02-ai-composer-race`). Verified multi-threaded `comfyview-gpui --lib` `159/159` PASS (2.84s) and `5/5` consecutive multi-threaded stress runs of `ai_composer_controller_` tests.
