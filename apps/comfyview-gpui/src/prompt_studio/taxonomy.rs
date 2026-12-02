@@ -1696,6 +1696,10 @@ impl TaxonomyController {
         on_confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
         let filled = self.lines.iter().filter(|l| !l.trim().is_empty()).count();
+        // Defer when empty instead of invoking `on_confirmed` synchronously: this method is called
+        // while `TaxonomyController` is mutably leased by its button click listener, so calling
+        // `on_confirmed` inline would trigger a re-entrant entity lease panic when it updates
+        // `TaxonomyController`.
         if filled == 0 {
             window.defer(cx, move |window, cx| {
                 on_confirmed(window, cx);

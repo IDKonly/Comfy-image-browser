@@ -7373,49 +7373,52 @@ mod comfy_shell_tests {
         );
     }
 
-    #[gpui_kit::test]
-    fn gpui_test_prompt_studio_tab_bar_clicks_and_drop_guard_sync_without_lease_panic(
-        cx: &mut TestAppContext,
-    ) {
-        use gpui_kit::Modifiers;
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out
+    }
 
-        fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-            let mut out = (data.len() as u32).to_be_bytes().to_vec();
-            out.extend_from_slice(kind);
-            out.extend_from_slice(data);
-            out.extend_from_slice(&[0, 0, 0, 0]);
-            out
-        }
+    fn write_png_with_prompt(path: &Path, parameters: &str) {
+        let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&16u32.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&16u32.to_be_bytes());
+        png.extend(png_chunk(b"IHDR", &ihdr));
+        let mut text = b"parameters\0".to_vec();
+        text.extend_from_slice(parameters.as_bytes());
+        png.extend(png_chunk(b"tEXt", &text));
+        png.extend(png_chunk(b"IDAT", &[0u8; 4]));
+        png.extend(png_chunk(b"IEND", &[]));
+        std::fs::write(path, png).unwrap();
+    }
 
-        fn write_png_with_prompt(path: &Path, parameters: &str) {
-            let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
-            let mut ihdr = [0u8; 13];
-            ihdr[0..4].copy_from_slice(&16u32.to_be_bytes());
-            ihdr[4..8].copy_from_slice(&16u32.to_be_bytes());
-            png.extend(png_chunk(b"IHDR", &ihdr));
-            let mut text = b"parameters\0".to_vec();
-            text.extend_from_slice(parameters.as_bytes());
-            png.extend(png_chunk(b"tEXt", &text));
-            png.extend(png_chunk(b"IDAT", &[0u8; 4]));
-            png.extend(png_chunk(b"IEND", &[]));
-            std::fs::write(path, png).unwrap();
-        }
+    fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.run_until_parked();
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("expected debug_bounds for `{selector}`"));
+        vcx.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.run_until_parked();
+    }
 
-        fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
-            vcx.update(|window, cx| {
-                let _ = window.draw(cx);
-            });
-            vcx.run_until_parked();
-            let bounds = vcx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("expected debug_bounds for `{selector}`"));
-            vcx.simulate_click(bounds.center(), Modifiers::none());
-            vcx.update(|window, cx| {
-                let _ = window.draw(cx);
-            });
-            vcx.run_until_parked();
-        }
+    struct PromptStudioShellHarness {
+        _app_dir: tempfile::TempDir,
+        _drop_tx: async_channel::Sender<Vec<PathBuf>>,
+        core: Arc<CoreServices>,
+        shell_ent: Entity<ComfyShellApp>,
+        vcx: VisualTestContext,
+    }
 
+    fn open_prompt_studio_shell_harness(cx: &mut TestAppContext) -> PromptStudioShellHarness {
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
         cx.update(theme::init_theme);
@@ -7424,24 +7427,11 @@ mod comfy_shell_tests {
         cx.update(app_state::bind_viewer_fixed_keys);
 
         let app_dir = tempfile::tempdir().unwrap();
-        let media_dir = tempfile::tempdir().unwrap();
-        let drop_dir = tempfile::tempdir().unwrap();
-        let first_img = media_dir.path().join("workshop_source_1.png");
-        let second_img = media_dir.path().join("workshop_source_2.png");
-        write_png_with_prompt(
-            &first_img,
-            "1girl, silver hair, cathedral\nNegative prompt: blurry\nSteps: 20, Sampler: Euler a",
-        );
-        write_png_with_prompt(
-            &second_img,
-            "1girl, blue eyes, starry sky\nSteps: 20, Sampler: Euler a",
-        );
-
         let core = Arc::new(
             CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
         );
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
-        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let (drop_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
         let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
 
@@ -7484,19 +7474,98 @@ mod comfy_shell_tests {
                 )
             })
             .unwrap();
-        let mut vcx = VisualTestContext::from_window(wh, cx);
+        let vcx = VisualTestContext::from_window(wh, cx);
         vcx.run_until_parked();
 
+        PromptStudioShellHarness {
+            _app_dir: app_dir,
+            _drop_tx: drop_tx,
+            core,
+            shell_ent,
+            vcx,
+        }
+    }
+
+    fn prompt_studio_entity(
+        shell_ent: &Entity<ComfyShellApp>,
+        cx: &App,
+    ) -> Entity<PromptStudioController> {
+        shell_ent
+            .read(cx)
+            .prompt_studio
+            .clone()
+            .expect("prompt_studio initialized")
+    }
+
+    fn read_prompt_studio<R>(
+        shell_ent: &Entity<ComfyShellApp>,
+        vcx: &VisualTestContext,
+        f: impl FnOnce(&ComfyShellApp, &PromptStudioController, &App) -> R,
+    ) -> R {
+        shell_ent.read_with(vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            f(s, ps.read(cx), cx)
+        })
+    }
+
+    fn run_workshop_generate_and_wait(
+        shell_ent: &Entity<ComfyShellApp>,
+        vcx: &mut VisualTestContext,
+        failure_msg: &str,
+    ) -> Vec<String> {
+        click_selector(vcx, "ws-run-generate");
+        let gen_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < gen_deadline {
+            vcx.run_until_parked();
+            let ready = read_prompt_studio(shell_ent, vcx, |_, ps, cx| {
+                !ps.workshop.read(cx).generated_prompts().is_empty()
+            });
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let generated_prompts = read_prompt_studio(shell_ent, vcx, |_, ps, cx| {
+            ps.workshop.read(cx).generated_prompts()
+        });
+        assert!(!generated_prompts.is_empty(), "{failure_msg}");
+        generated_prompts
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_prompt_studio_tab_bar_clicks_and_drop_guard_sync_without_lease_panic(
+        cx: &mut TestAppContext,
+    ) {
+        let media_dir = tempfile::tempdir().unwrap();
+        let drop_dir = tempfile::tempdir().unwrap();
+        let first_img = media_dir.path().join("workshop_source_1.png");
+        let second_img = media_dir.path().join("workshop_source_2.png");
+        write_png_with_prompt(
+            &first_img,
+            "1girl, silver hair, cathedral\nNegative prompt: blurry\nSteps: 20, Sampler: Euler a",
+        );
+        write_png_with_prompt(
+            &second_img,
+            "1girl, blue eyes, starry sky\nSteps: 20, Sampler: Euler a",
+        );
+
+        let PromptStudioShellHarness {
+            _app_dir,
+            _drop_tx,
+            core,
+            shell_ent,
+            mut vcx,
+        } = open_prompt_studio_shell_harness(cx);
+
         let assert_prompt_studio_tab = |vcx: &VisualTestContext, expected: PromptStudioTab| {
-            shell_ent.read_with(vcx, |s, cx| {
+            read_prompt_studio(&shell_ent, vcx, |s, ps, _| {
                 assert_eq!(
                     s.active_overlay,
                     ActiveOverlay::PromptStudio(expected),
                     "ComfyShellApp::active_overlay must match clicked tab {expected:?}"
                 );
-                let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
                 assert_eq!(
-                    ps.read(cx).active_tab,
+                    ps.active_tab,
                     expected,
                     "PromptStudioController::active_tab must match clicked tab {expected:?}"
                 );
@@ -7519,36 +7588,19 @@ mod comfy_shell_tests {
         vcx.run_until_parked();
         assert_prompt_studio_tab(&vcx, PromptStudioTab::Workshop);
 
-        click_selector(&mut vcx, "ws-run-generate");
-        let gen_deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < gen_deadline {
-            vcx.run_until_parked();
-            let ready = shell_ent.read_with(&vcx, |s, cx| {
-                let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-                !ps.read(cx).workshop.read(cx).generated_prompts().is_empty()
-            });
-            if ready {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        let generated_prompts = shell_ent.read_with(&vcx, |s, cx| {
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-            ps.read(cx).workshop.read(cx).generated_prompts()
-        });
-        assert!(
-            !generated_prompts.is_empty(),
-            "Workshop must generate prompt results from dropped PNG metadata"
+        let generated_prompts = run_workshop_generate_and_wait(
+            &shell_ent,
+            &mut vcx,
+            "Workshop must generate prompt results from dropped PNG metadata",
         );
 
         // 2. Click Tag Taxonomy via segmented TabBar: no lease panic, lockstep overlay/tab sync,
         //    and Workshop prompt cache is refreshed & importable inside Tag Taxonomy.
         click_selector(&mut vcx, "prompt-studio-tab-taxonomy");
         assert_prompt_studio_tab(&vcx, PromptStudioTab::TagTaxonomy);
-        shell_ent.read_with(&vcx, |s, cx| {
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+        read_prompt_studio(&shell_ent, &vcx, |_, ps, _| {
             assert_eq!(
-                ps.read(cx).cached_workshop_prompts(),
+                ps.cached_workshop_prompts(),
                 generated_prompts,
                 "Switching to Tag Taxonomy must keep shared Workshop prompt cache synced"
             );
@@ -7558,18 +7610,16 @@ mod comfy_shell_tests {
         let import_deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < import_deadline {
             vcx.run_until_parked();
-            let imported = shell_ent.read_with(&vcx, |s, cx| {
-                let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-                !ps.read(cx).taxonomy.read(cx).lines().is_empty()
+            let imported = read_prompt_studio(&shell_ent, &vcx, |_, ps, cx| {
+                !ps.taxonomy.read(cx).lines().is_empty()
             });
             if imported {
                 break;
             }
             std::thread::sleep(Duration::from_millis(15));
         }
-        let imported_lines = shell_ent.read_with(&vcx, |s, cx| {
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-            ps.read(cx).taxonomy.read(cx).lines().to_vec()
+        let imported_lines = read_prompt_studio(&shell_ent, &vcx, |_, ps, cx| {
+            ps.taxonomy.read(cx).lines().to_vec()
         });
         assert_eq!(
             imported_lines, generated_prompts,
@@ -7584,7 +7634,7 @@ mod comfy_shell_tests {
             });
         });
         vcx.run_until_parked();
-        shell_ent.read_with(&vcx, |s, cx| {
+        read_prompt_studio(&shell_ent, &vcx, |s, ps, cx| {
             assert!(
                 s.toasts
                     .items()
@@ -7596,8 +7646,7 @@ mod comfy_shell_tests {
                 s.session.folder_path.is_none(),
                 "Blocked drop must not mutate Desktop Workspace library folder"
             );
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-            let ws_targets = ps.read(cx).workshop.read(cx).target_paths().to_vec();
+            let ws_targets = ps.workshop.read(cx).target_paths().to_vec();
             assert_eq!(
                 ws_targets,
                 vec![normalize_path(&first_img.to_string_lossy())],
@@ -7619,11 +7668,9 @@ mod comfy_shell_tests {
             .exact_match
             .push(synced_tag.clone());
         core.settings.update(next_settings).unwrap();
-        shell_ent.read_with(&vcx, |s, cx| {
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+        read_prompt_studio(&shell_ent, &vcx, |_, ps, cx| {
             assert!(
-                !ps.read(cx)
-                    .ai_composer
+                !ps.ai_composer
                     .read(cx)
                     .workshop_filter()
                     .exact_match
@@ -7634,11 +7681,9 @@ mod comfy_shell_tests {
 
         click_selector(&mut vcx, "prompt-studio-tab-ai-composer");
         assert_prompt_studio_tab(&vcx, PromptStudioTab::AiComposer);
-        shell_ent.read_with(&vcx, |s, cx| {
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+        read_prompt_studio(&shell_ent, &vcx, |_, ps, cx| {
             assert!(
-                ps.read(cx)
-                    .ai_composer
+                ps.ai_composer
                     .read(cx)
                     .workshop_filter()
                     .exact_match
@@ -7661,10 +7706,9 @@ mod comfy_shell_tests {
             });
         });
         vcx.run_until_parked();
-        shell_ent.read_with(&vcx, |s, cx| {
+        read_prompt_studio(&shell_ent, &vcx, |s, ps, cx| {
             assert!(s.session.folder_path.is_none());
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-            let ws_targets = ps.read(cx).workshop.read(cx).target_paths().to_vec();
+            let ws_targets = ps.workshop.read(cx).target_paths().to_vec();
             assert_eq!(ws_targets.len(), 2);
             assert!(ws_targets.contains(&normalize_path(&second_img.to_string_lossy())));
         });
@@ -7696,10 +7740,9 @@ mod comfy_shell_tests {
 
         click_selector(&mut vcx, "prompt-studio-tab-taxonomy");
         assert_prompt_studio_tab(&vcx, PromptStudioTab::TagTaxonomy);
-        shell_ent.read_with(&vcx, |s, cx| {
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+        read_prompt_studio(&shell_ent, &vcx, |_, ps, cx| {
             assert_eq!(
-                ps.read(cx).taxonomy.read(cx).lines(),
+                ps.taxonomy.read(cx).lines(),
                 imported_lines.as_slice(),
                 "Reopening Prompt Studio must preserve prior Tag Taxonomy lines without crashing"
             );
@@ -7710,53 +7753,6 @@ mod comfy_shell_tests {
     fn gpui_test_workshop_send_to_taxonomy_button_click_handoff_without_lease_panic(
         cx: &mut TestAppContext,
     ) {
-        use gpui_kit::Modifiers;
-
-        fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-            let mut out = (data.len() as u32).to_be_bytes().to_vec();
-            out.extend_from_slice(kind);
-            out.extend_from_slice(data);
-            out.extend_from_slice(&[0, 0, 0, 0]);
-            out
-        }
-
-        fn write_png_with_prompt(path: &Path, parameters: &str) {
-            let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
-            let mut ihdr = [0u8; 13];
-            ihdr[0..4].copy_from_slice(&16u32.to_be_bytes());
-            ihdr[4..8].copy_from_slice(&16u32.to_be_bytes());
-            png.extend(png_chunk(b"IHDR", &ihdr));
-            let mut text = b"parameters\0".to_vec();
-            text.extend_from_slice(parameters.as_bytes());
-            png.extend(png_chunk(b"tEXt", &text));
-            png.extend(png_chunk(b"IDAT", &[0u8; 4]));
-            png.extend(png_chunk(b"IEND", &[]));
-            std::fs::write(path, png).unwrap();
-        }
-
-        fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
-            vcx.update(|window, cx| {
-                let _ = window.draw(cx);
-            });
-            vcx.run_until_parked();
-            let bounds = vcx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("expected debug_bounds for `{selector}`"));
-            vcx.simulate_click(bounds.center(), Modifiers::none());
-            vcx.update(|window, cx| {
-                let _ = window.draw(cx);
-            });
-            vcx.run_until_parked();
-        }
-
-        cx.update(gpui_kit::init);
-        cx.executor().allow_parking();
-        cx.update(theme::init_theme);
-        cx.update(ime::bind_ime_text_input_keys);
-        cx.update(selectable_text::ensure_key_bindings);
-        cx.update(app_state::bind_viewer_fixed_keys);
-
-        let app_dir = tempfile::tempdir().unwrap();
         let media_dir = tempfile::tempdir().unwrap();
         let first_img = media_dir.path().join("handoff_source_1.png");
         let second_img = media_dir.path().join("handoff_source_2.png");
@@ -7769,55 +7765,13 @@ mod comfy_shell_tests {
             "1girl, golden eyes, moonlight garden\nSteps: 20, Sampler: Euler a",
         );
 
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
-        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
-        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
-        let ime_flag = Arc::new(AtomicBool::new(false));
-        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
-
-        let (wh, shell_ent) = cx
-            .update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            point(px(0.), px(0.)),
-                            size(px(1280.), px(860.)),
-                        ))),
-                        ..Default::default()
-                    },
-                    cx,
-                    |window, cx| {
-                        let ent = cx.new(|cx| {
-                            ComfyShellApp::new(
-                                Arc::clone(&core),
-                                Arc::clone(&tokio_rt),
-                                Arc::clone(&ai),
-                                None,
-                                None,
-                                ime_flag.clone(),
-                                false,
-                                false,
-                                drop_rx,
-                                window,
-                                cx,
-                            )
-                        });
-                        let weak = ent.downgrade();
-                        cx.intercept_keystrokes(move |event, window, cx| {
-                            if let Some(e) = weak.upgrade() {
-                                handle_comfy_keystroke(&e, event, window, cx);
-                            }
-                        })
-                        .detach();
-                        ent
-                    },
-                )
-            })
-            .unwrap();
-        let mut vcx = VisualTestContext::from_window(wh, cx);
-        vcx.run_until_parked();
+        let PromptStudioShellHarness {
+            _app_dir,
+            _drop_tx,
+            core: _,
+            shell_ent,
+            mut vcx,
+        } = open_prompt_studio_shell_harness(cx);
 
         // 1. Open Prompt Studio on Workshop with no generated results yet.
         vcx.update(|window, cx| {
@@ -7843,21 +7797,14 @@ mod comfy_shell_tests {
 
         // Trigger empty-results Send to Taxonomy path -> informational toast, stay on Workshop, no panic.
         vcx.update(|window, cx| {
-            let ws = shell_ent
-                .read(cx)
-                .prompt_studio
-                .as_ref()
-                .expect("prompt_studio initialized")
-                .read(cx)
-                .workshop
-                .clone();
+            let ws = prompt_studio_entity(&shell_ent, cx).read(cx).workshop.clone();
             ws.update(cx, |ws, cx| {
                 ws.send_results_to_taxonomy(window, cx);
             });
         });
         vcx.run_until_parked();
 
-        shell_ent.read_with(&vcx, |s, cx| {
+        read_prompt_studio(&shell_ent, &vcx, |s, ps, cx| {
             let toast = s
                 .toasts
                 .items()
@@ -7870,10 +7817,9 @@ mod comfy_shell_tests {
                 ActiveOverlay::PromptStudio(PromptStudioTab::Workshop),
                 "empty Send to Taxonomy must stay on Workshop"
             );
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-            assert_eq!(ps.read(cx).active_tab, PromptStudioTab::Workshop);
+            assert_eq!(ps.active_tab, PromptStudioTab::Workshop);
             assert!(
-                ps.read(cx).taxonomy.read(cx).lines().is_empty(),
+                ps.taxonomy.read(cx).lines().is_empty(),
                 "empty Send to Taxonomy must not modify Tag Taxonomy lines"
             );
         });
@@ -7886,52 +7832,34 @@ mod comfy_shell_tests {
         });
         vcx.run_until_parked();
 
-        click_selector(&mut vcx, "ws-run-generate");
-        let gen_deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < gen_deadline {
-            vcx.run_until_parked();
-            let ready = shell_ent.read_with(&vcx, |s, cx| {
-                let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-                !ps.read(cx).workshop.read(cx).generated_prompts().is_empty()
-            });
-            if ready {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-
-        let generated_prompts = shell_ent.read_with(&vcx, |s, cx| {
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
-            ps.read(cx).workshop.read(cx).generated_prompts()
-        });
-        assert!(
-            !generated_prompts.is_empty(),
-            "Workshop must generate prompt results before clicking Send to Taxonomy"
+        let generated_prompts = run_workshop_generate_and_wait(
+            &shell_ent,
+            &mut vcx,
+            "Workshop must generate prompt results before clicking Send to Taxonomy",
         );
 
         // 3. Click the rendered Send to Taxonomy button through GPUI's live mouse hit-test path.
         click_selector(&mut vcx, "ws-send-taxonomy");
 
         // 4. Verify zero lease panic, synchronized overlay/tab transition, cache update, and import.
-        shell_ent.read_with(&vcx, |s, cx| {
+        read_prompt_studio(&shell_ent, &vcx, |s, ps, cx| {
             assert_eq!(
                 s.active_overlay,
                 ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy),
                 "ComfyShellApp::active_overlay must transition to TagTaxonomy after Send to Taxonomy"
             );
-            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
             assert_eq!(
-                ps.read(cx).active_tab,
+                ps.active_tab,
                 PromptStudioTab::TagTaxonomy,
                 "PromptStudioController::active_tab must transition to TagTaxonomy"
             );
             assert_eq!(
-                ps.read(cx).cached_workshop_prompts(),
+                ps.cached_workshop_prompts(),
                 generated_prompts,
                 "shared Workshop prompt cache must contain the transferred prompts"
             );
             assert_eq!(
-                ps.read(cx).taxonomy.read(cx).lines(),
+                ps.taxonomy.read(cx).lines(),
                 generated_prompts.as_slice(),
                 "TaxonomyController must hold the transferred prompt lines"
             );
