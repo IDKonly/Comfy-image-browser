@@ -32,10 +32,6 @@ use crate::tokio_bridge::AppTokioRuntime;
 use crate::views::{ActionSink, ShellViewAction};
 use crate::win32_shell::{self, Win32WindowParent};
 
-pub fn render_open_folder_dialog_placeholder() -> impl IntoElement {
-    div().child("OpenFolderDialog")
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FolderSource {
     Nas,
