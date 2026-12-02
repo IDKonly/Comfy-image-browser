@@ -30,7 +30,9 @@ if defined CARGO_TARGET_DIR (
 )
 
 :maybe_pause
-if /i "%COMFYVIEW_NO_PAUSE%"=="1" goto :done
+if not defined COMFYVIEW_NO_PAUSE goto :check_ci
+if /i "%COMFYVIEW_NO_PAUSE: =%"=="1" goto :done
+:check_ci
 if defined CI goto :done
 pause
 :done

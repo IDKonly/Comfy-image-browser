@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 from tests.e2e.fixtures.generator import make_a1111_png, make_corrupt, make_png
-from tests.e2e.lib.oracles import SettingsOracle, SqliteV3Oracle
+from tests.e2e.lib.oracles import SettingsOracle, SqliteV3Oracle, wait_for_gpui_ready
 from tests.e2e.lib.targets import TargetConfigError, TargetInfo, TargetNotReadyError, TargetRegistry, _exe_name
 from tests.e2e.lib.workspace import TempWorkspace, e2e_test, repo_root
 
@@ -122,66 +122,78 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
             # (a) Empty directory
             empty_dir = ws.library_dir / "empty"
             empty_dir.mkdir(parents=True, exist_ok=True)
+            norm_empty = str(empty_dir).replace("\\", "/")
             out1 = ws.temp_dir / "fa9_empty.out"
             err1 = ws.temp_dir / "fa9_empty.err"
             with out1.open("wb") as o1, err1.open("wb") as e1:
                 p1 = ws.spawn([str(gpui.path), str(empty_dir)], env=ws.env(), stdout=o1, stderr=e1)
-            settings_file = ws.app_data_dir / "settings.json"
-            db_path = ws.app_data_dir / ".image_manager_v3.db"
-            deadline = time.monotonic() + 20.0
-            ready1 = False
-            while time.monotonic() < deadline:
-                rc1 = p1.poll()
-                if rc1 is not None and rc1 != 0:
-                    self.fail(f"GPUI crashed on empty dir ({rc1}): {err1.read_text(encoding='utf-8', errors='replace')}")
-                if settings_file.is_file() and db_path.is_file():
-                    try:
-                        with SqliteV3Oracle(db_path, timeout=1.0) as oracle:
-                            mode_row = oracle.conn.execute("PRAGMA journal_mode").fetchone()
-                            mode = str(mode_row[0]).lower() if mode_row else ""
-                            oracle.conn.execute("SELECT COUNT(*) FROM images").fetchone()
-                            if mode == "wal":
-                                ready1 = True
-                                break
-                    except sqlite3.OperationalError:
-                        pass
-                time.sleep(0.15)
-            self.assertTrue(ready1, "Timed out waiting for GPUI empty-dir settings.json and WAL schema init")
+            wait_for_gpui_ready(
+                p1,
+                ws.app_data_dir,
+                err_log=err1,
+                out_log=out1,
+                settings_pred=lambda d: norm_empty in d.get("session", {}).get("recentFolders", []),
+            )
             ws.tracker.terminate(p1)
 
             # (b) Directory containing corrupt media files
             corrupt_dir = ws.library_dir / "corrupt"
             corrupt_dir.mkdir(parents=True, exist_ok=True)
+            norm_corrupt = str(corrupt_dir).replace("\\", "/")
             (corrupt_dir / "zero.png").write_bytes(make_corrupt("empty"))
             (corrupt_dir / "bad_crc.png").write_bytes(make_corrupt("bad_crc_png"))
             (corrupt_dir / "bad.webp").write_bytes(make_corrupt("truncated_webp_riff_mismatch"))
             (corrupt_dir / "fake.png").write_bytes(make_corrupt("misnamed_jpeg_as_png"))
 
+            app_data_b = ws.root / "app_data_corrupt"
+            app_data_b.mkdir(parents=True, exist_ok=True)
             out2 = ws.temp_dir / "fa9_corrupt.out"
             err2 = ws.temp_dir / "fa9_corrupt.err"
             with out2.open("wb") as o2, err2.open("wb") as e2:
-                p2 = ws.spawn([str(gpui.path), str(corrupt_dir)], env=ws.env(), stdout=o2, stderr=e2)
-            time.sleep(1.0)
-            rc2 = p2.poll()
-            if rc2 is not None and rc2 != 0:
-                self.fail(f"GPUI crashed on corrupt dir ({rc2}): {err2.read_text(encoding='utf-8', errors='replace')}")
+                p2 = ws.spawn(
+                    [str(gpui.path), str(corrupt_dir)],
+                    env=ws.env({"COMFYVIEW_APP_DATA_DIR": str(app_data_b)}),
+                    stdout=o2,
+                    stderr=e2,
+                )
+            wait_for_gpui_ready(
+                p2,
+                app_data_b,
+                err_log=err2,
+                out_log=out2,
+                settings_pred=lambda d: norm_corrupt in d.get("session", {}).get("recentFolders", []),
+            )
             ws.tracker.terminate(p2)
+            err2_txt = err2.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn("panicked at", err2_txt.lower(), err2_txt)
 
             # (c) Missing directory path boundary -> must not panic
             missing_dir = ws.library_dir / "does_not_exist_xyz"
+            app_data_c = ws.root / "app_data_missing"
+            app_data_c.mkdir(parents=True, exist_ok=True)
             out3 = ws.temp_dir / "fa9_missing.out"
             err3 = ws.temp_dir / "fa9_missing.err"
             with out3.open("wb") as o3, err3.open("wb") as e3:
-                p3 = ws.spawn([str(gpui.path), str(missing_dir)], env=ws.env(), stdout=o3, stderr=e3)
-            time.sleep(0.8)
+                p3 = ws.spawn(
+                    [str(gpui.path), str(missing_dir)],
+                    env=ws.env({"COMFYVIEW_APP_DATA_DIR": str(app_data_c)}),
+                    stdout=o3,
+                    stderr=e3,
+                )
+            settings_c = wait_for_gpui_ready(
+                p3,
+                app_data_c,
+                err_log=err3,
+                out_log=out3,
+                settings_pred=lambda d: isinstance(d.get("session", {}).get("recentFolders", []), list),
+            )
             ws.tracker.terminate(p3)
             err3_txt = err3.read_text(encoding="utf-8", errors="replace")
             self.assertNotIn("panicked at", err3_txt.lower(), err3_txt)
+            self.assertEqual(settings_c.get("session", {}).get("recentFolders", []), [])
 
-            db_path = ws.app_data_dir / ".image_manager_v3.db"
-            if db_path.is_file():
-                with SqliteV3Oracle(db_path) as oracle:
-                    _assert_comfy_v3_schema(self, oracle)
+            with SqliteV3Oracle(app_data_c / ".image_manager_v3.db") as oracle:
+                _assert_comfy_v3_schema(self, oracle)
 
     def test_t2_fa9_02_gpui_compare_four_up_slot_clear_and_threshold_change(self) -> None:
         gpui = TargetRegistry().require("gpui-app")
@@ -289,6 +301,7 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
                 make_a1111_png(positive="1girl, 별빛 밤하늘, 한글 테스트", chunk_type="iTXt")
             )
 
+            norm_ko = str(ko_dir).replace("\\", "/")
             out_log = ws.temp_dir / "fa9_unicode.out"
             err_log = ws.temp_dir / "fa9_unicode.err"
             with out_log.open("wb") as o_f, err_log.open("wb") as e_f:
@@ -299,13 +312,19 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
                     stdout=o_f,
                     stderr=e_f,
                 )
-            time.sleep(1.2)
+            wait_for_gpui_ready(
+                proc,
+                ws.app_data_dir,
+                err_log=err_log,
+                out_log=out_log,
+                min_images=1,
+                settings_pred=lambda d: norm_ko in d.get("session", {}).get("recentFolders", []),
+            )
             ws.tracker.terminate(proc)
 
             err_txt = err_log.read_text(encoding="utf-8", errors="replace")
             self.assertNotIn("panicked at", err_txt.lower(), err_txt)
-            if (ws.app_data_dir / "settings.json").is_file():
-                SettingsOracle(ws.app_data_dir).assert_no_plaintext_secrets()
+            SettingsOracle(ws.app_data_dir).assert_no_plaintext_secrets()
 
     def test_t2_fa9_04_gpui_modal_escape_and_shortcut_guard_isolation(self) -> None:
         gpui = TargetRegistry().require("gpui-app")
@@ -433,10 +452,12 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
 
         with TempWorkspace() as ws:
             custom_target = ws.root / "custom_target_test"
+            raw_jobs = os.environ.get("CARGO_BUILD_JOBS", "").strip()
+            bounded_jobs = str(min(int(raw_jobs), 4)) if raw_jobs.isdigit() and int(raw_jobs) > 0 else "4"
             chk = subprocess.run(
                 [str(cargo.path), "check", "--tests", "-p", "comfy-core"],
                 cwd=str(root),
-                env=_cargo_env(ws, {"CARGO_TARGET_DIR": str(custom_target)}),
+                env=_cargo_env(ws, {"CARGO_TARGET_DIR": str(custom_target), "CARGO_BUILD_JOBS": bounded_jobs}),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -483,3 +504,123 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
                     os.environ.pop("COMFYVIEW_E2E_GPUI_BIN", None)
                 else:
                     os.environ["COMFYVIEW_E2E_GPUI_BIN"] = old_override
+
+    def test_t2_fa9_07_launcher_batch_scripts_trim_no_pause_trailing_whitespace(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Windows batch launcher pause semantics are Windows-only")
+
+        root = repo_root()
+        system32 = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
+        base_env = os.environ.copy()
+        for key in list(base_env):
+            if key.upper() in ("CI", "COMFYVIEW_NO_PAUSE", "PATH"):
+                base_env.pop(key, None)
+        base_env["PATH"] = system32
+
+        pause_probe = subprocess.run(
+            ["cmd.exe", "/d", "/c", "chcp 65001 > nul & pause"],
+            cwd=str(root),
+            env=base_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
+            check=False,
+        )
+        pause_prompt = pause_probe.stdout.strip()
+        self.assertTrue(pause_prompt, f"Failed to probe Windows pause prompt: {pause_probe!r}")
+
+        with TempWorkspace() as ws:
+            for script_name in ("build.bat", "run.bat"):
+                self.assertTrue((root / script_name).is_file(), f"Missing {script_name}")
+
+                # 1. Trailing whitespace from `set COMFYVIEW_NO_PAUSE=1 && call ...` must NOT block on `pause`
+                out_log = ws.temp_dir / f"{script_name}_no_pause.out"
+                err_log = ws.temp_dir / f"{script_name}_no_pause.err"
+                with out_log.open("wb") as o_f, err_log.open("wb") as e_f:
+                    proc = ws.spawn(
+                        ["cmd.exe", "/d", "/c", f"set COMFYVIEW_NO_PAUSE=1 && call {script_name}"],
+                        cwd=root,
+                        env=base_env,
+                        stdin=subprocess.PIPE,
+                        stdout=o_f,
+                        stderr=e_f,
+                    )
+                try:
+                    try:
+                        rc = proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired as exc:
+                        ws.tracker.terminate(proc)
+                        self.fail(
+                            f"{script_name} blocked on pause with trailing-whitespace COMFYVIEW_NO_PAUSE='1 ': {exc}"
+                        )
+                finally:
+                    if proc.stdin is not None:
+                        try:
+                            proc.stdin.close()
+                        except OSError:
+                            pass
+
+                stdout_txt = out_log.read_text(encoding="utf-8", errors="replace")
+                stderr_txt = err_log.read_text(encoding="utf-8", errors="replace")
+                self.assertEqual(
+                    rc,
+                    1,
+                    f"{script_name} expected exit code 1 when cargo is absent, got {rc}\nstdout={stdout_txt}\nstderr={stderr_txt}",
+                )
+                self.assertNotIn(
+                    pause_prompt,
+                    stdout_txt,
+                    f"{script_name} unexpectedly reached pause with COMFYVIEW_NO_PAUSE='1 ':\n{stdout_txt}",
+                )
+
+                # 2. Non-'1' value (with trailing whitespace) must still reach `pause`
+                env_zero = dict(base_env, COMFYVIEW_NO_PAUSE="0 ")
+                proc_zero = subprocess.run(
+                    ["cmd.exe", "/d", "/c", f"call {script_name}"],
+                    cwd=str(root),
+                    env=env_zero,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5.0,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc_zero.returncode,
+                    1,
+                    f"{script_name} with COMFYVIEW_NO_PAUSE='0 ' expected exit 1, got {proc_zero.returncode}",
+                )
+                self.assertIn(
+                    pause_prompt,
+                    proc_zero.stdout,
+                    f"{script_name} with COMFYVIEW_NO_PAUSE='0 ' skipped interactive pause:\n{proc_zero.stdout}",
+                )
+
+                # 3. Unset COMFYVIEW_NO_PAUSE must also reach `pause` cleanly
+                proc_unset = subprocess.run(
+                    ["cmd.exe", "/d", "/c", f"call {script_name}"],
+                    cwd=str(root),
+                    env=base_env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5.0,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc_unset.returncode,
+                    1,
+                    f"{script_name} with unset COMFYVIEW_NO_PAUSE expected exit 1, got {proc_unset.returncode}",
+                )
+                self.assertIn(
+                    pause_prompt,
+                    proc_unset.stdout,
+                    f"{script_name} with unset COMFYVIEW_NO_PAUSE skipped interactive pause:\n{proc_unset.stdout}",
+                )

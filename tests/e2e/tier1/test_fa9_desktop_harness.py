@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from tests.e2e.fixtures.generator import make_a1111_png, make_comfy_png
-from tests.e2e.lib.oracles import SettingsOracle, SqliteV3Oracle
+from tests.e2e.lib.oracles import SettingsOracle, SqliteV3Oracle, wait_for_gpui_ready
 from tests.e2e.lib.targets import TargetInfo, TargetRegistry
 from tests.e2e.lib.workspace import TempWorkspace, e2e_test, repo_root
 
@@ -337,18 +337,13 @@ class TestFa9DesktopHarness(unittest.TestCase):
                     stderr=err_f,
                 )
 
-            settings_file = ws.app_data_dir / "settings.json"
-            db_file = ws.app_data_dir / ".image_manager_v3.db"
-            deadline = time.monotonic() + 20.0
-            while time.monotonic() < deadline:
-                if settings_file.is_file() and db_file.is_file():
-                    break
-                rc = proc.poll()
-                if rc is not None and rc != 0:
-                    raise AssertionError(
-                        f"gpui-app crashed ({rc}): {err_log.read_text(encoding='utf-8', errors='replace')}"
-                    )
-                time.sleep(0.15)
+            wait_for_gpui_ready(
+                proc,
+                ws.app_data_dir,
+                err_log=err_log,
+                out_log=out_log,
+                settings_pred=lambda d: norm_lib in d.get("session", {}).get("recentFolders", []),
+            )
             ws.tracker.terminate(proc)
 
             oracle = SettingsOracle(ws.app_data_dir)
