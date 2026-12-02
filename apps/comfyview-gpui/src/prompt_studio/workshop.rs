@@ -4730,6 +4730,7 @@ impl WorkshopController {
                             .gap_2()
                             .child(
                                 Button::new("ws-run-generate")
+                                    .debug_selector(|| "ws-run-generate".to_string())
                                     .small()
                                     .primary()
                                     .disabled(self.generating || !has_input)

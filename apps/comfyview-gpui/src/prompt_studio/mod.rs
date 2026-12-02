@@ -36,6 +36,15 @@ fn tab_index(tab: PromptStudioTab) -> usize {
         .unwrap_or(0)
 }
 
+fn tab_debug_selector(tab: PromptStudioTab) -> &'static str {
+    match tab {
+        PromptStudioTab::Workshop => "prompt-studio-tab-workshop",
+        PromptStudioTab::TagTaxonomy => "prompt-studio-tab-taxonomy",
+        PromptStudioTab::Recombiner => "prompt-studio-tab-recombiner",
+        PromptStudioTab::AiComposer => "prompt-studio-tab-ai-composer",
+    }
+}
+
 /// Persistent `Prompt Studio` panel controller hosting `Workshop`, `Tag Taxonomy`, `Recombiner`,
 /// and `AI Composer`.
 pub struct PromptStudioController {
@@ -203,6 +212,13 @@ impl PromptStudioController {
         });
     }
 
+    pub fn cached_workshop_prompts(&self) -> Vec<String> {
+        self.workshop_prompts_cache
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
     pub fn is_workshop_modal_open(&self, cx: &App) -> bool {
         self.workshop.read(cx).has_open_modal()
     }
@@ -247,25 +263,30 @@ impl Focusable for PromptStudioController {
 }
 
 impl Render for PromptStudioController {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.active_tab;
+        let sink_tabs = Rc::clone(&self.sink);
         let sink_close = Rc::clone(&self.sink);
 
         let tabs = TabBar::new("prompt-studio-tabs")
             .segmented()
             .small()
             .selected_index(tab_index(active_tab))
-            .children(PromptStudioTab::ALL.iter().map(|t| Tab::new().label(t.label())))
-            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+            .children(PromptStudioTab::ALL.iter().map(|&t| {
+                let selector = tab_debug_selector(t);
+                Tab::new()
+                    .label(t.label())
+                    .debug_selector(move || selector.to_string())
+            }))
+            .on_click(move |ix: &usize, window, cx| {
                 if let Some(&tab) = PromptStudioTab::ALL.get(*ix) {
-                    this.set_active_tab(tab, cx);
-                    (this.sink)(
+                    sink_tabs(
                         ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(tab)),
                         window,
                         cx,
                     );
                 }
-            }));
+            });
 
         let header = div()
             .flex()
@@ -292,6 +313,7 @@ impl Render for PromptStudioController {
             )
             .child(
                 Button::new("close-prompt-studio")
+                    .debug_selector(|| "close-prompt-studio".to_string())
                     .xsmall()
                     .with_variant(ButtonVariant::Ghost)
                     .label("Close (Esc)")
