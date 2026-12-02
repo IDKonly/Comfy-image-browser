@@ -53,6 +53,7 @@ from tests.e2e.lib.oracles import (  # noqa: E402
     OracleError,
     SettingsOracle,
     SqliteV3Oracle,
+    wait_for_gpui_ready,
 )
 from tests.e2e.lib.process_utils import (  # noqa: E402
     IS_WINDOWS,
@@ -950,6 +951,41 @@ class TestOracles(unittest.TestCase):
                         with self.assertRaises(OracleError):
                             oracle.assert_v3_schema()
 
+    def test_wait_for_gpui_ready_handles_zero_exit(self) -> None:
+        with TempWorkspace() as ws:
+            # Premature rc=0 before settings/DB exist must fail fast instead of waiting for timeout.
+            proc_premature = ws.spawn([sys.executable, "-c", "import sys; sys.exit(0)"])
+            proc_premature.wait(timeout=5.0)
+            t0 = time.monotonic()
+            with self.assertRaises(AssertionError) as ctx:
+                wait_for_gpui_ready(proc_premature, ws.app_data_dir, timeout=10.0, poll_interval=0.1)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 2.0, f"Expected fail-fast on rc=0, took {elapsed:.2f}s")
+            self.assertIn("exited prematurely (rc=0) before readiness", str(ctx.exception))
+
+            # Clean rc=0 AFTER settings.json + WAL DB are ready must return the parsed settings dict.
+            (ws.app_data_dir / "settings.json").write_text(
+                json.dumps({"session": {"recentFolders": ["C:/ready"]}}),
+                encoding="utf-8",
+            )
+            db_path = ws.app_data_dir / ".image_manager_v3.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(self._v3_ddl())
+            conn.commit()
+            conn.close()
+
+            proc_ready = ws.spawn([sys.executable, "-c", "import sys; sys.exit(0)"])
+            proc_ready.wait(timeout=5.0)
+            data = wait_for_gpui_ready(
+                proc_ready,
+                ws.app_data_dir,
+                timeout=5.0,
+                poll_interval=0.1,
+                settings_pred=lambda d: "C:/ready" in d.get("session", {}).get("recentFolders", []),
+            )
+            self.assertEqual(data["session"]["recentFolders"], ["C:/ready"])
+
     def test_sqlite_v3_oracle_rejects_orphans_in_prompts_raw_and_fts(self) -> None:
         with TempWorkspace() as ws:
             orphan_sql = {
@@ -1569,12 +1605,7 @@ class TestRepositoryGuardrails(unittest.TestCase):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text(content, encoding="utf-8")
 
-            orig_root = check_guardrails.REPO_ROOT
-            check_guardrails.REPO_ROOT = ws.root
-            try:
-                return check_guardrails.check_rust_stubs_and_sockets()
-            finally:
-                check_guardrails.REPO_ROOT = orig_root
+            return check_guardrails.check_rust_stubs_and_sockets(repo_root=ws.root)
 
     def test_guardrail_rejects_tokio_bind_in_nas_feed(self) -> None:
         errors = self._run_socket_check_on_tree(
@@ -1613,15 +1644,42 @@ class TestRepositoryGuardrails(unittest.TestCase):
                     "    }\n"
                     "}\n"
                 ),
+                "crates/prompt-engine/src/module_import.rs": (
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    use tokio::net;\n"
+                    "    async fn helper() {\n"
+                    "        let _ok = std::net::TcpListener::bind(\"127.0.0.1:0\").unwrap();\n"
+                    "        let _bad = net::TcpListener::bind(\"127.0.0.1:0\").await.unwrap();\n"
+                    "    }\n"
+                    "}\n"
+                ),
+                "crates/prompt-engine/src/alias_import.rs": (
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    use tokio::net::TcpListener as TokioListener;\n"
+                    "    async fn helper() {\n"
+                    "        let _bad = TokioListener::bind(\"127.0.0.1:0\").await.unwrap();\n"
+                    "    }\n"
+                    "}\n"
+                ),
             }
         )
-        self.assertEqual(len(errors), 2, f"Expected 2 socket violations, got: {errors}")
+        self.assertEqual(len(errors), 4, f"Expected 4 socket violations, got: {errors}")
         self.assertTrue(
             any("[socket] crates/prompt-engine/src/direct_import.rs:5" in e for e in errors),
             errors,
         )
         self.assertTrue(
             any("[socket] crates/prompt-engine/src/brace_import.rs:8" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("[socket] crates/prompt-engine/src/module_import.rs:6" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("[socket] crates/prompt-engine/src/alias_import.rs:5" in e for e in errors),
             errors,
         )
 

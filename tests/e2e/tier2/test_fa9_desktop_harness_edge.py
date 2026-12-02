@@ -576,51 +576,31 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
                     f"{script_name} unexpectedly reached pause with COMFYVIEW_NO_PAUSE='1 ':\n{stdout_txt}",
                 )
 
-                # 2. Non-'1' value (with trailing whitespace) must still reach `pause`
-                env_zero = dict(base_env, COMFYVIEW_NO_PAUSE="0 ")
-                proc_zero = subprocess.run(
-                    ["cmd.exe", "/d", "/c", f"call {script_name}"],
-                    cwd=str(root),
-                    env=env_zero,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5.0,
-                    check=False,
-                )
-                self.assertEqual(
-                    proc_zero.returncode,
-                    1,
-                    f"{script_name} with COMFYVIEW_NO_PAUSE='0 ' expected exit 1, got {proc_zero.returncode}",
-                )
-                self.assertIn(
-                    pause_prompt,
-                    proc_zero.stdout,
-                    f"{script_name} with COMFYVIEW_NO_PAUSE='0 ' skipped interactive pause:\n{proc_zero.stdout}",
-                )
-
-                # 3. Unset COMFYVIEW_NO_PAUSE must also reach `pause` cleanly
-                proc_unset = subprocess.run(
-                    ["cmd.exe", "/d", "/c", f"call {script_name}"],
-                    cwd=str(root),
-                    env=base_env,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5.0,
-                    check=False,
-                )
-                self.assertEqual(
-                    proc_unset.returncode,
-                    1,
-                    f"{script_name} with unset COMFYVIEW_NO_PAUSE expected exit 1, got {proc_unset.returncode}",
-                )
-                self.assertIn(
-                    pause_prompt,
-                    proc_unset.stdout,
-                    f"{script_name} with unset COMFYVIEW_NO_PAUSE skipped interactive pause:\n{proc_unset.stdout}",
-                )
+                # 2 & 3. Non-'1' value (with trailing whitespace) and unset COMFYVIEW_NO_PAUSE must still reach `pause`
+                for label, case_env in (
+                    ("COMFYVIEW_NO_PAUSE='0 '", dict(base_env, COMFYVIEW_NO_PAUSE="0 ")),
+                    ("unset COMFYVIEW_NO_PAUSE", base_env),
+                ):
+                    with self.subTest(script=script_name, case=label):
+                        proc_pause = subprocess.run(
+                            ["cmd.exe", "/d", "/c", f"call {script_name}"],
+                            cwd=str(root),
+                            env=case_env,
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=5.0,
+                            check=False,
+                        )
+                        self.assertEqual(
+                            proc_pause.returncode,
+                            1,
+                            f"{script_name} with {label} expected exit 1, got {proc_pause.returncode}",
+                        )
+                        self.assertIn(
+                            pause_prompt,
+                            proc_pause.stdout,
+                            f"{script_name} with {label} skipped interactive pause:\n{proc_pause.stdout}",
+                        )

@@ -40,6 +40,13 @@ pub use workshop::{
 };
 
 #[cfg(test)]
+pub(crate) fn bind_test_loopback_listener() -> tokio::net::TcpListener {
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std_listener.set_nonblocking(true).unwrap();
+    tokio::net::TcpListener::from_std(std_listener).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::normalize_path;
 
