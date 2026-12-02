@@ -99,17 +99,22 @@ impl PromptStudioController {
         let workshop_prompts_cache =
             Arc::new(RwLock::new(workshop.read(cx).generated_prompts()));
 
-        // Wire Workshop -> Tag Taxonomy ("Send to Taxonomy")
-        let weak_self = cx.entity().downgrade();
+        // Wire Workshop -> Tag Taxonomy ("Send to Taxonomy") without re-entering
+        // WorkshopController or PromptStudioController entity leases.
+        let cache_for_send = Arc::clone(&workshop_prompts_cache);
         let tax_for_send = taxonomy.clone();
+        let sink_for_send = Rc::clone(&sink);
         workshop.update(cx, |ws, _| {
-            ws.set_send_to_taxonomy_handler(Arc::new(move |prompts, window, cx| {
+            ws.set_send_to_taxonomy_handler(Rc::new(move |prompts, window, cx| {
+                if let Ok(mut guard) = cache_for_send.write() {
+                    *guard = prompts.clone();
+                }
                 tax_for_send.update(cx, |tax, cx| {
                     tax.import_prompts(prompts, "Workshop", window, cx);
                 });
-                let _ = weak_self.update(cx, |this, cx| {
-                    this.set_active_tab(PromptStudioTab::TagTaxonomy, cx);
-                    (this.sink)(
+                let sink_for_defer = Rc::clone(&sink_for_send);
+                window.defer(cx, move |window, cx| {
+                    sink_for_defer(
                         ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
                             PromptStudioTab::TagTaxonomy,
                         )),
