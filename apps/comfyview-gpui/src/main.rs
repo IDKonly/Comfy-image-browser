@@ -7705,4 +7705,244 @@ mod comfy_shell_tests {
             );
         });
     }
+
+    #[gpui_kit::test]
+    fn gpui_test_workshop_send_to_taxonomy_button_click_handoff_without_lease_panic(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::Modifiers;
+
+        fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = (data.len() as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out
+        }
+
+        fn write_png_with_prompt(path: &Path, parameters: &str) {
+            let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+            let mut ihdr = [0u8; 13];
+            ihdr[0..4].copy_from_slice(&16u32.to_be_bytes());
+            ihdr[4..8].copy_from_slice(&16u32.to_be_bytes());
+            png.extend(png_chunk(b"IHDR", &ihdr));
+            let mut text = b"parameters\0".to_vec();
+            text.extend_from_slice(parameters.as_bytes());
+            png.extend(png_chunk(b"tEXt", &text));
+            png.extend(png_chunk(b"IDAT", &[0u8; 4]));
+            png.extend(png_chunk(b"IEND", &[]));
+            std::fs::write(path, png).unwrap();
+        }
+
+        fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("expected debug_bounds for `{selector}`"));
+            vcx.simulate_click(bounds.center(), Modifiers::none());
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+        }
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let media_dir = tempfile::tempdir().unwrap();
+        let first_img = media_dir.path().join("handoff_source_1.png");
+        let second_img = media_dir.path().join("handoff_source_2.png");
+        write_png_with_prompt(
+            &first_img,
+            "1girl, silver hair, cathedral, stained glass\nNegative prompt: blurry\nSteps: 20, Sampler: Euler a",
+        );
+        write_png_with_prompt(
+            &second_img,
+            "1girl, golden eyes, moonlight garden\nSteps: 20, Sampler: Euler a",
+        );
+
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1280.), px(860.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        // 1. Open Prompt Studio on Workshop with no generated results yet.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::Workshop,
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.run_until_parked();
+
+        assert!(
+            vcx.debug_bounds("ws-send-taxonomy").is_none(),
+            "ws-send-taxonomy button is only rendered once Workshop has generated results"
+        );
+
+        // Trigger empty-results Send to Taxonomy path -> informational toast, stay on Workshop, no panic.
+        vcx.update(|window, cx| {
+            let ws = shell_ent
+                .read(cx)
+                .prompt_studio
+                .as_ref()
+                .expect("prompt_studio initialized")
+                .read(cx)
+                .workshop
+                .clone();
+            ws.update(cx, |ws, cx| {
+                ws.send_results_to_taxonomy(window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |s, cx| {
+            let toast = s
+                .toasts
+                .items()
+                .back()
+                .expect("empty Send to Taxonomy must emit an informational toast");
+            assert_eq!(toast.level, ToastLevel::Info);
+            assert_eq!(toast.message, "Generate prompts first");
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::PromptStudio(PromptStudioTab::Workshop),
+                "empty Send to Taxonomy must stay on Workshop"
+            );
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            assert_eq!(ps.read(cx).active_tab, PromptStudioTab::Workshop);
+            assert!(
+                ps.read(cx).taxonomy.read(cx).lines().is_empty(),
+                "empty Send to Taxonomy must not modify Tag Taxonomy lines"
+            );
+        });
+
+        // 2. Drop prompted PNGs into Workshop and generate results via live ws-run-generate click.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.accept_dropped_paths(vec![first_img.clone(), second_img.clone()], window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        click_selector(&mut vcx, "ws-run-generate");
+        let gen_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < gen_deadline {
+            vcx.run_until_parked();
+            let ready = shell_ent.read_with(&vcx, |s, cx| {
+                let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+                !ps.read(cx).workshop.read(cx).generated_prompts().is_empty()
+            });
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        let generated_prompts = shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            ps.read(cx).workshop.read(cx).generated_prompts()
+        });
+        assert!(
+            !generated_prompts.is_empty(),
+            "Workshop must generate prompt results before clicking Send to Taxonomy"
+        );
+
+        // 3. Click the rendered Send to Taxonomy button through GPUI's live mouse hit-test path.
+        click_selector(&mut vcx, "ws-send-taxonomy");
+
+        // 4. Verify zero lease panic, synchronized overlay/tab transition, cache update, and import.
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy),
+                "ComfyShellApp::active_overlay must transition to TagTaxonomy after Send to Taxonomy"
+            );
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            assert_eq!(
+                ps.read(cx).active_tab,
+                PromptStudioTab::TagTaxonomy,
+                "PromptStudioController::active_tab must transition to TagTaxonomy"
+            );
+            assert_eq!(
+                ps.read(cx).cached_workshop_prompts(),
+                generated_prompts,
+                "shared Workshop prompt cache must contain the transferred prompts"
+            );
+            assert_eq!(
+                ps.read(cx).taxonomy.read(cx).lines(),
+                generated_prompts.as_slice(),
+                "TaxonomyController must hold the transferred prompt lines"
+            );
+            assert!(
+                s.toasts
+                    .items()
+                    .back()
+                    .is_some_and(|t| t.level == ToastLevel::Success
+                        && t.message.contains("from Workshop")),
+                "Send to Taxonomy must emit the Workshop import success toast"
+            );
+        });
+    }
 }

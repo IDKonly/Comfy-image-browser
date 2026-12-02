@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1560,7 +1561,7 @@ pub struct WorkshopController {
     core: Arc<CoreServices>,
     tokio_rt: Arc<AppTokioRuntime>,
     sink: ActionSink,
-    on_send_to_taxonomy: Option<Arc<dyn Fn(Vec<String>, &mut Window, &mut App) + Send + Sync>>,
+    on_send_to_taxonomy: Option<Rc<dyn Fn(Vec<String>, &mut Window, &mut App) + 'static>>,
 
     // Viewer context
     viewer_folder: Option<String>,
@@ -2114,7 +2115,7 @@ impl WorkshopController {
 
     pub fn set_send_to_taxonomy_handler(
         &mut self,
-        cb: Arc<dyn Fn(Vec<String>, &mut Window, &mut App) + Send + Sync>,
+        cb: Rc<dyn Fn(Vec<String>, &mut Window, &mut App) + 'static>,
     ) {
         self.on_send_to_taxonomy = Some(cb);
     }
@@ -3246,7 +3247,7 @@ impl WorkshopController {
         .detach();
     }
 
-    fn send_results_to_taxonomy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn send_results_to_taxonomy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ordered_results.is_empty() {
             self.emit_toast("Generate prompts first", ToastLevel::Info, window, cx);
             return;
@@ -4888,6 +4889,7 @@ impl WorkshopController {
                                 )
                                 .child(
                                     Button::new("ws-send-taxonomy")
+                                        .debug_selector(|| "ws-send-taxonomy".to_string())
                                         .xsmall()
                                         .primary()
                                         .label("Send to Taxonomy")
