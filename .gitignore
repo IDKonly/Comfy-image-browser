@@ -30,11 +30,9 @@ target_*/
 experiments/preference-lab/target/
 
 # Local agent docs
-gemini.md
 agent.md
 claude.md
 project.md
-progress.md
 
 # Test & Python caches
 test/*.txt

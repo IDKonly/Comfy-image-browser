@@ -1255,6 +1255,43 @@ class TestTargetsAndTagging(unittest.TestCase):
                 if old_port is not None:
                     os.environ["SCCACHE_SERVER_PORT"] = old_port
 
+    def test_target_registry_worktree_gitfile_falls_back_to_main_repo_target(self) -> None:
+        with TempWorkspace() as ws:
+            main_repo = ws.root / "main_repo"
+            wt_gitdir = main_repo / ".git" / "worktrees" / "wt1"
+            wt_gitdir.mkdir(parents=True, exist_ok=True)
+            (wt_gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+
+            exe = _exe_name("comfyview-gpui")
+            shared_bin = main_repo / "target" / "release" / exe
+            shared_bin.parent.mkdir(parents=True, exist_ok=True)
+            shared_bin.write_bytes(b"shared-worktree-release-bin")
+
+            wt_root = ws.root / "linked_worktree"
+            gpui_manifest = wt_root / "apps" / "comfyview-gpui" / "Cargo.toml"
+            gpui_manifest.parent.mkdir(parents=True, exist_ok=True)
+            gpui_manifest.write_text('[package]\nname = "comfyview-gpui"\n', encoding="utf-8")
+
+            old_td = os.environ.pop("COMFYVIEW_E2E_CARGO_TARGET_DIR", None)
+            old_gpui = os.environ.pop("COMFYVIEW_E2E_GPUI_BIN", None)
+            try:
+                # Without a `.git` file, synthetic directories must stay awaiting_build.
+                reg_plain = TargetRegistry(wt_root)
+                self.assertEqual(reg_plain.get("gpui-app", refresh=True).status, "awaiting_build")
+
+                # With a linked worktree `.git` file, fallback discovers main repo's built binary.
+                (wt_root / ".git").write_text(f"gitdir: {wt_gitdir}\n", encoding="utf-8")
+                reg_wt = TargetRegistry(wt_root)
+                info = reg_wt.get("gpui-app", refresh=True)
+                self.assertEqual(info.status, "ready")
+                self.assertEqual(info.source, "worktree_shared_target")
+                self.assertEqual(info.path, shared_bin.resolve())
+            finally:
+                if old_td is not None:
+                    os.environ["COMFYVIEW_E2E_CARGO_TARGET_DIR"] = old_td
+                if old_gpui is not None:
+                    os.environ["COMFYVIEW_E2E_GPUI_BIN"] = old_gpui
+
     @contextlib.contextmanager
     def _fake_tier1_runner(
         self,
@@ -1709,6 +1746,110 @@ class TestRepositoryGuardrails(unittest.TestCase):
             }
         )
         self.assertEqual(errors, [], f"Expected zero violations, got: {errors}")
+
+    def test_guardrail_rejects_markdown_link_to_untracked_or_gitignored_file(self) -> None:
+        import scripts.check_guardrails as check_guardrails
+
+        with TempWorkspace() as ws:
+            repo = ws.root / "repo"
+            repo.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+            (repo / ".gitignore").write_text("gemini.md\n", encoding="utf-8")
+            (repo / "GEMINI.md").write_text("# Local Context\n", encoding="utf-8")
+            (repo / "AGENTS.md").write_text(
+                "# Agent\n- See [GEMINI.md](./GEMINI.md)\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                ["git", "add", ".gitignore", "AGENTS.md"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+            )
+
+            errors_untracked = check_guardrails.check_markdown_links(repo_root=repo)
+            self.assertEqual(
+                len(errors_untracked),
+                1,
+                f"Expected 1 untracked link violation, got: {errors_untracked}",
+            )
+            self.assertIn("untracked/gitignored repo path", errors_untracked[0])
+            self.assertIn("AGENTS.md:2", errors_untracked[0])
+
+            # Un-ignore and stage GEMINI.md -> link check must now pass
+            (repo / ".gitignore").write_text("", encoding="utf-8")
+            subprocess.run(
+                ["git", "add", ".gitignore", "GEMINI.md"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+            )
+            errors_tracked = check_guardrails.check_markdown_links(repo_root=repo)
+            self.assertEqual(
+                errors_tracked,
+                [],
+                f"Expected zero violations after tracking GEMINI.md, got: {errors_tracked}",
+            )
+
+    def test_guardrail_rejects_synchronous_open_overlay_inside_gpui_lease(self) -> None:
+        import scripts.check_guardrails as check_guardrails
+
+        with TempWorkspace() as ws:
+            files = {
+                "apps/comfyview-gpui/src/bad_listener.rs": (
+                    "fn wire(cx: &mut Context<Self>) {\n"
+                    "    let _ = btn.on_click(cx.listener(|this, _, _, _| {\n"
+                    "        this.sink.dispatch(ShellViewAction::OpenOverlay(OverlayKind::Taxonomy));\n"
+                    "    }));\n"
+                    "}\n"
+                ),
+                "apps/comfyview-gpui/src/bad_update.rs": (
+                    "fn handle(panel: &Entity<Panel>, cx: &mut App) {\n"
+                    "    panel.update(cx, |this, _| {\n"
+                    "        this.sink.dispatch(ShellViewAction::OpenBatchCropFromSingle);\n"
+                    "    });\n"
+                    "}\n"
+                ),
+                "apps/comfyview-gpui/src/safe_patterns.rs": (
+                    "fn safe(sink: ActionSink, cx: &mut Context<Self>) {\n"
+                    "    let _ = btn.on_click(move |_, _, _| {\n"
+                    "        sink.dispatch(ShellViewAction::OpenOverlay(OverlayKind::Workshop));\n"
+                    "    });\n"
+                    "    let _ = btn2.on_click(cx.listener(|this, _, window, cx| {\n"
+                    "        let sink = this.sink.clone();\n"
+                    "        window.defer(cx, move |_, _| {\n"
+                    "            sink.dispatch(ShellViewAction::OpenOverlay(OverlayKind::Taxonomy));\n"
+                    "        });\n"
+                    "    }));\n"
+                    "    let _ = btn3.on_click(cx.listener(|this, _, _, _| {\n"
+                    "        this.sink.dispatch(ShellViewAction::CopyText(\"ok\".into()));\n"
+                    "    }));\n"
+                    "}\n"
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    fn test_top_down(app: &Entity<App>, cx: &mut App) {\n"
+                    "        app.update(cx, |a, _| {\n"
+                    "            a.handle(ShellViewAction::OpenOverlay(OverlayKind::Taxonomy));\n"
+                    "        });\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            }
+            for rel_path, content in files.items():
+                dst = ws.root / rel_path
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(content, encoding="utf-8")
+
+            errors = check_guardrails.check_gpui_lease_hazards(repo_root=ws.root)
+            self.assertEqual(len(errors), 2, f"Expected 2 GPUI lease violations, got: {errors}")
+            self.assertTrue(
+                any("bad_listener.rs:3" in e and "OpenOverlay" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("bad_update.rs:3" in e and "OpenBatchCropFromSingle" in e for e in errors),
+                errors,
+            )
 
 
 if __name__ == "__main__":

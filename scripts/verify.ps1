@@ -22,6 +22,9 @@ function Invoke-Step {
 }
 
 try {
+    if (Test-Path (Join-Path $RepoRoot ".git")) {
+        git -C $RepoRoot config core.longpaths true
+    }
     if (-not $env:CARGO_TARGET_DIR) {
         $env:CARGO_TARGET_DIR = Join-Path $RepoRoot "target_verify"
     }

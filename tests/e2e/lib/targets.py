@@ -110,6 +110,52 @@ def _exe_name(stem: str) -> str:
     return stem
 
 
+def _resolve_git_worktree_main_root(root: Path) -> Path | None:
+    """Resolve the main repository root when `root` is a linked git worktree (`.git` is a file)."""
+    dot_git = root / ".git"
+    if not dot_git.is_file():
+        return None
+    try:
+        first_line = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    prefix = "gitdir:"
+    if not first_line.lower().startswith(prefix):
+        return None
+    raw_gitdir = first_line[len(prefix) :].strip()
+    if not raw_gitdir:
+        return None
+    gitdir = Path(raw_gitdir)
+    if not gitdir.is_absolute():
+        gitdir = (root / gitdir).resolve()
+    else:
+        gitdir = gitdir.resolve()
+
+    common_git_dir: Path | None = None
+    commondir_file = gitdir / "commondir"
+    if commondir_file.is_file():
+        try:
+            raw_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            raw_common = ""
+        if raw_common:
+            common_path = Path(raw_common)
+            common_git_dir = (
+                common_path.resolve()
+                if common_path.is_absolute()
+                else (gitdir / common_path).resolve()
+            )
+    elif gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+        common_git_dir = gitdir.parent.parent.resolve()
+
+    if common_git_dir is None:
+        return None
+    main_root = common_git_dir.parent.resolve()
+    if main_root == root.resolve() or not main_root.is_dir():
+        return None
+    return main_root
+
+
 def _resolve_override_path(var_name: str, *, expect_dir: bool = False) -> Path | None:
     raw = os.environ.get(var_name, "").strip()
     if not raw:
@@ -245,6 +291,11 @@ class TargetRegistry:
         crate_dir = self.repo_root / crate_dir_rel
         for target_name in ("target_test_e2e", "target_test", "target"):
             _add_target_dir("crate_target", crate_dir / target_name)
+
+        main_root = _resolve_git_worktree_main_root(self.repo_root)
+        if main_root is not None:
+            for target_name in ("target_test_e2e", "target_verify", "target"):
+                _add_target_dir("worktree_shared_target", main_root / target_name)
 
         for source_tag, cand in candidates:
             if cand.is_file():

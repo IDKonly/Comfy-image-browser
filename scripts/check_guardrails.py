@@ -1,17 +1,19 @@
 """Deterministic repository guardrails for ComfyView (100% Python 3.12 stdlib).
 
 Checks:
-1. Active Markdown links resolve on disk (relative and workspace file:/// links).
+1. Active Markdown links resolve on disk and (in Git repos) point to tracked repo paths.
 2. Zero #[ignore], todo!(), or unimplemented!() stubs in active Rust crates.
 3. Zero tokio::net::TcpListener::bind() (qualified or imported) across apps/, crates/, and nas-feed/ (including tests).
-4. Valid Python AST syntax across tools/v3/, tests/e2e/, and scripts/.
-5. Zero unarchived src-tauri / Tauri CLI references in active entrypoints and CI workflows.
+4. Zero synchronous ShellViewAction::OpenOverlay / OpenBatchCropFromSingle dispatches inside GPUI entity leases (cx.listener or non-test .update without an inner .defer).
+5. Valid Python AST syntax across tools/v3/, tests/e2e/, and scripts/.
+6. Zero unarchived src-tauri / Tauri CLI references in active entrypoints and CI workflows.
 """
 
 from __future__ import annotations
 
 import ast
 import re
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import unquote
@@ -23,6 +25,15 @@ INLINE_CODE_RE = re.compile(r"`[^`]*`")
 RUST_STUB_RE = re.compile(r"#\s*\[\s*ignore\b|\btodo!\s*\(|\bunimplemented!\s*\(")
 TOKIO_BIND_RE = re.compile(r"\btokio::net::TcpListener::bind\s*\(")
 TOKIO_USE_STMT_RE = re.compile(r"\buse\s+(?:::)?tokio::([^;]+);")
+GPUI_LEASE_ACTION_RE = re.compile(
+    r"\bShellViewAction::(?:OpenOverlay|OpenBatchCropFromSingle)\b"
+)
+GPUI_CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+GPUI_SCOPE_CALL_RE = re.compile(
+    r"(?P<listener>\bcx\s*\.\s*listener\s*\()|"
+    r"(?P<update>\.\s*update\s*\()|"
+    r"(?P<defer>\.\s*defer\s*\()"
+)
 
 
 def _collect_tokio_net_brace_items(
@@ -116,7 +127,111 @@ def _strip_rust_comments_and_strings(line: str) -> str:
     return "".join(out)
 
 
-def _active_markdown_files() -> list[Path]:
+def _strip_rust_source_preserve_lines(source: str) -> list[str]:
+    """Strip Rust comments, string literals, raw strings, and char literals while preserving line count."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    block_depth = 0
+    while i < n:
+        ch = source[i]
+        if block_depth > 0:
+            if ch == "/" and i + 1 < n and source[i + 1] == "*":
+                block_depth += 1
+                i += 2
+                continue
+            if ch == "*" and i + 1 < n and source[i + 1] == "/":
+                block_depth -= 1
+                i += 2
+                continue
+            if ch == "\n":
+                out.append("\n")
+            i += 1
+            continue
+
+        # Line comment
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+
+        # Block comment
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            block_depth = 1
+            i += 2
+            continue
+
+        # Raw string literal: r"...", r#"..."#, br#"..."#
+        if ch in ("r", "b"):
+            raw_start = i
+            if ch == "b" and i + 1 < n and source[i + 1] == "r":
+                j = i + 2
+            elif ch == "r":
+                j = i + 1
+            else:
+                j = -1
+            if j != -1 and (raw_start == 0 or not (source[raw_start - 1].isalnum() or source[raw_start - 1] == "_")):
+                hashes = 0
+                while j < n and source[j] == "#":
+                    hashes += 1
+                    j += 1
+                if j < n and source[j] == '"':
+                    j += 1
+                    closing = '"' + ("#" * hashes)
+                    while j < n:
+                        if source.startswith(closing, j):
+                            j += len(closing)
+                            break
+                        if source[j] == "\n":
+                            out.append("\n")
+                        j += 1
+                    out.append(" ")
+                    i = j
+                    continue
+
+        # Double-quoted string literal
+        if ch == '"':
+            i += 1
+            while i < n:
+                c = source[i]
+                if c == "\\" and i + 1 < n:
+                    if source[i + 1] == "\n":
+                        out.append("\n")
+                    i += 2
+                    continue
+                if c == "\n":
+                    out.append("\n")
+                if c == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append(" ")
+            continue
+
+        # Char literal (distinguished from lifetime like 'a / 'static)
+        if ch == "'":
+            if i + 2 < n and source[i + 1] != "\\" and source[i + 1] != "'" and source[i + 1] != "\n" and source[i + 2] == "'":
+                out.append(" ")
+                i += 3
+                continue
+            if i + 2 < n and source[i + 1] == "\\":
+                j = i + 2
+                while j < n and source[j] != "'" and source[j] != "\n" and (j - i) <= 12:
+                    j += 1
+                if j < n and source[j] == "'":
+                    out.append(" ")
+                    i = j + 1
+                    continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out).splitlines()
+
+
+def _active_markdown_files(repo_root: Path | None = None) -> list[Path]:
+    base_root = repo_root if repo_root is not None else REPO_ROOT
     files: list[Path] = []
     for rel in (
         "README.md",
@@ -127,10 +242,10 @@ def _active_markdown_files() -> list[Path]:
         "progress.md",
         "nas-feed/README.md",
     ):
-        p = REPO_ROOT / rel
+        p = base_root / rel
         if p.is_file():
             files.append(p)
-    docs_dir = REPO_ROOT / "docs"
+    docs_dir = base_root / "docs"
     if docs_dir.is_dir():
         files.extend(sorted(docs_dir.glob("*.md")))
         adr_dir = docs_dir / "adr"
@@ -142,13 +257,63 @@ def _active_markdown_files() -> list[Path]:
     return files
 
 
-def check_markdown_links() -> list[str]:
-    errors: list[str] = []
-    repo_posix_lower = REPO_ROOT.resolve().as_posix().lower()
-    file_prefix = f"file:///{repo_posix_lower}/"
+def _git_tracked_entries(base_root: Path) -> tuple[set[str], set[str]] | None:
+    """Return `(tracked_files, tracked_dirs)` normalized as lowercase POSIX paths, or None outside Git."""
+    if not (base_root / ".git").exists():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(base_root), "ls-files", "-z"],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
 
-    for md_path in _active_markdown_files():
-        rel_md = md_path.relative_to(REPO_ROOT).as_posix()
+    tracked_files: set[str] = set()
+    tracked_dirs: set[str] = set()
+    for raw in proc.stdout.split(b"\x00"):
+        if not raw:
+            continue
+        rel = raw.decode("utf-8", errors="replace").replace("\\", "/").strip("/")
+        if not rel:
+            continue
+        rel_lower = rel.lower()
+        tracked_files.add(rel_lower)
+        parts = rel_lower.split("/")
+        for idx in range(1, len(parts)):
+            tracked_dirs.add("/".join(parts[:idx]))
+    return tracked_files, tracked_dirs
+
+
+def check_markdown_links(repo_root: Path | None = None) -> list[str]:
+    base_root = (repo_root if repo_root is not None else REPO_ROOT).resolve()
+    errors: list[str] = []
+    repo_posix_lower = base_root.as_posix().lower()
+    file_prefix = f"file:///{repo_posix_lower}/"
+    git_tracked = _git_tracked_entries(base_root)
+
+    def _check_tracked(rel_md: str, lineno: int, target: str, resolved: Path) -> None:
+        if git_tracked is None:
+            return
+        try:
+            rel_target = resolved.relative_to(base_root).as_posix().strip("/")
+        except ValueError:
+            return
+        if not rel_target or rel_target == ".":
+            return
+        tracked_files, tracked_dirs = git_tracked
+        key = rel_target.lower()
+        is_tracked = key in tracked_dirs if resolved.is_dir() else key in tracked_files
+        if not is_tracked:
+            errors.append(
+                f"[links] {rel_md}:{lineno} links to untracked/gitignored repo path -> {target}"
+            )
+
+    for md_path in _active_markdown_files(base_root):
+        rel_md = md_path.relative_to(base_root).as_posix()
         in_fence = False
         for lineno, raw_line in enumerate(
             md_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
@@ -174,11 +339,13 @@ def check_markdown_links() -> list[str]:
                 if lower.startswith("file:///"):
                     if lower.startswith(file_prefix):
                         sub_rel = unquoted[len(file_prefix) :]
-                        resolved = (REPO_ROOT / sub_rel).resolve()
+                        resolved = (base_root / sub_rel).resolve()
                         if not resolved.exists():
                             errors.append(
                                 f"[links] {rel_md}:{lineno} broken workspace link -> {target}"
                             )
+                        else:
+                            _check_tracked(rel_md, lineno, target, resolved)
                     # Ignore external file:/// paths outside this repo (e.g. ~/.gemini artifacts)
                     continue
                 resolved = (md_path.parent / unquoted).resolve()
@@ -186,6 +353,8 @@ def check_markdown_links() -> list[str]:
                     errors.append(
                         f"[links] {rel_md}:{lineno} broken relative link -> {target}"
                     )
+                else:
+                    _check_tracked(rel_md, lineno, target, resolved)
     return errors
 
 
@@ -247,6 +416,91 @@ def check_rust_stubs_and_sockets(repo_root: Path | None = None) -> list[str]:
                         f"[socket] {rel_rs}:{lineno} uses tokio::net::TcpListener::bind; "
                         "use std::net::TcpListener::bind + set_nonblocking(true) + from_std"
                     )
+    return errors
+
+
+def check_gpui_lease_hazards(repo_root: Path | None = None) -> list[str]:
+    """Flag synchronous OpenOverlay / OpenBatchCropFromSingle dispatches inside GPUI entity leases."""
+    base_root = repo_root if repo_root is not None else REPO_ROOT
+    gpui_src = base_root / "apps" / "comfyview-gpui" / "src"
+    if not gpui_src.is_dir():
+        return []
+
+    errors: list[str] = []
+    for rs_path in sorted(gpui_src.rglob("*.rs")):
+        rel_rs = rs_path.relative_to(base_root).as_posix()
+        raw_source = rs_path.read_text(encoding="utf-8", errors="replace")
+        raw_lines = raw_source.splitlines()
+        code_lines = _strip_rust_source_preserve_lines(raw_source)
+
+        paren_depth = 0
+        brace_depth = 0
+        # Stack of (scope_kind, open_paren_depth) for listener / update / defer calls.
+        call_scopes: list[tuple[str, int]] = []
+        # Brace depths where #[cfg(test)] items opened.
+        cfg_test_braces: list[int] = []
+        pending_cfg_test = False
+
+        for lineno, code in enumerate(code_lines, 1):
+            if GPUI_CFG_TEST_RE.search(code):
+                pending_cfg_test = True
+
+            # Pre-compute call starts on this line: index of '(' -> scope kind
+            call_open_kinds: dict[int, str] = {}
+            for m in GPUI_SCOPE_CALL_RE.finditer(code):
+                open_idx = m.end() - 1
+                if m.group("listener"):
+                    call_open_kinds[open_idx] = "listener"
+                elif m.group("update"):
+                    call_open_kinds[open_idx] = "update"
+                elif m.group("defer"):
+                    call_open_kinds[open_idx] = "defer"
+
+            action_starts = {
+                m.start(): m.group(0) for m in GPUI_LEASE_ACTION_RE.finditer(code)
+            }
+
+            for idx, ch in enumerate(code):
+                if idx in action_starts and call_scopes:
+                    innermost_kind = call_scopes[-1][0]
+                    in_cfg_test = bool(cfg_test_braces)
+                    if innermost_kind == "listener" or (
+                        innermost_kind == "update" and not in_cfg_test
+                    ):
+                        raw_snippet = (
+                            raw_lines[lineno - 1].strip()
+                            if lineno - 1 < len(raw_lines)
+                            else code.strip()
+                        )
+                        errors.append(
+                            f"[gpui-lease] {rel_rs}:{lineno} dispatches {action_starts[idx]} "
+                            f"synchronously inside {innermost_kind}(...) lease without inner .defer(...) -> {raw_snippet}"
+                        )
+
+                if ch == "{":
+                    brace_depth += 1
+                    if pending_cfg_test:
+                        cfg_test_braces.append(brace_depth)
+                        pending_cfg_test = False
+                elif ch == "}":
+                    if cfg_test_braces and cfg_test_braces[-1] == brace_depth:
+                        cfg_test_braces.pop()
+                    if brace_depth > 0:
+                        brace_depth -= 1
+                elif ch == "(":
+                    paren_depth += 1
+                    kind = call_open_kinds.get(idx)
+                    if kind is not None:
+                        call_scopes.append((kind, paren_depth))
+                elif ch == ")":
+                    if call_scopes and call_scopes[-1][1] == paren_depth:
+                        call_scopes.pop()
+                    if paren_depth > 0:
+                        paren_depth -= 1
+                elif ch == ";" and pending_cfg_test and not cfg_test_braces:
+                    # e.g. #[cfg(test)] mod tests;
+                    pending_cfg_test = False
+
     return errors
 
 
@@ -323,6 +577,7 @@ def main() -> int:
     checks = (
         ("markdown-links", check_markdown_links),
         ("rust-stubs-and-sockets", check_rust_stubs_and_sockets),
+        ("gpui-lease-hazards", check_gpui_lease_hazards),
         ("python-ast", check_python_ast),
         ("entry-configs", check_entry_configs),
     )
