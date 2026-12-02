@@ -1011,6 +1011,10 @@ impl AiComposerController {
         cx.notify();
     }
 
+    pub fn workshop_filter(&self) -> &WorkshopFilter {
+        &self.workshop_filter
+    }
+
     pub fn is_gpu_busy(&self) -> bool {
         self.running || self.sending || self.ml_unloading || self.retraining || self.cancelling
     }

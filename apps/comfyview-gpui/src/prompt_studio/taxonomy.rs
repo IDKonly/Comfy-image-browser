@@ -930,6 +930,10 @@ impl TaxonomyController {
         cx.notify();
     }
 
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
     pub fn has_focused_custom_input(&self, _window: &Window, _cx: &App) -> (bool, bool) {
         // All Taxonomy inputs are gpui-component `InputState` / `TextareaState`,
         // already tracked by `window.has_focused_input(cx)` and `focused_component_input_has_marked_text`.
@@ -1693,7 +1697,9 @@ impl TaxonomyController {
     ) {
         let filled = self.lines.iter().filter(|l| !l.trim().is_empty()).count();
         if filled == 0 {
-            on_confirmed(window, cx);
+            window.defer(cx, move |window, cx| {
+                on_confirmed(window, cx);
+            });
             return;
         }
         let plural = if filled == 1 { "" } else { "s" };
@@ -2993,6 +2999,7 @@ impl TaxonomyController {
                     )
                     .child(
                         Button::new("tax-import-workshop")
+                            .debug_selector(|| "tax-import-workshop".to_string())
                             .xsmall()
                             .secondary()
                             .disabled(self.is_running)

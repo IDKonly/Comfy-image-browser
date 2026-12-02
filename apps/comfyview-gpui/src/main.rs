@@ -7372,4 +7372,337 @@ mod comfy_shell_tests {
             "toggling recursive=true must install recursive watcher delivering nested FolderDelta"
         );
     }
+
+    #[gpui_kit::test]
+    fn gpui_test_prompt_studio_tab_bar_clicks_and_drop_guard_sync_without_lease_panic(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::Modifiers;
+
+        fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = (data.len() as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out
+        }
+
+        fn write_png_with_prompt(path: &Path, parameters: &str) {
+            let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+            let mut ihdr = [0u8; 13];
+            ihdr[0..4].copy_from_slice(&16u32.to_be_bytes());
+            ihdr[4..8].copy_from_slice(&16u32.to_be_bytes());
+            png.extend(png_chunk(b"IHDR", &ihdr));
+            let mut text = b"parameters\0".to_vec();
+            text.extend_from_slice(parameters.as_bytes());
+            png.extend(png_chunk(b"tEXt", &text));
+            png.extend(png_chunk(b"IDAT", &[0u8; 4]));
+            png.extend(png_chunk(b"IEND", &[]));
+            std::fs::write(path, png).unwrap();
+        }
+
+        fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("expected debug_bounds for `{selector}`"));
+            vcx.simulate_click(bounds.center(), Modifiers::none());
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+        }
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+        cx.update(ime::bind_ime_text_input_keys);
+        cx.update(selectable_text::ensure_key_bindings);
+        cx.update(app_state::bind_viewer_fixed_keys);
+
+        let app_dir = tempfile::tempdir().unwrap();
+        let media_dir = tempfile::tempdir().unwrap();
+        let drop_dir = tempfile::tempdir().unwrap();
+        let first_img = media_dir.path().join("workshop_source_1.png");
+        let second_img = media_dir.path().join("workshop_source_2.png");
+        write_png_with_prompt(
+            &first_img,
+            "1girl, silver hair, cathedral\nNegative prompt: blurry\nSteps: 20, Sampler: Euler a",
+        );
+        write_png_with_prompt(
+            &second_img,
+            "1girl, blue eyes, starry sky\nSteps: 20, Sampler: Euler a",
+        );
+
+        let core = Arc::new(
+            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
+        );
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
+        let ime_flag = Arc::new(AtomicBool::new(false));
+        let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1280.), px(860.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let ent = cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core),
+                                Arc::clone(&tokio_rt),
+                                Arc::clone(&ai),
+                                None,
+                                None,
+                                ime_flag.clone(),
+                                false,
+                                false,
+                                drop_rx,
+                                window,
+                                cx,
+                            )
+                        });
+                        let weak = ent.downgrade();
+                        cx.intercept_keystrokes(move |event, window, cx| {
+                            if let Some(e) = weak.upgrade() {
+                                handle_comfy_keystroke(&e, event, window, cx);
+                            }
+                        })
+                        .detach();
+                        ent
+                    },
+                )
+            })
+            .unwrap();
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+        vcx.run_until_parked();
+
+        let assert_prompt_studio_tab = |vcx: &VisualTestContext, expected: PromptStudioTab| {
+            shell_ent.read_with(vcx, |s, cx| {
+                assert_eq!(
+                    s.active_overlay,
+                    ActiveOverlay::PromptStudio(expected),
+                    "ComfyShellApp::active_overlay must match clicked tab {expected:?}"
+                );
+                let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+                assert_eq!(
+                    ps.read(cx).active_tab,
+                    expected,
+                    "PromptStudioController::active_tab must match clicked tab {expected:?}"
+                );
+            });
+        };
+
+        // 1. Open Prompt Studio (Workshop), drop a prompted PNG, and generate Workshop output.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::Workshop,
+                    )),
+                    window,
+                    cx,
+                );
+                s.accept_dropped_paths(vec![first_img.clone()], window, cx);
+            });
+        });
+        vcx.run_until_parked();
+        assert_prompt_studio_tab(&vcx, PromptStudioTab::Workshop);
+
+        click_selector(&mut vcx, "ws-run-generate");
+        let gen_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < gen_deadline {
+            vcx.run_until_parked();
+            let ready = shell_ent.read_with(&vcx, |s, cx| {
+                let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+                !ps.read(cx).workshop.read(cx).generated_prompts().is_empty()
+            });
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let generated_prompts = shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            ps.read(cx).workshop.read(cx).generated_prompts()
+        });
+        assert!(
+            !generated_prompts.is_empty(),
+            "Workshop must generate prompt results from dropped PNG metadata"
+        );
+
+        // 2. Click Tag Taxonomy via segmented TabBar: no lease panic, lockstep overlay/tab sync,
+        //    and Workshop prompt cache is refreshed & importable inside Tag Taxonomy.
+        click_selector(&mut vcx, "prompt-studio-tab-taxonomy");
+        assert_prompt_studio_tab(&vcx, PromptStudioTab::TagTaxonomy);
+        shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            assert_eq!(
+                ps.read(cx).cached_workshop_prompts(),
+                generated_prompts,
+                "Switching to Tag Taxonomy must keep shared Workshop prompt cache synced"
+            );
+        });
+
+        click_selector(&mut vcx, "tax-import-workshop");
+        let import_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < import_deadline {
+            vcx.run_until_parked();
+            let imported = shell_ent.read_with(&vcx, |s, cx| {
+                let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+                !ps.read(cx).taxonomy.read(cx).lines().is_empty()
+            });
+            if imported {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let imported_lines = shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            ps.read(cx).taxonomy.read(cx).lines().to_vec()
+        });
+        assert_eq!(
+            imported_lines, generated_prompts,
+            "Tag Taxonomy Workshop import must read the latest Workshop prompt cache"
+        );
+
+        // 3. Post-click drop-guard integrity: dropping a folder while on Tag Taxonomy must emit
+        //    the blocking toast without mutating library folder or Workshop target paths.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.accept_dropped_paths(vec![drop_dir.path().to_path_buf()], window, cx);
+            });
+        });
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert!(
+                s.toasts
+                    .items()
+                    .back()
+                    .is_some_and(|t| t.message.contains("Close the open window")),
+                "Dropping a folder while on Tag Taxonomy must emit blocking informational toast"
+            );
+            assert!(
+                s.session.folder_path.is_none(),
+                "Blocked drop must not mutate Desktop Workspace library folder"
+            );
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            let ws_targets = ps.read(cx).workshop.read(cx).target_paths().to_vec();
+            assert_eq!(
+                ws_targets,
+                vec![normalize_path(&first_img.to_string_lossy())],
+                "Blocked drop on Tag Taxonomy must not mutate hidden Workshop target paths"
+            );
+        });
+
+        // 4. Click Recombiner via segmented TabBar.
+        click_selector(&mut vcx, "prompt-studio-tab-recombiner");
+        assert_prompt_studio_tab(&vcx, PromptStudioTab::Recombiner);
+
+        // 5. Update Workshop filter in settings and click AI Composer via segmented TabBar ->
+        //    assert AI Composer synchronizes the updated Workshop filter.
+        let synced_tag = "tab_bar_sync_excluded_tag".to_string();
+        let mut next_settings = core.settings.get();
+        next_settings
+            .workshop
+            .filter
+            .exact_match
+            .push(synced_tag.clone());
+        core.settings.update(next_settings).unwrap();
+        shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            assert!(
+                !ps.read(cx)
+                    .ai_composer
+                    .read(cx)
+                    .workshop_filter()
+                    .exact_match
+                    .contains(&synced_tag),
+                "AI Composer should not hold the newly saved Workshop filter before switching"
+            );
+        });
+
+        click_selector(&mut vcx, "prompt-studio-tab-ai-composer");
+        assert_prompt_studio_tab(&vcx, PromptStudioTab::AiComposer);
+        shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            assert!(
+                ps.read(cx)
+                    .ai_composer
+                    .read(cx)
+                    .workshop_filter()
+                    .exact_match
+                    .contains(&synced_tag),
+                "Clicking AI Composer tab must sync active Workshop filter rules"
+            );
+        });
+
+        // 6. Click Workshop via segmented TabBar, then repeat-click Workshop (safe no-op).
+        click_selector(&mut vcx, "prompt-studio-tab-workshop");
+        assert_prompt_studio_tab(&vcx, PromptStudioTab::Workshop);
+
+        click_selector(&mut vcx, "prompt-studio-tab-workshop");
+        assert_prompt_studio_tab(&vcx, PromptStudioTab::Workshop);
+
+        // 7. Dropping a second image while back on Workshop routes into Workshop.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.accept_dropped_paths(vec![second_img.clone()], window, cx);
+            });
+        });
+        vcx.run_until_parked();
+        shell_ent.read_with(&vcx, |s, cx| {
+            assert!(s.session.folder_path.is_none());
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            let ws_targets = ps.read(cx).workshop.read(cx).target_paths().to_vec();
+            assert_eq!(ws_targets.len(), 2);
+            assert!(ws_targets.contains(&normalize_path(&second_img.to_string_lossy())));
+        });
+
+        // 8. Click Close (Esc) button via simulated click -> Overlay closes cleanly,
+        //    and reopening Prompt Studio + clicking Tag Taxonomy preserves prior Taxonomy lines.
+        click_selector(&mut vcx, "close-prompt-studio");
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(
+                s.active_overlay,
+                ActiveOverlay::None,
+                "Clicking close-prompt-studio must close the Prompt Studio overlay"
+            );
+        });
+
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                        PromptStudioTab::Workshop,
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        vcx.run_until_parked();
+        assert_prompt_studio_tab(&vcx, PromptStudioTab::Workshop);
+
+        click_selector(&mut vcx, "prompt-studio-tab-taxonomy");
+        assert_prompt_studio_tab(&vcx, PromptStudioTab::TagTaxonomy);
+        shell_ent.read_with(&vcx, |s, cx| {
+            let ps = s.prompt_studio.as_ref().expect("prompt_studio initialized");
+            assert_eq!(
+                ps.read(cx).taxonomy.read(cx).lines(),
+                imported_lines.as_slice(),
+                "Reopening Prompt Studio must preserve prior Tag Taxonomy lines without crashing"
+            );
+        });
+    }
 }
