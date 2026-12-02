@@ -4,9 +4,13 @@
 
 **Blocked by:** 01: Unleased Prompt Studio tab-bar navigation and drop-guard sync
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Clicking `Send to Taxonomy` with no generated prompts shows the `"Generate prompts first"` informational toast, stays on `Workshop`, and does not panic.
-- [ ] Clicking the rendered `Send to Taxonomy` button in `ComfyShellApp` `VisualTestContext` with generated `Workshop` results updates the shared `Workshop` prompt cache directly from the handoff payload, imports the prompts into `TaxonomyController`, and defers `OpenOverlay(PromptStudio(TagTaxonomy))` outside the `WorkshopController` / `PromptStudioController` leases.
-- [ ] After the click settles, `ComfyShellApp::active_overlay == ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy)`, `PromptStudioController::active_tab == PromptStudioTab::TagTaxonomy`, and the transferred prompt lines are present in `TaxonomyController`.
-- [ ] All `comfyview-gpui` `--bin` and `--lib` `prompt_studio` tests and workspace `cargo check --all-targets` pass with zero warnings.
+- [x] Clicking `Send to Taxonomy` with no generated prompts shows the `"Generate prompts first"` informational toast, stays on `Workshop`, and does not panic.
+- [x] Clicking the rendered `Send to Taxonomy` button in `ComfyShellApp` `VisualTestContext` with generated `Workshop` results updates the shared `Workshop` prompt cache directly from the handoff payload, imports the prompts into `TaxonomyController`, and defers `OpenOverlay(PromptStudio(TagTaxonomy))` outside the `WorkshopController` / `PromptStudioController` leases.
+- [x] After the click settles, `ComfyShellApp::active_overlay == ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy)`, `PromptStudioController::active_tab == PromptStudioTab::TagTaxonomy`, and the transferred prompt lines are present in `TaxonomyController`.
+- [x] All `comfyview-gpui` `--bin` and `--lib` `prompt_studio` tests and workspace `cargo check --all-targets` pass with zero warnings.
+
+## Comments
+
+- Merged via `801d472a` (`ticket/ps-02-send-to-taxonomy`, `1f1de5d3`) and refined via `45c196cb` (`ticket/ps-review-fix`). Verified Red -> Green in `ComfyShellApp` `VisualTestContext` (`gpui_test_workshop_send_to_taxonomy_button_click_handoff_without_lease_panic`, `16/16` `--bin` tests, `0` warnings).

@@ -1,6 +1,6 @@
 # Fix Re-Entrant Entity Lease Crash When Navigating Prompt Studio Tabs
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
