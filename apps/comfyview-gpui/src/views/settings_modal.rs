@@ -48,10 +48,6 @@ use crate::tokio_bridge::AppTokioRuntime;
 use crate::views::{dialogs, ActionSink, ShellViewAction};
 use crate::win32_shell::{self, Win32WindowParent};
 
-pub fn render_settings_modal_placeholder() -> impl IntoElement {
-    div().child("SettingsModal")
-}
-
 /// Keys that must never be captured as viewer shortcuts (mirroring `SettingsModal.tsx::UNASSIGNABLE`).
 pub const UNASSIGNABLE_KEYS: &[&str] = &[
     "tab",
