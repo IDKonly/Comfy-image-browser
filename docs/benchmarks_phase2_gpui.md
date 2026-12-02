@@ -163,7 +163,7 @@ Measured on `--release` binaries via Win32 `EnumWindows` (spawn -> visible `HWND
 | **Cold Startup (Visible `HWND`)** | `1,459.29 ms` | **`263.11 ms`** | **`695.88 ms`** (while indexing 1k PNGs) | **`5.55x` faster** empty (`-82.0%`), **`2.10x` faster** w/ 1k scan |
 | **Live Process Count** | `7` (`comfy-view.exe` + `6` `msedgewebview2.exe`) | **`1`** (`comfyview-gpui.exe`) | **`1`** (`comfyview-gpui.exe`) | **`-85.7%` processes** |
 | **Working Set (RSS)** | `379,392,000` B (**`361.82 MiB`**) | `82,194,432` B (**`78.39 MiB`**) | `106,258,432` B (**`101.34 MiB`**) | **`4.62x` lower** empty (`-78.3%`), **`3.57x` lower** w/ 1k scan |
-| **Private Bytes** | `183,099,392` B (**`174.62 MiB`**) | `79,806,464` B (**`76.11 MiB`**) | `107,282,432` B (**`102.31 MiB`**) | **`2.29x` lower** empty (`-56.4%`), **`1.70x` lower** w/ 1k scan |
+| **Private Bytes** | `183,099,392` B (**`174.62 MiB`**) | `79,806,464` B (**`76.11 MiB`**) | `107,282,432` B (**`102.31 MiB`**) | **`2.29x` lower** empty (`-56.4%`), **`1.71x` lower** w/ 1k scan |
 
 > ¹ Phase 1 live probe ran with `WEBVIEW2_USER_DATA_FOLDER` isolated to `$TEMP` and settled for `2.5 s`; `comfy-view.exe` (`40.21 MiB` WS) + `6` `msedgewebview2.exe` (`321.61 MiB` WS). Any AppData files created by the launch were cleaned afterward.  
 > ² Phase 2 active 1k probe launched `comfyview-gpui.exe <temp_1k_dir>` with `COMFYVIEW_APP_DATA_DIR` isolated to `$TEMP` and settled `3.5 s`, indexing all `1,000` PNGs into `.image_manager_v3.db` (`626,688` B + `-wal` `4,198,312` B).

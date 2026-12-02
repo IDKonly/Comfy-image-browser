@@ -11,7 +11,7 @@ use comfy_core::nsfw::{plan_nsfw_moves, NsfwMatcher};
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{div, px, App, AppContext as _, IntoElement, ParentElement, Styled, Window};
+use gpui_kit::{div, px, App, AppContext as _, ParentElement, Styled, Window};
 
 use crate::app_state::{
     bidi_ltr_path, ActiveOverlay, AutoClassifyPreview, FolderActionKind, MoveNsfwPreview,
@@ -19,10 +19,6 @@ use crate::app_state::{
 };
 use crate::startup::CoreServices;
 use crate::views::{ActionSink, ShellViewAction};
-
-pub fn render_dialogs_placeholder() -> impl IntoElement {
-    div().child("Dialogs")
-}
 
 /// Guard check ensuring folder-level actions never execute without a confirmation payload.
 pub fn requires_confirmation(kind: FolderActionKind) -> bool {

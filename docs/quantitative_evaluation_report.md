@@ -69,6 +69,10 @@ Every defect group in Sections 2.1–2.7 of `comfyview_audit_report.md` is resol
 
 *(Note: Section 3.1 JS/Rust algorithmic bottlenecks and Section 3.2 ROI offload items — SQLite `image_raw` split, `image_tags` + FTS5, `select_nth_unstable`, Compare/Recombine $O(N^2)$ pruning, `fast_image_resize` SIMD + JPEG DCT, `refillAbove`, Rust `run_workshop_batch`/`compute_reach`/`comfy_http`, single `ThumbScheduler`, and resident `ml_worker.py` — were all implemented in `M1.1`–`M2.2`.)*
 
+> **Grouping & Metric Aggregation Note:**
+> - **Section 2.2 Sub-Bullet Grouping:** The `48` grouped entries across Sections 2.1–2.7 count leaf audit defect sub-bullets directly from `comfyview_audit_report.md`, expanding compound bullets in Sections `2.3`, `2.5`, and `2.7` whose underlying defects are all 100% addressed.
+> - **Memory Sub-Bullet Process-Tree Aggregation:** Headline (Section 1) and Section 3.6 memory metrics (`WorkingSetSize` / `PrivateUsage`) aggregate the entire process tree—summing `comfy-view.exe` plus its `6` `msedgewebview2.exe` child processes for Phase 1 Tauri against single-process `comfyview-gpui.exe` for Phase 2 GPUI.
+
 ### 2.3 Audit Report Section 5 Transparency Log (`9` Items)
 | # | Original Claim | Audit Verdict | Post-Completion Accounting |
 |---|---|---|---|
@@ -170,7 +174,7 @@ Every defect group in Sections 2.1–2.7 of `comfyview_audit_report.md` is resol
 | **Cold Startup (Visible `HWND`)** | N/A | `1,459.29 ms` | **`263.11 ms`** (empty) / **`695.88 ms`** (w/ 1k scan) | **`5.55x` faster** (`-82.0%`) / **`2.10x` faster** |
 | **Live Process Count** | Multi-proc WebView2 | `7` (`1` app + `6` `msedgewebview2.exe`) | **`1`** (`comfyview-gpui.exe`) | **`-85.7%` processes** |
 | **Live Working Set (RSS)** | N/A | `361.82 MiB` (`379,392,000` B) | **`78.39 MiB`** (empty) / **`101.34 MiB`** (active 1k) | **`4.62x` lower** (`-78.3%`) / **`3.57x` lower** |
-| **Live Private Bytes** | N/A | `174.62 MiB` (`183,099,392` B) | **`76.11 MiB`** (empty) / **`102.31 MiB`** (active 1k) | **`2.29x` lower** (`-56.4%`) / **`1.70x` lower** |
+| **Live Private Bytes** | N/A | `174.62 MiB` (`183,099,392` B) | **`76.11 MiB`** (empty) / **`102.31 MiB`** (active 1k) | **`2.29x` lower** (`-56.4%`) / **`1.71x` lower** |
 
 ### 3.7 Build Times, Test Counts & Compiler Warnings
 | Metric | Before Baseline (`comfyview_audit_report.md`) | Phase 1 (`M1.4-Wire`) | Phase 2 Pre-Archival (`M2.4` Bench) | Phase 2 Post-Archival (`M2.4` Verified) |
