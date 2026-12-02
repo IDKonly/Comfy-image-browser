@@ -33,10 +33,6 @@ use crate::theme;
 use crate::tokio_bridge::AppTokioRuntime;
 use crate::views::{split_breadcrumb_segments, ActionSink, ShellViewAction};
 
-pub fn render_nas_move_dialog_placeholder() -> impl IntoElement {
-    div().child("NasMoveDialog")
-}
-
 /// Resolve target image paths from [`LibraryViewModel`] using `checked_indices` -> `batch_range`
 /// (in Batch view) -> `[current_index]`.
 pub fn resolve_nas_move_paths(library: &LibraryViewModel) -> Vec<String> {

@@ -3,7 +3,7 @@
 Checks:
 1. Active Markdown links resolve on disk (relative and workspace file:/// links).
 2. Zero #[ignore], todo!(), or unimplemented!() stubs in active Rust crates.
-3. Zero tokio::net::TcpListener::bind() in non-test runtime code under apps/ and crates/.
+3. Zero tokio::net::TcpListener::bind() (qualified or imported) across apps/, crates/, and nas-feed/ (including tests).
 4. Valid Python AST syntax across tools/v3/, tests/e2e/, and scripts/.
 5. Zero unarchived src-tauri / Tauri CLI references in active entrypoints and CI workflows.
 """
@@ -22,6 +22,11 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 RUST_STUB_RE = re.compile(r"#\s*\[\s*ignore\b|\btodo!\s*\(|\bunimplemented!\s*\(")
 TOKIO_BIND_RE = re.compile(r"\btokio::net::TcpListener::bind\s*\(")
+UNQUALIFIED_BIND_RE = re.compile(r"(?<!::)\bTcpListener::bind\s*\(")
+TOKIO_LISTENER_IMPORT_RE = re.compile(
+    r"\buse\s+(?:::)?tokio::(?:net::(?:TcpListener\b|\{[^;]*\bTcpListener\b[^;]*\}|\*)"
+    r"|\{[^;]*\bnet::(?:TcpListener\b|\{[^;]*\bTcpListener\b[^;]*\}|\*)[^;]*\})"
+)
 
 
 def _strip_rust_comments_and_strings(line: str) -> str:
@@ -131,13 +136,10 @@ def check_rust_stubs_and_sockets() -> list[str]:
     for root in rust_roots:
         if not root.is_dir():
             continue
-        enforce_socket = root.name in ("apps", "crates")
         for rs_path in sorted(root.rglob("*.rs")):
             rel_rs = rs_path.relative_to(REPO_ROOT).as_posix()
-            in_cfg_test = False
-            pending_cfg_test = False
-            cfg_test_depth = 0
             in_block_comment = False
+            stripped_lines: list[tuple[int, str, str]] = []
 
             for lineno, raw_line in enumerate(
                 rs_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
@@ -159,38 +161,24 @@ def check_rust_stubs_and_sockets() -> list[str]:
                     line = line[:start_idx] + line[end_idx + 2 :]
 
                 code = _strip_rust_comments_and_strings(line)
+                stripped_lines.append((lineno, raw_line, code))
+
+            stripped_source = "\n".join(code for _, _, code in stripped_lines)
+            imports_tokio_listener = bool(TOKIO_LISTENER_IMPORT_RE.search(stripped_source))
+
+            for lineno, raw_line, code in stripped_lines:
                 if RUST_STUB_RE.search(code):
                     errors.append(
                         f"[rust-stub] {rel_rs}:{lineno} contains forbidden stub/ignore -> {raw_line.strip()}"
                     )
 
-                if enforce_socket:
-                    if re.search(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]", code):
-                        pending_cfg_test = True
-                    opens = code.count("{")
-                    closes = code.count("}")
-                    if pending_cfg_test:
-                        if opens > 0:
-                            in_cfg_test = True
-                            pending_cfg_test = False
-                            cfg_test_depth = opens - closes
-                            if cfg_test_depth <= 0:
-                                in_cfg_test = False
-                                cfg_test_depth = 0
-                        elif ";" in code:
-                            pending_cfg_test = False
-                    elif in_cfg_test:
-                        cfg_test_depth += opens - closes
-                        if cfg_test_depth <= 0:
-                            in_cfg_test = False
-                            cfg_test_depth = 0
-
-                    if not in_cfg_test and not pending_cfg_test:
-                        if TOKIO_BIND_RE.search(code):
-                            errors.append(
-                                f"[socket] {rel_rs}:{lineno} uses tokio::net::TcpListener::bind in non-test code; "
-                                "use std::net::TcpListener::bind + set_nonblocking(true) + from_std"
-                            )
+                if TOKIO_BIND_RE.search(code) or (
+                    imports_tokio_listener and UNQUALIFIED_BIND_RE.search(code)
+                ):
+                    errors.append(
+                        f"[socket] {rel_rs}:{lineno} uses tokio::net::TcpListener::bind; "
+                        "use std::net::TcpListener::bind + set_nonblocking(true) + from_std"
+                    )
     return errors
 
 
