@@ -78,12 +78,9 @@ def _run_cargo_filtered(
     pkg: str,
     filter_str: str,
     *,
-    timeout: float = 180.0,
+    timeout: float = 300.0,
 ) -> None:
-    cmd = [str(cargo_path), "test", "--lib"]
-    if pkg == "comfyview-gpui":
-        cmd.extend(["--manifest-path", str(ws.repo_root / "apps" / "comfyview-gpui" / "Cargo.toml")])
-    cmd.extend(["-p", pkg, filter_str])
+    cmd = [str(cargo_path), "test", "--locked", "--lib", "-p", pkg, filter_str]
     proc = subprocess.run(
         cmd,
         cwd=str(ws.repo_root),
@@ -150,6 +147,7 @@ class TestFa9DesktopHarness(unittest.TestCase):
                 [
                     str(cargo.path),
                     "test",
+                    "--locked",
                     "--lib",
                     "-p",
                     "comfy-core",

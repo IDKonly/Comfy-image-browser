@@ -32,7 +32,7 @@ try {
         $env:COMFYVIEW_E2E_POST_M24 = "1"
     }
     if (-not $env:SCCACHE_SERVER_PORT) {
-        $env:SCCACHE_SERVER_PORT = "4235"
+        $env:SCCACHE_SERVER_PORT = "4231"
     }
     if (-not $env:CARGO_INCREMENTAL) {
         $env:CARGO_INCREMENTAL = "0"

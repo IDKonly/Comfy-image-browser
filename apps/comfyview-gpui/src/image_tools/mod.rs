@@ -16,7 +16,7 @@ use crate::app_state::ImageToolTab;
 use crate::startup::CoreServices;
 use crate::theme;
 use crate::tokio_bridge::AppTokioRuntime;
-use crate::views::{ActionSink, ShellViewAction};
+use crate::views::{ActionSink, ActiveOverlay, ShellViewAction};
 
 pub mod batch_crop;
 pub mod converter;
@@ -134,6 +134,16 @@ impl ImageToolsPanel {
         }
     }
 
+    /// Top-down tab activation invoked by `ComfyShellApp::ensure_image_tools` so `active_tab`
+    /// and `BatchCrop` canvas focus stay synchronized with `ActiveOverlay::ImageTools(tab)`.
+    pub fn activate_tab(&mut self, tab: ImageToolTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_active_tab(tab, cx);
+        if tab == ImageToolTab::BatchCrop {
+            let canvas_fh = self.batch_crop.read(cx).canvas_focus_handle(cx);
+            canvas_fh.focus(window, cx);
+        }
+    }
+
     pub fn open_batch_crop_for_image(
         &mut self,
         image_path: Option<String>,
@@ -201,24 +211,34 @@ impl ImageToolsPanel {
 }
 
 impl Render for ImageToolsPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.active_tab;
+        let sink_tabs = Rc::clone(&self.sink);
         let sink_close = Rc::clone(&self.sink);
 
         let tabs = TabBar::new("image-tools-tabs")
             .segmented()
             .xsmall()
             .selected_index(tab_index(active_tab))
-            .children(ImageToolTab::ALL.iter().map(|t| Tab::new().label(t.label())))
-            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+            .children(ImageToolTab::ALL.iter().map(|t| {
+                let selector = match t {
+                    ImageToolTab::BatchCrop => "image-tools-tab-batch-crop",
+                    ImageToolTab::Converter => "image-tools-tab-converter",
+                    ImageToolTab::Shrink => "image-tools-tab-shrink",
+                };
+                Tab::new()
+                    .label(t.label())
+                    .debug_selector(move || selector.to_string())
+            }))
+            .on_click(move |ix: &usize, window, cx| {
                 if let Some(&tab) = ImageToolTab::ALL.get(*ix) {
-                    this.set_active_tab(tab, cx);
-                    if tab == ImageToolTab::BatchCrop {
-                        let canvas_fh = this.batch_crop.read(cx).canvas_focus_handle(cx);
-                        canvas_fh.focus(window, cx);
-                    }
+                    sink_tabs(
+                        ShellViewAction::OpenOverlay(ActiveOverlay::ImageTools(tab)),
+                        window,
+                        cx,
+                    );
                 }
-            }));
+            });
 
         let header = div()
             .flex()
@@ -248,6 +268,7 @@ impl Render for ImageToolsPanel {
                     .xsmall()
                     .with_variant(ButtonVariant::Ghost)
                     .label("Close (Esc)")
+                    .debug_selector(|| "close-image-tools".to_string())
                     .on_click(move |_, window, cx| {
                         sink_close(ShellViewAction::CloseOverlay, window, cx);
                     }),

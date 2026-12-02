@@ -204,14 +204,14 @@ Every defect group in Sections 2.1–2.7 of `comfyview_audit_report.md` is resol
 
 ## 5. Deferred Tech Debt
 
-All `7` remaining non-blocking Low / Hygiene observations are documented in [docs/deferred_todo.md](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/docs/deferred_todo.md):
-- `TODO-DEF-01` (`Low`): Align `nas-feed/src/main.rs:176` listener binding with `std::net::TcpListener::bind` + `from_std`.
-- `TODO-DEF-02` (`Low`): Drain initial `refresh_ml_status` in `ai_composer.rs:3983-4005` test setup.
-- `TODO-DEF-03` (`Low`): Align `#[cfg(test)]` mock `TcpListener::bind` helpers in `prompt-engine`.
-- `TODO-DEF-04` (`Low`): Clear `model.progress` on `spawn_on_tokio` `Err` in `nas_move_dialog.rs:612-728`.
-- `TODO-DEF-05` (`Low`): Replace remaining fixed sleeps in `test_fa9_desktop_harness*.py` with DB/settings polling.
-- `TODO-DEF-06` (`Low / Hygiene`, Partially Closed `M2.4`): `run.bat`/`build.bat` switch & `src-tauri/` archival completed; pre-existing dirty `experiments/multicast/components.json` preserved untouched.
-- `TODO-DEF-07` (`Low / Hygiene`, Closed in Post-M2.4 Retro): `.github/workflows/ci.yml` + GPUI/nas-feed `release.yml`, `nas-feed/README.md`, `benchmarks_phase1_tauri.md:5` link, and pre-GPUI `docs/` archival (`docs/archive/pre_gpui/`) completed.
+All `7/7` originally deferred non-blocking Low / Hygiene observations in [docs/deferred_todo.md](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/docs/deferred_todo.md) are now **Closed** (`TODO-DEF-04` closed in UX Guidelines Alignment; remaining `6` closed in Post-M2.4 Hygiene):
+- `TODO-DEF-01` (`Low`, **Closed — Post-M2.4 Hygiene**): `nas-feed/src/main.rs` binds via `bind_non_inheritable_listener` (`std::net::TcpListener::bind` -> `set_nonblocking(true)` -> `from_std`) and is enforced by `scripts/check_guardrails.py`.
+- `TODO-DEF-02` (`Low`, **Closed — Post-M2.4 Hygiene**): `init_ai_composer_test_app` (`ai_composer.rs`) deterministically settles initial `refresh_ml_status`; `-- --test-threads=1` removed from `scripts/verify.ps1` and `.github/workflows/ci.yml`.
+- `TODO-DEF-03` (`Low`, **Closed — Post-M2.4 Hygiene**): `crates/prompt-engine` mock HTTP listeners use shared `bind_test_loopback_listener` (`std::net::TcpListener::bind` -> `set_nonblocking(true)` -> `from_std`), enforced across `#[cfg(test)]` by `scripts/check_guardrails.py`.
+- `TODO-DEF-04` (`Low`, **Closed — UX Guidelines Alignment**): `NasMoveModel::fail_start(err)` clears `model.progress` and emits an error toast on `spawn_on_tokio` failure in `nas_move_dialog.rs`.
+- `TODO-DEF-05` (`Low`, **Closed — Post-M2.4 Hygiene**): Shared bounded `wait_for_gpui_ready` poller in `tests/e2e/lib/oracles.py` replaces fixed sleeps in `test_fa9_desktop_harness*.py`, and `test_t2_fa9_06` caps `CARGO_BUILD_JOBS <= 4`.
+- `TODO-DEF-06` (`Low / Hygiene`, **Closed — Post-M2.4 Hygiene**): Validated `"silver hair": "character"` entry committed in `experiments/multicast/components.json` with `COMFYVIEW_READONLY_CACHE=1` preserving a clean working tree (`40/40` Python `v3` tests PASS).
+- `TODO-DEF-07` (`Low / Hygiene`, **Closed — Post-M2.4 Hygiene**): `.github/workflows/ci.yml` + `release.yml`, `nas-feed/README.md`, `benchmarks_phase1_tauri.md`, `1.71x` Private Bytes rounding + Section 2 grouping note, whitespace-trimmed `COMFYVIEW_NO_PAUSE` in `build.bat`/`run.bat`, and removal of all 4 unused `render_*_placeholder()` helpers completed (`0` warnings).
 
 ---
 

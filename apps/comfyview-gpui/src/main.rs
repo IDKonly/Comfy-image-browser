@@ -2557,6 +2557,7 @@ impl ComfyShellApp {
             .get(self.library.current_index)
             .map(|i| i.path.clone());
 
+        let already_in_image_tools = matches!(self.active_overlay, ActiveOverlay::ImageTools(_));
         if let Some(it) = self.image_tools.clone() {
             it.update(cx, |panel, cx| {
                 panel.set_viewer_context(viewer_folder.clone(), current_image.clone(), cx);
@@ -2565,10 +2566,12 @@ impl ComfyShellApp {
                         .as_deref()
                         .and_then(|p| resolve_allowed_root(viewer_folder.as_deref(), p));
                     panel.open_batch_crop_for_image(current_image, allowed_root, true, window, cx);
+                } else if already_in_image_tools {
+                    panel.activate_tab(tab, window, cx);
                 } else if tab == ImageToolTab::BatchCrop {
                     panel.open_batch_crop_for_image(None, None, false, window, cx);
                 } else {
-                    panel.set_active_tab(tab, cx);
+                    panel.activate_tab(tab, window, cx);
                 }
             });
             return it;
@@ -7870,6 +7873,141 @@ mod comfy_shell_tests {
                     .is_some_and(|t| t.level == ToastLevel::Success
                         && t.message.contains("from Workshop")),
                 "Send to Taxonomy must emit the Workshop import success toast"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn gpui_test_image_tools_tab_bar_clicks_sync_active_overlay_and_preserve_single_origin(
+        cx: &mut TestAppContext,
+    ) {
+        let media_dir = tempfile::tempdir().unwrap();
+        let img_path = media_dir.path().join("crop_source.png");
+        write_png_with_prompt(&img_path, "1girl, test crop source\nSteps: 20");
+        let norm_folder = comfy_core::paths::normalize_folder_scope(&media_dir.path().to_string_lossy());
+        let norm_img = comfy_core::paths::normalize_path(&img_path.to_string_lossy());
+
+        let PromptStudioShellHarness {
+            _app_dir,
+            _drop_tx,
+            core: _,
+            shell_ent,
+            mut vcx,
+        } = open_prompt_studio_shell_harness(cx);
+
+        // Seed library with one image and open Image Tools from Single view (`opened_from_single = true`).
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.session.folder_path = Some(norm_folder.clone());
+                s.library.images = vec![ImageItemDto {
+                    path: norm_img.clone(),
+                    name: "crop_source.png".to_string(),
+                    size: 128,
+                    mtime: 1,
+                    width: 1,
+                    height: 1,
+                    batch_key: 0,
+                }];
+                s.library.current_index = 0;
+                s.handle_action(ShellViewAction::OpenBatchCropFromSingle, window, cx);
+            });
+        });
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.run_until_parked();
+
+        let assert_image_tools_tab = |vcx: &VisualTestContext, expected: ImageToolTab| {
+            shell_ent.read_with(vcx, |s, cx| {
+                assert_eq!(
+                    s.active_overlay,
+                    ActiveOverlay::ImageTools(expected),
+                    "ComfyShellApp::active_overlay must match ImageTools({expected:?})"
+                );
+                let it = s.image_tools.as_ref().expect("image_tools initialized").read(cx);
+                assert_eq!(
+                    it.active_tab, expected,
+                    "ImageToolsPanel::active_tab must match {expected:?}"
+                );
+            });
+        };
+
+        assert_image_tools_tab(&vcx, ImageToolTab::BatchCrop);
+        shell_ent.read_with(&vcx, |s, cx| {
+            let bc = s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx);
+            assert!(bc.opened_from_single, "OpenBatchCropFromSingle must set opened_from_single");
+        });
+
+        // Cycle Converter -> Shrink -> BatchCrop -> repeat BatchCrop via live simulated clicks.
+        click_selector(&mut vcx, "image-tools-tab-converter");
+        assert_image_tools_tab(&vcx, ImageToolTab::Converter);
+
+        click_selector(&mut vcx, "image-tools-tab-shrink");
+        assert_image_tools_tab(&vcx, ImageToolTab::Shrink);
+
+        click_selector(&mut vcx, "image-tools-tab-batch-crop");
+        assert_image_tools_tab(&vcx, ImageToolTab::BatchCrop);
+
+        click_selector(&mut vcx, "image-tools-tab-batch-crop");
+        assert_image_tools_tab(&vcx, ImageToolTab::BatchCrop);
+
+        // Switching tabs inside an already-open Image Tools overlay must preserve `opened_from_single`
+        // and restore BatchCrop canvas focus when returning to BatchCrop.
+        vcx.update(|window, cx| {
+            let bc = shell_ent
+                .read(cx)
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx);
+            assert!(
+                bc.opened_from_single,
+                "In-overlay tab switching must preserve opened_from_single"
+            );
+            assert!(
+                bc.canvas_focus_handle(cx).is_focused(window),
+                "Returning to BatchCrop via tab bar must focus the crop canvas"
+            );
+        });
+
+        // Closing and reopening via header (not Single) must reset `opened_from_single = false`.
+        click_selector(&mut vcx, "close-image-tools");
+        shell_ent.read_with(&vcx, |s, _| {
+            assert_eq!(s.active_overlay, ActiveOverlay::None);
+        });
+
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(
+                    ShellViewAction::OpenOverlay(ActiveOverlay::ImageTools(
+                        ImageToolTab::BatchCrop,
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        vcx.run_until_parked();
+        assert_image_tools_tab(&vcx, ImageToolTab::BatchCrop);
+        shell_ent.read_with(&vcx, |s, cx| {
+            let bc = s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .batch_crop
+                .read(cx);
+            assert!(
+                !bc.opened_from_single,
+                "Fresh header launch into BatchCrop must reset opened_from_single"
             );
         });
     }
