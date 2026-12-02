@@ -4,8 +4,8 @@ Checks:
 1. Active Markdown links resolve on disk and (in Git repos) point to tracked repo paths.
 2. Zero #[ignore], todo!(), or unimplemented!() stubs in active Rust crates.
 3. Zero tokio::net::TcpListener::bind() (qualified or imported) across apps/, crates/, and nas-feed/ (including tests).
-4. Zero synchronous ShellViewAction::OpenOverlay / OpenBatchCropFromSingle dispatches inside GPUI entity leases (cx.listener or non-test .update without an inner .defer).
-5. Valid Python AST syntax across tools/v3/, tests/e2e/, and scripts/.
+4. Zero synchronous ShellViewAction::OpenOverlay / OpenBatchCropFromSingle dispatches inside GPUI entity leases (cx.listener, non-test .update, or non-test self.sink/this.sink without an inner .defer).
+5. Valid Python AST syntax and zero SyntaxWarnings across tools/v3/, tests/e2e/, and scripts/.
 6. Zero unarchived src-tauri / Tauri CLI references in active entrypoints and CI workflows.
 """
 
@@ -15,6 +15,7 @@ import ast
 import re
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -30,6 +31,7 @@ GPUI_LEASE_ACTION_RE = re.compile(
 )
 GPUI_CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 GPUI_SCOPE_CALL_RE = re.compile(
+    r"(?P<self_sink>(?:\(\s*)?\b(?:self|this)\s*\.\s*sink(?:\s*\))?(?:\s*\.\s*dispatch)?\s*\()|"
     r"(?P<listener>\bcx\s*\.\s*listener\s*\()|"
     r"(?P<update>\.\s*update\s*\()|"
     r"(?P<defer>\.\s*defer\s*\()"
@@ -449,7 +451,9 @@ def check_gpui_lease_hazards(repo_root: Path | None = None) -> list[str]:
             call_open_kinds: dict[int, str] = {}
             for m in GPUI_SCOPE_CALL_RE.finditer(code):
                 open_idx = m.end() - 1
-                if m.group("listener"):
+                if m.group("self_sink"):
+                    call_open_kinds[open_idx] = "self_sink"
+                elif m.group("listener"):
                     call_open_kinds[open_idx] = "listener"
                 elif m.group("update"):
                     call_open_kinds[open_idx] = "update"
@@ -465,7 +469,7 @@ def check_gpui_lease_hazards(repo_root: Path | None = None) -> list[str]:
                     innermost_kind = call_scopes[-1][0]
                     in_cfg_test = bool(cfg_test_braces)
                     if innermost_kind == "listener" or (
-                        innermost_kind == "update" and not in_cfg_test
+                        innermost_kind in ("update", "self_sink") and not in_cfg_test
                     ):
                         raw_snippet = (
                             raw_lines[lineno - 1].strip()
@@ -504,19 +508,27 @@ def check_gpui_lease_hazards(repo_root: Path | None = None) -> list[str]:
     return errors
 
 
-def check_python_ast() -> list[str]:
+def check_python_ast(repo_root: Path | None = None) -> list[str]:
+    base_root = repo_root if repo_root is not None else REPO_ROOT
     errors: list[str] = []
     for sub in ("tools/v3", "tests/e2e", "scripts"):
-        root = REPO_ROOT / sub
+        root = base_root / sub
         if not root.is_dir():
             continue
         for py_path in sorted(root.rglob("*.py")):
             if "__pycache__" in py_path.parts:
                 continue
-            rel_py = py_path.relative_to(REPO_ROOT).as_posix()
+            rel_py = py_path.relative_to(base_root).as_posix()
             try:
                 source = py_path.read_text(encoding="utf-8")
-                ast.parse(source, filename=rel_py)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", SyntaxWarning)
+                    ast.parse(source, filename=rel_py)
+                for w in caught:
+                    if issubclass(w.category, SyntaxWarning):
+                        errors.append(
+                            f"[py-ast] {rel_py}:{w.lineno}: SyntaxWarning: {w.message}"
+                        )
             except (SyntaxError, UnicodeDecodeError) as exc:
                 errors.append(f"[py-ast] {rel_py}: {exc}")
     return errors

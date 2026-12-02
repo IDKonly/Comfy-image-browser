@@ -6,6 +6,8 @@
 
 ## Codebase Knowledge Graph (`codebase-memory-mcp`)
 - Project identifier: `E-GEMINI-workspace-Comfy-image-browser`
+- Pass glob `file_pattern` (`*.rs`, `*apps/comfyview-gpui*`, `*tools/v3/*.py`) and/or `label` (`Function`, `Method`) to `search_graph`: tracked JSON datasets (`experiments/multicast/*.json`, `tools/v3/kb/*.json`) account for `~95%` of graph `Variable` nodes, and Cypher `query_graph` does not support `split()`.
+- Re-indexing with `mode="moderate"`/`"fast"` auto-excludes `tools/`, `tests/e2e/`, and `scripts/` (unlike `mode="full"`); use `git grep -n` directly for literals, configs, or when Python/script files are absent from the graph.
 
 ## Agent Skills Configuration
 - **Issue tracker**: Local markdown specs and tickets under `.scratch/<feature-slug>/`. See [docs/agents/issue-tracker.md](./docs/agents/issue-tracker.md).

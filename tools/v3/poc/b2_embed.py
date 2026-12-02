@@ -1,4 +1,4 @@
-"""B2 (review §2.4-1): the tagger's pooled 1024-d feature (before its tag head) for every user-labelled picture,
+r"""B2 (review §2.4-1): the tagger's pooled 1024-d feature (before its tag head) for every user-labelled picture,
 from a copy of the model with that tensor as a second output. Run with ComfyUI's Python, GPU, nothing else drawing:
     E:\ComfyUI_windows_portable_nvidia\python_embeded\python.exe tools\v3\poc\b2_embed.py
 -> %APPDATA%\...\v3\embed_labelled.npz (render ids, vectors)."""

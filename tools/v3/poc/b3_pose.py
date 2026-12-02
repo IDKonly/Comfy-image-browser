@@ -1,4 +1,4 @@
-"""B3 (review §2.4-3): a pose detector's numbers as picture-judge features. DWPose is not on this machine
+r"""B3 (review §2.4-3): a pose detector's numbers as picture-judge features. DWPose is not on this machine
 (downloading it was not asked for); the OpenPose body model of comfyui_controlnet_aux is, and is used instead.
 Per picture: bodies found, parts per body, mean part confidence, bodies with <8 parts, and the girl+boy count
 mismatch. Run with ComfyUI's Python, nothing else on the GPU:

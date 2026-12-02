@@ -84,6 +84,8 @@ jobs:
   build-windows-gpui:
     needs: prepare-release
     runs-on: windows-latest
+    env:
+      CARGO_BUILD_RUSTC_WRAPPER: ""
     permissions:
       contents: write
     steps:
@@ -124,6 +126,8 @@ jobs:
   build-linux-nas-feed:
     needs: prepare-release
     runs-on: ubuntu-22.04
+    env:
+      CARGO_BUILD_RUSTC_WRAPPER: ""
     permissions:
       contents: write
     steps:

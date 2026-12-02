@@ -1810,6 +1810,11 @@ class TestRepositoryGuardrails(unittest.TestCase):
                     "    });\n"
                     "}\n"
                 ),
+                "apps/comfyview-gpui/src/bad_self_sink_method.rs": (
+                    "fn switch_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {\n"
+                    "    (self.sink)(ShellViewAction::OpenOverlay(OverlayKind::Taxonomy), window, cx);\n"
+                    "}\n"
+                ),
                 "apps/comfyview-gpui/src/safe_patterns.rs": (
                     "fn safe(sink: ActionSink, cx: &mut Context<Self>) {\n"
                     "    let _ = btn.on_click(move |_, _, _| {\n"
@@ -1841,13 +1846,46 @@ class TestRepositoryGuardrails(unittest.TestCase):
                 dst.write_text(content, encoding="utf-8")
 
             errors = check_guardrails.check_gpui_lease_hazards(repo_root=ws.root)
-            self.assertEqual(len(errors), 2, f"Expected 2 GPUI lease violations, got: {errors}")
+            self.assertEqual(len(errors), 3, f"Expected 3 GPUI lease violations, got: {errors}")
             self.assertTrue(
                 any("bad_listener.rs:3" in e and "OpenOverlay" in e for e in errors),
                 errors,
             )
             self.assertTrue(
                 any("bad_update.rs:3" in e and "OpenBatchCropFromSingle" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("bad_self_sink_method.rs:2" in e and "OpenOverlay" in e for e in errors),
+                errors,
+            )
+
+    def test_guardrail_rejects_python_syntax_warning_and_syntax_error(self) -> None:
+        import scripts.check_guardrails as check_guardrails
+
+        with TempWorkspace() as ws:
+            files = {
+                "tools/v3/bad_escape.py": '"""Run E:\\ComfyUI\\python.exe"""\nx = 1\n',
+                "scripts/bad_syntax.py": "def broken(:\n    pass\n",
+                "tests/e2e/clean_raw.py": 'r"""Run E:\\ComfyUI\\python.exe"""\nx = 1\n',
+            }
+            for rel_path, content in files.items():
+                dst = ws.root / rel_path
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(content, encoding="utf-8")
+
+            errors = check_guardrails.check_python_ast(repo_root=ws.root)
+            self.assertEqual(len(errors), 2, f"Expected 2 Python AST violations, got: {errors}")
+            self.assertTrue(
+                any("tools/v3/bad_escape.py" in e and "SyntaxWarning" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("scripts/bad_syntax.py" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(
+                any("clean_raw.py" in e for e in errors),
                 errors,
             )
 

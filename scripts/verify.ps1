@@ -24,6 +24,10 @@ function Invoke-Step {
 try {
     if (Test-Path (Join-Path $RepoRoot ".git")) {
         git -C $RepoRoot config core.longpaths true
+        $existingHooksPath = (git -C $RepoRoot config --get core.hooksPath 2>$null)
+        if ((Test-Path (Join-Path $RepoRoot ".githooks")) -and -not $existingHooksPath) {
+            git -C $RepoRoot config core.hooksPath .githooks
+        }
     }
     if (-not $env:CARGO_TARGET_DIR) {
         $env:CARGO_TARGET_DIR = Join-Path $RepoRoot "target_verify"
@@ -42,6 +46,9 @@ try {
     }
     if (-not $env:CARGO_BUILD_JOBS) {
         $env:CARGO_BUILD_JOBS = "4"
+    }
+    if (-not (Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER) -and -not (Get-Command sccache -ErrorAction SilentlyContinue)) {
+        $env:CARGO_BUILD_RUSTC_WRAPPER = ""
     }
 
     Write-Host "[verify] RepoRoot=$RepoRoot"

@@ -32,6 +32,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_BUILD_RUSTC_WRAPPER: ""
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -47,20 +49,6 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Check workspace targets (warnings denied via workspace lints)
-        run: cargo check --workspace --locked --all-targets
-
-      - name: Test core crates
-        run: cargo test -p comfy-core -p mobile-core -p prompt-engine --locked --lib
-
-      - name: Test GPUI library
-        run: cargo test -p comfyview-gpui --locked --lib
-
-      - name: Test GPUI binary
-        run: cargo test -p comfyview-gpui --locked --bin comfyview-gpui
-
-      - name: Test nas-feed
-        run: cargo test -p nas-feed --locked
-
-      - name: E2E harness self-tests & target probe
-        run: python -X utf8 tests/e2e/run_e2e.py --probe-only -v
+      - name: Run unified workspace verification (scripts/verify.ps1)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1
