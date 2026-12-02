@@ -208,8 +208,10 @@ class TargetRegistry:
         manifest = self.repo_root / manifest_rel
         if check_archived and not manifest.exists():
             gpui_manifest = self.repo_root / "apps" / "comfyview-gpui" / "Cargo.toml"
-            archived_dir = self.repo_root / "experiments" / "src-tauri"
-            if gpui_manifest.exists() or archived_dir.exists():
+            archived_dir = (self.repo_root / "archive" / "src-tauri").exists() or (
+                self.repo_root / "experiments" / "src-tauri"
+            ).exists()
+            if gpui_manifest.exists() or archived_dir:
                 return TargetInfo(
                     name=name,
                     kind="binary",

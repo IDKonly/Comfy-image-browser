@@ -57,3 +57,6 @@ windows = { version = "0.62", features = [
 gpui-kit = { version = "0.11.0", features = ["test-support"] }
 rand = "0.8.5"
 tempfile = "3.25"
+
+[lints]
+workspace = true

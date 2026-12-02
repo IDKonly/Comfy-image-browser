@@ -1,0 +1,81 @@
+name: "CI Verification"
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - "feat/**"
+  pull_request:
+
+jobs:
+  guardrails-frontend-python:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+          cache: "npm"
+
+      - name: Run repository guardrails
+        run: python -X utf8 scripts/check_guardrails.py
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Vitest unit tests
+        run: npm test
+
+      - name: Python v3 unit tests
+        working-directory: tools
+        run: python -X utf8 -m unittest v3.test_v3_self_improve
+
+  rust-workspace:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace targets (warnings denied via workspace lints)
+        run: cargo check --workspace --locked --all-targets
+
+      - name: Test core crates
+        run: cargo test -p comfy-core -p mobile-core -p prompt-engine --locked --lib
+
+      - name: Test GPUI library
+        run: cargo test -p comfyview-gpui --locked --lib -- --test-threads=1
+
+      - name: Test GPUI binary
+        run: cargo test -p comfyview-gpui --locked --bin comfyview-gpui
+
+      - name: Test nas-feed
+        run: cargo test -p nas-feed --locked
+
+      - name: E2E harness self-tests & target probe
+        run: python -X utf8 tests/e2e/run_e2e.py --probe-only -v

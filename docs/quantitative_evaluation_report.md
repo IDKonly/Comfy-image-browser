@@ -19,7 +19,7 @@ ComfyView has completed its two-phase hybrid modernization and native GPUI re-im
 - **Phase 1 (`M1.1`–`M1.4`, `99f20d8`..`487762e`)**: Built shared domain crates ([crates/comfy-core](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/comfy-core), [crates/prompt-engine](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/prompt-engine), [crates/mobile-core](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core)), SQLite `v3` + FTS5, single atomic `settings.json` + Keychain migration, resident `tools/v3/ml_worker.py` JSON-RPC daemon with Win32 Job Object cancellation and idle VRAM auto-unload, `nas-feed` security/server hardening, minimal React hotfixes (`86fa498`), and captured Phase 1 `--release` benchmarks (`487762e`).
 - **Phase 2 (`M2.0`–`M2.3`, `44f70c9`..`da90622`)**: Validated all 5 GPUI Windows PoC gates (`--poc-verify` `5/5`) and implemented [apps/comfyview-gpui](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/apps/comfyview-gpui) (`gpui-kit 0.11.0`, Direct3D 11.1) with zero-copy `RenderImage` GPU texture LRU, 4 flattened top-level views (`Single`, `Batch`, `Triage`, `Compare`), `Prompt Studio`, `Image Tools`, confirmation-guarded `Folder Actions`, `smol`+`tokio` runtime bridge, and native dialogs.
 - **E2E Suite & Tier 5 Hardening (`da69b12`, `3e95dc4`, `badf96e`)**: Passed `126/126` independent opaque-box E2E tests (Tiers 1–4) + `38/38` harness self-tests and closed `12` white-box Tier 5 adversarial concurrency/security/path findings.
-- **Milestone `M2.4` (Release Benchmarks, Archival & Docs)**: Executed full `--release` Phase 2 GPUI vs Phase 1 Tauri benchmarks (`phase2_bench.rs` + live `EnumWindows`/`GetProcessMemoryInfo`), switched [run.bat](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/run.bat) and [build.bat](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/build.bat) to GPUI-only, archived `src-tauri/` into [archive/src-tauri/](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/archive/src-tauri), synchronized `Cargo.toml`/`Cargo.lock` and repository docs, and verified **`760/760` Rust tests (`0` warnings)**, **`299/299` Vitest**, **`0` TS errors**, **`40/40` Python v3 tests**, **`5/5` `--poc-verify`**, and **`126/126` E2E (`COMFYVIEW_E2E_POST_M24=1`)**.
+- **Milestone `M2.4` (Release Benchmarks, Archival & Docs)**: Executed full `--release` Phase 2 GPUI vs Phase 1 Tauri benchmarks (`phase2_bench.rs` + live `EnumWindows`/`GetProcessMemoryInfo`), switched [run.bat](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/run.bat) and [build.bat](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/build.bat) to GPUI-only, archived `src-tauri/` into [archive/src-tauri/](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/archive/src-tauri), synchronized `Cargo.toml`/`Cargo.lock` and repository docs, and verified **`761/761` Rust tests (`0` warnings)**, **`299/299` Vitest**, **`0` TS errors**, **`40/40` Python v3 tests**, **`5/5` `--poc-verify`**, and **`126/126` E2E (`COMFYVIEW_E2E_POST_M24=1`)**.
 
 ### Headline Before/Phase-1 vs Phase-2 GPUI Gains
 | Dimension | Phase 1 Tauri Baseline | Phase 2 GPUI Native | Measured Improvement |
@@ -175,9 +175,9 @@ Every defect group in Sections 2.1–2.7 of `comfyview_audit_report.md` is resol
 ### 3.7 Build Times, Test Counts & Compiler Warnings
 | Metric | Before Baseline (`comfyview_audit_report.md`) | Phase 1 (`M1.4-Wire`) | Phase 2 Pre-Archival (`M2.4` Bench) | Phase 2 Post-Archival (`M2.4` Verified) |
 |---|---|---|---|---|
-| **Rust Lib Tests** | `440/442` (`2` ignored, `7.31s`) | `575` (`comfy-core` `178`, `comfy-view` `9`, `mobile-core` `35`, `prompt-engine` `353`; `31.817s`) | `741` (incl. `9` `comfy-view`) | **`732/732`** (`comfy-core` `188`, `comfyview-gpui` `150`, `mobile-core` `41`, `prompt-engine` `353`; `209.192s`) |
+| **Rust Lib Tests** | `440/442` (`2` ignored, `7.31s`) | `575` (`comfy-core` `178`, `comfy-view` `9`, `mobile-core` `35`, `prompt-engine` `353`; `31.817s`) | `741` (incl. `9` `comfy-view`) | **`733/733`** (`comfy-core` `188`, `comfyview-gpui` `150`, `mobile-core` `41`, `prompt-engine` `354`; `209.192s`) |
 | **Rust Bin / Standalone Tests** | `0` | `11` (`nas-feed`, `2.277s`) | `28` (`14` GPUI bin + `14` `nas-feed`) | **`28/28`** (`14` GPUI bin `44.100s` + `14` `nas-feed` `81.303s`) |
-| **Total Rust Tests** | `440/442` (`2` ignored) | `586/586` | `769/769` | **`760/760`** (`9` `comfy-view` tests moved to `archive/src-tauri/`) |
+| **Total Rust Tests** | `440/442` (`2` ignored) | `586/586` | `769/769` | **`761/761`** (`9` `comfy-view` tests moved to `archive/src-tauri/`; `+1` `ml_bridge` timeout regression test) |
 | **Rust Compiler Warnings** | **`5`** (`3` lib + `2` test) | **`0`** | **`0`** | **`0`** |
 | **Vitest Unit Tests** | `217` (`30` files, `80.33s`; CLI hung under `tauri dev`) | `291` (`45` files, `32.093s`; no hang) | `299` (`46` files) | **`299/299`** (`46` files, `64.74s` vitest / `119.933s` wall; no hang) |
 | **TypeScript (`tsc --noEmit`)** | `0` errors | `0` errors (`11.215s`) | `0` errors | **`0` errors** (`26.823s`) |
@@ -207,7 +207,7 @@ All `7` remaining non-blocking Low / Hygiene observations are documented in [doc
 - `TODO-DEF-04` (`Low`): Clear `model.progress` on `spawn_on_tokio` `Err` in `nas_move_dialog.rs:612-728`.
 - `TODO-DEF-05` (`Low`): Replace remaining fixed sleeps in `test_fa9_desktop_harness*.py` with DB/settings polling.
 - `TODO-DEF-06` (`Low / Hygiene`, Partially Closed `M2.4`): `run.bat`/`build.bat` switch & `src-tauri/` archival completed; pre-existing dirty `experiments/multicast/components.json` preserved untouched.
-- `TODO-DEF-07` (`Low / Hygiene`): Update `.github/workflows/release.yml` (still referencing `./src-tauri/tauri.conf.json` / `tauri-action@v0`), `nas-feed/README.md` historical `src-tauri` path text, and historical Mar–May 2026 secondary `docs/*.md` files.
+- `TODO-DEF-07` (`Low / Hygiene`, Closed in Post-M2.4 Retro): `.github/workflows/ci.yml` + GPUI/nas-feed `release.yml`, `nas-feed/README.md`, `benchmarks_phase1_tauri.md:5` link, and pre-GPUI `docs/` archival (`docs/archive/pre_gpui/`) completed.
 
 ---
 
@@ -236,7 +236,7 @@ python -X utf8 tests/e2e/run_e2e.py -v
 ```
 
 ### Final Post-Archival Verification Totals (`M2.4` Verified)
-- **Rust Workspace (`760/760` PASS, `0` warnings)**: `732` lib (`188` `comfy-core` + `150` `comfyview-gpui` + `41` `mobile-core` + `353` `prompt-engine`) + `14` `comfyview-gpui` bin + `14` `nas-feed`.
+- **Rust Workspace (`761/761` PASS, `0` warnings)**: `733` lib (`188` `comfy-core` + `150` `comfyview-gpui` + `41` `mobile-core` + `354` `prompt-engine`) + `14` `comfyview-gpui` bin + `14` `nas-feed`.
 - **Frontend Legacy Toolchain**: `npx tsc --noEmit` (`0` errors) + `npx vitest run` (`46/46` files, **`299/299` PASS**, non-hanging).
 - **Python ML Worker (`tools/v3`)**: **`40/40` PASS**.
 - **GPUI Live PoC Gate (`--poc-verify`)**: **`5/5` PASS** (`all_passed: true`).

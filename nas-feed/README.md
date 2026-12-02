@@ -1,9 +1,9 @@
 # nas-feed — the mobile feed on a NAS
 
-ComfyView's mobile page (`src-tauri/src/mobile_index.html`) and its server
-(`src-tauri/src/mobile_server.rs`) as a standalone Linux server, so the feed keeps running
-when the PC is off. It compiles those same files (with `--cfg feed_standalone`, which leaves
-out the Tauri parts); a change to the page or the server reaches both builds.
+ComfyView's mobile page (`crates/mobile-core/src/mobile_index.html`) and its shared Axum
+server (`crates/mobile-core/src/server.rs`, `auth.rs`) packaged as a standalone Linux server,
+so the feed keeps running when the PC is off. Both `apps/comfyview-gpui` and `nas-feed`
+depend on `crates/mobile-core`; a change to the page or server reaches both builds.
 
 What differs from the desktop app's server:
 

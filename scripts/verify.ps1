@@ -1,0 +1,109 @@
+[CmdletBinding()]
+param(
+    [switch]$Full
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Push-Location $RepoRoot
+
+function Invoke-Step {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][scriptblock]$Action
+    )
+    Write-Host "`n==> $Label" -ForegroundColor Cyan
+    & $Action
+    if ($LASTEXITCODE -ne 0) {
+        throw "Step failed ($Label) with exit code $LASTEXITCODE"
+    }
+}
+
+try {
+    if (-not $env:CARGO_TARGET_DIR) {
+        $env:CARGO_TARGET_DIR = Join-Path $RepoRoot "target_verify"
+    }
+    if (-not $env:COMFYVIEW_E2E_CARGO_TARGET_DIR) {
+        $env:COMFYVIEW_E2E_CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR
+    }
+    if (-not $env:COMFYVIEW_E2E_POST_M24) {
+        $env:COMFYVIEW_E2E_POST_M24 = "1"
+    }
+    if (-not $env:SCCACHE_SERVER_PORT) {
+        $env:SCCACHE_SERVER_PORT = "4235"
+    }
+    if (-not $env:CARGO_INCREMENTAL) {
+        $env:CARGO_INCREMENTAL = "0"
+    }
+    if (-not $env:CARGO_BUILD_JOBS) {
+        $env:CARGO_BUILD_JOBS = "4"
+    }
+
+    Write-Host "[verify] RepoRoot=$RepoRoot"
+    Write-Host "[verify] CARGO_TARGET_DIR=$($env:CARGO_TARGET_DIR) | JOBS=$($env:CARGO_BUILD_JOBS) | Full=$($Full.IsPresent)"
+
+    Invoke-Step "Repository Guardrails" {
+        python -X utf8 scripts/check_guardrails.py
+    }
+
+    Invoke-Step "Cargo Check (--workspace --locked --all-targets)" {
+        cargo check --workspace --locked --all-targets -j $env:CARGO_BUILD_JOBS
+    }
+
+    Invoke-Step "Rust Unit Tests (comfy-core, mobile-core, prompt-engine)" {
+        cargo test -p comfy-core -p mobile-core -p prompt-engine --locked --lib -j $env:CARGO_BUILD_JOBS
+    }
+
+    Invoke-Step "Rust Unit Tests (comfyview-gpui --lib, single-threaded)" {
+        cargo test -p comfyview-gpui --locked --lib -j $env:CARGO_BUILD_JOBS -- --test-threads=1
+    }
+
+    Invoke-Step "Rust Binary Tests (comfyview-gpui --bin)" {
+        cargo test -p comfyview-gpui --locked --bin comfyview-gpui -j $env:CARGO_BUILD_JOBS
+    }
+
+    Invoke-Step "Rust Standalone Tests (nas-feed)" {
+        cargo test -p nas-feed --locked -j $env:CARGO_BUILD_JOBS
+    }
+
+    Invoke-Step "TypeScript Typecheck (npm run typecheck)" {
+        npm run typecheck
+    }
+
+    Invoke-Step "Vitest Unit Tests (npm test)" {
+        npm test
+    }
+
+    Invoke-Step "Python ML Worker Unit Tests (tools/v3)" {
+        Push-Location (Join-Path $RepoRoot "tools")
+        try {
+            python -X utf8 -m unittest v3.test_v3_self_improve
+        } finally {
+            Pop-Location
+        }
+    }
+
+    Invoke-Step "E2E Harness Self-Tests & Host Session Probe" {
+        python -X utf8 tests/e2e/run_e2e.py --probe-only -v
+    }
+
+    if ($Full) {
+        Invoke-Step "Release Build (comfyview-gpui + nas-feed)" {
+            cargo build --release -p comfyview-gpui -p nas-feed --locked -j $env:CARGO_BUILD_JOBS
+        }
+
+        Invoke-Step "GPUI Live PoC Gate (--poc-verify)" {
+            & (Join-Path $env:CARGO_TARGET_DIR "release\comfyview-gpui.exe") --poc-verify
+        }
+
+        Invoke-Step "Full Opaque-Box E2E Suite (Tiers 1-4)" {
+            python -X utf8 tests/e2e/run_e2e.py -v
+        }
+    }
+
+    Write-Host "`n[verify] ALL CHECKS PASSED." -ForegroundColor Green
+} finally {
+    Pop-Location
+}

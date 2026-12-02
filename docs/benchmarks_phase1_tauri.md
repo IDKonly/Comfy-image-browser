@@ -2,7 +2,7 @@
 
 Captured at Milestone `M1.4-Wire` (post-`crates/comfy-core`, `crates/prompt-engine`, `crates/mobile-core` wiring and React `src/` M1.4 hotfixes) prior to Phase 2 GPUI comparison.
 
-All runtime metrics were measured from genuine `--release` execution of [`src-tauri/examples/phase1_bench.rs`](../src-tauri/examples/phase1_bench.rs) calling the exact `comfy-core` and `prompt-engine` APIs wrapped by `src-tauri` IPC handlers, against deterministic synthetic datasets generated in `$TEMP` and cleanly deleted upon completion.
+All runtime metrics were measured from genuine `--release` execution of [`archive/src-tauri/examples/phase1_bench.rs`](../archive/src-tauri/examples/phase1_bench.rs) calling the exact `comfy-core` and `prompt-engine` APIs wrapped by `src-tauri` IPC handlers, against deterministic synthetic datasets generated in `$TEMP` and cleanly deleted upon completion.
 
 ---
 

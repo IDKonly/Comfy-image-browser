@@ -16,7 +16,7 @@
 | `TODO-DEF-04` | `Low` | `apps/comfyview-gpui/src/views/nas_move_dialog.rs:612-728` | `challenger_t5_r3` | Open | Reset `self.model.progress` and show an error toast if `tokio_rt.spawn_on_tokio(...)` returns `Err` |
 | `TODO-DEF-05` | `Low` | `tests/e2e/tier1/test_fa9_desktop_harness.py:365`, `tests/e2e/tier2/test_fa9_desktop_harness_edge.py:171, 183, 309, 464-475` | `reviewer_t5_r7`, `challenger_t5_r3` | Open | Replace remaining fixed `time.sleep`/file-presence waits with SQLite/settings polling; optional `CARGO_BUILD_JOBS` cap in `test_t2_fa9_06` |
 | `TODO-DEF-06` | `Low / Hygiene` | `experiments/multicast/components.json`, `tools/v3/test_v3_self_improve.py` | `auditor_t5_r7`, `challenger_t5_r3`, `worker_m2_4_archival`, `auditor_m2_4_r3` | Partially Closed (`M2.4`) | `M2.4` switched `run.bat`/`build.bat` to GPUI-only and archived `src-tauri` -> `archive/src-tauri/`; pre-existing dirty `experiments/multicast/components.json` preserved untouched, and `TestLiveReadOnlyProducer` -> `treegen.py:108` writes `components.json` causing `Errno 22` on concurrent runs |
-| `TODO-DEF-07` | `Low / Hygiene` | `.github/workflows/release.yml`, `nas-feed/README.md`, `build.bat`/`run.bat`, `docs/*.md`, `open_folder_dialog.rs:35`, `settings_modal.rs:51` | `teamwork_explorer_m2_4_2`, `worker_m2_4_archival`, `worker_m2_4_docs`, `challenger_m2_4_r3`, `reviewer_m2_4_r3`, `auditor_m2_4_r3` | Open | Update `.github/workflows/release.yml` & `nas-feed/README.md`, historical docs & `benchmarks_phase1_tauri.md:5` link, `quantitative_evaluation_report.md` rounding/grouping, `COMFYVIEW_NO_PAUSE` trailing-space handling, and unused `render_*_placeholder()` helpers |
+| `TODO-DEF-07` | `Low / Hygiene` | `build.bat`/`run.bat`, `docs/quantitative_evaluation_report.md`, `open_folder_dialog.rs:35`, `settings_modal.rs:51` | `teamwork_explorer_m2_4_2`, `worker_m2_4_archival`, `worker_m2_4_docs`, `challenger_m2_4_r3`, `reviewer_m2_4_r3`, `auditor_m2_4_r3` | Partially Closed (`Post-M2.4 Retro`) | Closed `.github/workflows/ci.yml` + `release.yml`, `nas-feed/README.md`, `benchmarks_phase1_tauri.md:5`, and `docs/archive/pre_gpui/` archival; remaining minor polish: `1.71x` rounding, `COMFYVIEW_NO_PAUSE` trailing-space, unused `render_*_placeholder()` |
 
 ---
 
@@ -92,13 +92,13 @@
   - `apps/comfyview-gpui/src/views/open_folder_dialog.rs:35`, `apps/comfyview-gpui/src/views/settings_modal.rs:51`
   - `docs/moc.md`, `docs/development_guide.md`, `docs/testing_guide.md`, `docs/features_and_ux.md`, `docs/metadata_pipeline.md`
 - **Source Agent**: `teamwork_explorer_m2_4_2` (#1.2.6, #1.3.5), `worker_m2_4_archival` (#1.2.9), `worker_m2_4_docs`, `challenger_m2_4_r3` (#1–3), `reviewer_m2_4_r3` (#3–4), `auditor_m2_4_r3` (#1.3.3)
-- **Status**: `Open`
-- **Description**:
-  - `.github/workflows/release.yml` still edits `./src-tauri/tauri.conf.json` and runs `tauri-apps/tauri-action@v0` instead of packaging `apps/comfyview-gpui` (`comfyview-gpui.exe`) and `nas-feed`.
-  - `nas-feed/README.md` lines 3–6 still mention historical `src-tauri/src/mobile_index.html` and `mobile_server.rs` with `--cfg feed_standalone` instead of `crates/mobile-core`.
-  - `docs/benchmarks_phase1_tauri.md:5` links to `../src-tauri/examples/phase1_bench.rs` (pre-archival path; moved to `../archive/src-tauri/examples/phase1_bench.rs`).
-  - `docs/quantitative_evaluation_report.md:173` (and `docs/benchmarks_phase2_gpui.md:162`) writes `1.70x lower` for active 1k Private Bytes (`183,099,392 / 107,282,432 = 1.7067x`, which rounds to `1.71x`); and `docs/quantitative_evaluation_report.md:56-68` bullet vs sub-bullet grouping differs slightly in `comfyview_audit_report.md` Section 2 (`2.3`: `4` vs `5` High; `2.5`: `3 High + 1 High/Med` vs `4 + 2` across `10` sub-bullets; `2.7`: `2` vs `3` High), while all underlying defects are 100% addressed.
-  - `build.bat:33` / `run.bat:33` `if /i "%COMFYVIEW_NO_PAUSE%"=="1"` is sensitive to a trailing space when invoked as `cmd /c "set COMFYVIEW_NO_PAUSE=1 && build.bat"` (`"1 "` falls through to `pause`).
-  - `apps/comfyview-gpui/src/views/open_folder_dialog.rs:35` and `apps/comfyview-gpui/src/views/settings_modal.rs:51` retain unused `render_*_placeholder()` dead compatibility helpers (0 compiler warnings).
-  - Secondary reference docs `docs/moc.md`, `docs/development_guide.md`, `docs/testing_guide.md`, `docs/features_and_ux.md`, and `docs/metadata_pipeline.md` (Mar–May 2026) predate Phase 0/1/2 and remain outside the primary `R7` doc sync set (`GEMINI.md`, `docs/architecture.md`, `README.md`, `progress.md`).
-- **Recommended Future Action**: Update `.github/workflows/release.yml` for GPUI (`cargo build --release -p comfyview-gpui --locked`) when cutting the next tagged GitHub Release, update `nas-feed/README.md` lines 3–6 to reference `crates/mobile-core`, update `docs/benchmarks_phase1_tauri.md:5` to `../archive/src-tauri/examples/phase1_bench.rs`, polish the `1.71x` rounding / Section 2 sub-bullet notes in `docs/quantitative_evaluation_report.md`, strip spaces or handle `"1 "` in `COMFYVIEW_NO_PAUSE` in `build.bat`/`run.bat`, remove unused `render_*_placeholder()` helpers, and archive or refresh the historical Mar–May 2026 `docs/*.md` files.
+- **Status**: `Partially Closed (Post-M2.4 Retro)`
+- **Closed in Post-M2.4 Retro**:
+  - Replaced `.github/workflows/release.yml` with GPUI (`comfyview-gpui`) + `nas-feed` packaging and added `.github/workflows/ci.yml` + `scripts/check_guardrails.py`.
+  - Updated `nas-feed/README.md` lines 3–6 to reference `crates/mobile-core`.
+  - Fixed `docs/benchmarks_phase1_tauri.md:5` link to `../archive/src-tauri/examples/phase1_bench.rs`.
+  - Archived 28 pre-GPUI docs (including `docs/moc.md`, `development_guide.md`, `testing_guide.md`, `features_and_ux.md`, `metadata_pipeline.md`) into `docs/archive/pre_gpui/`.
+- **Remaining Minor Items**:
+  - `docs/quantitative_evaluation_report.md:173` (and `docs/benchmarks_phase2_gpui.md:162`) `1.70x` vs `1.71x` rounding note and Section 2 sub-bullet grouping note.
+  - `build.bat` / `run.bat` `COMFYVIEW_NO_PAUSE` trailing-space handling (`"1 "`).
+  - `apps/comfyview-gpui/src/views/open_folder_dialog.rs:35` and `apps/comfyview-gpui/src/views/settings_modal.rs:51` unused `render_*_placeholder()` compatibility helpers (0 compiler warnings).

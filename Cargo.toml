@@ -16,3 +16,6 @@ exclude = [
 lto = "thin"
 codegen-units = 4
 strip = true
+
+[workspace.lints.rust]
+warnings = "deny"

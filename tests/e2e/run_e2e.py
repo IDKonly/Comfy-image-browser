@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import ctypes
 import json
 import os
+import subprocess
 import sys
 import time
 import traceback
@@ -34,6 +36,12 @@ else:
     )
 if not os.environ.get("SCCACHE_SERVER_PORT", "").strip():
     os.environ["SCCACHE_SERVER_PORT"] = "4231"
+if (
+    "COMFYVIEW_E2E_POST_M24" not in os.environ
+    and (REPO_ROOT / "archive" / "src-tauri").is_dir()
+    and not (REPO_ROOT / "src-tauri").exists()
+):
+    os.environ["COMFYVIEW_E2E_POST_M24"] = "1"
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -329,11 +337,64 @@ def _run_suite(
     return result
 
 
+def _probe_host_session() -> dict[str, Any]:
+    """Detect Windows desktop session lock / clipboard access before live GUI tests."""
+    if os.name != "nt":
+        return {
+            "platform": sys.platform,
+            "session_locked": False,
+            "clipboard_accessible": True,
+            "warning": None,
+        }
+
+    session_locked = False
+    try:
+        proc = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq LogonUI.exe", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        session_locked = "logonui.exe" in (proc.stdout or "").lower()
+    except Exception:
+        session_locked = False
+
+    clipboard_accessible = False
+    try:
+        user32 = ctypes.windll.user32
+        if user32.OpenClipboard(0):
+            clipboard_accessible = True
+            user32.CloseClipboard()
+    except Exception:
+        clipboard_accessible = False
+
+    warning: str | None = None
+    if session_locked or not clipboard_accessible:
+        warning = (
+            "Windows desktop session is locked or Win32 clipboard is inaccessible; "
+            "--poc-verify and clipboard E2E tests (t3_08, t4_06, t4_07) require an unlocked desktop session."
+        )
+    return {
+        "platform": sys.platform,
+        "session_locked": session_locked,
+        "clipboard_accessible": clipboard_accessible,
+        "warning": warning,
+    }
+
+
 def _print_probe_summary(probe_dict: dict[str, Any]) -> None:
     counts = probe_dict["counts"]
     print("\n=== ComfyView E2E Target Probe ===")
     print(f"Repo root       : {probe_dict['repo_root']}")
     print(f"CARGO_TARGET_DIR: {probe_dict['cargo_target_dir']}")
+    host_session = probe_dict.get("host_session")
+    if isinstance(host_session, dict):
+        lock_state = "LOCKED" if host_session.get("session_locked") else "unlocked"
+        clip_state = "ok" if host_session.get("clipboard_accessible") else "inaccessible"
+        print(f"Host session    : {lock_state} (clipboard={clip_state})")
+        if host_session.get("warning"):
+            print(f"[WARN] {host_session['warning']}")
     print(
         f"Targets         : {counts['ready']} ready, "
         f"{counts['awaiting_build']} awaiting_build, "
@@ -481,6 +542,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     probe_dict = probe_report.to_dict()
+    probe_dict["host_session"] = _probe_host_session()
 
     if args.probe_only:
         self_suite = _discover_self_tests()

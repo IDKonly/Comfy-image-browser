@@ -26,3 +26,6 @@ log = "0.4"
 reqwest = { version = "0.12", features = ["json"] }
 tempfile = "3.25.0"
 tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
