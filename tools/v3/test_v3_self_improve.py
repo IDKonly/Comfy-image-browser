@@ -24,6 +24,7 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
+os.environ.setdefault("COMFYVIEW_READONLY_CACHE", "1")
 sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
 
 from v3 import comfy_send, failure_ml, jobs, lora_lm, lora_retrain, ml_worker, pixai_eval, qwen_reranker, store  # noqa: E402

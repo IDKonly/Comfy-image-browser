@@ -22,13 +22,6 @@ def _cargo_env(ws: TempWorkspace, extra: dict[str, str] | None = None) -> dict[s
     return ws.cargo_env(extra)
 
 
-def _node_cmd(info: TargetInfo, tool_name: str, *args: str) -> list[str]:
-    assert info.path is not None
-    if info.source == "path":
-        return [str(info.path), "--no-install", tool_name, *args]
-    return [str(info.path), *args]
-
-
 def _assert_comfy_v3_schema(testcase: unittest.TestCase, oracle: SqliteV3Oracle) -> None:
     """Enforce exact `crates/comfy-core/src/db.rs` v3 schema (WAL, 6 tables, NOCASE indexes)."""
     mode_row = oracle.conn.execute("PRAGMA journal_mode").fetchone()
@@ -386,8 +379,9 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
             # Verify filtered GPUI modal/shortcut guard unit tests (asserts >= 1 test matched)
             _run_cargo_filtered(self, ws, cargo.path, "comfyview-gpui", "shortcut")
 
-    def test_t2_fa9_05_vitest_non_hang_on_occupied_ports_1420_1421_and_vite_excludes(self) -> None:
-        vitest = TargetRegistry().require("vitest")
+    def test_t2_fa9_05_guardrails_non_hang_on_occupied_ports_1420_1421_and_workspace_excludes(self) -> None:
+        python_info = TargetRegistry().require("python")
+        assert python_info.path is not None
         root = repo_root()
 
         bound_sockets: list[socket.socket] = []
@@ -401,47 +395,25 @@ class TestFa9DesktopHarnessEdge(unittest.TestCase):
                 except OSError:
                     sock.close()
 
-            with TempWorkspace() as ws:
-                list_json = ws.temp_dir / "vitest_list.json"
-                list_proc = subprocess.run(
-                    _node_cmd(
-                        vitest,
-                        "vitest",
-                        "run",
-                        "--reporter=json",
-                        f"--outputFile={list_json}",
-                    ),
-                    cwd=str(root),
-                    env=ws.env({"VITEST": "1"}),
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=240,
-                    check=False,
-                )
-                self.assertEqual(
-                    list_proc.returncode,
-                    0,
-                    f"Vitest hung or failed with ports 1420/1421 occupied:\n{list_proc.stdout}\n{list_proc.stderr}",
-                )
-                report = json.loads(list_json.read_text(encoding="utf-8"))
-                items = report.get("testResults", []) if isinstance(report, dict) else report
-                self.assertGreater(len(items), 0)
-                forbidden_segments = (
-                    "/src-tauri/",
-                    "/target/",
-                    "/target_test/",
-                    "/experiments/",
-                    "/crates/",
-                    "/apps/",
-                    "/tests/",
-                )
-                for item in items:
-                    fpath = str(item.get("name") or item.get("file") or "").replace("\\", "/")
-                    for seg in forbidden_segments:
-                        self.assertNotIn(seg, fpath, f"Excluded path leaked into Vitest: {fpath}")
+            guard_proc = subprocess.run(
+                [str(python_info.path), "-X", "utf8", str(root / "scripts" / "check_guardrails.py")],
+                cwd=str(root),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(
+                guard_proc.returncode,
+                0,
+                f"check_guardrails.py failed with ports 1420/1421 occupied:\n{guard_proc.stdout}\n{guard_proc.stderr}",
+            )
+            cargo_toml = (root / "Cargo.toml").read_text(encoding="utf-8")
+            self.assertIn("experiments/preference-lab", cargo_toml)
+            self.assertNotIn("src-tauri", cargo_toml)
         finally:
             for s in bound_sockets:
                 try:

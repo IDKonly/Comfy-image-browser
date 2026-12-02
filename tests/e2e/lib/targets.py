@@ -74,7 +74,7 @@ class ProbeReport:
         return all(
             self.targets.get(name) is not None
             and self.targets[name].status == "ready"
-            for name in ("python", "cargo", "npx")
+            for name in ("python", "cargo")
         )
 
     def per_area_summary(self) -> dict[str, dict[str, list[str]]]:
@@ -473,87 +473,6 @@ class TargetRegistry:
             build_hint="Install Rust/Cargo toolchain",
         )
 
-    def _discover_npx(self) -> TargetInfo:
-        override = _resolve_override_path("COMFYVIEW_E2E_NPX", expect_dir=False)
-        if override is not None:
-            ok, ver = _run_version([str(override), "--version"])
-            return TargetInfo(
-                name="npx",
-                kind="toolchain",
-                status="ready" if ok else "missing_toolchain",
-                path=override,
-                source="env:COMFYVIEW_E2E_NPX",
-                detail=ver,
-                areas=("FA9",),
-                build_hint="Install Node.js / npm",
-            )
-        cand = shutil.which("npx.cmd" if IS_WINDOWS else "npx") or shutil.which("npx")
-        if not cand:
-            return TargetInfo(
-                name="npx",
-                kind="toolchain",
-                status="missing_toolchain",
-                path=None,
-                source="none",
-                detail="npx not found on PATH",
-                areas=("FA9",),
-                build_hint="Install Node.js / npm",
-            )
-        ok, ver = _run_version([cand, "--version"])
-        return TargetInfo(
-            name="npx",
-            kind="toolchain",
-            status="ready" if ok else "missing_toolchain",
-            path=Path(cand).resolve(),
-            source="path",
-            detail=ver,
-            areas=("FA9",),
-            build_hint="Install Node.js / npm",
-        )
-
-    def _discover_node_bin(self, tool_name: str, *, areas: tuple[str, ...]) -> TargetInfo:
-        bin_name = f"{tool_name}.cmd" if IS_WINDOWS else tool_name
-        local_bin = self.repo_root / "node_modules" / ".bin" / bin_name
-        if local_bin.is_file():
-            ok, ver = _run_version([str(local_bin), "--version"], cwd=self.repo_root)
-            return TargetInfo(
-                name=tool_name,
-                kind="toolchain",
-                status="ready" if ok else "missing_toolchain",
-                path=local_bin.resolve(),
-                source="repo",
-                detail=ver,
-                areas=areas,
-                build_hint=f"Run npm ci in {self.repo_root}",
-            )
-        npx_info = self.get("npx")
-        if npx_info.status == "ready" and npx_info.path is not None:
-            ok, ver = _run_version(
-                [str(npx_info.path), "--no-install", tool_name, "--version"],
-                cwd=self.repo_root,
-            )
-            if ok:
-                return TargetInfo(
-                    name=tool_name,
-                    kind="toolchain",
-                    status="ready",
-                    path=npx_info.path,
-                    source="path",
-                    detail=ver,
-                    areas=areas,
-                    build_hint=f"Run npm ci in {self.repo_root}",
-                )
-        return TargetInfo(
-            name=tool_name,
-            kind="toolchain",
-            status="missing_toolchain",
-            path=None,
-            source="none",
-            detail=f"{tool_name} not installed in node_modules/.bin",
-            areas=areas,
-            build_hint=f"Run npm ci in {self.repo_root}",
-        )
-
     def _discover_browser(self) -> TargetInfo:
         override = _resolve_override_path("COMFYVIEW_E2E_BROWSER", expect_dir=False)
         if override is not None:
@@ -707,12 +626,6 @@ class TargetRegistry:
             )
         if name == "cargo":
             return self._discover_cargo()
-        if name == "npx":
-            return self._discover_npx()
-        if name == "vitest":
-            return self._discover_node_bin("vitest", areas=("FA9",))
-        if name == "tsc":
-            return self._discover_node_bin("tsc", areas=("FA9",))
         if name == "python":
             return self._discover_python()
         if name == "browser":
@@ -733,9 +646,6 @@ class TargetRegistry:
         "v3-comfy-send",
         "v3-lora-retrain",
         "cargo",
-        "npx",
-        "vitest",
-        "tsc",
         "python",
         "browser",
     )

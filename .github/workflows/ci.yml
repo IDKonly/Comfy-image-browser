@@ -9,7 +9,7 @@ on:
   pull_request:
 
 jobs:
-  guardrails-frontend-python:
+  guardrails-and-python:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -20,23 +20,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "lts/*"
-          cache: "npm"
-
       - name: Run repository guardrails
         run: python -X utf8 scripts/check_guardrails.py
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: TypeScript typecheck
-        run: npm run typecheck
-
-      - name: Vitest unit tests
-        run: npm test
 
       - name: Python v3 unit tests
         working-directory: tools

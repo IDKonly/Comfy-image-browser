@@ -38,7 +38,7 @@ if not os.environ.get("SCCACHE_SERVER_PORT", "").strip():
     os.environ["SCCACHE_SERVER_PORT"] = "4231"
 if (
     "COMFYVIEW_E2E_POST_M24" not in os.environ
-    and (REPO_ROOT / "archive" / "src-tauri").is_dir()
+    and (REPO_ROOT / "apps" / "comfyview-gpui" / "Cargo.toml").is_file()
     and not (REPO_ROOT / "src-tauri").exists()
 ):
     os.environ["COMFYVIEW_E2E_POST_M24"] = "1"

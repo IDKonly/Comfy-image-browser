@@ -6270,4 +6270,188 @@ mod tests {
             assert!(ctrl.target_paths().is_empty());
         });
     }
+
+    #[gpui_kit::test]
+    fn workshop_numeric_inputs_reject_invalid_and_revert_on_blur(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let app_dir = tempdir().unwrap();
+        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+
+        struct Harness {
+            ws: Entity<WorkshopController>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.ws.clone())
+            }
+        }
+
+        let wh = cx.open_window(size(px(1100.), px(760.)), move |window, cx| {
+            let ws = cx.new(|cx| WorkshopController::new(core, tokio_rt, test_sink(), window, cx));
+            Harness { ws }
+        });
+        let mut vcx = VisualTestContext::from_window(wh.into(), cx);
+        vcx.run_until_parked();
+
+        let ws = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.ws.clone());
+        let (orig_words, orig_min, orig_depth, mw_in, mt_in, md_in) =
+            ws.read_with(&vcx, |ctrl, _| {
+                (
+                    ctrl.filter.max_words,
+                    ctrl.filter.min_tags,
+                    ctrl.filter.max_depth,
+                    ctrl.max_words_input.clone(),
+                    ctrl.min_tags_input.clone(),
+                    ctrl.max_depth_input.clone(),
+                )
+            });
+
+        // 1. Invalid strings ("", "-3", "abc", "1.5") must not mutate filter and must revert on blur
+        for bad in ["", "-3", "abc", "1.5"] {
+            vcx.update(|window, cx| {
+                mw_in.update(cx, |s, cx| {
+                    s.set_value(bad, window, cx);
+                    cx.emit(InputEvent::Change);
+                });
+                mt_in.update(cx, |s, cx| {
+                    s.set_value(bad, window, cx);
+                    cx.emit(InputEvent::Change);
+                });
+                md_in.update(cx, |s, cx| {
+                    s.set_value(bad, window, cx);
+                    cx.emit(InputEvent::Change);
+                });
+                mw_in.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+                mt_in.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+                md_in.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+            });
+            vcx.run_until_parked();
+            ws.read_with(&vcx, |ctrl, cx| {
+                assert_eq!(ctrl.filter.max_words, orig_words);
+                assert_eq!(ctrl.filter.min_tags, orig_min);
+                assert_eq!(ctrl.filter.max_depth, orig_depth);
+                assert_eq!(ctrl.max_words_input.read(cx).value().as_ref(), orig_words.to_string());
+                assert_eq!(ctrl.min_tags_input.read(cx).value().as_ref(), orig_min.to_string());
+                assert_eq!(ctrl.max_depth_input.read(cx).value().as_ref(), orig_depth.to_string());
+            });
+        }
+
+        // 2. Valid integers update and out-of-range integers clamp safely on blur
+        vcx.update(|window, cx| {
+            mw_in.update(cx, |s, cx| {
+                s.set_value("6", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+            mt_in.update(cx, |s, cx| {
+                s.set_value("3", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+            md_in.update(cx, |s, cx| {
+                s.set_value("5", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        });
+        vcx.run_until_parked();
+        ws.read_with(&vcx, |ctrl, _| {
+            assert_eq!(ctrl.filter.max_words, 6);
+            assert_eq!(ctrl.filter.min_tags, 3);
+            assert_eq!(ctrl.filter.max_depth, 5);
+        });
+
+        vcx.update(|window, cx| {
+            mw_in.update(cx, |s, cx| {
+                s.set_value("99", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+            md_in.update(cx, |s, cx| {
+                s.set_value("99", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+            mw_in.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+            md_in.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+        });
+        vcx.run_until_parked();
+        ws.read_with(&vcx, |ctrl, cx| {
+            assert_eq!(ctrl.filter.max_words, 20);
+            assert_eq!(ctrl.filter.max_depth, 10);
+            assert_eq!(ctrl.max_words_input.read(cx).value().as_ref(), "20");
+            assert_eq!(ctrl.max_depth_input.read(cx).value().as_ref(), "10");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn prune_covered_entries_preserves_exceptions_and_partial_match(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let app_dir = tempdir().unwrap();
+        let tags_dir = app_dir.path().join("tags");
+        std::fs::create_dir_all(&tags_dir).unwrap();
+        let csv = [
+            "aris_(blue_archive),4,15000,\"\"",
+            "hoshino_(blue_archive),4,12000,\"\"",
+            "blonde_hair,0,500000,\"\"",
+            "watermark,0,200000,\"\"",
+            "custom_keep_exact,0,10000,\"\"",
+        ]
+        .join("\n");
+        std::fs::write(tags_dir.join("danbooru.csv"), csv).unwrap();
+        tagdict::clear_cache();
+
+        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+
+        struct Harness {
+            ws: Entity<WorkshopController>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.ws.clone())
+            }
+        }
+
+        let wh = cx.open_window(size(px(1100.), px(760.)), move |window, cx| {
+            let ws = cx.new(|cx| WorkshopController::new(core, tokio_rt, test_sink(), window, cx));
+            Harness { ws }
+        });
+        let mut vcx = VisualTestContext::from_window(wh.into(), cx);
+        vcx.run_until_parked();
+
+        let ws = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.ws.clone());
+        vcx.update(|window, cx| {
+            ws.update(cx, |ctrl, cx| {
+                ctrl.filter.drop_categories = vec!["character".to_string()];
+                ctrl.filter.identity_groups = vec!["hair".to_string()];
+                ctrl.filter.exact_match = vec![
+                    "aris (blue archive)".to_string(),
+                    "hoshino (blue archive)".to_string(),
+                    "custom_keep_exact".to_string(),
+                ];
+                ctrl.filter.exceptions = vec!["hoshino (blue archive)".to_string()];
+                ctrl.filter.partial_match = vec![
+                    "blonde hair".to_string(),
+                    "watermark".to_string(),
+                ];
+                ctrl.prune_covered_entries(window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        ws.read_with(&vcx, |ctrl, _| {
+            assert!(
+                !ctrl.filter.exact_match.contains(&"aris (blue archive)".to_string()),
+                "rule-covered exact_match entry should be pruned"
+            );
+            assert!(
+                ctrl.filter.exact_match.contains(&"hoshino (blue archive)".to_string()),
+                "exception-protected entry must not be pruned"
+            );
+            assert!(
+                ctrl.filter.exact_match.contains(&"custom_keep_exact".to_string()),
+                "uncovered exact_match entry must be preserved"
+            );
+            assert!(ctrl.filter.partial_match.contains(&"blonde hair".to_string()));
+            assert!(ctrl.filter.partial_match.contains(&"watermark".to_string()));
+        });
+        tagdict::clear_cache();
+    }
 }

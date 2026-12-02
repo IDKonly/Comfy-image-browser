@@ -62,9 +62,30 @@ RUNS = os.path.join(LAB_ROOT, "autoloop")
 COMFY = r"E:\ComfyUI_windows_portable_nvidia"
 OUTPUT = os.path.join(COMFY, "ComfyUI", "output")
 URL = "http://127.0.0.1:8188"
-_LAB_NEW = os.path.normpath(os.path.join(SRC, "..", "preference-lab", "target", "release", "preference-lab.exe"))
-_LAB_TEST = os.path.normpath(os.path.join(SRC, "..", "..", "target_test", "release", "preference-lab.exe"))
-LAB = _LAB_NEW if os.path.exists(_LAB_NEW) else (_LAB_TEST if os.path.exists(_LAB_TEST) else _LAB_NEW)
+def _resolve_lab_bin() -> str:
+    exe_gpui = "comfyview-gpui.exe" if os.name == "nt" else "comfyview-gpui"
+    repo_root = os.path.normpath(os.path.join(SRC, "..", ".."))
+    cands = []
+    if os.environ.get("COMFYVIEW_LAB_BIN"):
+        cands.append(os.environ["COMFYVIEW_LAB_BIN"])
+    td = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if td:
+        cands.extend([
+            os.path.join(td, "release", exe_gpui),
+            os.path.join(td, "debug", exe_gpui),
+        ])
+    cands.extend([
+        os.path.join(repo_root, "target", "release", exe_gpui),
+        os.path.join(repo_root, "target", "debug", exe_gpui),
+        os.path.normpath(os.path.join(SRC, "..", "preference-lab", "target", "release", "preference-lab.exe")),
+    ])
+    for cand in cands:
+        if cand and os.path.isfile(cand):
+            return cand
+    return cands[-1]
+
+
+LAB = _resolve_lab_bin()
 TAGGER_CSV = os.path.join(COMFY, "ComfyUI", "custom_nodes", "comfyui-wd14-tagger", "models",
                           "wd-eva02-large-tagger-v3.csv")
 # The template every screening round has rendered with since 2026-10-03.

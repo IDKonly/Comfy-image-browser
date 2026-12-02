@@ -98,14 +98,35 @@ def components(tags):
             known.update(json.load(open(p, encoding="utf-8")))
     todo = [t for t in tags if t not in known]
     if todo:
-        from autoloop_real import LAB
-        with tempfile.TemporaryDirectory() as tmp:
-            src, dst = os.path.join(tmp, "t.txt"), os.path.join(tmp, "l.jsonl")
-            open(src, "w", encoding="utf-8").write("\n".join(todo))
-            subprocess.run([LAB, "--lexicon", src, dst], check=True, stdout=subprocess.DEVNULL)
-            for o in map(json.loads, open(dst, encoding="utf-8")):
-                known[o["tag"]] = o["component"]
-        json.dump(known, open(COMPONENTS_CACHE, "w", encoding="utf-8"), ensure_ascii=False)
+        from autoloop_real import _resolve_lab_bin
+        lab_bin = _resolve_lab_bin()
+        if os.path.isfile(lab_bin):
+            with tempfile.TemporaryDirectory() as tmp:
+                src, dst = os.path.join(tmp, "t.txt"), os.path.join(tmp, "l.jsonl")
+                with open(src, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(todo))
+                subprocess.run([lab_bin, "--lexicon", src, dst], check=True, stdout=subprocess.DEVNULL)
+                with open(dst, encoding="utf-8") as fh:
+                    rows = [json.loads(line) for line in fh if line.strip()]
+                for o in rows:
+                    known[o["tag"]] = o["component"]
+                if len(rows) == len(todo):
+                    for raw_t, o in zip(todo, rows):
+                        known.setdefault(raw_t, o["component"])
+            if os.environ.get("COMFYVIEW_READONLY_CACHE", "").strip() != "1":
+                fd, tmp_cache = tempfile.mkstemp(prefix=".components_", suffix=".json.tmp", dir=HERE)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump(known, fh, ensure_ascii=False)
+                    os.replace(tmp_cache, COMPONENTS_CACHE)
+                except OSError:
+                    try:
+                        os.unlink(tmp_cache)
+                    except OSError:
+                        pass
+        else:
+            for t in todo:
+                known.setdefault(t, "unclassified")
     return known
 
 

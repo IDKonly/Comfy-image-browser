@@ -1064,7 +1064,6 @@ class TestTargetsAndTagging(unittest.TestCase):
         report = reg.probe_all()
         self.assertIn("python", report.ready_names)
         self.assertIn("cargo", report.ready_names)
-        self.assertIn("npx", report.ready_names)
         self.assertIn("v3-produce", report.ready_names)
 
         # Unbuilt future targets must raise TargetNotReadyError (never SkipTest)

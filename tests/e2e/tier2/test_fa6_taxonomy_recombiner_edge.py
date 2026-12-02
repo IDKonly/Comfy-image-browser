@@ -14,9 +14,8 @@ from tests.e2e.lib.targets import TargetRegistry
 from tests.e2e.lib.workspace import TempWorkspace, e2e_test
 from tests.e2e.tier1.test_fa5_workshop_batch import (
     SAMPLE_TAG_DICT_CSV,
-    resolve_taxonomy_component,
+    run_gpui_unit_test,
     run_prompt_engine_probe,
-    run_vitest_probe,
 )
 
 
@@ -25,169 +24,24 @@ class TestFA6TaxonomyAndRecombinerEdge(unittest.TestCase):
     """Boundary, corner-case, and negative E2E tests for FA6."""
 
     def test_edge_01_deleting_active_subset_does_not_crash(self) -> None:
-        """Deleting the currently active subset (dictActiveSubsetId) must not crash on tag toggle."""
+        """Deleting the currently active subset (dict_active_subset_id) falls back cleanly without panic."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa6_t2_01_") as ws:
-            repo_posix = reg.repo_root.resolve().as_posix()
-            comp_path, comp_sym = resolve_taxonomy_component(reg.repo_root)
-            tsx = f"""
-import {{ describe, it, expect, vi, beforeEach, afterEach }} from 'vitest';
-import {{ render, screen, fireEvent, waitFor }} from '@testing-library/react';
-import {{ api }} from '{repo_posix}/src/api';
-import {{ ToastProvider }} from '{repo_posix}/src/components/Toast';
-import {{ {comp_sym} }} from '{comp_path}';
-
-describe('FA6 active subset deletion safety', () => {{
-  let patchSpy: ReturnType<typeof vi.spyOn>;
-
-  beforeEach(() => {{
-    vi.spyOn(api, 'getSettings').mockResolvedValue({{
-      classifier: {{
-        subsets: [
-          {{ id: 101, name: 'ActiveGroup', keywords: [], excludeKeywords: [] }},
-          {{ id: 102, name: 'FallbackGroup', keywords: [], excludeKeywords: [] }},
-        ],
-        wordGroups: [],
-        registers: [],
-        lastPreset: 'default',
-      }},
-    }} as any);
-    patchSpy = vi.spyOn(api, 'patchSettings').mockResolvedValue({{}} as any);
-    vi.spyOn(api, 'computeReach').mockResolvedValue(null as any);
-  }});
-
-  afterEach(() => {{
-    vi.restoreAllMocks();
-  }});
-
-  it('handles deleting the active dictActiveSubsetId without crashing or leaving dangling state', async () => {{
-    const windowErrors: unknown[] = [];
-    const onErr = (ev: ErrorEvent) => {{ windowErrors.push(ev.error ?? ev.message); }};
-    window.addEventListener('error', onErr);
-    try {{
-      render(
-        <ToastProvider>
-          <{comp_sym} onClose={{() => {{}}}} initialData="1girl, starry sky, blue dress" />
-        </ToastProvider>
-      );
-
-      const deleteActiveBtn = await screen.findByRole('button', {{ name: 'Delete ActiveGroup' }});
-      fireEvent.click(deleteActiveBtn);
-
-      const libraryBtn = screen.getByRole('button', {{ name: 'Library' }});
-      fireEvent.click(libraryBtn);
-
-      const tagBtn = await screen.findByRole('button', {{ name: /Toggle tag 1girl/i }});
-      fireEvent.click(tagBtn);
-
-      // No uncaught JS/React runtime error AND FallbackGroup took over cleanly
-      expect(windowErrors).toEqual([]);
-      expect(screen.queryByRole('button', {{ name: 'Target group ActiveGroup' }})).toBeNull();
-      expect(screen.getByRole('button', {{ name: 'Target group FallbackGroup' }})).toBeTruthy();
-
-      const getSubsetSnapshots = () =>
-        patchSpy.mock.calls
-          .map(c => (c[0] as any)?.classifier?.subsets)
-          .filter((s): s is any[] => Array.isArray(s));
-
-      await waitFor(() => {{
-        const latest = getSubsetSnapshots().at(-1);
-        expect(latest).toBeDefined();
-        expect(latest!.length).toBe(1);
-        expect(latest![0].id).toBe(102);
-        expect(latest![0].keywords).toContain('1girl');
-      }});
-
-      // Also delete the last remaining subset and toggle a tag -> zero uncaught errors
-      const deleteFallbackBtn = screen.getByRole('button', {{ name: 'Delete FallbackGroup' }});
-      fireEvent.click(deleteFallbackBtn);
-      fireEvent.click(tagBtn);
-      expect(windowErrors).toEqual([]);
-
-      await waitFor(() => {{
-        const latest = getSubsetSnapshots().at(-1);
-        expect(latest).toEqual([]);
-      }});
-    }} finally {{
-      window.removeEventListener('error', onErr);
-    }}
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa6_delete_active_subset.test.tsx", tsx)
+            run_gpui_unit_test(
+                ws,
+                reg,
+                "prompt_studio::taxonomy::tests::deleting_active_subset_falls_back_cleanly_without_panic",
+            )
 
     def test_edge_02_pure_var_toggle_never_emits_empty_keyword(self) -> None:
-        """Toggling a pure {var} tag in LibraryView must never insert '' into keywords."""
+        """Toggling a pure {var} tag must never insert '' into keywords."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa6_t2_02_") as ws:
-            repo_posix = reg.repo_root.resolve().as_posix()
-            comp_path, comp_sym = resolve_taxonomy_component(reg.repo_root)
-            tsx = f"""
-import {{ describe, it, expect, vi, beforeEach, afterEach }} from 'vitest';
-import {{ render, screen, fireEvent, waitFor }} from '@testing-library/react';
-import {{ api }} from '{repo_posix}/src/api';
-import {{ ToastProvider }} from '{repo_posix}/src/components/Toast';
-import {{ {comp_sym} }} from '{comp_path}';
-import {{ subsetClaims }} from '{repo_posix}/src/components/tagclassifier/classify';
-
-describe('FA6 pure {{var}} keyword toggle safety', () => {{
-  let patchSpy: ReturnType<typeof vi.spyOn>;
-
-  beforeEach(() => {{
-    vi.spyOn(api, 'getSettings').mockResolvedValue({{
-      classifier: {{
-        subsets: [
-          {{ id: 1, name: 'HairGroup', keywords: [], excludeKeywords: [] }},
-        ],
-        wordGroups: [
-          {{ id: 1, name: 'hair', words: ['long hair', 'short hair'] }},
-        ],
-        registers: [],
-        lastPreset: 'default',
-      }},
-    }} as any);
-    patchSpy = vi.spyOn(api, 'patchSettings').mockResolvedValue({{}} as any);
-    vi.spyOn(api, 'computeReach').mockResolvedValue(null as any);
-  }});
-
-  afterEach(() => {{
-    vi.restoreAllMocks();
-  }});
-
-  it('never writes empty string "" when toggling a pure {{var}} tag like {{hair}}', async () => {{
-    render(
-      <ToastProvider>
-        <{comp_sym} onClose={{() => {{}}}} initialData="long hair, blue eyes, starry sky" />
-      </ToastProvider>
-    );
-
-    const libraryBtn = await screen.findByRole('button', {{ name: 'Library' }});
-    fireEvent.click(libraryBtn);
-
-    const varChip = await screen.findByRole('button', {{ name: /Toggle tag \\{{hair\\}}/i }});
-    fireEvent.click(varChip);
-
-    let latestSubsets: any[] = [];
-    await waitFor(() => {{
-      const snaps = patchSpy.mock.calls
-        .map(c => (c[0] as any)?.classifier?.subsets)
-        .filter((s): s is any[] => Array.isArray(s));
-      const latest = snaps.at(-1);
-      expect(latest).toBeDefined();
-      expect(latest!.length).toBe(1);
-      expect(latest![0].keywords).toContain('{{hair}}');
-      expect(latest![0].keywords).not.toContain('');
-      latestSubsets = latest!;
-    }});
-
-    // Verify "" never hijacks unrelated tags in LibraryView or subsetClaims
-    expect(subsetClaims('blue eyes', latestSubsets[0])).toBe(false);
-    const blueEyesChip = screen.getByRole('button', {{ name: /Toggle tag blue eyes/i }});
-    expect(blueEyesChip.getAttribute('title') || '').not.toContain('Covered by a broader include rule');
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa6_var_empty_keyword.test.tsx", tsx)
+            run_gpui_unit_test(
+                ws,
+                reg,
+                "prompt_studio::taxonomy::tests::pure_var_tag_toggle_never_inserts_empty_keyword",
+            )
 
     def test_edge_03_empty_source_and_regex_metacharacter_boundaries(self) -> None:
         """Verify empty/1-line bulk source, empty subsets/registers, and regex metacharacters."""

@@ -47,13 +47,6 @@ from tests.e2e.tier3.test_tier3_core_desktop_pairs import (
 from tests.e2e.tier3.test_tier3_prompt_mobile_pairs import run_tier34_rust_probe
 
 
-def _node_cmd(info: TargetInfo, tool_name: str, *args: str) -> list[str]:
-    assert info.path is not None
-    if info.source == "path":
-        return [str(info.path), "--no-install", tool_name, *args]
-    return [str(info.path), *args]
-
-
 class TestTier4Scenarios(unittest.TestCase):
     """Real-world end-to-end workload scenarios across all ComfyView feature areas."""
 
@@ -904,25 +897,25 @@ fn main() {{
         reg = TargetRegistry()
         reg.require("cargo-workspace")
         cargo = reg.require("cargo")
-        tsc = reg.require("tsc")
-        vitest = reg.require("vitest")
+        python_info = reg.require("python")
         assert cargo.path is not None
+        assert python_info.path is not None
 
         root = repo_root()
-        # 1. Phase 0 experiments/ isolation and Twitter/Generator deprecation removal
+        # 1. Phase 0 experiments/ isolation and full retirement of legacy React/Node/Tauri/archive
         self.assertTrue((root / "experiments" / "preference-lab" / "Cargo.toml").is_file())
         self.assertTrue((root / "experiments" / "autoloop").is_dir())
         self.assertTrue((root / "experiments" / "multicast").is_dir())
         self.assertGreaterEqual(len(list((root / "experiments" / "py").glob("*.py"))), 20)
         for dead in (
-            root / "src-tauri" / "src" / "twitter.rs",
-            root / "src" / "components" / "GeneratorPanel.tsx",
-            root / "src" / "utils" / "promptGenerator.ts",
+            root / "src-tauri",
+            root / "archive",
+            root / "src",
+            root / "package.json",
         ):
-            self.assertFalse(dead.exists(), f"Deprecated file still exists: {dead}")
-        self.assertEqual(list((root / "src-tauri" / "src").glob("*.py")), [])
+            self.assertFalse(dead.exists(), f"Retired legacy path still exists: {dead}")
 
-        # 2. Non-hanging tsc & vitest even with ports 1420 & 1421 bound
+        # 2. Non-hanging repo guardrails even with ports 1420 & 1421 bound
         bound: list[socket.socket] = []
         try:
             for port in (1420, 1421):
@@ -935,35 +928,21 @@ fn main() {{
                     sock.close()
 
             with TempWorkspace(prefix="t4_08_") as ws:
-                tsc_proc = subprocess.run(
-                    _node_cmd(tsc, "tsc", "--noEmit"),
+                guard_proc = subprocess.run(
+                    [str(python_info.path), "-X", "utf8", str(root / "scripts" / "check_guardrails.py")],
                     cwd=str(root),
-                    env=ws.cargo_env(),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=90,
-                    check=False,
-                )
-                self.assertEqual(tsc_proc.returncode, 0, f"tsc failed:\n{tsc_proc.stdout}\n{tsc_proc.stderr}")
-
-                vitest_proc = subprocess.run(
-                    _node_cmd(vitest, "vitest", "run"),
-                    cwd=str(root),
-                    env=ws.env({"VITEST": "1"}),
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=240,
+                    timeout=60,
                     check=False,
                 )
                 self.assertEqual(
-                    vitest_proc.returncode,
+                    guard_proc.returncode,
                     0,
-                    f"vitest failed:\n{vitest_proc.stdout}\n{vitest_proc.stderr}",
+                    f"check_guardrails.py failed:\n{guard_proc.stdout}\n{guard_proc.stderr}",
                 )
 
                 # 3. Cargo workspace + nas-feed + comfyview-gpui unit tests

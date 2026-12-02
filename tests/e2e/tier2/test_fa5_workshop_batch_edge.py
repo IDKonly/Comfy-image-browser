@@ -15,8 +15,8 @@ from tests.e2e.fixtures.sample_prompts import SFW_PROMPTS
 from tests.e2e.lib.targets import TargetRegistry
 from tests.e2e.lib.workspace import TempWorkspace, e2e_test
 from tests.e2e.tier1.test_fa5_workshop_batch import (
+    run_gpui_unit_test,
     run_prompt_engine_probe,
-    run_vitest_probe,
 )
 
 
@@ -25,136 +25,20 @@ class TestFA5WorkshopAndBatchEdge(unittest.TestCase):
     """Boundary, corner-case, and negative E2E tests for FA5."""
 
     def test_edge_01_workshop_settings_empty_numeric_rejects_nan(self) -> None:
-        """Clearing or invalidating Max words / Min tags / Max depth never emits NaN/null and reverts on blur."""
+        """Clearing or invalidating Max words / Min tags / Max depth never corrupts filter and reverts on blur."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa5_t2_01_") as ws:
-            repo_posix = reg.repo_root.resolve().as_posix()
-            tsx = f"""
-import {{ describe, it, expect, vi }} from 'vitest';
-import {{ render, screen, fireEvent }} from '@testing-library/react';
-import {{ WorkshopSettings }} from '{repo_posix}/src/components/wildcardtools/WorkshopSettings';
-
-const makeFilter = () => ({{
-  partial_match: [],
-  exact_match: [],
-  exceptions: [],
-  max_words: 5,
-  min_tags: 2,
-  max_depth: 4,
-  simple_mode: false,
-  simple_exclusions: [],
-  mix_mode: false,
-  mix_depth: 0,
-  mix_tandem_min_branches: 2,
-  mix_tandem_ratio: 0.5,
-  preserve_order: false,
-  use_enhanced: false,
-  drop_categories: [],
-  identity_groups: [],
-  abstract_facets: [],
-  min_post_count: 0,
-  result_order: 'source' as const,
-  order_seed: 1,
-}});
-
-describe('FA5 WorkshopSettings numeric input bounds', () => {{
-  it('emits zero NaN/null calls on empty/invalid inputs, reverts on blur, and commits valid integers', () => {{
-    const onFilterChange = vi.fn();
-    render(
-      <WorkshopSettings
-        threshold={{0.8}}
-        onThresholdChange={{() => {{}}}}
-        filter={{makeFilter()}}
-        onFilterChange={{onFilterChange}}
-      />
-    );
-
-    const maxWords = screen.getByLabelText('Max words per tag') as HTMLInputElement;
-    const minTags = screen.getByLabelText('Min tags per group') as HTMLInputElement;
-    const maxDepth = screen.getByLabelText('Max recursive depth') as HTMLInputElement;
-
-    // 1) Clearing to '' emits zero calls and reverts to safe defaults on blur
-    fireEvent.change(maxWords, {{ target: {{ value: '' }} }});
-    fireEvent.change(minTags, {{ target: {{ value: '' }} }});
-    fireEvent.change(maxDepth, {{ target: {{ value: '' }} }});
-    expect(onFilterChange).not.toHaveBeenCalled();
-
-    fireEvent.blur(maxWords);
-    fireEvent.blur(minTags);
-    fireEvent.blur(maxDepth);
-    expect(maxWords.value).toBe('5');
-    expect(minTags.value).toBe('2');
-    expect(maxDepth.value).toBe('4');
-    expect(onFilterChange).not.toHaveBeenCalled();
-
-    // 2) Negative / non-numeric / decimal inputs emit zero calls and revert on blur
-    for (const [el, expected] of [
-      [maxWords, '5'],
-      [minTags, '2'],
-      [maxDepth, '4'],
-    ] as const) {{
-      for (const bad of ['-3', 'abc', '1.5']) {{
-        fireEvent.change(el, {{ target: {{ value: bad }} }});
-        expect(onFilterChange).not.toHaveBeenCalled();
-        fireEvent.blur(el);
-        expect(el.value).toBe(expected);
-        expect(onFilterChange).not.toHaveBeenCalled();
-      }}
-    }}
-
-    // 3) Valid non-negative integers emit 3 finite non-null integer calls
-    fireEvent.change(maxWords, {{ target: {{ value: '0' }} }});
-    fireEvent.change(minTags, {{ target: {{ value: '8' }} }});
-    fireEvent.change(maxDepth, {{ target: {{ value: '3' }} }});
-
-    expect(onFilterChange).toHaveBeenCalledTimes(3);
-    expect(onFilterChange.mock.calls[0][0].max_words).toBe(0);
-    expect(onFilterChange.mock.calls[1][0].min_tags).toBe(8);
-    expect(onFilterChange.mock.calls[2][0].max_depth).toBe(3);
-
-    for (const call of onFilterChange.mock.calls) {{
-      const next = call[0];
-      for (const field of ['max_words', 'min_tags', 'max_depth'] as const) {{
-        expect(next[field]).not.toBeNull();
-        expect(next[field]).not.toBeUndefined();
-        expect(Number.isNaN(next[field])).toBe(false);
-        expect(Number.isFinite(next[field])).toBe(true);
-        expect(Number.isInteger(next[field])).toBe(true);
-        expect(next[field]).toBeGreaterThanOrEqual(0);
-      }}
-    }}
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa5_workshop_settings_nan.test.tsx", tsx)
+            run_gpui_unit_test(
+                ws,
+                reg,
+                "prompt_studio::workshop::tests::workshop_numeric_inputs_reject_invalid_and_revert_on_blur",
+            )
 
     def test_edge_02_heart_emoticon_lora_isolation_and_case_boundary(self) -> None:
         """Verify <3 never breaks <lora:...> isolation, unbalanced braces clean up, and case rules hold."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa5_t2_02_") as ws:
-            repo_posix = reg.repo_root.resolve().as_posix()
-            # 1) TS utils parity check
-            tsx = f"""
-import {{ describe, it, expect }} from 'vitest';
-import {{ splitPromptTags, isPromptSyntaxToken }} from '{repo_posix}/src/components/wildcardtools/utils';
-
-describe('FA5 <3 and <lora:...> token isolation', () => {{
-  it('preserves <3 as content while isolating adjacent <lora:...> syntax tokens', () => {{
-    const prompt = '1girl, <3, white sports bra<lora:style:0.8> <3 <lora:second:1.0>';
-    const tags = splitPromptTags(prompt);
-    expect(tags).toContain('<3');
-    expect(tags).toContain('white sports bra');
-    expect(tags).toContain('<lora:style:0.8>');
-    expect(tags).toContain('<lora:second:1.0>');
-    expect(isPromptSyntaxToken('<3')).toBe(false);
-    expect(isPromptSyntaxToken('<lora:style:0.8>')).toBe(true);
-    expect(isPromptSyntaxToken('<lora:second:1.0>')).toBe(true);
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa5_heart_lora.test.tsx", tsx)
-
-            # 2) Rust prompt-engine utils + case-sensitivity boundary
+            # Rust prompt-engine utils + case-sensitivity boundary
             tok_res = run_prompt_engine_probe(
                 ws,
                 reg,
@@ -243,110 +127,14 @@ describe('FA5 <3 and <lora:...> token isolation', () => {{
             self.assertIn("1girl", simple_tags)
 
     def test_edge_03_prune_covered_entries_partial_match_and_exceptions(self) -> None:
-        """Verify pruneCoveredEntries prunes only rule-covered exact_match entries and preserves exceptions & all partial_match."""
+        """Verify prune_covered_entries prunes only rule-covered exact_match entries and preserves exceptions & partial_match."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa5_t2_03_") as ws:
-            repo_posix = reg.repo_root.resolve().as_posix()
-            tsx = f"""
-import {{ describe, it, expect, vi, beforeEach, afterEach }} from 'vitest';
-import {{ render, screen, fireEvent, waitFor }} from '@testing-library/react';
-import {{ api }} from '{repo_posix}/src/api';
-import {{ ToastProvider }} from '{repo_posix}/src/components/Toast';
-import {{ WildcardTools }} from '{repo_posix}/src/components/WildcardTools';
-import {{ useAppStore }} from '{repo_posix}/src/store/useAppStore';
-
-describe('FA5 pruneCoveredEntries boundary behavior', () => {{
-  beforeEach(() => {{
-    vi.spyOn(api, 'tagDictStatus').mockResolvedValue({{
-      installed: true,
-      path: '/tmp/danbooru.csv',
-      tagCount: 100,
-      aliasCount: 10,
-      updatedAt: 1700000000,
-      sourceUrl: 'https://example.invalid',
-    }});
-    vi.spyOn(api, 'tagRuleCatalog').mockResolvedValue({{
-      categories: [{{ id: 'character', label: 'Character', hint: 'chars' }}],
-      identityGroups: [{{ id: 'hair', label: 'Hair', hint: 'hair' }}],
-      facets: [],
-    }});
-    vi.spyOn(api, 'tagDictClassify').mockImplementation(async (tags: string[]) => {{
-      const table: Record<string, any> = {{
-        'aris (blue archive)': {{ tag: 'aris (blue archive)', category: 'character', count: 15000, identityGroup: null, facet: null }},
-        'blonde hair': {{ tag: 'blonde hair', category: 'general', count: 500000, identityGroup: 'hair', facet: 'color:hair' }},
-        'watermark': {{ tag: 'watermark', category: 'general', count: 200000, identityGroup: null, facet: null }},
-        'hoshino (blue archive)': {{ tag: 'hoshino (blue archive)', category: 'character', count: 12000, identityGroup: null, facet: null }},
-      }};
-      return tags.map(t => table[t] ?? {{ tag: t, category: 'unknown', count: 0, identityGroup: null, facet: null }});
-    }});
-    vi.spyOn(api, 'readFilterFile').mockResolvedValue('');
-    vi.spyOn(api, 'writeFilterFile').mockResolvedValue(undefined);
-    vi.spyOn(api, 'getTagCounts').mockResolvedValue({{}});
-    vi.spyOn(api, 'computeReach').mockResolvedValue(null as any);
-
-    useAppStore.getState().setWorkshopFilter({{
-      partial_match: ['blonde hair', 'watermark'],
-      exact_match: ['aris (blue archive)', 'hoshino (blue archive)', 'custom_keep_exact'],
-      exceptions: ['hoshino (blue archive)'],
-      max_words: 0,
-      min_tags: 1,
-      max_depth: 4,
-      simple_mode: false,
-      simple_exclusions: [],
-      mix_mode: false,
-      mix_depth: 0,
-      mix_tandem_min_branches: 2,
-      mix_tandem_ratio: 0.5,
-      preserve_order: false,
-      use_enhanced: false,
-      drop_categories: ['character'],
-      identity_groups: ['hair'],
-      abstract_facets: [],
-      min_post_count: 0,
-      result_order: 'source',
-      order_seed: 1,
-    }});
-
-    vi.spyOn(api, 'getSettings').mockResolvedValue({{
-      workshop: {{
-        threshold: 0.5,
-        recursive: false,
-        filterSavedAt: 1,
-        filter: useAppStore.getState().workshopFilter,
-      }},
-    }} as any);
-    vi.spyOn(api, 'patchSettings').mockResolvedValue({{}} as any);
-  }});
-
-  afterEach(() => {{
-    vi.restoreAllMocks();
-  }});
-
-  it('prunes covered exact_match entries while preserving exceptions, uncovered exact_match, and all partial_match entries', async () => {{
-    render(
-      <ToastProvider>
-        <WildcardTools onClose={{() => {{}}}} images={{[]}} currentIndex={{0}} batchRange={{null}} />
-      </ToastProvider>
-    );
-
-    const tagRulesBtn = await screen.findByRole('button', {{ name: /Tag rules/i }});
-    fireEvent.click(tagRulesBtn);
-
-    const pruneBtn = await screen.findByRole('button', {{ name: /Prune covered entries/i }});
-    fireEvent.click(pruneBtn);
-
-    await waitFor(() => {{
-      const next = useAppStore.getState().workshopFilter;
-      expect(next.exact_match).not.toContain('aris (blue archive)');
-      expect(next.exact_match).toContain('hoshino (blue archive)');
-      expect(next.exact_match).toContain('custom_keep_exact');
-      expect(next.partial_match).toContain('blonde hair');
-      expect(next.partial_match).toContain('watermark');
-    }});
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa5_prune_covered.test.tsx", tsx)
+            run_gpui_unit_test(
+                ws,
+                reg,
+                "prompt_studio::workshop::tests::prune_covered_entries_preserves_exceptions_and_partial_match",
+            )
 
     def test_edge_04_empty_corpus_max_words_zero_empty_partial_and_conflicts(self) -> None:
         """Verify empty corpus, max_words=0, partial_match=[''], and conflicting include+exclude."""

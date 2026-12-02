@@ -664,139 +664,49 @@ def run_prompt_engine_probe(
     return json.loads(last_line)
 
 
-def run_vitest_probe(
+def run_gpui_unit_test(
     ws: TempWorkspace,
     reg: TargetRegistry,
-    test_filename: str,
-    tsx_code: str,
+    test_name: str,
     *,
-    timeout: float = 120.0,
-) -> dict[str, Any]:
-    """Execute a real Vitest/jsdom test file inside `ws.temp_dir` against `<repo>/src`."""
-    vitest_info = reg.require("vitest")
-    npx_info = reg.require("npx")
-    assert vitest_info.path is not None
-
-    probe_dir = ws.temp_dir / "vitest_probe"
-    probe_dir.mkdir(parents=True, exist_ok=True)
-    repo_posix = reg.repo_root.resolve().as_posix()
-    probe_posix = probe_dir.resolve().as_posix()
-    report_path = probe_dir / "vitest_report.json"
-
-    config_src = f"""
-import {{ createRequire }} from 'node:module';
-const req = createRequire('{repo_posix}/package.json');
-const reactMod = await import('file:///' + req.resolve('@vitejs/plugin-react').replace(/\\\\/g, '/'));
-const react = reactMod.default ?? reactMod;
-
-export default {{
-  root: '{repo_posix}',
-  plugins: [react()],
-  resolve: {{
-    alias: {{
-      '@testing-library/react': '{repo_posix}/node_modules/@testing-library/react',
-      '@testing-library/jest-dom': '{repo_posix}/node_modules/@testing-library/jest-dom',
-      '@testing-library/user-event': '{repo_posix}/node_modules/@testing-library/user-event',
-      'react': '{repo_posix}/node_modules/react',
-      'react-dom': '{repo_posix}/node_modules/react-dom',
-      'vitest': '{repo_posix}/node_modules/vitest',
-      'lucide-react': '{repo_posix}/node_modules/lucide-react',
-      'zustand': '{repo_posix}/node_modules/zustand',
-      '@tauri-apps/api': '{repo_posix}/node_modules/@tauri-apps/api',
-      '@tauri-apps/plugin-dialog': '{repo_posix}/node_modules/@tauri-apps/plugin-dialog',
-      '@tauri-apps/plugin-fs': '{repo_posix}/node_modules/@tauri-apps/plugin-fs',
-      '@tauri-apps/plugin-store': '{repo_posix}/node_modules/@tauri-apps/plugin-store',
-      '@tauri-apps/plugin-opener': '{repo_posix}/node_modules/@tauri-apps/plugin-opener',
-    }},
-  }},
-  test: {{
-    globals: true,
-    environment: 'jsdom',
-    setupFiles: ['{repo_posix}/src/test/setup.ts'],
-    include: ['{probe_posix}/**/*.test.{{ts,tsx}}'],
-  }},
-}};
-""".lstrip()
-
-    config_path = probe_dir / "vitest.config.mjs"
-    test_path = probe_dir / test_filename
-    config_path.write_text(config_src, encoding="utf-8")
-    test_path.write_text(tsx_code, encoding="utf-8")
-
-    if vitest_info.path.name.lower().startswith("npx"):
-        assert npx_info.path is not None
-        cmd = [
-            str(npx_info.path),
-            "--no-install",
-            "vitest",
-            "run",
-            "--config",
-            str(config_path),
-            "--reporter=json",
-            f"--outputFile={report_path}",
-        ]
-    else:
-        cmd = [
-            str(vitest_info.path),
-            "run",
-            "--config",
-            str(config_path),
-            "--reporter=json",
-            f"--outputFile={report_path}",
-        ]
-
-    env = ws.env({"VITEST": "true"})
-    proc = ws.spawn(
+    timeout: float = 180.0,
+) -> None:
+    """Execute a real `comfyview-gpui` unit test by exact name and verify it ran & passed."""
+    cargo_info = reg.require("cargo")
+    assert cargo_info.path is not None
+    cmd = [
+        str(cargo_info.path),
+        "test",
+        "--locked",
+        "--lib",
+        "-p",
+        "comfyview-gpui",
+        test_name,
+        "--",
+        "--exact",
+        "--test-threads=1",
+    ]
+    proc = subprocess.run(
         cmd,
-        cwd=reg.repo_root,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        cwd=str(reg.repo_root),
+        env=ws.cargo_env(),
+        capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=timeout,
+        check=False,
     )
-    stdout, stderr = proc.communicate(timeout=timeout)
-
-    if not report_path.is_file():
+    if proc.returncode != 0:
         raise AssertionError(
-            f"Vitest probe did not emit report JSON (rc={proc.returncode}):\n"
-            f"STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+            f"GPUI unit test {test_name!r} failed (rc={proc.returncode}):\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
-
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    failures: list[str] = []
-    for suite in report.get("testResults", []):
-        for assertion in suite.get("assertionResults", []):
-            if assertion.get("status") != "passed":
-                msgs = "\n".join(assertion.get("failureMessages", []))
-                failures.append(f"{assertion.get('fullName', '?')}:\n{msgs}")
-
-    if proc.returncode != 0 or report.get("numFailedTests", 0) > 0 or failures:
+    if "1 passed" not in proc.stdout:
         raise AssertionError(
-            f"Vitest probe failed (rc={proc.returncode}, "
-            f"passed={report.get('numPassedTests')}, failed={report.get('numFailedTests')}):\n"
-            + "\n---\n".join(failures)
-            + (f"\nSTDERR:\n{stderr}" if stderr.strip() else "")
+            f"GPUI unit test {test_name!r} did not report '1 passed':\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
-
-    if report.get("numPassedTests", 0) < 1:
-        raise AssertionError(f"Vitest probe ran 0 tests! stdout={stdout}\nstderr={stderr}")
-    return report
-
-
-def resolve_taxonomy_component(repo_root: Path) -> tuple[str, str]:
-    """Resolve `TagTaxonomy` (post-rebrand) or `TagClassifier` (pre-rebrand) cleanly."""
-    candidates = [
-        (repo_root / "src/components/TagTaxonomy.tsx", "TagTaxonomy"),
-        (repo_root / "src/components/tagtaxonomy/TagTaxonomy.tsx", "TagTaxonomy"),
-        (repo_root / "src/components/TagClassifier.tsx", "TagClassifier"),
-    ]
-    for path, symbol in candidates:
-        if path.is_file():
-            return path.resolve().as_posix(), symbol
-    raise AssertionError("Neither TagTaxonomy.tsx nor TagClassifier.tsx exists under src/components/")
 
 
 # ---------------------------------------------------------------------------
@@ -828,65 +738,7 @@ class TestFA5WorkshopAndBatchTier1(unittest.TestCase):
         """Verify Workshop filter precedence, Exceptions SSOT, max_words, and simple_mode."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa5_t1_01_") as ws:
-            repo_posix = reg.repo_root.resolve().as_posix()
-            tsx = f"""
-import {{ describe, it, expect }} from 'vitest';
-import {{ tagExclusionReason, isTagExcluded }} from '{repo_posix}/src/components/wildcardtools/filterState';
-
-const makeFilter = (over: Record<string, unknown> = {{}}) => ({{
-  partial_match: [],
-  exact_match: [],
-  exceptions: [],
-  max_words: 0,
-  min_tags: 0,
-  max_depth: 0,
-  simple_mode: false,
-  simple_exclusions: [],
-  mix_mode: false,
-  mix_depth: 0,
-  mix_tandem_min_branches: 0,
-  mix_tandem_ratio: 0,
-  preserve_order: false,
-  use_enhanced: false,
-  drop_categories: [],
-  identity_groups: [],
-  abstract_facets: [],
-  min_post_count: 0,
-  result_order: 'source',
-  order_seed: 1,
-  ...over,
-}}) as any;
-
-describe('FA5 Workshop filter SSOT', () => {{
-  it('enforces exceptions > exact > partial > max_words and simple_mode isolation', () => {{
-    const filter = makeFilter({{
-      exact_match: ['masterpiece', 'best quality'],
-      partial_match: ['watermark'],
-      exceptions: ['best quality', 'artist watermark'],
-      max_words: 2,
-    }});
-    expect(tagExclusionReason('masterpiece', filter)).toBe('exact');
-    expect(isTagExcluded('masterpiece', filter)).toBe(true);
-    expect(tagExclusionReason('best quality', filter)).toBe('exception');
-    expect(isTagExcluded('best quality', filter)).toBe(false);
-    expect(tagExclusionReason('text watermark', filter)).toBe('partial');
-    expect(tagExclusionReason('artist watermark', filter)).toBe('exception');
-    expect(tagExclusionReason('very long descriptive phrase', filter)).toBe('max-words');
-    expect(tagExclusionReason('starry sky', filter)).toBe(null);
-
-    const simple = makeFilter({{
-      simple_mode: true,
-      simple_exclusions: ['QUALITY'],
-      exact_match: ['solo'],
-    }});
-    expect(tagExclusionReason('Best Quality', simple)).toBe('simple');
-    expect(tagExclusionReason('solo', simple)).toBe(null);
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa5_filter_ssot.test.ts", tsx)
-
-            # Now exercise real Rust prompt-engine WildcardFilter SSOT
+            # Exercise real Rust prompt-engine WildcardFilter SSOT
             payload = {
                 "prompts": [
                     "1girl, masterpiece, best quality, text watermark, artist watermark, very long descriptive phrase, starry sky"
@@ -1052,42 +904,7 @@ describe('FA5 Workshop filter SSOT', () => {{
         """Verify computeReach + Workshop Batch SFW/NSFW split, register mode, datePrefix, dedupe."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa5_t1_04_") as ws:
-            repo_posix = reg.repo_root.resolve().as_posix()
-            # 1) Vitest check of TS computeReach + orderResults
-            tsx = f"""
-import {{ describe, it, expect }} from 'vitest';
-import {{ computeReach, filterAndSortTags }} from '{repo_posix}/src/components/ui/tagReach';
-import {{ orderResults }} from '{repo_posix}/src/components/wildcardtools/resultOrder';
-
-describe('FA5 computeReach and orderResults', () => {{
-  it('computes exact substring reach across repeated bigrams, 1-char, and Unicode tags', () => {{
-    const tags = ['a', 'aa', 'aaaa', 'hair', 'long hair', 'blue hair', '눈', '푸른 눈'];
-    const reach = computeReach(tags);
-    expect(reach.get('a')).toBe(6);
-    expect(reach.get('aa')).toBe(2);
-    expect(reach.get('aaaa')).toBe(1);
-    expect(reach.get('hair')).toBe(3);
-    expect(reach.get('long hair')).toBe(1);
-    expect(reach.get('눈')).toBe(2);
-    expect(reach.get('푸른 눈')).toBe(1);
-
-    const sorted = filterAndSortTags([...tags].sort(), '', 'reach', reach);
-    expect(sorted[0]).toBe('a');
-  }});
-
-  it('produces deterministic seeded permutations in orderResults', () => {{
-    const lines = ['1girl, blue dress, park', '1girl, red dress, park', '1boy, suit, cafe', 'landscape, snow'];
-    const r1 = orderResults(lines, 'random', 42);
-    const r2 = orderResults(lines, 'random', 42);
-    expect(r1).toEqual(r2);
-    expect([...r1].sort()).toEqual([...lines].sort());
-    expect([...orderResults(lines, 'similarity', 42)].sort()).toEqual([...lines].sort());
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa5_reach_order.test.ts", tsx)
-
-            # 2) Generate mixed SFW + NSFW synthetic PNGs in ws.library_dir
+            # 1) Generate mixed SFW + NSFW synthetic PNGs in ws.library_dir
             for idx, prompt in enumerate(SFW_PROMPTS[:3]):
                 (ws.library_dir / f"sfw_{idx}.png").write_bytes(make_comfy_png(positive=prompt))
             # Duplicate SFW prompt to verify removeDuplicates

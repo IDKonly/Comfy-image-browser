@@ -52,6 +52,10 @@ pub enum CliAction {
         inputs: Vec<PathBuf>,
         dry_run: bool,
     },
+    Lexicon {
+        input: PathBuf,
+        output: PathBuf,
+    },
     Gui {
         open_path: Option<PathBuf>,
     },
@@ -77,6 +81,7 @@ SUBCOMMANDS:
   batch-crop                 Crop --input <file> [--output-dir <dir>] --x <px> --y <px> --width <px> --height <px> [--fill <R,G,B>]
   convert                    Convert --input <file>... [--output-dir <dir>] --format <webp|png> [--quality <1-100>] [--lossless] [--delete-original]
   shrink                     Collapse TextQueueLine metadata in [--folder <dir>] [--input <file>...] [--dry-run]
+  lexicon, --lexicon         Classify tags from <tags.txt> into JSONL <out.jsonl> via prompt-engine lexicon
 "
 }
 
@@ -107,6 +112,7 @@ where
         "batch-crop" => return parse_batch_crop(&items[1..]),
         "convert" => return parse_convert(&items[1..]),
         "shrink" => return parse_shrink(&items[1..]),
+        "lexicon" | "--lexicon" => return parse_lexicon(&items[1..]),
         _ => {}
     }
 
@@ -381,8 +387,18 @@ fn parse_shrink(args: &[String]) -> Result<CliAction, String> {
     })
 }
 
+fn parse_lexicon(args: &[String]) -> Result<CliAction, String> {
+    if args.len() != 2 {
+        return Err("lexicon requires exactly 2 paths: --lexicon <tags.txt> <out.jsonl>".to_string());
+    }
+    Ok(CliAction::Lexicon {
+        input: PathBuf::from(&args[0]),
+        output: PathBuf::from(&args[1]),
+    })
+}
+
 /// Execute headless CLI actions (`--help`, `auto-classify`, `move-nsfw`, `batch-crop`,
-/// `convert`, `shrink`). Returns `None` for GUI / PoC modes.
+/// `convert`, `shrink`, `lexicon`). Returns `None` for GUI / PoC modes.
 pub fn run_headless_cli(action: &CliAction) -> Option<i32> {
     match action {
         CliAction::Help => {
@@ -430,8 +446,64 @@ pub fn run_headless_cli(action: &CliAction) -> Option<i32> {
             inputs,
             dry_run,
         } => Some(exec_shrink(folder.as_deref(), inputs, *dry_run)),
+        CliAction::Lexicon { input, output } => Some(exec_lexicon(input, output)),
         CliAction::Poc { .. } | CliAction::Gui { .. } => None,
     }
+}
+
+fn exec_lexicon(input: &Path, output: &Path) -> i32 {
+    use std::io::{BufRead, BufReader, BufWriter, Write};
+
+    let app_dir = crate::startup::resolve_app_data_dir();
+    let dict = prompt_engine::tagdict::load(&app_dir);
+
+    let in_file = match std::fs::File::open(input) {
+        Ok(f) => f,
+        Err(err) => {
+            eprintln!("lexicon failed to open {}: {err}", input.display());
+            return 1;
+        }
+    };
+    let out_file = match std::fs::File::create(output) {
+        Ok(f) => f,
+        Err(err) => {
+            eprintln!("lexicon failed to create {}: {err}", output.display());
+            return 1;
+        }
+    };
+
+    let reader = BufReader::new(in_file);
+    let mut writer = BufWriter::new(out_file);
+    for line in reader.lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(err) => {
+                eprintln!("lexicon read error: {err}");
+                return 1;
+            }
+        };
+        let tag = prompt_engine::tagdict::normalize_tag(line.trim());
+        if tag.is_empty() {
+            continue;
+        }
+        let a = prompt_engine::recombine::lexicon::assign(&tag, dict.as_deref());
+        let row = serde_json::json!({
+            "tag": tag,
+            "component": a.component.id(),
+            "region": a.region.id(),
+            "role": a.role,
+            "source": a.source,
+        });
+        if let Err(err) = writeln!(writer, "{row}") {
+            eprintln!("lexicon write error: {err}");
+            return 1;
+        }
+    }
+    if let Err(err) = writer.flush() {
+        eprintln!("lexicon flush error: {err}");
+        return 1;
+    }
+    0
 }
 
 fn run_auto_classify_with_services(
@@ -1181,5 +1253,40 @@ mod tests {
 
         // _Trash must not be touched
         assert_eq!(std::fs::read(&trash_png).unwrap(), trash_orig_bytes);
+    }
+
+    #[test]
+    fn parse_and_exec_lexicon_writes_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("tags.txt");
+        let dst = dir.path().join("out.jsonl");
+        std::fs::write(&src, "1girl\nwhite dress\nstarry sky\n").unwrap();
+
+        let action = parse_cli_args_from([
+            "--lexicon",
+            src.to_str().unwrap(),
+            dst.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            action,
+            CliAction::Lexicon {
+                input: src.clone(),
+                output: dst.clone(),
+            }
+        );
+
+        let code = run_headless_cli(&action);
+        assert_eq!(code, Some(0));
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&dst)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["tag"], "1girl");
+        assert!(lines[0]["component"].as_str().is_some());
+        assert_eq!(lines[1]["tag"], "white dress");
+        assert_eq!(lines[1]["component"], "clothing");
     }
 }

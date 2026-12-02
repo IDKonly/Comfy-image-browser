@@ -33,9 +33,8 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 
 ## 📦 설치 및 실행
 
-**사전 준비:** [Rust (`rustup`)](https://rustup.rs/) 가 설치되어 있어야 합니다.
+**사전 준비:** [Rust (`rustup`)](https://rustup.rs/) 가 설치되어 있어야 합니다. (순수 Rust + Python 네이티브 저장소로 Node.js는 필요하지 않습니다.)
 - **선택 사항 (AI Composer):** GPU 기반 프롬프트 생성/재학습(`AI Composer`)을 사용하려면 Python 3.10+ 및 PyTorch CUDA 환경(`tools/v3/ml_worker.py`)이 필요합니다.
-- **선택 사항 (레거시 테스트):** 레거시 React 단위 테스트(`npx vitest run`)를 실행할 때만 [Node.js](https://nodejs.org/) 가 필요합니다.
 
 | 작업 | Windows 스크립트 | 직접 실행 |
 |---|---|---|

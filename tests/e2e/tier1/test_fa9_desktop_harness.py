@@ -21,13 +21,6 @@ def _cargo_env(ws: TempWorkspace, extra: dict[str, str] | None = None) -> dict[s
     return ws.cargo_env(extra)
 
 
-def _node_cmd(info: TargetInfo, tool_name: str, *args: str) -> list[str]:
-    assert info.path is not None
-    if info.source == "path":
-        return [str(info.path), "--no-install", tool_name, *args]
-    return [str(info.path), *args]
-
-
 def _assert_comfy_v3_schema(testcase: unittest.TestCase, oracle: SqliteV3Oracle) -> None:
     """Enforce exact `crates/comfy-core/src/db.rs` v3 schema (WAL, 6 tables, NOCASE indexes)."""
     mode_row = oracle.conn.execute("PRAGMA journal_mode").fetchone()
@@ -180,49 +173,35 @@ class TestFa9DesktopHarness(unittest.TestCase):
                 f"Workspace lib tests failed:\n{test_proc.stdout}\n{test_proc.stderr}",
             )
 
-    def test_t1_fa9_02_vite_tsc_and_vitest_standalone_pass(self) -> None:
-        tsc = TargetRegistry().require("tsc")
-        vitest = TargetRegistry().require("vitest")
+    def test_t1_fa9_02_pure_rust_python_repo_guardrails_and_legacy_web_retired(self) -> None:
+        python_info = TargetRegistry().require("python")
+        assert python_info.path is not None
         root = repo_root()
 
-        with TempWorkspace() as ws:
-            tsc_proc = subprocess.run(
-                _node_cmd(tsc, "tsc", "--noEmit"),
-                cwd=str(root),
-                env=_cargo_env(ws),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=90,
-                check=False,
-            )
-            self.assertEqual(
-                tsc_proc.returncode,
-                0,
-                f"tsc --noEmit failed:\n{tsc_proc.stdout}\n{tsc_proc.stderr}",
+        self.assertTrue((root / "apps" / "comfyview-gpui" / "Cargo.toml").is_file())
+        self.assertTrue((root / "crates" / "comfy-core" / "Cargo.toml").is_file())
+        for retired in ("src", "package.json", "vite.config.ts", "archive"):
+            self.assertFalse(
+                (root / retired).exists(),
+                f"Retired legacy path should not exist in pure Rust+Python repo: {retired}",
             )
 
-            vitest_proc = subprocess.run(
-                _node_cmd(vitest, "vitest", "run"),
-                cwd=str(root),
-                env=ws.env({"VITEST": "1"}),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=240,
-                check=False,
-            )
-            self.assertEqual(
-                vitest_proc.returncode,
-                0,
-                f"vitest run failed:\n{vitest_proc.stdout}\n{vitest_proc.stderr}",
-            )
-            combined = vitest_proc.stdout + "\n" + vitest_proc.stderr
-            self.assertIn("Test Files", combined)
-            self.assertIn("passed", combined)
+        guard_proc = subprocess.run(
+            [str(python_info.path), "-X", "utf8", str(root / "scripts" / "check_guardrails.py")],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(
+            guard_proc.returncode,
+            0,
+            f"check_guardrails.py failed:\n{guard_proc.stdout}\n{guard_proc.stderr}",
+        )
+        self.assertIn("All repository guardrails passed", guard_proc.stdout)
 
     def test_t1_fa9_03_phase0_experiments_isolation_and_deprecations_removed(self) -> None:
         TargetRegistry().require("cargo-workspace")

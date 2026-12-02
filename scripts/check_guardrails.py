@@ -229,10 +229,15 @@ def check_entry_configs() -> list[str]:
                     f"[config] Cargo.toml contains unarchived Tauri reference matching {pat.pattern}"
                 )
 
+    for retired in ("src", "src-tauri", "archive", "package.json", "node_modules"):
+        if (REPO_ROOT / retired).exists():
+            errors.append(
+                f"[config] Retired legacy path exists at repo root: {retired}"
+            )
+
     targets: list[Path] = [
         REPO_ROOT / "run.bat",
         REPO_ROOT / "build.bat",
-        REPO_ROOT / "package.json",
     ]
     wf_dir = REPO_ROOT / ".github" / "workflows"
     if wf_dir.is_dir():

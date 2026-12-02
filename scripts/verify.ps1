@@ -68,14 +68,6 @@ try {
         cargo test -p nas-feed --locked -j $env:CARGO_BUILD_JOBS
     }
 
-    Invoke-Step "TypeScript Typecheck (npm run typecheck)" {
-        npm run typecheck
-    }
-
-    Invoke-Step "Vitest Unit Tests (npm test)" {
-        npm test
-    }
-
     Invoke-Step "Python ML Worker Unit Tests (tools/v3)" {
         Push-Location (Join-Path $RepoRoot "tools")
         try {

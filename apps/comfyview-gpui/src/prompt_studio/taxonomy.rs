@@ -3797,4 +3797,88 @@ mod tests {
         assert_eq!(clamp_tag_size(18), 18);
         assert_eq!(clamp_tag_size(99), TAG_SIZE_MAX);
     }
+
+    #[gpui_kit::test]
+    fn deleting_active_subset_falls_back_cleanly_without_panic(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempdir().unwrap();
+        let core = Arc::new(CoreServices::init_in_dir(dir.path().to_path_buf(), false).unwrap());
+        let sink: ActionSink = std::rc::Rc::new(|_, _, _| {});
+
+        struct Harness {
+            tax: Entity<TaxonomyController>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.tax.clone())
+            }
+        }
+
+        let wh = cx.open_window(gpui_kit::size(px(1100.), px(760.)), move |window, cx| {
+            let tax = cx.new(|cx| TaxonomyController::new(core, sink, window, cx));
+            Harness { tax }
+        });
+        let mut vcx = gpui_kit::VisualTestContext::from_window(wh.into(), cx);
+        vcx.run_until_parked();
+
+        let tax = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.tax.clone());
+        vcx.update(|_window, cx| {
+            tax.update(cx, |ctrl, cx| {
+                ctrl.subsets = vec![
+                    Subset {
+                        id: 101,
+                        name: "ActiveGroup".to_string(),
+                        keywords: Vec::new(),
+                        exclude_keywords: Vec::new(),
+                    },
+                    Subset {
+                        id: 102,
+                        name: "FallbackGroup".to_string(),
+                        keywords: Vec::new(),
+                        exclude_keywords: Vec::new(),
+                    },
+                ];
+                ctrl.dict_active_subset_id = Some(101);
+
+                // Delete active subset -> falls back to 102 without dangling ID or panic
+                ctrl.subsets.retain(|s| s.id != 101);
+                ctrl.mark_rules_dirty(cx);
+                assert_eq!(ctrl.dict_active_subset_id, Some(102));
+
+                if let Some(active) = ctrl
+                    .subsets
+                    .iter_mut()
+                    .find(|s| Some(s.id) == ctrl.dict_active_subset_id)
+                {
+                    active.keywords = toggle_var_tag(&active.keywords, "1girl");
+                }
+                assert_eq!(ctrl.subsets.len(), 1);
+                assert!(ctrl.subsets[0].keywords.contains(&"1girl".to_string()));
+
+                // Delete last remaining subset -> dict_active_subset_id cleanly becomes None
+                ctrl.subsets.clear();
+                ctrl.mark_rules_dirty(cx);
+                assert_eq!(ctrl.dict_active_subset_id, None);
+            });
+        });
+        vcx.run_until_parked();
+    }
+
+    #[test]
+    fn pure_var_tag_toggle_never_inserts_empty_keyword() {
+        let added = toggle_var_tag(&[], "{hair}");
+        assert_eq!(added, vec!["{hair}".to_string()]);
+        assert!(!added.iter().any(|k| k.is_empty()));
+
+        let removed = toggle_var_tag(&added, "{hair}");
+        assert!(removed.is_empty());
+
+        let sub = Subset {
+            id: 1,
+            name: "HairGroup".to_string(),
+            keywords: added,
+            exclude_keywords: Vec::new(),
+        };
+        assert!(!subset_claims("blue eyes", &sub));
+    }
 }

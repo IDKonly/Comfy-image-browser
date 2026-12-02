@@ -30,31 +30,36 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Node.js
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.version_update != 'none'
-        uses: actions/setup-node@v4
-        with:
-          node-version: "lts/*"
-
       - name: Setup Python 3.12
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.version_update != 'none'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Bump version
+      - name: Bump version in apps/comfyview-gpui/Cargo.toml
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.version_update != 'none'
+        env:
+          BUMP_KIND: ${{ github.event.inputs.version_update }}
         run: |
-          npm version ${{ github.event.inputs.version_update }} --no-git-tag-version
-          NEW_VERSION=$(node -p "require('./package.json').version")
-          echo "NEW_VERSION=$NEW_VERSION" >> "$GITHUB_ENV"
           python -X utf8 -c "
-          import pathlib, re
+          import os, pathlib, re
           p = pathlib.Path('apps/comfyview-gpui/Cargo.toml')
           text = p.read_text(encoding='utf-8')
-          updated, count = re.subn(r'(?m)^version\s*=\s*\"[^\"]+\"', f'version = \"$NEW_VERSION\"', text, count=1)
-          assert count == 1, 'Failed to update apps/comfyview-gpui/Cargo.toml version'
+          m = re.search(r'(?m)^version\s*=\s*\"(\d+)\.(\d+)\.(\d+)\"', text)
+          assert m, 'Could not find semver version in apps/comfyview-gpui/Cargo.toml'
+          major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+          kind = os.environ['BUMP_KIND']
+          if kind == 'major':
+              major, minor, patch = major + 1, 0, 0
+          elif kind == 'minor':
+              minor, patch = minor + 1, 0
+          else:
+              patch += 1
+          new_ver = f'{major}.{minor}.{patch}'
+          updated = text[:m.start()] + f'version = \"{new_ver}\"' + text[m.end():]
           p.write_text(updated, encoding='utf-8')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write(f'NEW_VERSION={new_ver}\n')
           "
 
       - name: Git Auto Commit
@@ -62,7 +67,7 @@ jobs:
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "chore: bump version to ${{ env.NEW_VERSION }}"
-          file_pattern: "package*.json apps/comfyview-gpui/Cargo.toml"
+          file_pattern: "apps/comfyview-gpui/Cargo.toml"
           tagging_message: "v${{ env.NEW_VERSION }}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

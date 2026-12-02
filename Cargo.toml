@@ -8,7 +8,6 @@ members = [
     "apps/comfyview-gpui",
 ]
 exclude = [
-    "archive/src-tauri",
     "experiments/preference-lab",
 ]
 

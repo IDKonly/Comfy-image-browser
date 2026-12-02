@@ -7,8 +7,8 @@
 
 ## Codebase Knowledge Graph (`codebase-memory-mcp`)
 - Project identifier: `E-GEMINI-workspace-Comfy-image-browser`
-- Active native desktop codebase: `apps/comfyview-gpui/`, `crates/comfy-core/`, `crates/prompt-engine/`, `crates/mobile-core/`, `nas-feed/`, `tools/v3/`.
-- Legacy/archive boundaries: root `src/` is retained only for Vitest regression tests; `archive/src-tauri/` and `docs/archive/` are historical archives.
+- Pure Rust + Python workspace: `apps/comfyview-gpui/`, `crates/comfy-core/`, `crates/prompt-engine/`, `crates/mobile-core/`, `nas-feed/`, `tools/v3/`, `tests/e2e/`, `scripts/`.
+- Isolated experimental directory: `experiments/` (excluded from default Cargo workspace builds). Legacy Phase 1 React/Node/Tauri files have been retired to git history (`8a733b4`).
 
 ## Agent Skills Configuration
 - **Issue tracker**: Local markdown specs and tickets under `.scratch/<feature-slug>/`. See [docs/agents/issue-tracker.md](./docs/agents/issue-tracker.md).

@@ -18,7 +18,6 @@ from tests.e2e.lib.workspace import TempWorkspace, e2e_test
 from tests.e2e.tier1.test_fa5_workshop_batch import (
     SAMPLE_TAG_DICT_CSV,
     run_prompt_engine_probe,
-    run_vitest_probe,
 )
 
 
@@ -108,73 +107,9 @@ class TestFA6TaxonomyAndRecombinerTier1(unittest.TestCase):
             self.assertEqual(reg_ids, [30, 20, 20, 30])
 
     def test_02_var_normalization_and_live_flow_result(self) -> None:
-        """Verify WordGroup {var} longest-first substitution and live Flow Result / LibraryView."""
+        """Verify WordGroup {var} longest-first substitution via Rust prompt-engine."""
         reg = TargetRegistry()
         with TempWorkspace(prefix="fa6_t1_02_") as ws:
-            repo_posix = reg.repo_root.resolve().as_posix()
-            # 1) Vitest probe verifying TS classify.ts + LibraryView live flow & upstream dimming
-            tsx = f"""
-import {{ describe, it, expect, vi }} from 'vitest';
-import {{ render, screen }} from '@testing-library/react';
-import {{ getMergedTag, parseLine, subsetClaims }} from '{repo_posix}/src/components/tagclassifier/classify';
-import {{ LibraryView }} from '{repo_posix}/src/components/tagclassifier/LibraryView';
-import {{ SingleEditorView }} from '{repo_posix}/src/components/tagclassifier/SingleEditorView';
-
-describe('FA6 {{var}} normalization and Flow Result', () => {{
-  it('substitutes longest-first wordGroups and drives live Flow Result & LibraryView', () => {{
-    const wordGroups = [
-      {{ id: 1, name: 'color', words: ['blue', 'light blue'] }},
-      {{ id: 2, name: 'mood', words: {repr(list(TAXONOMY_PRESETS['variables']['mood']))} }},
-    ];
-    expect(getMergedTag('light blue dress', wordGroups)).toBe('{{color}} dress');
-    expect(getMergedTag('bluebird', wordGroups)).toBe('bluebird');
-
-    const subsets = [
-      {{ id: 1, name: 'Outfits', keywords: ['{{color}} dress'], excludeKeywords: [] }},
-      {{ id: 2, name: 'Atmosphere', keywords: ['{{mood}}'], excludeKeywords: [] }},
-    ];
-    const flow = parseLine('light blue dress, serene night, bluebird', subsets, wordGroups);
-    expect(flow[0].matches).toEqual(['light blue dress']);
-    expect(flow[1].matches).toEqual(['serene night']);
-    expect(flow[2]).toMatchObject({{ id: 0, name: 'Unclassified', matches: ['bluebird'] }});
-
-    expect(subsetClaims('{{color}} dress', subsets[0])).toBe(true);
-
-    // Render SingleEditorView with live Flow Result
-    render(
-      <SingleEditorView
-        lines={{['light blue dress, serene night, bluebird']}}
-        currentIndex={{0}}
-        previewData={{flow}}
-        onActiveLineChange={{() => {{}}}}
-      />
-    );
-    expect(screen.getByText('Flow Result')).toBeInTheDocument();
-    expect(screen.getByText('Outfits')).toBeInTheDocument();
-    expect(screen.getByText('light blue dress')).toBeInTheDocument();
-    expect(screen.getByText('Unclassified')).toBeInTheDocument();
-
-    // Render LibraryView targeting downstream subset: upstream tag shows claimed note
-    render(
-      <LibraryView
-        subsets={{subsets}}
-        uniqueTags={{['{{color}} dress', '{{mood}} night', 'bluebird']}}
-        dictActiveSubsetId={{2}}
-        dictActionMode="include"
-        tagSearchQuery=""
-        onSelectSubset={{vi.fn()}}
-        onActionModeChange={{vi.fn()}}
-        onSearchChange={{vi.fn()}}
-        onToggleTag={{vi.fn()}}
-      />
-    );
-    expect(screen.getByRole('button', {{ name: 'Target group Atmosphere' }})).toBeInTheDocument();
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa6_var_flow.test.tsx", tsx)
-
-            # 2) Rust prompt-engine parity for {var} WordGroup classification
             res = run_prompt_engine_probe(
                 ws,
                 reg,
@@ -222,39 +157,7 @@ describe('FA6 {{var}} normalization and Flow Result', () => {{
             self.assertFalse(varies_by_id["unclassified"])
             self.assertTrue(varies_by_id["clothing"])
 
-            # 2) TS coverage.summarise() on realistic decomposition shape
-            tsx = f"""
-import {{ describe, it, expect }} from 'vitest';
-import {{ summarise }} from '{repo_posix}/src/components/toolkit/recombiner/coverage';
-
-describe('FA6 Recombiner coverage summary', () => {{
-  it('weights coverage by tag instances and ranks unclassified alphabetically on tie', () => {{
-    const summary = summarise([
-      {{
-        line: '1girl, white dress, starry sky, unknown_b, unknown_a',
-        blocks: [
-          {{ component: 'cast', label: 'Cast', tags: [{{ tag: '1girl', normalized: '1girl', component: 'cast', secondary: null, region: 'none', role: 'none', source: 'exact' }}] }},
-          {{ component: 'clothing', label: 'Clothing', tags: [{{ tag: 'white dress', normalized: 'white dress', component: 'clothing', secondary: null, region: 'none', role: 'none', source: 'head' }}] }},
-          {{ component: 'unclassified', label: 'Unclassified', tags: [
-            {{ tag: 'unknown_b', normalized: 'unknown_b', component: 'unclassified', secondary: null, region: 'none', role: 'none', source: 'none' }},
-            {{ tag: 'unknown_a', normalized: 'unknown_a', component: 'unclassified', secondary: null, region: 'none', role: 'none', source: 'none' }},
-          ] }},
-        ],
-        coverage: 0.6,
-        totalTags: 5,
-        unclassified: 2,
-        sources: {{ quality: 0, exact: 1, prefix: 0, head: 2, morphology: 0, facet: 0, identity: 0, dict: 0, none: 2 }},
-      }},
-    ]);
-    expect(summary.totalTags).toBe(5);
-    expect(summary.coverage).toBeCloseTo(0.6);
-    expect(summary.unclassified.map(u => u.tag)).toEqual(['unknown_a', 'unknown_b']);
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa6_coverage.test.ts", tsx)
-
-            # 3) Rust recombine_run with deterministic seed + outfit_pieces=True (wardrobe by slot)
+            # 2) Rust recombine_run with deterministic seed + outfit_pieces=True (wardrobe by slot)
             opts = {
                 "vary": ["clothing", "concept"],
                 "seed": 42,
@@ -300,27 +203,7 @@ describe('FA6 Recombiner coverage summary', () => {{
                 )
                 (ws.library_dir / f"wf_{idx}.png").write_bytes(png_bytes)
 
-            # 2) TS injections.rank() + addTags() verification
-            tsx = f"""
-import {{ describe, it, expect }} from 'vitest';
-import {{ rank, addTags }} from '{repo_posix}/src/components/toolkit/recombiner/injections';
-
-describe('FA6 injection ranking', () => {{
-  it('ranks quality=certain, unknown trigger=likely, common danbooru=ambiguous', () => {{
-    const ranked = rank([
-      {{ tag: '1girl', count: 10, share: 1.0, component: 'cast', posts: 6000000 }},
-      {{ tag: 'trigger_style_x', count: 10, share: 1.0, component: 'unclassified', posts: 0 }},
-      {{ tag: 'masterpiece', count: 10, share: 1.0, component: 'quality', posts: 3000000 }},
-    ]);
-    expect(ranked.map(r => r.tag)).toEqual(['masterpiece', 'trigger_style_x', '1girl']);
-    expect(ranked.map(r => r.confidence)).toEqual(['certain', 'likely', 'ambiguous']);
-    expect(addTags('1girl, masterpiece', ['masterpiece', 'trigger_style_x'])).toBe('1girl, masterpiece, trigger_style_x');
-  }});
-}});
-"""
-            run_vitest_probe(ws, reg, "fa6_injections.test.ts", tsx)
-
-            # 3) Rust injection detection + recombine_run with pinned_character & exclude_tags
+            # 2) Rust injection detection + recombine_run with pinned_character & exclude_tags
             inj_res = run_prompt_engine_probe(
                 ws,
                 reg,
