@@ -1122,7 +1122,6 @@ mod tests {
     use crate::traits::{FnProgress, NoopProgress};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
     #[derive(Clone)]
     struct MockRouteResponse {
@@ -1134,7 +1133,9 @@ mod tests {
         Arc<dyn Fn(&str, &str, &str) -> MockRouteResponse + Send + Sync + 'static>;
 
     async fn spawn_mock_http_server(handler: MockHandler) -> (String, tokio::task::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
             loop {
