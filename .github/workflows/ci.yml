@@ -54,7 +54,7 @@ jobs:
         run: cargo test -p comfy-core -p mobile-core -p prompt-engine --locked --lib
 
       - name: Test GPUI library
-        run: cargo test -p comfyview-gpui --locked --lib -- --test-threads=1
+        run: cargo test -p comfyview-gpui --locked --lib
 
       - name: Test GPUI binary
         run: cargo test -p comfyview-gpui --locked --bin comfyview-gpui

@@ -56,8 +56,8 @@ try {
         cargo test -p comfy-core -p mobile-core -p prompt-engine --locked --lib -j $env:CARGO_BUILD_JOBS
     }
 
-    Invoke-Step "Rust Unit Tests (comfyview-gpui --lib, single-threaded)" {
-        cargo test -p comfyview-gpui --locked --lib -j $env:CARGO_BUILD_JOBS -- --test-threads=1
+    Invoke-Step "Rust Unit Tests (comfyview-gpui --lib)" {
+        cargo test -p comfyview-gpui --locked --lib -j $env:CARGO_BUILD_JOBS
     }
 
     Invoke-Step "Rust Binary Tests (comfyview-gpui --bin)" {
