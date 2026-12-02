@@ -3821,7 +3821,18 @@ mod tests {
             .unwrap();
         let ctrl = ctrl.read_with(cx, |h, _| h.ctrl.clone());
         let vcx = gpui_kit::VisualTestContext::from_window(wh, cx);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         vcx.run_until_parked();
+        while std::time::Instant::now() < deadline
+            && ctrl.read_with(&vcx, |this, _| this.ml_checking)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        assert!(
+            !ctrl.read_with(&vcx, |this, _| this.ml_checking),
+            "initial refresh_ml_status did not settle within 10s"
+        );
         (vcx, ctrl)
     }
 
