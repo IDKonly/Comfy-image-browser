@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, IconName, Sizable as _, StyledExt as _};
-use gpui_kit::{
-    div, px, rgb, rgba, AnyElement, App, Hsla, IntoElement, ParentElement, Styled, Window,
-};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{div, px, rgb, rgba, AnyElement, Hsla, IntoElement, ParentElement, Styled};
 
-use crate::app_state::{ToastLevel, ToastMessage, ToastQueue, MAX_TOASTS};
+use crate::app_state::{
+    ToastAction, ToastLevel, ToastMessage, ToastQueue, MAX_TOASTS, TOAST_UNDO_DURATION_MS,
+};
 use crate::theme::{
     ComfyTheme, ACCENT_BLUE_LIGHT, ACCENT_BLUE_TEXT, ACCENT_GREEN, ACCENT_GREEN_TEXT, ACCENT_RED,
     ACCENT_RED_TEXT,
@@ -18,6 +19,7 @@ use crate::views::{ActionSink, ShellViewAction};
 
 pub const TOAST_INFO_DURATION: Duration = Duration::from_millis(3000);
 pub const TOAST_SUCCESS_DURATION: Duration = Duration::from_millis(3000);
+pub const TOAST_UNDO_DURATION: Duration = Duration::from_millis(TOAST_UNDO_DURATION_MS);
 pub const TOAST_ERROR_DURATION: Duration = Duration::from_millis(7000);
 
 /// Return the style tokens `(background, border, icon_and_text_accent, icon)` for a [`ToastLevel`].
@@ -58,12 +60,12 @@ pub fn next_toast_expiry(queue: &ToastQueue, now: Instant) -> Option<Duration> {
         .min()
 }
 
-fn render_toast_card(
-    toast: &ToastMessage,
-    on_dismiss: impl Fn(u64, &mut Window, &mut App) + 'static,
-) -> gpui_kit::Div {
+fn render_toast_card(toast: &ToastMessage, sink: ActionSink) -> gpui_kit::Div {
     let (bg, border, accent, icon) = toast_tokens(toast.level);
     let toast_id = toast.id;
+    let has_undo = toast.action == Some(ToastAction::UndoLastMove);
+    let sink_undo = sink.clone();
+    let sink_dismiss = sink;
 
     div()
         .flex()
@@ -88,13 +90,26 @@ fn render_toast_card(
                 .text_color(ComfyTheme::text_primary())
                 .child(toast.message.clone()),
         )
+        .when(has_undo, |el| {
+            el.child(
+                Button::new(("toast-undo", toast_id))
+                    .xsmall()
+                    .secondary()
+                    .label("Undo")
+                    .tooltip("Undo last file move (Ctrl+Z)")
+                    .on_click(move |_, window, cx| {
+                        sink_undo(ShellViewAction::UndoLastMove, window, cx);
+                        sink_undo(ShellViewAction::DismissToast(toast_id), window, cx);
+                    }),
+            )
+        })
         .child(
             Button::new(("toast-dismiss", toast_id))
                 .xsmall()
                 .ghost()
                 .icon(IconName::Close)
                 .on_click(move |_, window, cx| {
-                    on_dismiss(toast_id, window, cx);
+                    sink_dismiss(ShellViewAction::DismissToast(toast_id), window, cx);
                 }),
         )
 }
@@ -116,10 +131,7 @@ pub fn render_toast_overlay(queue: &ToastQueue, sink: ActionSink) -> Option<AnyE
         .gap_2();
 
     for toast in queue.items().iter().take(MAX_TOASTS) {
-        let sink_item = sink.clone();
-        stack = stack.child(render_toast_card(toast, move |id, window, cx| {
-            sink_item(ShellViewAction::DismissToast(id), window, cx);
-        }));
+        stack = stack.child(render_toast_card(toast, sink.clone()));
     }
 
     Some(stack.into_any_element())
@@ -128,7 +140,7 @@ pub fn render_toast_overlay(queue: &ToastQueue, sink: ActionSink) -> Option<AnyE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{size, Context as GpuiContext, Render, TestAppContext, VisualTestContext};
+    use gpui_kit::{size, Context as GpuiContext, Render, TestAppContext, VisualTestContext, Window};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -203,6 +215,7 @@ mod tests {
         let mut q = ToastQueue::default();
         q.push("Loaded folder", ToastLevel::Info);
         q.push("Saved 4 results", ToastLevel::Success);
+        q.push_undoable("Moved to Trash 2 image(s)", ToastLevel::Success);
         q.push("Failed to move file", ToastLevel::Error);
 
         let dismissed = Rc::new(RefCell::new(Vec::new()));
@@ -212,5 +225,34 @@ mod tests {
         });
         let vcx = VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
+    }
+
+    #[test]
+    fn view_toast_undoable_duration_and_action() {
+        let t0 = Instant::now();
+        let mut q = ToastQueue::default();
+
+        let id_ok = q.push_undoable_at("Kept 2 image(s)", ToastLevel::Success, t0);
+        let id_err = q.push_undoable_at("Moved 1, 1 failed (denied)", ToastLevel::Error, t0);
+
+        let ok_msg = q.items().iter().find(|t| t.id == id_ok).unwrap();
+        assert_eq!(ok_msg.action, Some(ToastAction::UndoLastMove));
+        assert_eq!(
+            ok_msg.expires_at.saturating_duration_since(t0),
+            TOAST_UNDO_DURATION
+        );
+
+        let err_msg = q.items().iter().find(|t| t.id == id_err).unwrap();
+        assert_eq!(err_msg.action, Some(ToastAction::UndoLastMove));
+        assert_eq!(
+            err_msg.expires_at.saturating_duration_since(t0),
+            TOAST_ERROR_DURATION
+        );
+
+        // Still alive at 4500ms, expired at 5500ms (while Error stays until 7000ms)
+        assert!(!prune_expired_toasts(&mut q, t0 + Duration::from_millis(4500)));
+        assert!(prune_expired_toasts(&mut q, t0 + Duration::from_millis(5500)));
+        assert_eq!(q.items().len(), 1);
+        assert_eq!(q.items().front().unwrap().id, id_err);
     }
 }

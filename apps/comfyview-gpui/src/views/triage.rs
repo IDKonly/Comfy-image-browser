@@ -18,16 +18,16 @@ use gpui_kit::{
 use crate::elements::masonry_grid::{MasonryGrid, TileQuickAction};
 use crate::masonry::{MasonryItem, MasonryState};
 use crate::theme::{
-    ACCENT_BLUE_TEXT, ACCENT_GREEN_TEXT, ACCENT_RED_TEXT, BORDER_DEFAULT, BORDER_SUBTLE,
-    SOLID_BASE, SOLID_CANVAS, SOLID_PANEL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TINT_DANGER,
-    TINT_INFO, TINT_SUCCESS,
+    ACCENT_BLUE, ACCENT_BLUE_TEXT, ACCENT_GREEN_TEXT, ACCENT_RED_TEXT, BORDER_DEFAULT,
+    BORDER_SUBTLE, SOLID_BASE, SOLID_CANVAS, SOLID_PANEL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    TINT_DANGER, TINT_INFO, TINT_SUCCESS,
 };
 use crate::views::filter_panel::SortSelectOption;
 use crate::views::inspector::is_inspector_visible;
 use crate::views::sidebar::{clamp_column_count, render_column_stepper, TileMissCallback};
 use crate::views::{
-    ActionSink, ContextMenuTarget, LibraryViewModel, SearchFilterState, SessionViewModel,
-    ShellViewAction, SortMethod, ViewMode,
+    render_empty_stage_state, resolve_empty_state, ActionSink, ContextMenuTarget, LibraryViewModel,
+    SearchFilterState, SessionViewModel, ShellViewAction, SortMethod, ViewMode,
 };
 
 /// Resolve file-action target paths for `Triage` (`checked_indices` else `[current_index]`).
@@ -75,6 +75,7 @@ pub struct TriagePanel {
     pub columns: usize,
     pub sort_method: SortMethod,
     pub recursive: bool,
+    folder_path: Option<String>,
     filter_snapshot: SearchFilterState,
     on_action: ActionSink,
     on_tile_miss: Option<TileMissCallback>,
@@ -133,6 +134,7 @@ impl TriagePanel {
             columns: 4,
             sort_method: SortMethod::NameAsc,
             recursive: false,
+            folder_path: None,
             filter_snapshot: SearchFilterState::default(),
             on_action,
             on_tile_miss: None,
@@ -155,6 +157,7 @@ impl TriagePanel {
     ) {
         self.columns = clamp_column_count(session.columns_for(ViewMode::Triage));
         self.recursive = session.recursive;
+        self.folder_path = session.folder_path.clone();
         self.filter_snapshot = filter.clone();
         if self.sort_method != session.sort_method {
             self.sort_method = session.sort_method;
@@ -243,10 +246,12 @@ impl TriagePanel {
                     .child(
                         Button::new("triage-select-all")
                             .xsmall()
-                            .with_variant(if all_checked {
-                                gpui_kit::component::button::ButtonVariant::Primary
-                            } else {
-                                gpui_kit::component::button::ButtonVariant::Secondary
+                            .secondary()
+                            .when(all_checked, |b| {
+                                b.bg(rgb(TINT_INFO))
+                                    .border_1()
+                                    .border_color(rgb(ACCENT_BLUE))
+                                    .text_color(rgb(TEXT_PRIMARY))
                             })
                             .label(if all_checked {
                                 "Unselect All"
@@ -324,6 +329,7 @@ impl TriagePanel {
                             .icon(Icon::new(IconName::Check))
                             .label(format!("Keep ({})", targets.len()))
                             .disabled(!has_targets)
+                            .tooltip("Move to _Keep (Ctrl+Z to undo)")
                             .bg(rgb(TINT_SUCCESS))
                             .text_color(rgb(ACCENT_GREEN_TEXT))
                             .on_click(move |_, window, cx| {
@@ -341,6 +347,11 @@ impl TriagePanel {
                             .icon(Icon::new(IconName::Delete))
                             .label(format!("{trash_word} ({})", targets.len()))
                             .disabled(!has_targets)
+                            .tooltip(if is_trash_folder {
+                                "Delete permanently (confirmation required)"
+                            } else {
+                                "Move to _Trash (Ctrl+Z to undo)"
+                            })
                             .bg(rgb(TINT_DANGER))
                             .text_color(rgb(ACCENT_RED_TEXT))
                             .on_click(move |_, window, cx| {
@@ -399,17 +410,17 @@ impl TriagePanel {
         }
 
         let body = if total == 0 {
+            let spec = resolve_empty_state(
+                self.folder_path.as_deref(),
+                lib.has_active_filter,
+                ViewMode::Triage,
+            );
             div()
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .bg(rgb(SOLID_CANVAS))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(rgb(TEXT_MUTED))
-                .child("No images to triage.")
+                .child(render_empty_stage_state("triage", spec, self.on_action.clone()))
         } else {
             div()
                 .flex_1()

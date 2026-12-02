@@ -19,8 +19,8 @@
             --bg-header: rgba(23, 23, 23, 0.9);
             --fg: #e5e5e5;
             --fg-dim: #a3a3a3;
-            --fg-faint: #737373;
-            --fg-ghost: #525252;
+            --fg-faint: #8a8a8a;
+            --fg-ghost: #6e6e6e;
             --border: rgba(255, 255, 255, 0.08);
             --border-strong: rgba(255, 255, 255, 0.14);
             --blue: #3b82f6;
@@ -121,7 +121,7 @@
         .section-title { font-size: 0.65rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.2em; margin: 0 0 0.75rem; }
         .section-title.blue { color: var(--blue); }
         .section-title.dim { color: var(--fg-faint); }
-        .empty-note { font-size: 0.7rem; color: var(--fg-ghost); font-style: italic; }
+        .empty-note { font-size: 0.7rem; color: var(--fg-faint); font-style: italic; }
 
         .list { display: flex; flex-direction: column; gap: 0.75rem; }
         .folder-card {
@@ -260,13 +260,16 @@
 
         #gridBar {
             position: absolute; left: 0.5rem; right: 0.5rem; bottom: calc(0.6rem + var(--safe-b)); z-index: 30;
-            display: flex; align-items: center; gap: 0.4rem; padding: 0.45rem;
+            display: flex; align-items: center; gap: 0.5rem; padding: 0.45rem;
             border-radius: 0.9rem; background: rgba(28,28,28,0.97); border: 1px solid var(--border-strong);
             box-shadow: 0 10px 30px rgba(0,0,0,0.6);
         }
         .bar-count { flex: 1; min-width: 0; padding-left: 0.4rem; font-size: 0.72rem; font-weight: 900; white-space: nowrap; }
         .bar-count.red { color: #f87171; flex: 0 0 auto; }
-        .bar-btn { padding: 0.6rem 0.7rem; border-radius: 0.6rem; font-size: 0.68rem; font-weight: 900; white-space: nowrap; }
+        .bar-btn {
+            min-height: 2.5rem; display: inline-flex; align-items: center; justify-content: center;
+            padding: 0.6rem 0.7rem; border-radius: 0.6rem; font-size: 0.68rem; font-weight: 900; white-space: nowrap;
+        }
         .bar-btn.trash { background: rgba(239,68,68,0.15); color: #f87171; }
         .bar-btn.keep { background: var(--blue-600); color: #fff; }
         .bar-btn.wide { flex: 1; }
@@ -696,10 +699,12 @@
         .toast.error { border-color: rgba(239,68,68,0.4); }
         .toast .toast-msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .toast .toast-action {
+            min-height: 2.25rem; display: inline-flex; align-items: center; justify-content: center;
             font-weight: 900; text-transform: uppercase; font-size: 0.65rem; letter-spacing: 0.05em;
-            color: var(--blue); padding: 0.35rem 0.6rem; border-radius: 0.5rem;
+            color: var(--blue); padding: 0.35rem 0.65rem; border-radius: 0.5rem;
             background: rgba(59,130,246,0.12); white-space: nowrap;
         }
+        .toast .toast-action::before { inset: -0.45rem -0.25rem; }
         .toast .toast-count { font-variant-numeric: tabular-nums; color: var(--fg-faint); font-size: 0.7rem; min-width: 1.2rem; text-align: center; }
 
         /* ---------- Zoom overlay ---------- */
@@ -746,6 +751,15 @@
         .modal-btn { flex: 1; padding: 0.7rem; border-radius: 0.75rem; font-weight: 900; text-transform: uppercase; font-size: 0.7rem; }
         .modal-btn.cancel { background: rgba(255,255,255,0.05); color: var(--fg-dim); }
         .modal-btn.confirm { background: var(--blue-600); color: #fff; }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after {
+                animation-duration: 0.01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+                scroll-behavior: auto !important;
+            }
+        }
     </style>
 </head>
 <body>

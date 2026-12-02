@@ -3,7 +3,7 @@
 ## Navigation Pointers
 - **Project overview, workspace map, commands & Windows gotchas**: [GEMINI.md](./GEMINI.md)
 - **Code review & architectural invariants**: [CODING_STANDARDS.md](./CODING_STANDARDS.md) (read when reviewing diffs or changing concurrency, SQLite, Win32, file ops, or GPUI rendering)
-- **Architecture & evaluation docs**: [docs/architecture.md](./docs/architecture.md), [docs/quantitative_evaluation_report.md](./docs/quantitative_evaluation_report.md), [docs/deferred_todo.md](./docs/deferred_todo.md)
+- **Architecture & evaluation docs**: [docs/architecture.md](./docs/architecture.md), [docs/ux_guidelines.md](./docs/ux_guidelines.md), [docs/quantitative_evaluation_report.md](./docs/quantitative_evaluation_report.md), [docs/deferred_todo.md](./docs/deferred_todo.md)
 
 ## Codebase Knowledge Graph (`codebase-memory-mcp`)
 - Project identifier: `E-GEMINI-workspace-Comfy-image-browser`

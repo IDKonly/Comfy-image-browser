@@ -13,7 +13,7 @@
 | `TODO-DEF-01` | `Low` | `nas-feed/src/main.rs:176` | `reviewer_t5_r7`, `auditor_t5_r7`, `challenger_t5_r3` | Open | Align `tokio::net::TcpListener::bind` with `std::net::TcpListener::bind` + `from_std` for `WSA_FLAG_NO_HANDLE_INHERIT` consistency |
 | `TODO-DEF-02` | `Low` | `apps/comfyview-gpui/src/prompt_studio/ai_composer.rs:3983-4005, 4175-4192` | `reviewer_t5_r7`, `auditor_t5_r7`, `challenger_t5_r3`, `reviewer_m2_4_r3`, `auditor_m2_4_r3` | Open | Eliminate startup `in_flight_count() == 1` test timing sensitivity against initial async `refresh_ml_status` |
 | `TODO-DEF-03` | `Low` | `crates/prompt-engine/src/comfy_http.rs:1137`, `crates/prompt-engine/src/composer.rs:997, 1251` | `reviewer_t5_r7`, `challenger_t5_r3` | Open | Align `#[cfg(test)]` mock HTTP `TcpListener::bind` calls with `std::net::TcpListener::bind` + `from_std` |
-| `TODO-DEF-04` | `Low` | `apps/comfyview-gpui/src/views/nas_move_dialog.rs:612-728` | `challenger_t5_r3` | Open | Reset `self.model.progress` and show an error toast if `tokio_rt.spawn_on_tokio(...)` returns `Err` |
+| `TODO-DEF-04` | `Low` | `apps/comfyview-gpui/src/views/nas_move_dialog.rs:612-728` | `challenger_t5_r3` | Closed (`UX Guidelines Alignment`) | Reset `self.model.progress` and show an error toast if `tokio_rt.spawn_on_tokio(...)` returns `Err` |
 | `TODO-DEF-05` | `Low` | `tests/e2e/tier1/test_fa9_desktop_harness.py:365`, `tests/e2e/tier2/test_fa9_desktop_harness_edge.py:171, 183, 309, 464-475` | `reviewer_t5_r7`, `challenger_t5_r3` | Open | Replace remaining fixed `time.sleep`/file-presence waits with SQLite/settings polling; optional `CARGO_BUILD_JOBS` cap in `test_t2_fa9_06` |
 | `TODO-DEF-06` | `Low / Hygiene` | `experiments/multicast/components.json` | `auditor_t5_r7`, `challenger_t5_r3`, `worker_m2_4_archival`, `auditor_m2_4_r3` | Partially Closed (`Post-M2.4 Cleanup`) | `treegen.py` now uses `comfyview-gpui --lexicon` with atomic writes and `COMFYVIEW_READONLY_CACHE=1` in `test_v3_self_improve.py` (eliminating `Errno 22`); pre-existing dirty `experiments/multicast/components.json` remains preserved untouched |
 | `TODO-DEF-07` | `Low / Hygiene` | `build.bat`/`run.bat`, `docs/quantitative_evaluation_report.md`, `open_folder_dialog.rs:35`, `settings_modal.rs:51` | `teamwork_explorer_m2_4_2`, `worker_m2_4_archival`, `worker_m2_4_docs`, `challenger_m2_4_r3`, `reviewer_m2_4_r3`, `auditor_m2_4_r3` | Partially Closed (`Post-M2.4 Retro`) | Closed `.github/workflows/ci.yml` + `release.yml`, `nas-feed/README.md`, `benchmarks_phase1_tauri.md:5`, and `docs/archive/pre_gpui/` archival; remaining minor polish: `1.71x` rounding, `COMFYVIEW_NO_PAUSE` trailing-space, unused `render_*_placeholder()` |
@@ -51,10 +51,10 @@
 ### `TODO-DEF-04` — `NasMoveDialog::execute_move` Progress Reset on `spawn_on_tokio` Failure
 - **ID**: `TODO-DEF-04`
 - **Severity**: `Low`
-- **File / Line**: `apps/comfyview-gpui/src/views/nas_move_dialog.rs:612-728`
+- **Status**: `Closed (UX Guidelines Alignment)`
+- **File / Line**: `apps/comfyview-gpui/src/views/nas_move_dialog.rs:647-745`
 - **Source Agent**: `challenger_t5_r3` (#4)
-- **Description**: `execute_move` sets `self.model.progress = Some(NasMoveProgress { ... })` at line `612` before calling `if let Ok(join) = self.tokio_rt.spawn_on_tokio(...)` at line `647`. There is no `else` branch for `Err(_)` (which can occur if the Tokio runtime has already shut down), leaving `self.model.progress` stuck as `Some(...)` (keeping `self.model.is_busy()` true) without notifying the user.
-- **Recommended Future Action**: Add an `else` branch at `nas_move_dialog.rs:728` that clears `self.model.progress = None`, records `self.model.last_result_summary`, calls `cx.notify()`, and emits a `ShellViewAction::ShowToast { level: ToastLevel::Error, ... }` error toast.
+- **Resolution**: Handled `Err(err)` from `self.tokio_rt.spawn_on_tokio(...)` via `NasMoveModel::fail_start(err)`, clearing `progress = None`, recording `last_result_summary`, calling `cx.notify()`, and emitting an error toast.
 
 ### `TODO-DEF-05` — E2E Remaining Fixed-Sleep / File-Presence Waits & Optional Cold-Build `CARGO_BUILD_JOBS` Cap
 - **ID**: `TODO-DEF-05`

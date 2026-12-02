@@ -315,6 +315,14 @@ impl NasMoveModel {
     pub fn is_busy(&self) -> bool {
         self.progress.is_some()
     }
+
+    /// Clear `progress` and record an error summary if background task dispatch fails.
+    pub fn fail_start(&mut self, err: impl std::fmt::Display) -> String {
+        let msg = format!("Move to NAS failed: {err}");
+        self.progress = None;
+        self.last_result_summary = Some((msg.clone(), ToastLevel::Error));
+        msg
+    }
 }
 
 trait NasBrowserClient: Send + Sync {
@@ -644,87 +652,101 @@ impl NasMoveDialogController {
         let weak_done = cx.entity().downgrade();
         let sink = Rc::clone(&self.sink);
 
-        if let Ok(join) = self.tokio_rt.spawn_on_tokio(async move {
+        match self.tokio_rt.spawn_on_tokio(async move {
             nas_client::nas_move(db, open_root, paths, target_for_task, delete_local, move |p| {
                 let _ = prog_tx.try_send(p);
             })
             .await
         }) {
-            cx.spawn_in(window, async move |_, cx| {
-                let res = join.await;
-                let _ = cx.update(|window, cx| {
-                    let close_now = match res {
-                        Ok(Ok(move_res)) => {
-                            let (summary, level) = format_nas_move_summary(
-                                delete_local,
-                                &target_folder,
-                                total,
-                                &move_res,
-                            );
-                            let moved_any = !move_res.moved.is_empty();
-                            let had_failures = !move_res.failed.is_empty();
-                            let _ = weak_done.update(cx, |this, cx| {
-                                this.model.progress = None;
-                                this.model.last_result_summary =
-                                    Some((summary.clone(), level));
-                                cx.notify();
-                            });
-                            sink(
-                                ShellViewAction::ShowToast {
-                                    message: summary,
-                                    level,
-                                },
-                                window,
-                                cx,
-                            );
-                            if delete_local && moved_any {
-                                sink(ShellViewAction::ReloadFolder, window, cx);
+            Ok(join) => {
+                cx.spawn_in(window, async move |_, cx| {
+                    let res = join.await;
+                    let _ = cx.update(|window, cx| {
+                        let close_now = match res {
+                            Ok(Ok(move_res)) => {
+                                let (summary, level) = format_nas_move_summary(
+                                    delete_local,
+                                    &target_folder,
+                                    total,
+                                    &move_res,
+                                );
+                                let moved_any = !move_res.moved.is_empty();
+                                let had_failures = !move_res.failed.is_empty();
+                                let _ = weak_done.update(cx, |this, cx| {
+                                    this.model.progress = None;
+                                    this.model.last_result_summary =
+                                        Some((summary.clone(), level));
+                                    cx.notify();
+                                });
+                                sink(
+                                    ShellViewAction::ShowToast {
+                                        message: summary,
+                                        level,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                                if delete_local && moved_any {
+                                    sink(ShellViewAction::ReloadFolder, window, cx);
+                                }
+                                !had_failures
                             }
-                            !had_failures
+                            Ok(Err(err)) => {
+                                let msg = format!("Move to NAS failed: {err}");
+                                let _ = weak_done.update(cx, |this, cx| {
+                                    this.model.progress = None;
+                                    this.model.last_result_summary =
+                                        Some((msg.clone(), ToastLevel::Error));
+                                    cx.notify();
+                                });
+                                sink(
+                                    ShellViewAction::ShowToast {
+                                        message: msg,
+                                        level: ToastLevel::Error,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                                false
+                            }
+                            Err(err) => {
+                                let msg = format!("Move to NAS failed: {err}");
+                                let _ = weak_done.update(cx, |this, cx| {
+                                    this.model.progress = None;
+                                    this.model.last_result_summary =
+                                        Some((msg.clone(), ToastLevel::Error));
+                                    cx.notify();
+                                });
+                                sink(
+                                    ShellViewAction::ShowToast {
+                                        message: msg,
+                                        level: ToastLevel::Error,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                                false
+                            }
+                        };
+                        if close_now {
+                            window.close_dialog(cx);
                         }
-                        Ok(Err(err)) => {
-                            let msg = format!("Move to NAS failed: {err}");
-                            let _ = weak_done.update(cx, |this, cx| {
-                                this.model.progress = None;
-                                this.model.last_result_summary =
-                                    Some((msg.clone(), ToastLevel::Error));
-                                cx.notify();
-                            });
-                            sink(
-                                ShellViewAction::ShowToast {
-                                    message: msg,
-                                    level: ToastLevel::Error,
-                                },
-                                window,
-                                cx,
-                            );
-                            false
-                        }
-                        Err(err) => {
-                            let msg = format!("Move to NAS failed: {err}");
-                            let _ = weak_done.update(cx, |this, cx| {
-                                this.model.progress = None;
-                                this.model.last_result_summary =
-                                    Some((msg.clone(), ToastLevel::Error));
-                                cx.notify();
-                            });
-                            sink(
-                                ShellViewAction::ShowToast {
-                                    message: msg,
-                                    level: ToastLevel::Error,
-                                },
-                                window,
-                                cx,
-                            );
-                            false
-                        }
-                    };
-                    if close_now {
-                        window.close_dialog(cx);
-                    }
-                });
-            })
-            .detach();
+                    });
+                })
+                .detach();
+            }
+            Err(err) => {
+                let msg = self.model.fail_start(err);
+                cx.notify();
+                sink(
+                    ShellViewAction::ShowToast {
+                        message: msg,
+                        level: ToastLevel::Error,
+                    },
+                    window,
+                    cx,
+                );
+            }
         }
     }
 
@@ -1362,5 +1384,24 @@ mod tests {
         });
         let recorded = mock.calls.lock().unwrap().clone();
         assert_eq!(recorded, vec!["/images".to_string(), "/archive".to_string()]);
+    }
+
+    #[test]
+    fn nas_move_model_fail_start_clears_busy_progress_and_records_error() {
+        let mut model = NasMoveModel::new(vec!["C:/a.png".to_string()], None, "", true);
+        model.progress = Some(NasMoveProgress {
+            done: 0,
+            total: 1,
+            path: String::new(),
+        });
+        assert!(model.is_busy());
+
+        let msg = model.fail_start("runtime shut down");
+        assert!(!model.is_busy());
+        assert_eq!(msg, "Move to NAS failed: runtime shut down");
+        assert_eq!(
+            model.last_result_summary,
+            Some((msg, ToastLevel::Error))
+        );
     }
 }

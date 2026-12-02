@@ -44,8 +44,8 @@ pub const ACCENT_EMERALD_TEXT: u32 = 0x34d399;
 // Text & border tokens (`RGBA` hex for translucent borders).
 pub const TEXT_PRIMARY: u32 = 0xf4f4f5;
 pub const TEXT_SECONDARY: u32 = 0xa3a3a3;
-pub const TEXT_MUTED: u32 = 0x737373;
-pub const TEXT_FAINT: u32 = 0x525252;
+pub const TEXT_MUTED: u32 = 0x8a8a8a;
+pub const TEXT_FAINT: u32 = 0x6e6e6e;
 
 pub const BORDER_SUBTLE: u32 = 0xffffff0d;
 pub const BORDER_DEFAULT: u32 = 0xffffff1a;
@@ -269,5 +269,52 @@ mod tests {
 
         let style = selectable_text_style_dark();
         assert_eq!(style.text_color, Hsla::from(rgb(TEXT_PRIMARY)));
+    }
+
+    fn relative_luminance(rgb_hex: u32) -> f64 {
+        let ch = |shift: u32| -> f64 {
+            let s = ((rgb_hex >> shift) & 0xff) as f64 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+    }
+
+    fn wcag_contrast_ratio(fg: u32, bg: u32) -> f64 {
+        let l1 = relative_luminance(fg);
+        let l2 = relative_luminance(bg);
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn wcag_aa_contrast_floor_for_dark_theme_tokens() {
+        let surfaces = [
+            ("SOLID_BASE", SOLID_BASE),
+            ("SOLID_PANEL", SOLID_PANEL),
+            ("SOLID_CARD", SOLID_CARD),
+            ("SOLID_ELEMENT", SOLID_ELEMENT),
+        ];
+        for (fg_name, fg) in [
+            ("TEXT_PRIMARY", TEXT_PRIMARY),
+            ("TEXT_SECONDARY", TEXT_SECONDARY),
+            ("TEXT_MUTED", TEXT_MUTED),
+        ] {
+            for (bg_name, bg) in surfaces {
+                let ratio = wcag_contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{fg_name} on {bg_name} contrast {ratio:.2}:1 is below WCAG AA 4.5:1"
+                );
+            }
+        }
+        let faint_ratio = wcag_contrast_ratio(TEXT_FAINT, SOLID_BASE);
+        assert!(
+            faint_ratio >= 3.0,
+            "TEXT_FAINT on SOLID_BASE contrast {faint_ratio:.2}:1 is below 3.0:1"
+        );
     }
 }

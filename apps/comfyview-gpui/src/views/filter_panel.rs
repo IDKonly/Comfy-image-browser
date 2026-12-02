@@ -595,11 +595,14 @@ impl FilterPanelState {
         cx.notify();
     }
 
-    pub fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Clear filter inputs and local state without emitting `ClearSearchFilters`
+    /// (safe to call from the shell's `ClearSearchFilters` handler without recursion).
+    pub fn reset_ui_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.query.clear();
         self.executed_query.clear();
         self.filter.selected_model.clear();
         self.filter.selected_sampler.clear();
+        self.filter.search_library_folders = false;
         self.is_searching = false;
         self.clear_suggestions(cx);
         self.search_input.update(cx, |input, cx| {
@@ -611,8 +614,12 @@ impl FilterPanelState {
         self.sampler_select.update(cx, |s, cx| {
             s.set_selected_value(&String::new(), window, cx);
         });
-        (self.on_action)(ShellViewAction::ClearSearchFilters, window, cx);
         cx.notify();
+    }
+
+    pub fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_ui_inputs(window, cx);
+        (self.on_action)(ShellViewAction::ClearSearchFilters, window, cx);
     }
 
     fn emit_apply_search(&self, window: &mut Window, cx: &mut App) {

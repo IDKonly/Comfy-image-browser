@@ -6,6 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgb, rgba, Anchor, App, InteractiveElement, ParentElement, SharedString, Styled,
 };
@@ -238,7 +239,11 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
         .child(
             Button::new("header-open-folder")
                 .small()
-                .secondary()
+                .with_variant(if props.folder_path.is_none() {
+                    gpui_kit::component::button::ButtonVariant::Primary
+                } else {
+                    gpui_kit::component::button::ButtonVariant::Secondary
+                })
                 .icon(Icon::new(IconName::FolderOpen))
                 .label("Open Folder")
                 .tooltip(full_folder_tooltip)
@@ -384,10 +389,12 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
         .child(
             Button::new("header-debug")
                 .small()
-                .with_variant(if props.debug_panel_open {
-                    gpui_kit::component::button::ButtonVariant::Primary
-                } else {
-                    gpui_kit::component::button::ButtonVariant::Ghost
+                .ghost()
+                .when(props.debug_panel_open, |b| {
+                    b.bg(rgb(TINT_INFO))
+                        .border_1()
+                        .border_color(rgb(ACCENT_BLUE))
+                        .text_color(rgb(TEXT_PRIMARY))
                 })
                 .icon(Icon::new(IconName::SquareTerminal))
                 .label("Debug")
@@ -399,10 +406,12 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
         .child(
             Button::new("header-settings")
                 .small()
-                .with_variant(if settings_active {
-                    gpui_kit::component::button::ButtonVariant::Primary
-                } else {
-                    gpui_kit::component::button::ButtonVariant::Ghost
+                .ghost()
+                .when(settings_active, |b| {
+                    b.bg(rgb(TINT_INFO))
+                        .border_1()
+                        .border_color(rgb(ACCENT_BLUE))
+                        .text_color(rgb(TEXT_PRIMARY))
                 })
                 .icon(Icon::new(IconName::Settings))
                 .tooltip("Settings")
@@ -460,16 +469,17 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
         .child(
             Button::new("header-prompt-studio")
                 .small()
-                .with_variant(if prompt_studio_active {
-                    gpui_kit::component::button::ButtonVariant::Primary
-                } else {
-                    gpui_kit::component::button::ButtonVariant::Ghost
+                .ghost()
+                .when(prompt_studio_active, |b| {
+                    b.bg(rgb(TINT_INFO))
+                        .border_1()
+                        .border_color(rgb(ACCENT_BLUE))
                 })
                 .icon(Icon::new(IconName::Palette))
                 .label("Prompt Studio")
                 .tooltip("Workshop · Tag Taxonomy · Recombiner · AI Composer")
                 .text_color(if prompt_studio_active {
-                    rgb(0xffffff)
+                    rgb(TEXT_PRIMARY)
                 } else {
                     rgb(ACCENT_PURPLE_TEXT)
                 })
@@ -486,16 +496,17 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
         .child(
             Button::new("header-image-tools")
                 .small()
-                .with_variant(if image_tools_active {
-                    gpui_kit::component::button::ButtonVariant::Primary
-                } else {
-                    gpui_kit::component::button::ButtonVariant::Ghost
+                .ghost()
+                .when(image_tools_active, |b| {
+                    b.bg(rgb(TINT_INFO))
+                        .border_1()
+                        .border_color(rgb(ACCENT_BLUE))
                 })
                 .icon(Icon::new(IconName::Frame))
                 .label("Image Tools")
                 .tooltip("Batch Crop · Converter · Shrink")
                 .text_color(if image_tools_active {
-                    rgb(0xffffff)
+                    rgb(TEXT_PRIMARY)
                 } else {
                     rgb(ACCENT_EMERALD_TEXT)
                 })
@@ -562,6 +573,7 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
                             .xsmall()
                             .ghost()
                             .label(keep_label)
+                            .tooltip("Move to _Keep (Ctrl+Z to undo)")
                             .text_color(rgb(ACCENT_GREEN_TEXT))
                             .on_click(move |_, window, cx| {
                                 on_keep(
@@ -588,6 +600,11 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
                             .xsmall()
                             .ghost()
                             .label(trash_label)
+                            .tooltip(if props.is_trash_folder {
+                                "Delete permanently (confirmation required)"
+                            } else {
+                                "Move to _Trash (Ctrl+Z to undo)"
+                            })
                             .text_color(rgb(ACCENT_RED_TEXT))
                             .on_click(move |_, window, cx| {
                                 on_trash(

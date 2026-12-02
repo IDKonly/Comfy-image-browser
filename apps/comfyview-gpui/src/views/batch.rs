@@ -20,14 +20,14 @@ use crate::elements::contain_rect;
 use crate::masonry::MasonryState;
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_LIGHT, ACCENT_BLUE_TEXT, ACCENT_GREEN_TEXT, ACCENT_RED_TEXT,
-    BORDER_DEFAULT, BORDER_SUBTLE, SOLID_BASE, SOLID_CANVAS, SOLID_CARD, SOLID_PANEL, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, TINT_DANGER, TINT_INFO, TINT_SUCCESS,
+    BORDER_DEFAULT, BORDER_SUBTLE, SOLID_BASE, SOLID_CANVAS, SOLID_CARD, SOLID_PANEL, TEXT_PRIMARY,
+    TEXT_SECONDARY, TINT_DANGER, TINT_INFO, TINT_SUCCESS,
 };
 use crate::views::inspector::{is_inspector_visible, InspectorPanel};
 use crate::views::sidebar::{SidebarPanel, TileMissCallback};
 use crate::views::{
-    bidi_ltr_path, ActionSink, ContextMenuTarget, FolderActionKind, ImageItemDto,
-    LibraryViewModel, ShellViewAction, ViewMode,
+    bidi_ltr_path, render_empty_stage_state, resolve_empty_state, ActionSink, ContextMenuTarget,
+    FolderActionKind, ImageItemDto, LibraryViewModel, ShellViewAction, ViewMode,
 };
 
 /// Group contiguous images sharing a non-zero `batch_key` (`useBatchMap.ts:50-61`).
@@ -109,9 +109,10 @@ pub fn batch_grid_cols(count: usize) -> usize {
 }
 
 /// Render the center `batch_key` grouped tile grid stage (`ceil(sqrt(N))` columns).
-#[allow(dead_code)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn render_batch_stage(
     lib: &LibraryViewModel,
+    folder_path: Option<&str>,
     masonry_state: &Rc<RefCell<MasonryState>>,
     is_trash_folder: bool,
     on_tile_miss: Option<&TileMissCallback>,
@@ -263,15 +264,13 @@ pub fn render_batch_stage(
         .child(top_bar);
 
     if batch_indices.is_empty() {
+        let spec = resolve_empty_state(folder_path, lib.has_active_filter, ViewMode::Batch);
         return stage.child(
             div()
                 .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(rgb(TEXT_MUTED))
-                .child("Open a folder to inspect prompt batches."),
+                .min_h_0()
+                .w_full()
+                .child(render_empty_stage_state("batch", spec, on_action)),
         );
     }
 
@@ -464,6 +463,7 @@ pub fn render_batch_view(
     let masonry_state = Rc::clone(&sidebar.read(cx).masonry_state);
     let stage = render_batch_stage(
         lib,
+        folder_path,
         &masonry_state,
         is_trash_folder,
         on_tile_miss,

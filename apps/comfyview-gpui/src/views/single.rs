@@ -19,13 +19,14 @@ use comfy_core::nas_assist;
 use crate::elements::decode_full_res_render_image;
 use crate::elements::zoom_pan::{render_zoom_toolbar, ZoomPanState, ZoomPanViewer};
 use crate::theme::{
-    ACCENT_BLUE_TEXT, BORDER_DEFAULT, SOLID_CANVAS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT_BLUE_TEXT, BORDER_DEFAULT, SOLID_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::tokio_bridge::AppTokioRuntime;
 use crate::views::inspector::{is_inspector_visible, InspectorPanel};
 use crate::views::sidebar::SidebarPanel;
 use crate::views::{
-    bidi_ltr_path, ActionSink, ActiveOverlay, ContextMenuTarget, LibraryViewModel, ShellViewAction,
+    bidi_ltr_path, render_empty_stage_state, resolve_empty_state, ActionSink, ActiveOverlay,
+    ContextMenuTarget, LibraryViewModel, ShellViewAction, ViewMode,
 };
 
 /// Format byte size as `X.XX MB` (or KB/B for small files) for the bottom viewer pill.
@@ -126,6 +127,7 @@ pub fn spawn_full_res_image_load(
 #[allow(dead_code)]
 pub fn render_single_stage(
     lib: &LibraryViewModel,
+    folder_path: Option<&str>,
     zoom_state: &Entity<ZoomPanState>,
     on_action: ActionSink,
     cx: &App,
@@ -142,6 +144,7 @@ pub fn render_single_stage(
     });
     let on_prev = on_action.clone();
     let on_next = on_action.clone();
+    let on_empty = on_action.clone();
     let on_refine = on_action;
 
     let toolbar = render_zoom_toolbar(zoom_state, Some(on_batch_crop), cx);
@@ -292,28 +295,8 @@ pub fn render_single_stage(
                     ),
             );
     } else {
-        stage = stage.child(
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("No image selected"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Open a folder or drop images here to begin."),
-                ),
-        );
+        let spec = resolve_empty_state(folder_path, lib.has_active_filter, ViewMode::Single);
+        stage = stage.child(render_empty_stage_state("single", spec, on_empty));
     }
 
     stage
@@ -331,7 +314,7 @@ pub fn render_single_view(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let stage = render_single_stage(lib, zoom_state, on_action, cx);
+    let stage = render_single_stage(lib, folder_path, zoom_state, on_action, cx);
     let current_item = lib.images.get(lib.current_index);
     let inspector_panel = if is_inspector_visible(lib.view_mode) {
         inspector.update(cx, |ins, cx| {

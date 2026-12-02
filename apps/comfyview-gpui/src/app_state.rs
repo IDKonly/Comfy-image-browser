@@ -252,6 +252,66 @@ pub struct SearchFilterState {
     pub suggestions_open: bool,
 }
 
+impl SearchFilterState {
+    pub fn has_criteria(&self) -> bool {
+        !self.query.trim().is_empty()
+            || !self.selected_model.trim().is_empty()
+            || !self.selected_sampler.trim().is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyStateAction {
+    OpenFolder,
+    ClearFilters,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmptyStateSpec {
+    pub title: &'static str,
+    pub detail: &'static str,
+    pub action_label: &'static str,
+    pub action: EmptyStateAction,
+}
+
+/// Resolve contextual empty-stage copy and primary CTA (`Open Folder` vs `Clear Filters`).
+pub fn resolve_empty_state(
+    folder_path: Option<&str>,
+    has_active_filter: bool,
+    view_mode: ViewMode,
+) -> EmptyStateSpec {
+    if folder_path.filter(|s| !s.trim().is_empty()).is_none() {
+        let detail = match view_mode {
+            ViewMode::Single => "Open a folder or drop images here to begin.",
+            ViewMode::Batch => "Open a folder to inspect prompt batches.",
+            ViewMode::Triage => "Open a folder to start rapid triage.",
+            ViewMode::Compare => "Open a folder to compare images.",
+        };
+        return EmptyStateSpec {
+            title: "No folder open",
+            detail,
+            action_label: "Open Folder",
+            action: EmptyStateAction::OpenFolder,
+        };
+    }
+
+    if has_active_filter {
+        return EmptyStateSpec {
+            title: "No matching images",
+            detail: "No images in this scope match the active search or filter.",
+            action_label: "Clear Filters",
+            action: EmptyStateAction::ClearFilters,
+        };
+    }
+
+    EmptyStateSpec {
+        title: "No images in this folder",
+        detail: "Choose another folder or drop images here.",
+        action_label: "Open Folder",
+        action: EmptyStateAction::OpenFolder,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveOverlay {
     None,
@@ -449,6 +509,7 @@ pub struct LibraryViewModel {
     pub batch_map: HashMap<usize, (usize, usize)>,
     pub batch_range: Option<(usize, usize)>,
     pub view_mode: ViewMode,
+    pub has_active_filter: bool,
 }
 
 impl LibraryViewModel {
@@ -574,6 +635,7 @@ impl UndoStack {
 // ---------------------------------------------------------------------------
 
 pub const MAX_TOASTS: usize = 5;
+pub const TOAST_UNDO_DURATION_MS: u64 = 5000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastLevel {
@@ -591,11 +653,17 @@ impl ToastLevel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastAction {
+    UndoLastMove,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastMessage {
     pub id: u64,
     pub message: String,
     pub level: ToastLevel,
+    pub action: Option<ToastAction>,
     pub created_at: Instant,
     pub expires_at: Instant,
 }
@@ -622,24 +690,55 @@ impl ToastQueue {
         }
     }
 
-    pub fn push_at(&mut self, message: impl Into<String>, level: ToastLevel, now: Instant) -> u64 {
+    fn push_with_action_at(
+        &mut self,
+        message: impl Into<String>,
+        level: ToastLevel,
+        action: Option<ToastAction>,
+        now: Instant,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         if self.items.len() == self.max_items {
             self.items.pop_front();
         }
+        let duration = if action.is_some() {
+            level
+                .duration()
+                .max(Duration::from_millis(TOAST_UNDO_DURATION_MS))
+        } else {
+            level.duration()
+        };
         self.items.push_back(ToastMessage {
             id,
             message: message.into(),
             level,
+            action,
             created_at: now,
-            expires_at: now + level.duration(),
+            expires_at: now + duration,
         });
         id
     }
 
+    pub fn push_at(&mut self, message: impl Into<String>, level: ToastLevel, now: Instant) -> u64 {
+        self.push_with_action_at(message, level, None, now)
+    }
+
     pub fn push(&mut self, message: impl Into<String>, level: ToastLevel) -> u64 {
         self.push_at(message, level, Instant::now())
+    }
+
+    pub fn push_undoable_at(
+        &mut self,
+        message: impl Into<String>,
+        level: ToastLevel,
+        now: Instant,
+    ) -> u64 {
+        self.push_with_action_at(message, level, Some(ToastAction::UndoLastMove), now)
+    }
+
+    pub fn push_undoable(&mut self, message: impl Into<String>, level: ToastLevel) -> u64 {
+        self.push_undoable_at(message, level, Instant::now())
     }
 
     pub fn dismiss(&mut self, id: u64) -> bool {
@@ -1696,5 +1795,36 @@ mod tests {
             SortMethod::Oldest.to_core(),
             comfy_core::types::SortMethod::Oldest
         );
+    }
+
+    #[test]
+    fn test_resolve_empty_state_contexts_and_filter_criteria() {
+        let mut filter = SearchFilterState::default();
+        assert!(!filter.has_criteria());
+        filter.query = "  ".to_string();
+        assert!(!filter.has_criteria());
+        filter.selected_model = "sdxl".to_string();
+        assert!(filter.has_criteria());
+
+        // 1. Unopened workspace -> Open Folder CTA
+        let unopened_single = resolve_empty_state(None, false, ViewMode::Single);
+        assert_eq!(unopened_single.title, "No folder open");
+        assert_eq!(unopened_single.action_label, "Open Folder");
+        assert_eq!(unopened_single.action, EmptyStateAction::OpenFolder);
+
+        let unopened_triage = resolve_empty_state(Some("   "), true, ViewMode::Triage);
+        assert_eq!(unopened_triage.action, EmptyStateAction::OpenFolder);
+        assert!(unopened_triage.detail.contains("triage"));
+
+        // 2. Active filter with 0 matches -> Clear Filters CTA
+        let filtered = resolve_empty_state(Some("C:/images"), true, ViewMode::Batch);
+        assert_eq!(filtered.title, "No matching images");
+        assert_eq!(filtered.action_label, "Clear Filters");
+        assert_eq!(filtered.action, EmptyStateAction::ClearFilters);
+
+        // 3. Empty folder without filter -> Open Folder CTA
+        let empty_folder = resolve_empty_state(Some("C:/empty"), false, ViewMode::Single);
+        assert_eq!(empty_folder.title, "No images in this folder");
+        assert_eq!(empty_folder.action, EmptyStateAction::OpenFolder);
     }
 }

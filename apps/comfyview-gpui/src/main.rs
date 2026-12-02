@@ -1931,6 +1931,17 @@ impl ComfyShellApp {
         cx.notify();
     }
 
+    fn push_undoable_toast(
+        &mut self,
+        message: impl Into<String>,
+        level: ToastLevel,
+        cx: &mut Context<Self>,
+    ) {
+        self.toasts.push_undoable(message, level);
+        self.schedule_toast_prune(cx);
+        cx.notify();
+    }
+
     fn schedule_toast_prune(&mut self, cx: &mut Context<Self>) {
         let Some(delay) = views::toast::next_toast_expiry(&self.toasts, Instant::now()) else {
             self._toast_timer_task = None;
@@ -3106,7 +3117,8 @@ impl ComfyShellApp {
                             }
                         }
                     }
-                    if !undo_items.is_empty() {
+                    let pushed_undo = !undo_items.is_empty();
+                    if pushed_undo {
                         app.undo_stack.push(UndoAction {
                             kind,
                             items: undo_items,
@@ -3144,22 +3156,24 @@ impl ComfyShellApp {
                             UndoActionKind::Trash => "Moved to Trash",
                             UndoActionKind::Move => "Moved",
                         };
-                        app.push_toast(
-                            format!("{verb} {} image(s)", batch.moved.len()),
-                            ToastLevel::Success,
-                            cx,
-                        );
+                        let msg = format!("{verb} {} image(s)", batch.moved.len());
+                        if pushed_undo {
+                            app.push_undoable_toast(msg, ToastLevel::Success, cx);
+                        } else {
+                            app.push_toast(msg, ToastLevel::Success, cx);
+                        }
                     } else {
-                        app.push_toast(
-                            format!(
-                                "Moved {}, {} failed ({})",
-                                batch.moved.len(),
-                                batch.failed.len(),
-                                batch.failed[0].error
-                            ),
-                            ToastLevel::Error,
-                            cx,
+                        let msg = format!(
+                            "Moved {}, {} failed ({})",
+                            batch.moved.len(),
+                            batch.failed.len(),
+                            batch.failed[0].error
                         );
+                        if pushed_undo {
+                            app.push_undoable_toast(msg, ToastLevel::Error, cx);
+                        } else {
+                            app.push_toast(msg, ToastLevel::Error, cx);
+                        }
                     }
                     cx.notify();
                 }
@@ -3656,7 +3670,13 @@ impl ComfyShellApp {
                 self.search_filter.selected_sampler.clear();
                 self.search_filter.search_library_folders = false;
                 self.is_searching = false;
+                self.library.has_active_filter = false;
                 self.needs_inspector_clear_sim = true;
+                self.sidebar.update(cx, |sb, cx| {
+                    sb.filter_panel.update(cx, |fp, cx| {
+                        fp.reset_ui_inputs(window, cx);
+                    });
+                });
                 if let Some(folder) = self.session.folder_path.clone() {
                     self.start_folder_scan(
                         folder,
@@ -4318,6 +4338,7 @@ impl ComfyShellApp {
 
 impl Render for ComfyShellApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.library.has_active_filter = self.is_searching || self.search_filter.has_criteria();
         self.flush_pending_syncs(window, cx);
         self.masonry_state
             .borrow_mut()

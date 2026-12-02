@@ -7,15 +7,19 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::{App, Pixels, Point, Window};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::{div, rgb, App, FontWeight, ParentElement, Pixels, Point, Styled, Window};
 
 pub use crate::app_state::{
-    bidi_ltr_path, ActiveOverlay, AutoClassifyPreview, FolderActionConfirm, FolderActionKind,
-    FolderActionsMenuState, ImageItemDto, ImageMetadataDto, ImageToolTab, LibraryViewModel,
-    MoveNsfwPreview, MoveToNasPlan, PromptStudioTab, SearchFilterState, SessionViewModel,
-    ShortcutsConfig, SortMethod, ToastLevel, ToastMessage, ToastQueue, ViewMode,
+    bidi_ltr_path, resolve_empty_state, ActiveOverlay, AutoClassifyPreview, EmptyStateAction,
+    EmptyStateSpec, FolderActionConfirm, FolderActionKind, FolderActionsMenuState, ImageItemDto,
+    ImageMetadataDto, ImageToolTab, LibraryViewModel, MoveNsfwPreview, MoveToNasPlan,
+    PromptStudioTab, SearchFilterState, SessionViewModel, ShortcutsConfig, SortMethod, ToastLevel,
+    ToastMessage, ToastQueue, ViewMode,
 };
 use crate::elements::compare_pane::CompareDiffTab;
+use crate::theme::{TEXT_MUTED, TEXT_SECONDARY};
 
 pub mod batch;
 pub mod compare;
@@ -262,6 +266,66 @@ pub fn split_breadcrumb_segments(path: &str) -> Vec<String> {
         segments.push(part.to_string());
     }
     segments
+}
+
+/// Render a centered, contextual empty stage with a single Primary CTA (`Open Folder` or
+/// `Clear Filters`) per `docs/ux_guidelines.md` §3 & §5.
+#[allow(dead_code)]
+pub fn render_empty_stage_state(
+    id_prefix: &'static str,
+    spec: EmptyStateSpec,
+    on_action: ActionSink,
+) -> gpui_kit::Div {
+    let icon = match spec.action {
+        EmptyStateAction::OpenFolder => IconName::FolderOpen,
+        EmptyStateAction::ClearFilters => IconName::Close,
+    };
+    let action_kind = spec.action;
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .px_6()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(spec.title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(spec.detail),
+                ),
+        )
+        .child(
+            Button::new(gpui_kit::SharedString::from(format!("{id_prefix}-empty-cta")))
+                .small()
+                .primary()
+                .icon(Icon::new(icon))
+                .label(spec.action_label)
+                .on_click(move |_, window, cx| {
+                    let act = match action_kind {
+                        EmptyStateAction::OpenFolder => {
+                            ShellViewAction::OpenOverlay(ActiveOverlay::OpenFolder)
+                        }
+                        EmptyStateAction::ClearFilters => ShellViewAction::ClearSearchFilters,
+                    };
+                    on_action(act, window, cx);
+                }),
+        )
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ Consult this document during code review or when modifying concurrency, SQLite, 
 
 ## 4. GPUI UI & Virtualization
 - **Virtualization Without Arbitrary Truncation**: Render image grids with `MasonryLayout` + `MasonryGrid` (`apps/comfyview-gpui/src/elements/masonry_grid.rs`) and long tag lists with `TagPickerGrid` (`apps/comfyview-gpui/src/elements/tag_picker_grid.rs`). Decode thumbnails through `ThumbScheduler::request_rgba` straight into zero-copy BGRA `Arc<RenderImage>` cached in bounded `TextureLruCache`.
-- **Design Tokens**: Use shared tokens from `apps/comfyview-gpui/src/theme.rs` (`SOLID_*`, `TINT_*`, `TEXT_*`, `ACCENT_*`) and `gpui-kit` primitives for standard panels, controls, and dialogs. Reserve raw `rgb`/`rgba` quads for custom canvas overlays (`batch_crop_canvas.rs`, `compare_pane.rs`).
+- **Design Tokens & Dual-Surface UX**: Use shared WCAG AA-checked tokens from `apps/comfyview-gpui/src/theme.rs` (`SOLID_*`, `TINT_*`, `TEXT_*`, `ACCENT_*`) and `gpui-kit` primitives for standard panels, controls, and dialogs; follow [docs/ux_guidelines.md](./docs/ux_guidelines.md) and [ADR-0001](./docs/adr/0001-dual-surface-density-and-units.md) for hit-target hierarchy, button variants, contextual empty states, and undo toasts. Reserve raw `rgb`/`rgba` quads for custom canvas overlays (`batch_crop_canvas.rs`, `compare_pane.rs`).
 
 ## 5. Metadata & Media Compatibility
 - Support ComfyUI JSON chunks, A1111 text chunks (pre- and post-IDAT), JPEG EXIF, and WebP EXIF (`UserComment` + bounds-checked fallback) with valid UTF-8 handling across Windows Unicode paths.

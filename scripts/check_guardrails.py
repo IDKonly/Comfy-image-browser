@@ -58,6 +58,7 @@ def _active_markdown_files() -> list[Path]:
         "AGENTS.md",
         "GEMINI.md",
         "CODING_STANDARDS.md",
+        "GLOSSARY.md",
         "progress.md",
         "nas-feed/README.md",
     ):
@@ -67,6 +68,9 @@ def _active_markdown_files() -> list[Path]:
     docs_dir = REPO_ROOT / "docs"
     if docs_dir.is_dir():
         files.extend(sorted(docs_dir.glob("*.md")))
+        adr_dir = docs_dir / "adr"
+        if adr_dir.is_dir():
+            files.extend(sorted(adr_dir.glob("*.md")))
         agents_dir = docs_dir / "agents"
         if agents_dir.is_dir():
             files.extend(sorted(agents_dir.glob("*.md")))
