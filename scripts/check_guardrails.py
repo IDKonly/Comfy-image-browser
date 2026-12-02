@@ -22,11 +22,71 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 RUST_STUB_RE = re.compile(r"#\s*\[\s*ignore\b|\btodo!\s*\(|\bunimplemented!\s*\(")
 TOKIO_BIND_RE = re.compile(r"\btokio::net::TcpListener::bind\s*\(")
-UNQUALIFIED_BIND_RE = re.compile(r"(?<!::)\bTcpListener::bind\s*\(")
-TOKIO_LISTENER_IMPORT_RE = re.compile(
-    r"\buse\s+(?:::)?tokio::(?:net::(?:TcpListener\b|\{[^;]*\bTcpListener\b[^;]*\}|\*)"
-    r"|\{[^;]*\bnet::(?:TcpListener\b|\{[^;]*\bTcpListener\b[^;]*\}|\*)[^;]*\})"
-)
+TOKIO_USE_STMT_RE = re.compile(r"\buse\s+(?:::)?tokio::([^;]+);")
+
+
+def _collect_tokio_net_brace_items(
+    brace_body: str,
+    listener_aliases: set[str],
+    module_aliases: set[str],
+) -> None:
+    for item in brace_body.split(","):
+        tok = " ".join(item.split())
+        if not tok:
+            continue
+        if tok in ("*", "TcpListener"):
+            listener_aliases.add("TcpListener")
+        elif m := re.fullmatch(r"TcpListener\s+as\s+([A-Za-z_]\w*)", tok):
+            if m.group(1) != "_":
+                listener_aliases.add(m.group(1))
+        elif tok == "self":
+            module_aliases.add("net")
+        elif m := re.fullmatch(r"self\s+as\s+([A-Za-z_]\w*)", tok):
+            if m.group(1) != "_":
+                module_aliases.add(m.group(1))
+
+
+def _extract_tokio_net_aliases(stripped_source: str) -> tuple[set[str], set[str]]:
+    """Return `(listener_aliases, module_aliases)` imported from `tokio::net`."""
+    listener_aliases: set[str] = set()
+    module_aliases: set[str] = set()
+
+    for match in TOKIO_USE_STMT_RE.finditer(stripped_source):
+        body = " ".join(match.group(1).split())
+        if body in ("*", "net"):
+            module_aliases.add("net")
+            continue
+        if m := re.fullmatch(r"net\s+as\s+([A-Za-z_]\w*)", body):
+            if m.group(1) != "_":
+                module_aliases.add(m.group(1))
+            continue
+        if body.startswith("net::"):
+            rest = body[len("net::") :].strip()
+            if rest.startswith("{") and rest.endswith("}"):
+                _collect_tokio_net_brace_items(rest[1:-1], listener_aliases, module_aliases)
+            else:
+                _collect_tokio_net_brace_items(rest, listener_aliases, module_aliases)
+            continue
+        if body.startswith("{") and body.endswith("}"):
+            inner = body[1:-1]
+            for m in re.finditer(r"\bnet::\{([^}]*)\}", inner):
+                _collect_tokio_net_brace_items(m.group(1), listener_aliases, module_aliases)
+            inner_no_nested = re.sub(r"\bnet::\{[^}]*\}", "", inner)
+            for item in inner_no_nested.split(","):
+                tok = " ".join(item.split())
+                if not tok:
+                    continue
+                if tok == "net":
+                    module_aliases.add("net")
+                elif m := re.fullmatch(r"net\s+as\s+([A-Za-z_]\w*)", tok):
+                    if m.group(1) != "_":
+                        module_aliases.add(m.group(1))
+                elif tok.startswith("net::"):
+                    _collect_tokio_net_brace_items(
+                        tok[len("net::") :].strip(), listener_aliases, module_aliases
+                    )
+
+    return listener_aliases, module_aliases
 
 
 def _strip_rust_comments_and_strings(line: str) -> str:
@@ -129,15 +189,16 @@ def check_markdown_links() -> list[str]:
     return errors
 
 
-def check_rust_stubs_and_sockets() -> list[str]:
+def check_rust_stubs_and_sockets(repo_root: Path | None = None) -> list[str]:
+    base_root = repo_root if repo_root is not None else REPO_ROOT
     errors: list[str] = []
-    rust_roots = [REPO_ROOT / "apps", REPO_ROOT / "crates", REPO_ROOT / "nas-feed"]
+    rust_roots = [base_root / "apps", base_root / "crates", base_root / "nas-feed"]
 
     for root in rust_roots:
         if not root.is_dir():
             continue
         for rs_path in sorted(root.rglob("*.rs")):
-            rel_rs = rs_path.relative_to(REPO_ROOT).as_posix()
+            rel_rs = rs_path.relative_to(base_root).as_posix()
             in_block_comment = False
             stripped_lines: list[tuple[int, str, str]] = []
 
@@ -164,7 +225,16 @@ def check_rust_stubs_and_sockets() -> list[str]:
                 stripped_lines.append((lineno, raw_line, code))
 
             stripped_source = "\n".join(code for _, _, code in stripped_lines)
-            imports_tokio_listener = bool(TOKIO_LISTENER_IMPORT_RE.search(stripped_source))
+            listener_aliases, module_aliases = _extract_tokio_net_aliases(stripped_source)
+            bind_patterns: list[re.Pattern[str]] = [TOKIO_BIND_RE]
+            if listener_aliases:
+                joined_listeners = "|".join(re.escape(name) for name in sorted(listener_aliases))
+                bind_patterns.append(re.compile(rf"(?<!::)\b(?:{joined_listeners})::bind\s*\("))
+            if module_aliases:
+                joined_modules = "|".join(re.escape(name) for name in sorted(module_aliases))
+                bind_patterns.append(
+                    re.compile(rf"(?<!::)\b(?:{joined_modules})::TcpListener::bind\s*\(")
+                )
 
             for lineno, raw_line, code in stripped_lines:
                 if RUST_STUB_RE.search(code):
@@ -172,9 +242,7 @@ def check_rust_stubs_and_sockets() -> list[str]:
                         f"[rust-stub] {rel_rs}:{lineno} contains forbidden stub/ignore -> {raw_line.strip()}"
                     )
 
-                if TOKIO_BIND_RE.search(code) or (
-                    imports_tokio_listener and UNQUALIFIED_BIND_RE.search(code)
-                ):
+                if any(pat.search(code) for pat in bind_patterns):
                     errors.append(
                         f"[socket] {rel_rs}:{lineno} uses tokio::net::TcpListener::bind; "
                         "use std::net::TcpListener::bind + set_nonblocking(true) + from_std"

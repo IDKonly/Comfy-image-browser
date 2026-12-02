@@ -981,6 +981,16 @@ def wait_for_gpui_ready(
                 except (sqlite3.Error, OracleError, OSError, TypeError, ValueError) as exc:
                     last_reason = f"SQLite v3 readiness probe error: {exc}"
 
+        if rc == 0:
+            err_txt = _read_log_tail(err_log, max_chars=4000)
+            out_txt = _read_log_tail(out_log, max_chars=2000)
+            details = [f"gpui-app exited prematurely (rc=0) before readiness: {last_reason}"]
+            if err_txt:
+                details.append(f"stderr:\n{err_txt}")
+            if out_txt:
+                details.append(f"stdout:\n{out_txt}")
+            raise AssertionError("\n".join(details))
+
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break

@@ -993,9 +993,7 @@ mod tests {
         drop(con);
 
         // Mock ComfyUI TcpListener
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        std_listener.set_nonblocking(true).unwrap();
-        let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+        let listener = crate::bind_test_loopback_listener();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             loop {
@@ -1249,9 +1247,7 @@ for line in sys.stdin:
         let unload_flag = dir.path().join("unloaded.flag");
         let unload_flag_c = unload_flag.clone();
 
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        std_listener.set_nonblocking(true).unwrap();
-        let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+        let listener = crate::bind_test_loopback_listener();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             loop {
