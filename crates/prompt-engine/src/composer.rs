@@ -803,7 +803,6 @@ mod tests {
     use std::fs;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
     fn test_python_exe() -> String {
         find_python(None, &tools_dir())
@@ -994,7 +993,9 @@ mod tests {
         drop(con);
 
         // Mock ComfyUI TcpListener
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             loop {
@@ -1248,7 +1249,9 @@ for line in sys.stdin:
         let unload_flag = dir.path().join("unloaded.flag");
         let unload_flag_c = unload_flag.clone();
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             loop {

@@ -1559,5 +1559,99 @@ class TestTargetsAndTagging(unittest.TestCase):
                 run_e2e_mod._discover_self_tests = orig_discover
 
 
+class TestRepositoryGuardrails(unittest.TestCase):
+    def _run_socket_check_on_tree(self, files: dict[str, str]) -> list[str]:
+        import scripts.check_guardrails as check_guardrails
+
+        with TempWorkspace() as ws:
+            for rel_path, content in files.items():
+                dst = ws.root / rel_path
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(content, encoding="utf-8")
+
+            orig_root = check_guardrails.REPO_ROOT
+            check_guardrails.REPO_ROOT = ws.root
+            try:
+                return check_guardrails.check_rust_stubs_and_sockets()
+            finally:
+                check_guardrails.REPO_ROOT = orig_root
+
+    def test_guardrail_rejects_tokio_bind_in_nas_feed(self) -> None:
+        errors = self._run_socket_check_on_tree(
+            {
+                "nas-feed/src/main.rs": (
+                    "async fn run() {\n"
+                    "    let _l = tokio::net::TcpListener::bind(\"0.0.0.0:4882\").await.unwrap();\n"
+                    "}\n"
+                ),
+            }
+        )
+        self.assertEqual(len(errors), 1, f"Expected 1 socket violation, got: {errors}")
+        self.assertIn("[socket] nas-feed/src/main.rs:2", errors[0])
+
+    def test_guardrail_rejects_imported_tokio_bind_inside_cfg_test(self) -> None:
+        errors = self._run_socket_check_on_tree(
+            {
+                "crates/prompt-engine/src/direct_import.rs": (
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    use tokio::net::TcpListener;\n"
+                    "    async fn helper() {\n"
+                    "        let _l = TcpListener::bind(\"127.0.0.1:0\").await.unwrap();\n"
+                    "    }\n"
+                    "}\n"
+                ),
+                "crates/prompt-engine/src/brace_import.rs": (
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    use tokio::net::{\n"
+                    "        TcpStream,\n"
+                    "        TcpListener,\n"
+                    "    };\n"
+                    "    async fn helper() {\n"
+                    "        let _l = TcpListener::bind(\"127.0.0.1:0\").await.unwrap();\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            }
+        )
+        self.assertEqual(len(errors), 2, f"Expected 2 socket violations, got: {errors}")
+        self.assertTrue(
+            any("[socket] crates/prompt-engine/src/direct_import.rs:5" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("[socket] crates/prompt-engine/src/brace_import.rs:8" in e for e in errors),
+            errors,
+        )
+
+    def test_guardrail_accepts_std_nonblocking_from_std_pattern(self) -> None:
+        errors = self._run_socket_check_on_tree(
+            {
+                "nas-feed/src/main.rs": (
+                    "use std::net::SocketAddr;\n"
+                    "fn bind_safe(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {\n"
+                    "    // Avoid tokio::net::TcpListener::bind() on Windows\n"
+                    "    let std_listener = std::net::TcpListener::bind(addr)?;\n"
+                    "    std_listener.set_nonblocking(true)?;\n"
+                    "    tokio::net::TcpListener::from_std(std_listener)\n"
+                    "}\n"
+                ),
+                "crates/prompt-engine/src/safe_test.rs": (
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    use tokio::net::TcpListener;\n"
+                    "    async fn helper() -> TcpListener {\n"
+                    "        let std_l = std::net::TcpListener::bind(\"127.0.0.1:0\").unwrap();\n"
+                    "        std_l.set_nonblocking(true).unwrap();\n"
+                    "        TcpListener::from_std(std_l).unwrap()\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            }
+        )
+        self.assertEqual(errors, [], f"Expected zero violations, got: {errors}")
+
+
 if __name__ == "__main__":
     unittest.main()

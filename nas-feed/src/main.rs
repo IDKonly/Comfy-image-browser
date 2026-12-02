@@ -83,6 +83,15 @@ fn build_app(
     mobile_core::behind_host_guard(app, false)
 }
 
+fn bind_non_inheritable_listener(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    // Use `std::net::TcpListener::bind` (which sets `WSA_FLAG_NO_HANDLE_INHERIT` atomically
+    // on Windows) instead of `tokio::net::TcpListener::bind` so child processes cannot inherit
+    // the listening socket handle.
+    let std_listener = std::net::TcpListener::bind(addr)?;
+    std_listener.set_nonblocking(true)?;
+    tokio::net::TcpListener::from_std(std_listener)
+}
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -173,7 +182,7 @@ fn main() {
     );
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     rt.block_on(async move {
-        let listener = match tokio::net::TcpListener::bind(addr).await {
+        let listener = match bind_non_inheritable_listener(addr) {
             Ok(l) => l,
             Err(e) => {
                 eprintln!("nas-feed: can't listen on {}: {}", addr, e);
@@ -257,5 +266,69 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(local.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn bind_non_inheritable_listener_serves_api_state_over_http() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("photos");
+        std::fs::create_dir_all(&root).unwrap();
+        let root_str = comfy_core::normalize_path(&root.to_string_lossy());
+        let host = Arc::new(host::NasHost::open(&tmp.path().join("prompts.db")).unwrap());
+        let auth = Arc::new(
+            mobile_core::Auth::with_secret_file(None, &tmp.path().join("session.secret")).unwrap(),
+        );
+
+        let state: mobile_core::SharedState =
+            Arc::new(Mutex::new(mobile_core::GlobalMobileState::new(
+                mobile_core::MobileServerSettings {
+                    enabled: true,
+                    port: 0,
+                    local_only: true,
+                    authorized_folders: vec![root_str.clone()],
+                    nsfw_tags: Vec::new(),
+                },
+                mobile_core::MobileState {
+                    recent_folders: Vec::new(),
+                    authorized_folders: vec![root_str.clone()],
+                },
+                Some(host),
+            )));
+        let uploads = Router::new()
+            .route("/api/upload", post(upload::upload_handler))
+            .with_state(Arc::new(upload::UploadCtx::new(vec![root_str.clone()])));
+        let assist = Router::new()
+            .route("/api/list", get(assist::list_handler))
+            .with_state(Arc::new(assist::AssistCtx::new(vec![root_str.clone()])));
+        let app = build_app(state, uploads, assist, auth);
+
+        let listener =
+            bind_non_inheritable_listener(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let bound_addr = listener.local_addr().unwrap();
+        assert_ne!(bound_addr.port(), 0);
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+        });
+
+        let resp = reqwest::Client::new()
+            .get(format!("http://{bound_addr}/api/state"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["authorizedFolders"], serde_json::json!([root_str]));
+
+        let _ = shutdown_tx.send(());
+        server_task.await.unwrap().unwrap();
     }
 }
