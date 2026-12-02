@@ -899,6 +899,110 @@ class SettingsOracle:
             raise OracleError(f"settings.json missing expected keys: {missing}")
 
 
+def _read_log_tail(log_path: Path | None, *, max_chars: int = 2000) -> str:
+    if log_path is None or not log_path.is_file():
+        return ""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"<unreadable {log_path}: {exc}>"
+    if len(text) > max_chars:
+        return "...(truncated)...\n" + text[-max_chars:]
+    return text
+
+
+def wait_for_gpui_ready(
+    proc: subprocess.Popen[Any],
+    app_data_dir: Path,
+    err_log: Path | None = None,
+    out_log: Path | None = None,
+    timeout: float = 20.0,
+    poll_interval: float = 0.1,
+    min_images: int = 0,
+    settings_pred: Callable[[dict[str, Any]], bool] | None = None,
+) -> dict[str, Any]:
+    """Poll until a launched GPUI desktop process has valid settings.json and WAL SQLite v3 DB."""
+    settings_file = app_data_dir / "settings.json"
+    db_file = app_data_dir / ".image_manager_v3.db"
+    deadline = time.monotonic() + timeout
+    last_reason = "poll not started"
+
+    while True:
+        rc = proc.poll()
+        if rc is not None and rc != 0:
+            err_txt = _read_log_tail(err_log, max_chars=4000)
+            out_txt = _read_log_tail(out_log, max_chars=2000)
+            details = [f"gpui-app exited prematurely with code {rc}"]
+            if err_txt:
+                details.append(f"stderr:\n{err_txt}")
+            if out_txt:
+                details.append(f"stdout:\n{out_txt}")
+            raise AssertionError("\n".join(details))
+
+        data: dict[str, Any] | None = None
+        if not settings_file.is_file():
+            last_reason = f"settings.json not found at {settings_file}"
+        else:
+            try:
+                raw_settings = settings_file.read_text(encoding="utf-8")
+                parsed = json.loads(raw_settings)
+                if not isinstance(parsed, dict):
+                    last_reason = f"settings.json root is {type(parsed).__name__}, expected dict"
+                elif settings_pred is not None and not settings_pred(parsed):
+                    last_reason = (
+                        f"settings_pred returned False "
+                        f"(session={parsed.get('session')!r})"
+                    )
+                else:
+                    data = parsed
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                last_reason = f"settings.json read/parse error: {exc}"
+
+        if data is not None:
+            if not db_file.is_file():
+                last_reason = f"SQLite v3 DB not found at {db_file}"
+            else:
+                try:
+                    with SqliteV3Oracle(db_file, timeout=1.0) as oracle:
+                        mode_row = oracle.conn.execute("PRAGMA journal_mode").fetchone()
+                        mode = str(mode_row[0]).lower() if mode_row else ""
+                        if mode != "wal":
+                            last_reason = f"SQLite journal_mode={mode!r}, expected 'wal'"
+                        else:
+                            cnt = int(
+                                oracle.conn.execute("SELECT COUNT(*) FROM images").fetchone()[0]
+                            )
+                            if cnt < min_images:
+                                last_reason = (
+                                    f"SQLite images count={cnt} < min_images={min_images}"
+                                )
+                            else:
+                                return data
+                except (sqlite3.Error, OracleError, OSError, TypeError, ValueError) as exc:
+                    last_reason = f"SQLite v3 readiness probe error: {exc}"
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval, remaining))
+
+    err_tail = _read_log_tail(err_log, max_chars=2000)
+    out_tail = _read_log_tail(out_log, max_chars=1000)
+    diag = [
+        f"Timed out after {timeout:.1f}s waiting for GPUI readiness in {app_data_dir}",
+        f"  proc.poll()={proc.poll()!r}",
+        f"  settings_exists={settings_file.is_file()} ({settings_file})",
+        f"  db_exists={db_file.is_file()} ({db_file})",
+        f"  min_images={min_images}",
+        f"  last_reason={last_reason}",
+    ]
+    if err_tail:
+        diag.append(f"  stderr_tail:\n{err_tail}")
+    if out_tail:
+        diag.append(f"  stdout_tail:\n{out_tail}")
+    raise AssertionError("\n".join(diag))
+
+
 # ---------------------------------------------------------------------------
 # 4. Mobile & NAS HTTP / SSE Client
 # ---------------------------------------------------------------------------
