@@ -28,7 +28,10 @@ REPO_ROOT = E2E_DIR.parents[1]
 # Force deterministic UTF-8 and non-conflicting absolute CARGO_TARGET_DIR early.
 os.environ["PYTHONUTF8"] = "1"
 os.environ["PYTHONIOENCODING"] = "utf-8"
-if not os.environ.get("COMFYVIEW_E2E_CARGO_TARGET_DIR", "").strip():
+_CALLER_HAD_TARGET_OVERRIDE = bool(
+    os.environ.get("COMFYVIEW_E2E_CARGO_TARGET_DIR", "").strip()
+)
+if not _CALLER_HAD_TARGET_OVERRIDE:
     os.environ["CARGO_TARGET_DIR"] = str((REPO_ROOT / "target_test_e2e").resolve())
 else:
     os.environ["CARGO_TARGET_DIR"] = str(
@@ -59,6 +62,7 @@ from tests.e2e.lib.targets import (  # noqa: E402
 from tests.e2e.lib.workspace import (  # noqa: E402
     VALID_AREAS,
     get_test_metadata,
+    rmtree_with_retry,
 )
 
 
@@ -514,6 +518,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Stop on first failure or error",
     )
     parser.add_argument(
+        "--keep-target",
+        action="store_true",
+        help="Keep ephemeral target_test_e2e/ directory after run (also COMFYVIEW_E2E_KEEP_TARGET=1)",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="count",
@@ -523,9 +532,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = build_arg_parser()
-    args = parser.parse_args(argv)
+def _cleanup_ephemeral_target_dir(*, keep_target: bool) -> None:
+    if keep_target or _CALLER_HAD_TARGET_OVERRIDE:
+        return
+    if os.environ.get("COMFYVIEW_E2E_CARGO_TARGET_DIR", "").strip():
+        return
+    if os.environ.get("COMFYVIEW_E2E_KEEP_TARGET", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return
+    ephemeral_dir = (REPO_ROOT / "target_test_e2e").resolve()
+    if ephemeral_dir.exists():
+        rmtree_with_retry(ephemeral_dir)
+        if not ephemeral_dir.exists():
+            print(f"[e2e] Cleaned ephemeral target dir: {ephemeral_dir}")
+
+
+def _main_inner(args: argparse.Namespace) -> int:
     verbosity = 2 if args.verbose >= 1 else 1
 
     try:
@@ -682,6 +707,15 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     return 0 if ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    try:
+        return _main_inner(args)
+    finally:
+        _cleanup_ephemeral_target_dir(keep_target=args.keep_target)
 
 
 if __name__ == "__main__":

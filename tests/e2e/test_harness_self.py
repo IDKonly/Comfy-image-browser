@@ -1839,6 +1839,14 @@ class TestRepositoryGuardrails(unittest.TestCase):
                     "    }\n"
                     "}\n"
                 ),
+                "apps/comfyview-gpui/src/safe_inner_cfg_test.rs": (
+                    "#![cfg(test)]\n"
+                    "fn test_top_down_inner(app: &Entity<App>, cx: &mut App) {\n"
+                    "    app.update(cx, |a, _| {\n"
+                    "        a.handle(ShellViewAction::OpenOverlay(OverlayKind::Taxonomy));\n"
+                    "    });\n"
+                    "}\n"
+                ),
             }
             for rel_path, content in files.items():
                 dst = ws.root / rel_path
@@ -1859,6 +1867,36 @@ class TestRepositoryGuardrails(unittest.TestCase):
                 any("bad_self_sink_method.rs:2" in e and "OpenOverlay" in e for e in errors),
                 errors,
             )
+
+    def test_run_e2e_cleans_ephemeral_target_test_e2e_unless_keep_target(self) -> None:
+        import tests.e2e.run_e2e as run_e2e_mod
+
+        with TempWorkspace() as ws:
+            ephemeral = ws.root / "target_test_e2e"
+            (ephemeral / "debug").mkdir(parents=True, exist_ok=True)
+            (ephemeral / "debug" / "stub.bin").write_bytes(b"ephemeral")
+
+            orig_repo_root = run_e2e_mod.REPO_ROOT
+            orig_override = run_e2e_mod._CALLER_HAD_TARGET_OVERRIDE
+            old_td = os.environ.pop("COMFYVIEW_E2E_CARGO_TARGET_DIR", None)
+            old_keep = os.environ.pop("COMFYVIEW_E2E_KEEP_TARGET", None)
+            run_e2e_mod.REPO_ROOT = ws.root
+            run_e2e_mod._CALLER_HAD_TARGET_OVERRIDE = False
+            try:
+                # keep_target=True preserves target_test_e2e
+                run_e2e_mod._cleanup_ephemeral_target_dir(keep_target=True)
+                self.assertTrue(ephemeral.exists())
+
+                # Default keep_target=False deletes target_test_e2e
+                run_e2e_mod._cleanup_ephemeral_target_dir(keep_target=False)
+                self.assertFalse(ephemeral.exists())
+            finally:
+                run_e2e_mod.REPO_ROOT = orig_repo_root
+                run_e2e_mod._CALLER_HAD_TARGET_OVERRIDE = orig_override
+                if old_td is not None:
+                    os.environ["COMFYVIEW_E2E_CARGO_TARGET_DIR"] = old_td
+                if old_keep is not None:
+                    os.environ["COMFYVIEW_E2E_KEEP_TARGET"] = old_keep
 
     def test_guardrail_rejects_python_syntax_warning_and_syntax_error(self) -> None:
         import scripts.check_guardrails as check_guardrails

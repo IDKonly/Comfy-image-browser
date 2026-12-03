@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [switch]$Full
+    [switch]$Full,
+    [switch]$KeepTarget
 )
 
 Set-StrictMode -Version Latest
@@ -21,6 +22,8 @@ function Invoke-Step {
     }
 }
 
+$OwnedVerifyTarget = $null
+
 try {
     if (Test-Path (Join-Path $RepoRoot ".git")) {
         git -C $RepoRoot config core.longpaths true
@@ -30,7 +33,8 @@ try {
         }
     }
     if (-not $env:CARGO_TARGET_DIR) {
-        $env:CARGO_TARGET_DIR = Join-Path $RepoRoot "target_verify"
+        $OwnedVerifyTarget = Join-Path $RepoRoot "target_verify"
+        $env:CARGO_TARGET_DIR = $OwnedVerifyTarget
     }
     if (-not $env:COMFYVIEW_E2E_CARGO_TARGET_DIR) {
         $env:COMFYVIEW_E2E_CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR
@@ -52,7 +56,7 @@ try {
     }
 
     Write-Host "[verify] RepoRoot=$RepoRoot"
-    Write-Host "[verify] CARGO_TARGET_DIR=$($env:CARGO_TARGET_DIR) | JOBS=$($env:CARGO_BUILD_JOBS) | Full=$($Full.IsPresent)"
+    Write-Host "[verify] CARGO_TARGET_DIR=$($env:CARGO_TARGET_DIR) | JOBS=$($env:CARGO_BUILD_JOBS) | Full=$($Full.IsPresent) | KeepTarget=$($KeepTarget.IsPresent)"
 
     Invoke-Step "Repository Guardrails" {
         python -X utf8 scripts/check_guardrails.py
@@ -112,4 +116,12 @@ try {
     Write-Host "`n[verify] ALL CHECKS PASSED." -ForegroundColor Green
 } finally {
     Pop-Location
+    if ($OwnedVerifyTarget -and (-not $KeepTarget) -and (Test-Path $OwnedVerifyTarget)) {
+        python -X utf8 -c "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from tests.e2e.lib.workspace import rmtree_with_retry; rmtree_with_retry(Path(sys.argv[2]))" $RepoRoot $OwnedVerifyTarget
+        if ($LASTEXITCODE -eq 0 -and -not (Test-Path $OwnedVerifyTarget)) {
+            Write-Host "[verify] Cleaned ephemeral target dir: $OwnedVerifyTarget" -ForegroundColor DarkGray
+        } else {
+            Write-Warning "[verify] Failed to remove ephemeral target dir: $OwnedVerifyTarget"
+        }
+    }
 }

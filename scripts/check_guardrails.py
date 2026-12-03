@@ -30,6 +30,7 @@ GPUI_LEASE_ACTION_RE = re.compile(
     r"\bShellViewAction::(?:OpenOverlay|OpenBatchCropFromSingle)\b"
 )
 GPUI_CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+GPUI_INNER_CFG_TEST_RE = re.compile(r"#\s*!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 GPUI_SCOPE_CALL_RE = re.compile(
     r"(?P<self_sink>(?:\(\s*)?\b(?:self|this)\s*\.\s*sink(?:\s*\))?(?:\s*\.\s*dispatch)?\s*\()|"
     r"(?P<listener>\bcx\s*\.\s*listener\s*\()|"
@@ -442,8 +443,11 @@ def check_gpui_lease_hazards(repo_root: Path | None = None) -> list[str]:
         # Brace depths where #[cfg(test)] items opened.
         cfg_test_braces: list[int] = []
         pending_cfg_test = False
+        file_is_cfg_test = False
 
         for lineno, code in enumerate(code_lines, 1):
+            if GPUI_INNER_CFG_TEST_RE.search(code):
+                file_is_cfg_test = True
             if GPUI_CFG_TEST_RE.search(code):
                 pending_cfg_test = True
 
@@ -467,7 +471,7 @@ def check_gpui_lease_hazards(repo_root: Path | None = None) -> list[str]:
             for idx, ch in enumerate(code):
                 if idx in action_starts and call_scopes:
                     innermost_kind = call_scopes[-1][0]
-                    in_cfg_test = bool(cfg_test_braces)
+                    in_cfg_test = file_is_cfg_test or bool(cfg_test_braces)
                     if innermost_kind == "listener" or (
                         innermost_kind in ("update", "self_sink") and not in_cfg_test
                     ):
