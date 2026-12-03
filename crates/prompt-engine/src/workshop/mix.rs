@@ -62,7 +62,11 @@ fn serialize_node(node: &WildcardNode) -> String {
     match node {
         WildcardNode::Text(t) => t.clone(),
         WildcardNode::Sequence(nodes) => {
-            let s = nodes.iter().map(serialize_node).collect::<Vec<_>>().join("");
+            let s = nodes
+                .iter()
+                .map(serialize_node)
+                .collect::<Vec<_>>()
+                .join("");
             clean_commas(&s)
         }
         WildcardNode::Choice(options) => {

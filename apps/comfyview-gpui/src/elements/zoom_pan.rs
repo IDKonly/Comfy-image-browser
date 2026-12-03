@@ -10,9 +10,9 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::{
     div, fill, point, px, relative, rgb, rgba, size, App, Bounds, ContentMask, Context, Corners,
     CursorStyle, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox,
-    InspectorElementId, InteractiveElement, Interactivity, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderImage,
-    ScrollEvent, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    InspectorElementId, InteractiveElement, Interactivity, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderImage, ScrollEvent,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
 };
 
 use crate::elements::{
@@ -120,7 +120,12 @@ impl ZoomPanState {
         cx.notify();
     }
 
-    pub fn set_preview(&mut self, image_id: &str, preview: Arc<RenderImage>, cx: &mut Context<Self>) {
+    pub fn set_preview(
+        &mut self,
+        image_id: &str,
+        preview: Arc<RenderImage>,
+        cx: &mut Context<Self>,
+    ) {
         if self.image_id.as_ref() != image_id {
             self.pending_drops.push(preview);
             return;
@@ -434,19 +439,17 @@ impl Element for ZoomPanViewer {
             cx,
             |_style, window, cx| {
                 let state_move = state_paint.clone();
-                window.on_mouse_event(
-                    move |event: &MouseMoveEvent, phase, _window, cx| {
-                        let dragging = state_move.read(cx).is_dragging;
-                        if !dragging {
-                            return;
-                        }
-                        if phase.capture() && event.pressed_button != Some(MouseButton::Left) {
-                            state_move.update(cx, |s, cx| s.end_drag(cx));
-                        } else if phase.bubble() {
-                            state_move.update(cx, |s, cx| s.update_drag(event.position, cx));
-                        }
-                    },
-                );
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                    let dragging = state_move.read(cx).is_dragging;
+                    if !dragging {
+                        return;
+                    }
+                    if phase.capture() && event.pressed_button != Some(MouseButton::Left) {
+                        state_move.update(cx, |s, cx| s.end_drag(cx));
+                    } else if phase.bubble() {
+                        state_move.update(cx, |s, cx| s.update_drag(event.position, cx));
+                    }
+                });
 
                 let state_up = state_paint.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
@@ -484,9 +487,8 @@ impl Element for ZoomPanViewer {
                     window.paint_quad(fill(bounds, rgb(0x050505)));
 
                     if let Some((img, nat_w, nat_h)) = active_img {
-                        let img_bounds = transformed_image_bounds(
-                            bounds, nat_w, nat_h, scale, pan.x, pan.y,
-                        );
+                        let img_bounds =
+                            transformed_image_bounds(bounds, nat_w, nat_h, scale, pan.x, pan.y);
                         let _ = window.paint_image(
                             bounds,
                             img_bounds,
@@ -517,10 +519,13 @@ impl Element for ZoomPanViewer {
     }
 }
 
+/// Callback invoked when the user clicks `Batch Crop` in the zoom toolbar.
+pub type BatchCropTrigger = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Floating bottom-center zoom controls (`-0.25`, `%`, `+0.25`, `Fit`, `200%`, `Batch Crop`).
 pub fn render_zoom_toolbar(
     state: &Entity<ZoomPanState>,
-    on_batch_crop: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_batch_crop: Option<BatchCropTrigger>,
     cx: &App,
 ) -> gpui_kit::Div {
     let snap = state.read(cx).snapshot();
@@ -549,13 +554,7 @@ pub fn render_zoom_toolbar(
                 .label("-25%")
                 .on_click(move |_, _, cx| s_minus.update(cx, |s, cx| s.zoom_step(-0.25, cx))),
         )
-        .child(
-            div()
-                .px_2()
-                .text_xs()
-                .text_color(rgb(0xd4d4d8))
-                .child(pct),
-        )
+        .child(div().px_2().text_xs().text_color(rgb(0xd4d4d8)).child(pct))
         .child(
             Button::new("zoom-plus")
                 .xsmall()
@@ -624,7 +623,13 @@ mod tests {
         let full_img = generate_solid_render_image(512, 512, [40, 80, 120, 255]);
 
         state.update(cx, |s, cx| {
-            s.set_source("C:/img/a.png", Some(prev_img.clone()), Some((512, 512)), true, cx);
+            s.set_source(
+                "C:/img/a.png",
+                Some(prev_img.clone()),
+                Some((512, 512)),
+                true,
+                cx,
+            );
         });
 
         let window_handle = cx.open_window(size(px(800.), px(600.)), {
@@ -662,9 +667,21 @@ mod tests {
         assert_eq!(state.read_with(&vcx, |s, _| s.scale()), 1.0);
 
         // Drag pan + double click reset
-        vcx.simulate_mouse_down(point(px(300.), px(300.)), MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_move(point(px(345.), px(280.)), MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_up(point(px(345.), px(280.)), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_down(
+            point(px(300.), px(300.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_move(
+            point(px(345.), px(280.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_up(
+            point(px(345.), px(280.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         let after_drag = state.read_with(&vcx, |s, _| s.pan());
         assert!((after_drag.x - 45.0).abs() < 1e-3);
         assert!((after_drag.y + 20.0).abs() < 1e-3);
@@ -676,7 +693,11 @@ mod tests {
             click_count: 2,
             first_mouse: false,
         });
-        vcx.simulate_mouse_up(point(px(345.), px(280.)), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(
+            point(px(345.), px(280.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         assert_eq!(state.read_with(&vcx, |s, _| s.pan()), point(0.0, 0.0));
         assert_eq!(state.read_with(&vcx, |s, _| s.scale()), 1.0);
 

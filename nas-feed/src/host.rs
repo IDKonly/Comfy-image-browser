@@ -172,7 +172,7 @@ impl Inner {
             .collect();
         let todo: Vec<&(String, FileStamp)> = on_disk
             .iter()
-            .filter(|(n, stamp)| cached.get(n).map_or(true, |(cs, _)| cs != stamp))
+            .filter(|(n, stamp)| cached.get(n).is_none_or(|(cs, _)| cs != stamp))
             .collect();
 
         if !gone.is_empty() {
@@ -242,7 +242,7 @@ impl FeedHost for NasHost {
         let stale = on_disk.len() != cached.len()
             || on_disk
                 .iter()
-                .any(|(n, stamp)| cached.get(n).map_or(true, |(cs, _)| cs != stamp));
+                .any(|(n, stamp)| cached.get(n).is_none_or(|(cs, _)| cs != stamp));
         if stale && self.inner.indexing.lock().unwrap().insert(key.clone()) {
             let inner = Arc::clone(&self.inner);
             let k = key.clone();
@@ -373,7 +373,10 @@ mod tests {
 
         png(&a);
         let landed = host
-            .undo(a.to_str().unwrap(), dir.join("_Keep/a.png").to_str().unwrap())
+            .undo(
+                a.to_str().unwrap(),
+                dir.join("_Keep/a.png").to_str().unwrap(),
+            )
             .unwrap();
         assert!(landed.ends_with("a_1.png"));
         assert!(a.exists() && dir.join("a_1.png").exists());
@@ -381,7 +384,8 @@ mod tests {
         assert!(host.trash(a.to_str().unwrap()).unwrap().is_some());
         assert!(!a.exists() && dir.join("_Trash/a.png").exists());
         assert_eq!(
-            host.trash(dir.join("_Trash/a.png").to_str().unwrap()).unwrap(),
+            host.trash(dir.join("_Trash/a.png").to_str().unwrap())
+                .unwrap(),
             None,
             "trashing inside _Trash deletes permanently"
         );

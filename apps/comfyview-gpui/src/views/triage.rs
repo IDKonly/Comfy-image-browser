@@ -68,7 +68,6 @@ fn build_sort_options() -> Vec<SortSelectOption> {
 }
 
 /// Persistent entity state for the wide virtualized `Triage` view.
-#[allow(dead_code)]
 pub struct TriagePanel {
     pub masonry_state: Rc<RefCell<MasonryState>>,
     pub sort_select: Entity<SelectState<SearchableVec<SortSelectOption>>>,
@@ -82,7 +81,6 @@ pub struct TriagePanel {
     _sort_sub: Subscription,
 }
 
-#[allow(dead_code)]
 impl TriagePanel {
     pub fn new(
         on_action: ActionSink,
@@ -296,7 +294,9 @@ impl TriagePanel {
                             } else {
                                 rgb(TEXT_SECONDARY)
                             })
-                            .child(SharedString::from(format!("{checked_count} / {total} Selected"))),
+                            .child(SharedString::from(format!(
+                                "{checked_count} / {total} Selected"
+                            ))),
                     ),
             )
             .child(
@@ -420,7 +420,11 @@ impl TriagePanel {
                 .min_h_0()
                 .w_full()
                 .bg(rgb(SOLID_CANVAS))
-                .child(render_empty_stage_state("triage", spec, self.on_action.clone()))
+                .child(render_empty_stage_state(
+                    "triage",
+                    spec,
+                    self.on_action.clone(),
+                ))
         } else {
             div()
                 .flex_1()
@@ -453,21 +457,23 @@ mod tests {
         assert_eq!(trash_button_label(false), "Trash");
         assert_eq!(trash_button_label(true), "Delete");
 
-        let mut lib = LibraryViewModel::default();
-        lib.view_mode = ViewMode::Triage;
-        lib.images = (0..4)
-            .map(|i| ImageItemDto {
-                path: format!("C:/triage/{i}.png"),
-                name: format!("{i}.png"),
-                mtime: i as u64,
-                size: 100,
-                width: 512,
-                height: 512,
-                batch_key: 1,
-            })
-            .collect();
-        lib.current_index = 2;
-        lib.batch_range = Some((0, 3));
+        let mut lib = LibraryViewModel {
+            view_mode: ViewMode::Triage,
+            images: (0..4)
+                .map(|i| ImageItemDto {
+                    path: format!("C:/triage/{i}.png"),
+                    name: format!("{i}.png"),
+                    mtime: i as u64,
+                    size: 100,
+                    width: 512,
+                    height: 512,
+                    batch_key: 1,
+                })
+                .collect(),
+            current_index: 2,
+            batch_range: Some((0, 3)),
+            ..Default::default()
+        };
 
         // Triage ignores batch_range and falls back to [current_index] when nothing is checked.
         assert_eq!(resolve_triage_targets(&lib), vec!["C:/triage/2.png"]);

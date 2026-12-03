@@ -45,28 +45,87 @@ impl Slot {
 }
 
 const OUTER: &[&str] = &[
-    "jacket", "coat", "blazer", "cardigan", "hoodie", "parka", "windbreaker", "cape", "cloak",
-    "capelet", "poncho",
+    "jacket",
+    "coat",
+    "blazer",
+    "cardigan",
+    "hoodie",
+    "parka",
+    "windbreaker",
+    "cape",
+    "cloak",
+    "capelet",
+    "poncho",
 ];
 const LEGWEAR: &[&str] = &[
-    "thighhighs", "thighhigh", "pantyhose", "stockings", "kneehighs", "kneehigh", "socks", "sock",
-    "leggings", "tights", "legwear", "garter straps", "garter belt", "leg warmers",
+    "thighhighs",
+    "thighhigh",
+    "pantyhose",
+    "stockings",
+    "kneehighs",
+    "kneehigh",
+    "socks",
+    "sock",
+    "leggings",
+    "tights",
+    "legwear",
+    "garter straps",
+    "garter belt",
+    "leg warmers",
 ];
 const FOOTWEAR: &[&str] = &[
-    "boots", "shoes", "sneakers", "loafers", "mary janes", "pumps", "uwabaki", "sandals",
-    "flip-flops", "geta", "zouri", "slippers", "heels", "footwear",
+    "boots",
+    "shoes",
+    "sneakers",
+    "loafers",
+    "mary janes",
+    "pumps",
+    "uwabaki",
+    "sandals",
+    "flip-flops",
+    "geta",
+    "zouri",
+    "slippers",
+    "heels",
+    "footwear",
 ];
 const HANDWEAR: &[&str] = &["gloves", "mittens"];
 const UNDERWEAR: &[&str] = &[
-    "bra", "panties", "lingerie", "thong", "briefs", "underwear", "fundoshi", "sarashi",
+    "bra",
+    "panties",
+    "lingerie",
+    "thong",
+    "briefs",
+    "underwear",
+    "fundoshi",
+    "sarashi",
 ];
 const APRON: &[&str] = &["apron"];
 
 /// Words saying something is done to clothing, as against naming a part of it.
 const ACTS: &[&str] = &[
-    "under", "unworn", "removed", "removing", "adjusting", "lift", "lifted", "lifting", "pull",
-    "pulled", "pulling", "aside", "grab", "tug", "around", "holding", "no", "without", "open",
-    "unbuttoned", "undone", "undressing",
+    "under",
+    "unworn",
+    "removed",
+    "removing",
+    "adjusting",
+    "lift",
+    "lifted",
+    "lifting",
+    "pull",
+    "pulled",
+    "pulling",
+    "aside",
+    "grab",
+    "tug",
+    "around",
+    "holding",
+    "no",
+    "without",
+    "open",
+    "unbuttoned",
+    "undone",
+    "undressing",
 ];
 
 /// Share of slots filled by a candidate drawn at random rather than by fit.
@@ -101,7 +160,11 @@ fn heads() -> &'static [(String, Slot)] {
                 .filter(|h| !OUTER.contains(h))
                 .map(|h| (h.to_string(), Slot::Top)),
         );
-        v.extend(outfits::FAMILY.iter().map(|(h, _)| (h.to_string(), Slot::Whole)));
+        v.extend(
+            outfits::FAMILY
+                .iter()
+                .map(|(h, _)| (h.to_string(), Slot::Whole)),
+        );
         v
     })
 }
@@ -408,8 +471,14 @@ impl Wardrobe {
         let mut filled: HashMap<Slot, &Fill> = HashMap::new();
         for (slot, count, must) in &plan {
             let pool: &[usize] = match must.first() {
-                Some(h) => self.by_head.get(&(*slot, h.clone())).map_or(&[], Vec::as_slice),
-                None => self.by_count.get(&(*slot, *count)).map_or(&[], Vec::as_slice),
+                Some(h) => self
+                    .by_head
+                    .get(&(*slot, h.clone()))
+                    .map_or(&[], Vec::as_slice),
+                None => self
+                    .by_count
+                    .get(&(*slot, *count))
+                    .map_or(&[], Vec::as_slice),
             };
             let mut cands: Vec<usize> = Vec::new();
             for _ in 0..CANDIDATES.min(pool.len() * 2) {
@@ -439,7 +508,7 @@ impl Wardrobe {
 
         let mut out: Vec<PlacedTag> = Vec::new();
         let mut placed: HashSet<Slot> = HashSet::new();
-        let main_kept = main.map_or(true, |m| !filled.contains_key(&m));
+        let main_kept = main.is_none_or(|m| !filled.contains_key(&m));
         for t in template {
             match piece(&t.normalized) {
                 Piece::Garment(slot, _) => match filled.get(&slot) {
@@ -576,7 +645,10 @@ mod tests {
     fn wardrobe(lines: &[String]) -> (Wardrobe, CoocIndex) {
         let cooc = CoocIndex::build(lines);
         let blocks: Vec<Vec<PlacedTag>> = lines.iter().map(|l| clothing(l)).collect();
-        (Wardrobe::build(blocks.iter().map(Vec::as_slice), &cooc), cooc)
+        (
+            Wardrobe::build(blocks.iter().map(Vec::as_slice), &cooc),
+            cooc,
+        )
     }
 
     fn slots(block: &[PlacedTag]) -> Vec<(Slot, usize)> {
@@ -613,8 +685,14 @@ mod tests {
             piece("maid apron"),
             Piece::Garment(Slot::Whole, "maid".into())
         );
-        assert_eq!(piece("open jacket"), Piece::Ref(Slot::Outer, "jacket".into()));
-        assert_eq!(piece("skirt lift"), Piece::Ref(Slot::Bottom, "skirt".into()));
+        assert_eq!(
+            piece("open jacket"),
+            Piece::Ref(Slot::Outer, "jacket".into())
+        );
+        assert_eq!(
+            piece("skirt lift"),
+            Piece::Ref(Slot::Bottom, "skirt".into())
+        );
         assert_eq!(piece("sleeveless"), Piece::Trim);
         assert_eq!(piece("long sleeves"), Piece::Trim);
         assert_eq!(piece("lifting another's clothes"), Piece::Act);
@@ -631,7 +709,10 @@ mod tests {
             any_head("miniskirt lift"),
             Some((Slot::Bottom, "miniskirt".into()))
         );
-        assert_eq!(any_head("open jacket"), Some((Slot::Outer, "jacket".into())));
+        assert_eq!(
+            any_head("open jacket"),
+            Some((Slot::Outer, "jacket".into()))
+        );
         assert_eq!(any_head("skirts lift"), None);
         assert_eq!(any_head("jacketless"), None);
         assert_eq!(any_head("skirt-lift"), None);
@@ -642,7 +723,9 @@ mod tests {
         let (w, cooc) = wardrobe(&library());
         let template = clothing(&library()[0]);
         for seed in 0..40 {
-            let (out, _) = w.dress(&template, &[], &cooc, &mut Rng(seed)).expect("dressed");
+            let (out, _) = w
+                .dress(&template, &[], &cooc, &mut Rng(seed))
+                .expect("dressed");
             assert_eq!(
                 slots(&out),
                 slots(&template),
@@ -686,10 +769,7 @@ mod tests {
         let context = rest(&library()[6]);
         for seed in 0..40 {
             let (out, _) = w.dress(&template, &context, &cooc, &mut Rng(seed)).unwrap();
-            assert!(
-                out.iter().any(|t| t.normalized == "jacket"),
-                "seed {seed}"
-            );
+            assert!(out.iter().any(|t| t.normalized == "jacket"), "seed {seed}");
         }
     }
 
@@ -742,9 +822,7 @@ mod tests {
         let dress = w
             .fills
             .iter()
-            .find(|f| {
-                f.heads == ["dress"] && f.tags.iter().any(|t| t.normalized == "black dress")
-            })
+            .find(|f| f.heads == ["dress"] && f.tags.iter().any(|t| t.normalized == "black dress"))
             .unwrap();
         assert!(dress.tags.iter().any(|t| t.normalized == "sleeveless"));
         let template = clothing("1girl, white dress, long sleeves");

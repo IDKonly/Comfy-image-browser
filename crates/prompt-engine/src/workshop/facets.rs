@@ -14,20 +14,75 @@ pub enum Vocab {
 
 /// Shared colour vocabulary (also used by `recombine::outfits`).
 pub const COLOURS: &[&str] = &[
-    "aqua", "beige", "black", "blonde", "blue", "brown", "cyan", "green", "grey", "gray",
-    "orange", "pink", "purple", "red", "silver", "white", "yellow", "teal", "violet",
-    "magenta", "lavender", "crimson", "scarlet", "navy", "mint", "peach", "cream",
-    "ivory", "gold", "golden", "platinum", "tan", "pale",
-    "light blue", "light brown", "light green", "light purple", "light pink",
-    "dark blue", "dark brown", "dark green", "dark red", "dark purple", "dark grey",
-    "multicolored", "two-tone", "gradient", "rainbow", "streaked", "split-color",
-    "colored inner", "alternate",
+    "aqua",
+    "beige",
+    "black",
+    "blonde",
+    "blue",
+    "brown",
+    "cyan",
+    "green",
+    "grey",
+    "gray",
+    "orange",
+    "pink",
+    "purple",
+    "red",
+    "silver",
+    "white",
+    "yellow",
+    "teal",
+    "violet",
+    "magenta",
+    "lavender",
+    "crimson",
+    "scarlet",
+    "navy",
+    "mint",
+    "peach",
+    "cream",
+    "ivory",
+    "gold",
+    "golden",
+    "platinum",
+    "tan",
+    "pale",
+    "light blue",
+    "light brown",
+    "light green",
+    "light purple",
+    "light pink",
+    "dark blue",
+    "dark brown",
+    "dark green",
+    "dark red",
+    "dark purple",
+    "dark grey",
+    "multicolored",
+    "two-tone",
+    "gradient",
+    "rainbow",
+    "streaked",
+    "split-color",
+    "colored inner",
+    "alternate",
 ];
 
 const LENGTHS: &[&str] = &[
-    "long", "short", "very long", "absurdly long", "medium", "shoulder-length",
-    "chin-length", "ear length", "neck length", "waist length", "hip length",
-    "floor length", "big", "huge",
+    "long",
+    "short",
+    "very long",
+    "absurdly long",
+    "medium",
+    "shoulder-length",
+    "chin-length",
+    "ear length",
+    "neck length",
+    "waist length",
+    "hip length",
+    "floor length",
+    "big",
+    "huge",
 ];
 
 const SIZES: &[&str] = &[
@@ -35,14 +90,73 @@ const SIZES: &[&str] = &[
 ];
 
 const SPECIES: &[&str] = &[
-    "cat", "dog", "fox", "wolf", "rabbit", "bunny", "mouse", "rat", "bear", "bird",
-    "deer", "goat", "horse", "sheep", "cow", "pig", "squirrel", "tiger", "lion",
-    "panther", "leopard", "weasel", "raccoon", "ferret", "otter", "snake", "shark",
-    "fish", "orca", "dolphin", "whale", "penguin", "owl", "crow", "bat", "moth",
-    "butterfly", "bee", "spider", "frog", "crab", "dragon", "demon", "ghost", "oni",
-    "angel", "succubus", "vampire", "mermaid", "harpy", "centaur", "slime", "plant",
-    "robot", "android", "alien", "monkey", "elf", "fairy", "lamia", "animal", "fake",
-    "pointy", "long", "floppy", "droopy", "extra",
+    "cat",
+    "dog",
+    "fox",
+    "wolf",
+    "rabbit",
+    "bunny",
+    "mouse",
+    "rat",
+    "bear",
+    "bird",
+    "deer",
+    "goat",
+    "horse",
+    "sheep",
+    "cow",
+    "pig",
+    "squirrel",
+    "tiger",
+    "lion",
+    "panther",
+    "leopard",
+    "weasel",
+    "raccoon",
+    "ferret",
+    "otter",
+    "snake",
+    "shark",
+    "fish",
+    "orca",
+    "dolphin",
+    "whale",
+    "penguin",
+    "owl",
+    "crow",
+    "bat",
+    "moth",
+    "butterfly",
+    "bee",
+    "spider",
+    "frog",
+    "crab",
+    "dragon",
+    "demon",
+    "ghost",
+    "oni",
+    "angel",
+    "succubus",
+    "vampire",
+    "mermaid",
+    "harpy",
+    "centaur",
+    "slime",
+    "plant",
+    "robot",
+    "android",
+    "alien",
+    "monkey",
+    "elf",
+    "fairy",
+    "lamia",
+    "animal",
+    "fake",
+    "pointy",
+    "long",
+    "floppy",
+    "droopy",
+    "extra",
 ];
 
 fn vocab_words(v: Vocab) -> &'static [&'static str] {
@@ -63,17 +177,33 @@ pub struct FacetDef {
 }
 
 const COLOURED: &[(&str, &str, &str)] = &[
-    ("hair", "Hair colour", "blonde hair, black hair, two-tone hair"),
+    (
+        "hair",
+        "Hair colour",
+        "blonde hair, black hair, two-tone hair",
+    ),
     ("eyes", "Eye colour", "blue eyes, red eyes, heterochromia"),
     ("pupils", "Pupil colour", "green pupils, orange pupils"),
     ("dress", "Dress colour", "white dress, black dress"),
     ("shirt", "Shirt colour", "white shirt, blue shirt"),
-    ("skirt", "Skirt colour", "black skirt, pleated skirt colours"),
+    (
+        "skirt",
+        "Skirt colour",
+        "black skirt, pleated skirt colours",
+    ),
     ("jacket", "Jacket colour", "black jacket, red jacket"),
     ("gloves", "Glove colour", "black gloves, white gloves"),
-    ("thighhighs", "Thighhigh colour", "black thighhighs, white thighhighs"),
+    (
+        "thighhighs",
+        "Thighhigh colour",
+        "black thighhighs, white thighhighs",
+    ),
     ("socks", "Sock colour", "white socks, black socks"),
-    ("footwear", "Footwear colour", "black footwear, brown footwear"),
+    (
+        "footwear",
+        "Footwear colour",
+        "black footwear, brown footwear",
+    ),
     ("shoes", "Shoe colour", "black shoes, brown shoes"),
     ("boots", "Boot colour", "black boots, knee boots colours"),
     ("bow", "Bow colour", "red bow, black bow"),
@@ -83,26 +213,54 @@ const COLOURED: &[(&str, &str, &str)] = &[
     ("scarf", "Scarf colour", "red scarf, white scarf"),
     ("apron", "Apron colour", "white apron, black apron"),
     ("vest", "Vest colour", "black vest, brown vest"),
-    ("cardigan", "Cardigan colour", "grey cardigan, white cardigan"),
+    (
+        "cardigan",
+        "Cardigan colour",
+        "grey cardigan, white cardigan",
+    ),
     ("pants", "Trouser colour", "black pants, white pants"),
     ("hat", "Hat colour", "black hat, white hat"),
     ("choker", "Choker colour", "black choker, blue choker"),
     ("bikini", "Bikini colour", "white bikini, black bikini"),
-    ("swimsuit", "Swimsuit colour", "black swimsuit, blue swimsuit"),
+    (
+        "swimsuit",
+        "Swimsuit colour",
+        "black swimsuit, blue swimsuit",
+    ),
     ("panties", "Panty colour", "white panties, black panties"),
     ("bra", "Bra colour", "white bra, black bra"),
     ("leotard", "Leotard colour", "black leotard, white leotard"),
     ("coat", "Coat colour", "black coat, white coat"),
     ("sweater", "Sweater colour", "white sweater, brown sweater"),
     ("hoodie", "Hoodie colour", "black hoodie, grey hoodie"),
-    ("shorts", "Shorts colour", "black shorts, denim shorts colours"),
-    ("pantyhose", "Pantyhose colour", "black pantyhose, white pantyhose"),
+    (
+        "shorts",
+        "Shorts colour",
+        "black shorts, denim shorts colours",
+    ),
+    (
+        "pantyhose",
+        "Pantyhose colour",
+        "black pantyhose, white pantyhose",
+    ),
     ("nails", "Nail colour", "black nails, red nails"),
     ("wings", "Wing colour", "black wings, white wings"),
     ("horns", "Horn colour", "black horns, white horns"),
-    ("feathers", "Feather colour", "blue feathers, gradient feathers"),
-    ("background", "Background colour", "white background, blue background"),
-    ("theme", "Colour theme", "monochrome themes — blue theme, pink theme"),
+    (
+        "feathers",
+        "Feather colour",
+        "blue feathers, gradient feathers",
+    ),
+    (
+        "background",
+        "Background colour",
+        "white background, blue background",
+    ),
+    (
+        "theme",
+        "Colour theme",
+        "monochrome themes — blue theme, pink theme",
+    ),
 ];
 
 const OTHERS: &[FacetDef] = &[
@@ -147,9 +305,16 @@ const OTHERS: &[FacetDef] = &[
         hint: "dark skin, pale skin, dark-skinned female",
         pattern: None,
         extra: &[
-            "dark skin", "very dark skin", "pale skin", "tan", "tanned skin",
-            "dark-skinned female", "dark-skinned male", "light-skinned female",
-            "light-skinned male", "shiny skin",
+            "dark skin",
+            "very dark skin",
+            "pale skin",
+            "tan",
+            "tanned skin",
+            "dark-skinned female",
+            "dark-skinned male",
+            "light-skinned female",
+            "light-skinned male",
+            "shiny skin",
         ],
     },
     FacetDef {
@@ -158,8 +323,18 @@ const OTHERS: &[FacetDef] = &[
         hint: "1girl, 2girls, multiple girls, solo",
         pattern: None,
         extra: &[
-            "solo", "1girl", "2girls", "3girls", "4girls", "5girls", "6+girls",
-            "multiple girls", "1boy", "2boys", "3boys", "multiple boys",
+            "solo",
+            "1girl",
+            "2girls",
+            "3girls",
+            "4girls",
+            "5girls",
+            "6+girls",
+            "multiple girls",
+            "1boy",
+            "2boys",
+            "3boys",
+            "multiple boys",
         ],
     },
     FacetDef {
@@ -168,13 +343,39 @@ const OTHERS: &[FacetDef] = &[
         hint: "twintails, ponytail, braid, bun, bob cut",
         pattern: None,
         extra: &[
-            "twintails", "short twintails", "low twintails", "high ponytail",
-            "ponytail", "side ponytail", "twin braids", "single braid", "braid",
-            "braided ponytail", "crown braid", "side braid", "french braid",
-            "hair bun", "double bun", "single hair bun", "braided bun", "cone hair bun",
-            "bob cut", "hime cut", "drill hair", "twin drills", "wavy hair",
-            "curly hair", "straight hair", "messy hair", "hair down", "hair up",
-            "one side up", "two side up", "half updo", "ahoge", "sidelocks",
+            "twintails",
+            "short twintails",
+            "low twintails",
+            "high ponytail",
+            "ponytail",
+            "side ponytail",
+            "twin braids",
+            "single braid",
+            "braid",
+            "braided ponytail",
+            "crown braid",
+            "side braid",
+            "french braid",
+            "hair bun",
+            "double bun",
+            "single hair bun",
+            "braided bun",
+            "cone hair bun",
+            "bob cut",
+            "hime cut",
+            "drill hair",
+            "twin drills",
+            "wavy hair",
+            "curly hair",
+            "straight hair",
+            "messy hair",
+            "hair down",
+            "hair up",
+            "one side up",
+            "two side up",
+            "half updo",
+            "ahoge",
+            "sidelocks",
         ],
     },
 ];
@@ -234,7 +435,12 @@ pub fn slot_token(facet_id: &str) -> String {
 }
 
 const MULTICOLOUR_MARKERS: &[&str] = &[
-    "multicolored", "two-tone", "gradient", "rainbow", "streaked", "split-color",
+    "multicolored",
+    "two-tone",
+    "gradient",
+    "rainbow",
+    "streaked",
+    "split-color",
     "colored inner",
 ];
 
@@ -313,7 +519,13 @@ mod tests {
 
     #[test]
     fn ordinary_tags_belong_to_no_facet() {
-        for tag in ["outdoors", "sitting", "school uniform", "smile", "holding cup"] {
+        for tag in [
+            "outdoors",
+            "sitting",
+            "school uniform",
+            "smile",
+            "holding cup",
+        ] {
             assert_eq!(facet_of(tag), None, "{tag}");
         }
     }
@@ -337,8 +549,14 @@ mod tests {
     #[test]
     fn a_colour_splits_off_its_head_noun() {
         assert_eq!(split_colour("blonde hair"), Some(("blonde", "hair")));
-        assert_eq!(split_colour("light blue eyes"), Some(("light blue", "eyes")));
-        assert_eq!(split_colour("dark grey thighhighs"), Some(("dark grey", "thighhighs")));
+        assert_eq!(
+            split_colour("light blue eyes"),
+            Some(("light blue", "eyes"))
+        );
+        assert_eq!(
+            split_colour("dark grey thighhighs"),
+            Some(("dark grey", "thighhighs"))
+        );
     }
 
     #[test]
@@ -353,7 +571,13 @@ mod tests {
     fn hues_are_told_apart_from_the_words_that_only_occupy_the_slot() {
         assert!(is_hue_word("blue"));
         assert!(is_hue_word("light brown"));
-        for marker in ["multicolored", "two-tone", "gradient", "rainbow", "split-color"] {
+        for marker in [
+            "multicolored",
+            "two-tone",
+            "gradient",
+            "rainbow",
+            "split-color",
+        ] {
             assert!(is_multicolour_marker(marker), "{marker}");
             assert!(!is_hue_word(marker), "{marker}");
         }
@@ -367,7 +591,12 @@ mod tests {
         let words = colour_words();
         assert_eq!(words.len(), COLOURS.len());
         for pair in words.windows(2) {
-            assert!(pair[0].len() >= pair[1].len(), "{:?} before {:?}", pair[0], pair[1]);
+            assert!(
+                pair[0].len() >= pair[1].len(),
+                "{:?} before {:?}",
+                pair[0],
+                pair[1]
+            );
         }
         let pos = |w: &str| words.iter().position(|x| *x == w).unwrap();
         assert!(pos("light blue") < pos("blue"));

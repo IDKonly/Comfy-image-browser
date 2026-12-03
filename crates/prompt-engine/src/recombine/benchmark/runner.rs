@@ -74,8 +74,7 @@ pub fn read_queue_prompts_with_source(
                 .iter()
                 .find(|(k, _)| k == "prompt")
                 .map(|(_, v)| v.as_str())?;
-            let graph: serde_json::Value =
-                serde_json::from_str(&sanitize_comfy_json(raw)).ok()?;
+            let graph: serde_json::Value = serde_json::from_str(&sanitize_comfy_json(raw)).ok()?;
             let text = graph
                 .as_object()?
                 .values()
@@ -113,10 +112,7 @@ pub fn read_queue_prompts(folder: &str, sample: usize) -> Vec<SourcePrompt> {
 }
 
 /// Read everything the options point at using an injected [`MetadataSource`].
-pub fn load_inputs_with_source(
-    options: &BuildOptions,
-    metadata: &dyn MetadataSource,
-) -> Inputs {
+pub fn load_inputs_with_source(options: &BuildOptions, metadata: &dyn MetadataSource) -> Inputs {
     let set = WildcardSet::load(Path::new(&options.wildcard_dir));
     let (sampled, missing_wildcards) = wildsample::sample_prompts(
         &set,
@@ -232,7 +228,9 @@ fn prepare(
         .collect();
     let tags: Vec<PlacedTag> = decompose(&written, dict)
         .placed()
-        .filter(|t| t.assignment.component != Component::Quality && !exclude.contains(&t.normalized))
+        .filter(|t| {
+            t.assignment.component != Component::Quality && !exclude.contains(&t.normalized)
+        })
         .cloned()
         .collect();
     if tags.len() < MIN_TAGS {

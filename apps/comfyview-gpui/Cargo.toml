@@ -15,7 +15,6 @@ gpui-kit = "0.11.0"
 # Image decode + SIMD resize + GPU texture upload pipeline (Item 3)
 image = "0.25.9"
 fast_image_resize = { version = "6.2.0", features = ["image", "rayon"] }
-rayon = "1.11.0"
 
 # Async HTTP server coexistence: smol (GPUI) + tokio + axum (Item 4)
 tokio = { version = "1.49.0", features = ["full"] }
@@ -29,7 +28,6 @@ rfd = "0.18.0"
 raw-window-handle = "0.6"
 
 # Diagnostics, layout & text utilities
-chrono = "0.4"
 dirs = "6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

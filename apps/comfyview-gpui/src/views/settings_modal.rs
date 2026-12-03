@@ -223,7 +223,10 @@ pub fn add_authorized_folder_dedup(folders: &mut Vec<String>, candidate: &str) -
         return None;
     }
     let key = norm.to_lowercase();
-    if folders.iter().any(|f| normalize_folder_scope(f).to_lowercase() == key) {
+    if folders
+        .iter()
+        .any(|f| normalize_folder_scope(f).to_lowercase() == key)
+    {
         return None;
     }
     folders.push(norm.clone());
@@ -278,10 +281,7 @@ pub fn capture_shortcut_key(
     Some(canonical)
 }
 
-pub fn capture_shortcut_keystroke(
-    keystroke: &Keystroke,
-    is_composing: bool,
-) -> Option<String> {
+pub fn capture_shortcut_keystroke(keystroke: &Keystroke, is_composing: bool) -> Option<String> {
     let m = &keystroke.modifiers;
     capture_shortcut_key(
         &keystroke.key,
@@ -291,9 +291,7 @@ pub fn capture_shortcut_keystroke(
 }
 
 /// Build the 10 ordered shortcut rows with display labels and conflict / `'r'`-shadow hints.
-pub fn shortcut_rows(
-    shortcuts: &ShortcutsConfig,
-) -> Vec<(ShortcutSlot, String, Option<String>)> {
+pub fn shortcut_rows(shortcuts: &ShortcutsConfig) -> Vec<(ShortcutSlot, String, Option<String>)> {
     let notes = shortcuts.analyze_conflicts();
     SHORTCUT_PRIORITY
         .iter()
@@ -306,28 +304,15 @@ pub fn shortcut_rows(
 }
 
 /// Optional host hooks supplied by Wave 3 `main.rs` when opening [`SettingsModal`].
+#[derive(Default)]
 pub struct SettingsModalOptions {
     pub tokio_rt: Option<Arc<AppTokioRuntime>>,
     pub mobile_status_tx: Option<async_channel::Sender<MobileServerStatus>>,
     pub mobile_server_error: Option<String>,
     pub auto_classify_on_scan: bool,
-    pub on_auto_classify_on_scan_change: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    pub on_auto_classify_on_scan_change: Option<crate::views::BoolWindowCallback>,
     pub ime_active_flag: Option<Arc<AtomicBool>>,
     pub hwnd: Option<isize>,
-}
-
-impl Default for SettingsModalOptions {
-    fn default() -> Self {
-        Self {
-            tokio_rt: None,
-            mobile_status_tx: None,
-            mobile_server_error: None,
-            auto_classify_on_scan: false,
-            on_auto_classify_on_scan_change: None,
-            ime_active_flag: None,
-            hwnd: None,
-        }
-    }
 }
 
 pub struct SettingsModalController {
@@ -335,7 +320,7 @@ pub struct SettingsModalController {
     sink: ActionSink,
     tokio_rt: Option<Arc<AppTokioRuntime>>,
     mobile_status_tx: Option<async_channel::Sender<MobileServerStatus>>,
-    on_auto_classify_change: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    on_auto_classify_change: Option<crate::views::BoolWindowCallback>,
     ime_active_flag: Option<Arc<AtomicBool>>,
     hwnd: Option<isize>,
 
@@ -460,16 +445,15 @@ impl SettingsModalController {
         }
 
         let mut subs = Vec::new();
-        subs.push(cx.subscribe(
-            &cache_slider,
-            |this: &mut Self, _, ev: &SliderEvent, cx| {
+        subs.push(
+            cx.subscribe(&cache_slider, |this: &mut Self, _, ev: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = ev {
                     let n = (val.start().round() as usize).clamp(1, 20);
                     this.draft.viewer.image_cache_size = n;
                     cx.notify();
                 }
-            },
-        ));
+            }),
+        );
         subs.push(cx.subscribe(
             &nas_remote_root_select,
             |this: &mut Self, _, ev: &SelectEvent<SearchableVec<String>>, cx| {
@@ -516,7 +500,13 @@ impl SettingsModalController {
         }
     }
 
-    fn emit_toast(&self, message: impl Into<String>, level: ToastLevel, window: &mut Window, cx: &mut App) {
+    fn emit_toast(
+        &self,
+        message: impl Into<String>,
+        level: ToastLevel,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         (self.sink)(
             ShellViewAction::ShowToast {
                 message: message.into(),
@@ -566,13 +556,22 @@ impl SettingsModalController {
                 let current = self.draft.mobile_server.port;
                 self.port_input
                     .update(cx, |s, cx| s.set_value(current.to_string(), window, cx));
-                self.emit_toast(format!("{err}; keeping {current}"), ToastLevel::Error, window, cx);
+                self.emit_toast(
+                    format!("{err}; keeping {current}"),
+                    ToastLevel::Error,
+                    window,
+                    cx,
+                );
                 false
             }
         }
     }
 
-    fn persist_non_secret_settings(&mut self, window: &mut Window, cx: &mut App) -> Result<(), String> {
+    fn persist_non_secret_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), String> {
         self.draft.viewer.shortcuts = self.shortcuts.to_core();
         metadata::set_graph_metadata_fallback(self.draft.viewer.graph_metadata_fallback);
         // Preserve any `last_folder`, `session`, and `migrated_sources` written externally
@@ -599,7 +598,7 @@ impl SettingsModalController {
         }
         (self.sink)(
             ShellViewAction::SaveSettings {
-                settings: saved,
+                settings: Box::new(saved),
                 mobile_password: None,
                 nas_token: None,
             },
@@ -611,7 +610,11 @@ impl SettingsModalController {
 
     fn save_nas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.sync_nas_inputs_into_form(cx);
-        match save_nas_config_to_store(&self.services.settings, &self.services.secrets, &self.nas_form) {
+        match save_nas_config_to_store(
+            &self.services.settings,
+            &self.services.secrets,
+            &self.nas_form,
+        ) {
             Ok(saved) => {
                 self.nas_saved = saved.clone();
                 self.nas_form = saved.clone();
@@ -750,8 +753,14 @@ impl SettingsModalController {
                                 ("Manual sync success".to_string(), ToastLevel::Success, None)
                             }
                         }
-                        Ok(Err(err)) => (format!("Sync failed: {err}"), ToastLevel::Error, Some(err)),
-                        Err(err) => (format!("Sync failed: {err}"), ToastLevel::Error, Some(err.to_string())),
+                        Ok(Err(err)) => {
+                            (format!("Sync failed: {err}"), ToastLevel::Error, Some(err))
+                        }
+                        Err(err) => (
+                            format!("Sync failed: {err}"),
+                            ToastLevel::Error,
+                            Some(err.to_string()),
+                        ),
                     };
                     let _ = weak.update(cx, |this, cx| {
                         this.sync_error = err_opt.clone();
@@ -759,7 +768,10 @@ impl SettingsModalController {
                         cx.notify();
                     });
                     sink(
-                        ShellViewAction::ShowToast { message: msg, level },
+                        ShellViewAction::ShowToast {
+                            message: msg,
+                            level,
+                        },
                         window,
                         cx,
                     );
@@ -807,8 +819,7 @@ impl SettingsModalController {
                                         sel.set_selected_value(&current_sel, window, cx);
                                     }
                                 });
-                                this.nas_status =
-                                    Some((true, format!("Connected — {joined}")));
+                                this.nas_status = Some((true, format!("Connected — {joined}")));
                             }
                             Ok(Err(err)) => {
                                 this.nas_status = Some((false, err));
@@ -874,7 +885,9 @@ impl SettingsModalController {
                                     let _ = cx.update(|window, cx| {
                                         let _ = weak2.update(cx, |this, cx| match res {
                                             Ok(Ok(_)) => this.emit_toast(
-                                                format!("Successfully indexed library folder: {folder}"),
+                                                format!(
+                                                    "Successfully indexed library folder: {folder}"
+                                                ),
                                                 ToastLevel::Success,
                                                 window,
                                                 cx,
@@ -911,8 +924,7 @@ impl SettingsModalController {
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let picked =
-                win32_shell::open_folder_dialog_with_parent(&parent, "NAS folder on this PC")
-                    .await;
+                win32_shell::open_folder_dialog_with_parent(&parent, "NAS folder on this PC").await;
             let Some(path) = picked else {
                 return;
             };
@@ -948,7 +960,12 @@ impl SettingsModalController {
             return;
         };
         self.syncing_folders = true;
-        self.emit_toast("Indexing all library folders...", ToastLevel::Info, window, cx);
+        self.emit_toast(
+            "Indexing all library folders...",
+            ToastLevel::Info,
+            window,
+            cx,
+        );
         cx.notify();
 
         let db = Arc::clone(&self.services.db);
@@ -1044,7 +1061,12 @@ impl SettingsModalController {
         });
     }
 
-    fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(slot) = self.capturing_shortcut else {
             return;
         };
@@ -2040,7 +2062,9 @@ pub fn open_settings_modal(
             .centered()
             .close_button(true)
             .overlay_closable(false)
-            .on_ok(move |_, window, cx| ctrl_ok.update(cx, |this, cx| this.attempt_save_and_close(window, cx)))
+            .on_ok(move |_, window, cx| {
+                ctrl_ok.update(cx, |this, cx| this.attempt_save_and_close(window, cx))
+            })
             .on_cancel(move |_, window, cx| {
                 ctrl_cancel.update(cx, |this, cx| this.attempt_save_and_close(window, cx))
             })
@@ -2054,9 +2078,8 @@ pub fn open_settings_modal(
                             .primary()
                             .label("Save & Close")
                             .on_click(move |_, window, cx| {
-                                let can_close = ctrl_save.update(cx, |this, cx| {
-                                    this.attempt_save_and_close(window, cx)
-                                });
+                                let can_close = ctrl_save
+                                    .update(cx, |this, cx| this.attempt_save_and_close(window, cx));
                                 if can_close {
                                     window.close_dialog(cx);
                                 }
@@ -2144,7 +2167,10 @@ mod tests {
         save_mobile_password_to_store(&secrets, Some(&auth), "super-secret-mob").unwrap();
         assert!(auth.is_set());
         assert_eq!(
-            secrets.get_secret(ENTRY_MOBILE_PASSWORD).unwrap().as_deref(),
+            secrets
+                .get_secret(ENTRY_MOBILE_PASSWORD)
+                .unwrap()
+                .as_deref(),
             Some("super-secret-mob")
         );
 
@@ -2181,21 +2207,35 @@ mod tests {
         assert_eq!(capture_shortcut_key("Enter", false, false), None);
         assert_eq!(capture_shortcut_key("Backspace", false, false), None);
 
-        assert_eq!(capture_shortcut_key("space", false, false).as_deref(), Some(" "));
+        assert_eq!(
+            capture_shortcut_key("space", false, false).as_deref(),
+            Some(" ")
+        );
         assert_eq!(
             capture_shortcut_key("right", false, false).as_deref(),
             Some("ArrowRight")
         );
-        assert_eq!(capture_shortcut_key("R", false, false).as_deref(), Some("r"));
+        assert_eq!(
+            capture_shortcut_key("R", false, false).as_deref(),
+            Some("r")
+        );
 
-        let mut cfg = ShortcutsConfig::default();
-        cfg.keep = "r".to_string();
-        cfg.search = "k".to_string();
+        let cfg = ShortcutsConfig {
+            keep: "r".to_string(),
+            search: "k".to_string(),
+            ..Default::default()
+        };
         let rows = shortcut_rows(&cfg);
         assert_eq!(rows.len(), 10);
-        let triage_row = rows.iter().find(|(s, _, _)| *s == ShortcutSlot::Peaking).unwrap();
+        let triage_row = rows
+            .iter()
+            .find(|(s, _, _)| *s == ShortcutSlot::Peaking)
+            .unwrap();
         assert_eq!(triage_row.0.label(), "Triage View");
-        let keep_row = rows.iter().find(|(s, _, _)| *s == ShortcutSlot::Keep).unwrap();
+        let keep_row = rows
+            .iter()
+            .find(|(s, _, _)| *s == ShortcutSlot::Keep)
+            .unwrap();
         assert!(keep_row
             .2
             .as_deref()

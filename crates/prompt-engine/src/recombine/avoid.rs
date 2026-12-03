@@ -88,7 +88,11 @@ pub fn from_filter(
     let excepted: BTreeSet<String> = bans.exceptions.into_iter().collect();
     let total = library.len().max(1) as f64;
     let reach = |hit: &dyn Fn(&str) -> bool| {
-        library.iter().filter(|tags| tags.iter().any(|t| hit(t))).count() as f64 / total
+        library
+            .iter()
+            .filter(|tags| tags.iter().any(|t| hit(t)))
+            .count() as f64
+            / total
     };
 
     let mut out = Avoided::default();
@@ -166,11 +170,10 @@ mod tests {
     fn library() -> Vec<BTreeSet<String>> {
         let mut out = Vec::new();
         for i in 0..200 {
-            let mut tags: BTreeSet<String> =
-                ["1girl", "solo", "shirt", "long hair", "hair ribbon"]
-                    .iter()
-                    .map(|t| t.to_string())
-                    .collect();
+            let mut tags: BTreeSet<String> = ["1girl", "solo", "shirt", "long hair", "hair ribbon"]
+                .iter()
+                .map(|t| t.to_string())
+                .collect();
             tags.insert(if i % 2 == 0 { "outdoors" } else { "skirt" }.to_string());
             if i == 0 {
                 tags.insert("censored".into());

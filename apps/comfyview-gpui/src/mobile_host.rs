@@ -198,7 +198,10 @@ mod tests {
         assert_eq!(mob.port, 5123);
         assert!(!mob.local_only);
         assert_eq!(mob.authorized_folders, vec!["C:/art".to_string()]);
-        assert_eq!(effective_mobile_recents(&app_settings), vec!["C:/art/set1".to_string()]);
+        assert_eq!(
+            effective_mobile_recents(&app_settings),
+            vec!["C:/art/set1".to_string()]
+        );
 
         app_settings.mobile_server.share_recent_folders = Some(false);
         assert!(effective_mobile_recents(&app_settings).is_empty());
@@ -213,7 +216,9 @@ mod tests {
         let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 60, 255]));
         img.save(&img_path).unwrap();
 
-        let db = Arc::new(DbState::with(DB::open(&dir.path().join("test.db")).unwrap()));
+        let db = Arc::new(DbState::with(
+            DB::open(&dir.path().join("test.db")).unwrap(),
+        ));
         let norm_img = comfy_core::normalize_path(&img_path.to_string_lossy());
         let norm_folder = comfy_core::normalize_folder_scope(&folder.to_string_lossy());
 

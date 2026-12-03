@@ -119,7 +119,10 @@ pub fn parent_server_path(path: &str) -> String {
         return String::new();
     };
     let parent = &clean[..idx];
-    if parent.len() == 2 && parent.as_bytes()[0].is_ascii_alphabetic() && parent.as_bytes()[1] == b':' {
+    if parent.len() == 2
+        && parent.as_bytes()[0].is_ascii_alphabetic()
+        && parent.as_bytes()[1] == b':'
+    {
         format!("{parent}/")
     } else if parent.is_empty() && path.starts_with('/') {
         "/".to_string()
@@ -649,9 +652,16 @@ impl NasMoveDialogController {
         let sink = Rc::clone(&self.sink);
 
         match self.tokio_rt.spawn_on_tokio(async move {
-            nas_client::nas_move(db, open_root, paths, target_for_task, delete_local, move |p| {
-                let _ = prog_tx.try_send(p);
-            })
+            nas_client::nas_move(
+                db,
+                open_root,
+                paths,
+                target_for_task,
+                delete_local,
+                move |p| {
+                    let _ = prog_tx.try_send(p);
+                },
+            )
             .await
         }) {
             Ok(join) => {
@@ -670,8 +680,7 @@ impl NasMoveDialogController {
                                 let had_failures = !move_res.failed.is_empty();
                                 let _ = weak_done.update(cx, |this, cx| {
                                     this.model.progress = None;
-                                    this.model.last_result_summary =
-                                        Some((summary.clone(), level));
+                                    this.model.last_result_summary = Some((summary.clone(), level));
                                     cx.notify();
                                 });
                                 sink(
@@ -1055,7 +1064,15 @@ pub fn open_nas_move_dialog(
 ) -> Entity<NasMoveDialogController> {
     let count = source_paths.len();
     let controller = cx.new(|cx| {
-        NasMoveDialogController::new(services, sink, tokio_rt, source_paths, open_root, window, cx)
+        NasMoveDialogController::new(
+            services,
+            sink,
+            tokio_rt,
+            source_paths,
+            open_root,
+            window,
+            cx,
+        )
     });
     let initial_focus = Cell::new(true);
 
@@ -1121,7 +1138,10 @@ mod tests {
     #[test]
     fn dialog_nas_move_at_root_guard_blocks_going_above_root() {
         let mut model = NasMoveModel::new(vec!["C:/a.png".into()], None, "", false);
-        model.apply_roots(Ok(vec!["/images".into(), "/archive".into()]), "/images/day1");
+        model.apply_roots(
+            Ok(vec!["/images".into(), "/archive".into()]),
+            "/images/day1",
+        );
         assert_eq!(model.folder.as_deref(), Some("/images/day1"));
         assert!(!model.at_root());
 
@@ -1144,39 +1164,41 @@ mod tests {
 
     #[test]
     fn dialog_nas_move_delete_local_guard_and_path_seeding() {
-        let mut lib = LibraryViewModel::default();
-        lib.images = vec![
-            ImageItemDto {
-                path: "C:/out/1.png".into(),
-                name: "1.png".into(),
-                mtime: 1,
-                size: 10,
-                width: 64,
-                height: 64,
-                batch_key: 1,
-            },
-            ImageItemDto {
-                path: "C:/out/2.png".into(),
-                name: "2.png".into(),
-                mtime: 2,
-                size: 10,
-                width: 64,
-                height: 64,
-                batch_key: 1,
-            },
-            ImageItemDto {
-                path: "C:/out/3.png".into(),
-                name: "3.png".into(),
-                mtime: 3,
-                size: 10,
-                width: 64,
-                height: 64,
-                batch_key: 2,
-            },
-        ];
-        lib.current_index = 2;
-        lib.batch_range = Some((0, 1));
-        lib.view_mode = ViewMode::Batch;
+        let mut lib = LibraryViewModel {
+            images: vec![
+                ImageItemDto {
+                    path: "C:/out/1.png".into(),
+                    name: "1.png".into(),
+                    mtime: 1,
+                    size: 10,
+                    width: 64,
+                    height: 64,
+                    batch_key: 1,
+                },
+                ImageItemDto {
+                    path: "C:/out/2.png".into(),
+                    name: "2.png".into(),
+                    mtime: 2,
+                    size: 10,
+                    width: 64,
+                    height: 64,
+                    batch_key: 1,
+                },
+                ImageItemDto {
+                    path: "C:/out/3.png".into(),
+                    name: "3.png".into(),
+                    mtime: 3,
+                    size: 10,
+                    width: 64,
+                    height: 64,
+                    batch_key: 2,
+                },
+            ],
+            current_index: 2,
+            batch_range: Some((0, 1)),
+            view_mode: ViewMode::Batch,
+            ..Default::default()
+        };
         assert_eq!(
             resolve_nas_move_paths(&lib),
             vec!["C:/out/1.png", "C:/out/2.png"]
@@ -1298,7 +1320,8 @@ mod tests {
         let wh = cx.open_window(gpui_kit::size(px(640.), px(520.)), {
             let core = Arc::clone(&core);
             let tokio_rt = Arc::clone(&tokio_rt);
-            let mock_dyn: Arc<dyn NasBrowserClient> = Arc::clone(&mock) as Arc<dyn NasBrowserClient>;
+            let mock_dyn: Arc<dyn NasBrowserClient> =
+                Arc::clone(&mock) as Arc<dyn NasBrowserClient>;
             move |window, cx| {
                 let ctrl = cx.new(|cx| {
                     NasMoveDialogController::new_with_client(
@@ -1379,7 +1402,10 @@ mod tests {
             );
         });
         let recorded = mock.calls.lock().unwrap().clone();
-        assert_eq!(recorded, vec!["/images".to_string(), "/archive".to_string()]);
+        assert_eq!(
+            recorded,
+            vec!["/images".to_string(), "/archive".to_string()]
+        );
     }
 
     #[test]
@@ -1395,9 +1421,6 @@ mod tests {
         let msg = model.fail_start("runtime shut down");
         assert!(!model.is_busy());
         assert_eq!(msg, "Move to NAS failed: runtime shut down");
-        assert_eq!(
-            model.last_result_summary,
-            Some((msg, ToastLevel::Error))
-        );
+        assert_eq!(model.last_result_summary, Some((msg, ToastLevel::Error)));
     }
 }

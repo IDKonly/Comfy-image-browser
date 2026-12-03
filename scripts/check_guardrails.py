@@ -534,7 +534,8 @@ def check_python_ast(repo_root: Path | None = None) -> list[str]:
     return errors
 
 
-def check_entry_configs() -> list[str]:
+def check_entry_configs(repo_root: Path | None = None) -> list[str]:
+    base_root = repo_root if repo_root is not None else REPO_ROOT
     errors: list[str] = []
     forbidden_patterns = (
         re.compile(r"\./src-tauri\b"),
@@ -543,7 +544,7 @@ def check_entry_configs() -> list[str]:
         re.compile(r"\btauri\s+(?:dev|build)\b"),
     )
 
-    cargo_toml = REPO_ROOT / "Cargo.toml"
+    cargo_toml = base_root / "Cargo.toml"
     if cargo_toml.is_file():
         text = cargo_toml.read_text(encoding="utf-8", errors="replace")
         text_no_exclude = re.sub(
@@ -556,16 +557,16 @@ def check_entry_configs() -> list[str]:
                 )
 
     for retired in ("src", "src-tauri", "archive", "package.json", "node_modules"):
-        if (REPO_ROOT / retired).exists():
+        if (base_root / retired).exists():
             errors.append(
                 f"[config] Retired legacy path exists at repo root: {retired}"
             )
 
     targets: list[Path] = [
-        REPO_ROOT / "run.bat",
-        REPO_ROOT / "build.bat",
+        base_root / "run.bat",
+        base_root / "build.bat",
     ]
-    wf_dir = REPO_ROOT / ".github" / "workflows"
+    wf_dir = base_root / ".github" / "workflows"
     if wf_dir.is_dir():
         targets.extend(sorted(wf_dir.glob("*.yml")))
         targets.extend(sorted(wf_dir.glob("*.yaml")))
@@ -573,12 +574,18 @@ def check_entry_configs() -> list[str]:
     for cfg in targets:
         if not cfg.is_file():
             continue
-        rel = cfg.relative_to(REPO_ROOT).as_posix()
+        rel = cfg.relative_to(base_root).as_posix()
         text = cfg.read_text(encoding="utf-8", errors="replace")
         for pat in forbidden_patterns:
             if pat.search(text):
                 errors.append(
                     f"[config] {rel} contains unarchived Tauri reference matching {pat.pattern}"
+                )
+        if rel == ".github/workflows/release.yml" and "--locked" in text:
+            m = re.search(r'(?m)^\s*file_pattern\s*:\s*["\']?([^"\'\r\n]+)["\']?', text)
+            if m and "Cargo.toml" in m.group(1) and "Cargo.lock" not in m.group(1):
+                errors.append(
+                    f"[config] {rel} commits bumped Cargo.toml without Cargo.lock while building with --locked"
                 )
     return errors
 

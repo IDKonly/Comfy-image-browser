@@ -705,9 +705,8 @@ impl AiComposerController {
         });
 
         let mut subs = Vec::new();
-        subs.push(cx.subscribe(
-            &count_slider,
-            |this: &mut Self, _, ev: &SliderEvent, cx| {
+        subs.push(
+            cx.subscribe(&count_slider, |this: &mut Self, _, ev: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = ev {
                     let next = ((val.start() / 10.0).round() as usize * 10).clamp(10, 2000);
                     if this.cfg.count != next {
@@ -716,8 +715,8 @@ impl AiComposerController {
                         cx.notify();
                     }
                 }
-            },
-        ));
+            }),
+        );
         subs.push(cx.subscribe(
             &pair_share_slider,
             |this: &mut Self, _, ev: &SliderEvent, cx| {
@@ -751,7 +750,10 @@ impl AiComposerController {
             &character_input,
             window,
             |this: &mut Self, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let val = inp.read(cx).value().to_string();
                     if this.cfg.character != val {
                         this.cfg.character = val;
@@ -764,7 +766,10 @@ impl AiComposerController {
             &must_input,
             window,
             |this: &mut Self, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let val = inp.read(cx).value().to_string();
                     if this.cfg.must != val {
                         this.cfg.must = val;
@@ -777,7 +782,10 @@ impl AiComposerController {
             &ban_input,
             window,
             |this: &mut Self, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let val = inp.read(cx).value().to_string();
                     if this.cfg.ban != val {
                         this.cfg.ban = val;
@@ -791,7 +799,10 @@ impl AiComposerController {
             &boost_input,
             window,
             |this: &mut Self, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let val = inp.read(cx).value().to_string();
                     if this.cfg.boost != val {
                         this.cfg.boost = val;
@@ -803,32 +814,33 @@ impl AiComposerController {
         subs.push(cx.subscribe_in(
             &comfy_url_input,
             window,
-            |this: &mut Self, inp, ev: &InputEvent, _, cx| {
-                match ev {
-                    InputEvent::Change => {
-                        let val = inp.read(cx).value().to_string();
-                        if this.cfg.comfy_url != val {
-                            this.cfg.comfy_url = val;
-                            this.schedule_settings_patch(cx);
-                        }
+            |this: &mut Self, inp, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.comfy_url != val {
+                        this.cfg.comfy_url = val;
+                        this.schedule_settings_patch(cx);
                     }
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                        let val = inp.read(cx).value().to_string();
-                        if this.cfg.comfy_url != val {
-                            this.cfg.comfy_url = val;
-                            this.schedule_settings_patch(cx);
-                        }
-                        this.refresh_comfy_status(cx);
-                    }
-                    _ => {}
                 }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.comfy_url != val {
+                        this.cfg.comfy_url = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                    this.refresh_comfy_status(cx);
+                }
+                _ => {}
             },
         ));
         subs.push(cx.subscribe_in(
             &comfy_template_input,
             window,
             |this: &mut Self, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let val = inp.read(cx).value().to_string();
                     if this.cfg.comfy_template != val {
                         this.cfg.comfy_template = val;
@@ -841,7 +853,10 @@ impl AiComposerController {
             &comfy_subfolder_input,
             window,
             |this: &mut Self, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let val = inp.read(cx).value().to_string();
                     if this.cfg.comfy_subfolder != val {
                         this.cfg.comfy_subfolder = val;
@@ -1636,8 +1651,10 @@ impl AiComposerController {
         let service_status = self.current_service();
         let service_monitor = Arc::clone(&service_status);
         let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
-            let (st_res, mon_res) =
-                tokio::join!(service_status.retrain_status(), service_monitor.monitor_snapshot());
+            let (st_res, mon_res) = tokio::join!(
+                service_status.retrain_status(),
+                service_monitor.monitor_snapshot()
+            );
             (st_res, mon_res)
         }) else {
             self.status_loading = false;
@@ -1790,9 +1807,7 @@ impl AiComposerController {
                     match recv_res {
                         Ok(Ok(val)) => {
                             let parsed = extract_retrain_report(&val);
-                            let promoted = parsed
-                                .as_ref()
-                                .is_some_and(|r| r.status == "promoted");
+                            let promoted = parsed.as_ref().is_some_and(|r| r.status == "promoted");
                             this.retrain_report = parsed;
                             sink(
                                 ShellViewAction::ShowToast {
@@ -1895,9 +1910,10 @@ impl AiComposerController {
         cx.notify();
 
         let service = self.current_service();
-        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
-            service.retrain_rollback(&snapshot_name).await
-        }) else {
+        let Ok(rx) = self
+            .tokio_rt
+            .spawn_tokio_result(async move { service.retrain_rollback(&snapshot_name).await })
+        else {
             self.rolling_back = false;
             self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
             cx.notify();
@@ -3036,44 +3052,38 @@ impl AiComposerController {
                 );
             }
         } else {
-            monitor_card = monitor_card.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child(if self.status_loading {
+            monitor_card =
+                monitor_card.child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
+                    if self.status_loading {
                         "Collecting monitor snapshot…"
                     } else {
                         "No monitor snapshot yet."
-                    }),
-            );
+                    },
+                ));
         }
         col = col.child(monitor_card);
 
         // 3. Sorted Folders Checklist
-        let mut folders_section = div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child("SORTED FOLDERS (KEEP / PASS / TRASH)"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Central _Keep & tag screening always auto-included"),
-                    ),
-            );
+        let mut folders_section = div().flex().flex_col().gap_1p5().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("SORTED FOLDERS (KEEP / PASS / TRASH)"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("Central _Keep & tag screening always auto-included"),
+                ),
+        );
 
         let mut folders_list = div()
             .id("ai-composer-sorted-folders")
@@ -3106,16 +3116,14 @@ impl AiComposerController {
                                         .xsmall()
                                         .checked(f.done)
                                         .label(f.label.clone())
-                                        .on_change(cx.listener(
-                                            move |this, _, window, cx| {
-                                                this.toggle_sorted_folder(
-                                                    path.clone(),
-                                                    next_done,
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
+                                        .on_change(cx.listener(move |this, _, window, cx| {
+                                            this.toggle_sorted_folder(
+                                                path.clone(),
+                                                next_done,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
                                 ),
                             )
                             .child(
@@ -3132,16 +3140,14 @@ impl AiComposerController {
                 }
             }
             _ => {
-                folders_list = folders_list.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child(if self.status_loading {
+                folders_list =
+                    folders_list.child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
+                        if self.status_loading {
                             "Scanning output folders…"
                         } else {
                             "No sorted candidate folders found."
-                        }),
-                );
+                        },
+                    ));
             }
         }
         folders_section = folders_section.child(folders_list);
@@ -3174,10 +3180,11 @@ impl AiComposerController {
                             .child("Device"),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Select::new(&self.retrain_device_select).small().disabled(self.is_gpu_busy())),
+                        div().flex_1().min_w_0().child(
+                            Select::new(&self.retrain_device_select)
+                                .small()
+                                .disabled(self.is_gpu_busy()),
+                        ),
                     )
                     .child(
                         Button::new("ai-composer-retrain-run")
@@ -3322,17 +3329,13 @@ impl AiComposerController {
         }
 
         // 6. Snapshots & Rollback
-        let mut snaps_section = div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child("SNAPSHOTS & ROLLBACK"),
-            );
+        let mut snaps_section = div().flex().flex_col().gap_1p5().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child("SNAPSHOTS & ROLLBACK"),
+        );
 
         match self.retrain_status.as_ref().map(|s| &s.snapshots) {
             Some(snaps) if !snaps.is_empty() => {
@@ -3486,9 +3489,7 @@ impl Render for AiComposerController {
                         .label("Copy")
                         .on_click(cx.listener(|this, _, window, cx| {
                             let n = this.lines.len();
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                this.lines.join("\n"),
-                            ));
+                            cx.write_to_clipboard(ClipboardItem::new_string(this.lines.join("\n")));
                             this.emit_toast(
                                 format!("Copied {n} prompt(s)"),
                                 ToastLevel::Success,
@@ -3560,15 +3561,17 @@ mod tests {
     #[test]
     fn ai_composer_ml_status_no_spawn_and_shutdown_hook_runs_on_tokio() {
         let dir = tempdir().unwrap();
-        let mut base_cfg = ComposerConfig::default();
-        base_cfg.app_data_dir = dir.path().to_path_buf();
-        base_cfg.python_override = Some(
-            dir.path()
-                .join("nonexistent_python_binary.exe")
-                .to_string_lossy()
-                .into_owned(),
-        );
-        base_cfg.query_gpu_in_monitor = false;
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            python_override: Some(
+                dir.path()
+                    .join("nonexistent_python_binary.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
 
         let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
         let mut rt = AppTokioRuntime::new().expect("create AppTokioRuntime");
@@ -3623,13 +3626,15 @@ mod tests {
         assert_eq!(parse_comfy_size("1152X896"), (Some(1152), Some(896)));
         assert_eq!(parse_comfy_size(" 1024 x 1024 "), (Some(1024), Some(1024)));
 
-        let mut wf = WorkshopFilter::default();
-        wf.exact_match = vec![
-            "glasses".to_string(),
-            "blue_eyes".to_string(),
-            "hatsune miku".to_string(),
-        ];
-        wf.exceptions = vec!["blue eyes".to_string()];
+        let wf = WorkshopFilter {
+            exact_match: vec![
+                "glasses".to_string(),
+                "blue_eyes".to_string(),
+                "hatsune miku".to_string(),
+            ],
+            exceptions: vec!["blue eyes".to_string()],
+            ..Default::default()
+        };
 
         // Workshop toggle OFF: only explicit bans apply.
         let off = effective_ban_preview(false, &wf, "furry, glasses");
@@ -3700,10 +3705,7 @@ mod tests {
         let s2 = shared.get_or_create("C:/venv/py", Some(&rt));
         assert!(!Arc::ptr_eq(&s1, &s2));
         assert_eq!(shared.current_python_key().as_deref(), Some("C:/venv/py"));
-        assert_eq!(
-            s2.config().python_override.as_deref(),
-            Some("C:/venv/py")
-        );
+        assert_eq!(s2.config().python_override.as_deref(), Some("C:/venv/py"));
     }
 
     #[test]
@@ -3746,10 +3748,7 @@ mod tests {
         shared_service: Arc<SharedAiComposerService>,
         toast_log: Rc<std::cell::RefCell<Vec<(String, ToastLevel)>>>,
         cx: &mut gpui_kit::TestAppContext,
-    ) -> (
-        gpui_kit::VisualTestContext,
-        Entity<AiComposerController>,
-    ) {
+    ) -> (gpui_kit::VisualTestContext, Entity<AiComposerController>) {
         struct Harness {
             ctrl: Entity<AiComposerController>,
         }
@@ -3791,10 +3790,12 @@ mod tests {
             .update(|cx| {
                 gpui_kit::open_window(
                     gpui_kit::WindowOptions {
-                        window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                            gpui_kit::point(px(0.), px(0.)),
-                            gpui_kit::size(px(1080.), px(760.)),
-                        ))),
+                        window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                            gpui_kit::Bounds::new(
+                                gpui_kit::point(px(0.), px(0.)),
+                                gpui_kit::size(px(1080.), px(760.)),
+                            ),
+                        )),
                         ..Default::default()
                     },
                     cx,
@@ -4016,7 +4017,10 @@ for line in sys.stdin:
             vcx.run_until_parked();
             std::thread::sleep(Duration::from_millis(15));
         }
-        assert!(started_marker.exists(), "mock ML worker should start lora_produce");
+        assert!(
+            started_marker.exists(),
+            "mock ML worker should start lora_produce"
+        );
         assert_eq!(ml_client.in_flight_count(), 1);
 
         // (a) & (c): `cancel_active_run` enters `cancelling` synchronously, and any immediate
@@ -4112,7 +4116,10 @@ for line in sys.stdin:
             }
             std::thread::sleep(Duration::from_millis(15));
         }
-        assert!(unload_marker.exists(), "unload_vram RPC should execute after cancel");
+        assert!(
+            unload_marker.exists(),
+            "unload_vram RPC should execute after cancel"
+        );
         assert!(
             toasts
                 .borrow()

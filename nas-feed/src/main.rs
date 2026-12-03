@@ -98,8 +98,7 @@ async fn shutdown_signal() {
     };
     #[cfg(unix)]
     let term = async {
-        if let Ok(mut s) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         {
             s.recv().await;
         }
@@ -141,20 +140,21 @@ fn main() {
         }
     };
 
-    let state: mobile_core::SharedState = Arc::new(Mutex::new(mobile_core::GlobalMobileState::new(
-        mobile_core::MobileServerSettings {
-            enabled: true,
-            port: cfg.port,
-            local_only: false,
-            authorized_folders: cfg.roots.clone(),
-            nsfw_tags: cfg.nsfw_tags.clone(),
-        },
-        mobile_core::MobileState {
-            recent_folders: Vec::new(),
-            authorized_folders: cfg.roots.clone(),
-        },
-        Some(host),
-    )));
+    let state: mobile_core::SharedState =
+        Arc::new(Mutex::new(mobile_core::GlobalMobileState::new(
+            mobile_core::MobileServerSettings {
+                enabled: true,
+                port: cfg.port,
+                local_only: false,
+                authorized_folders: cfg.roots.clone(),
+                nsfw_tags: cfg.nsfw_tags.clone(),
+            },
+            mobile_core::MobileState {
+                recent_folders: Vec::new(),
+                authorized_folders: cfg.roots.clone(),
+            },
+            Some(host),
+        )));
 
     let uploads = Router::new()
         .route("/api/upload", post(upload::upload_handler))
@@ -204,7 +204,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, http::{Request, StatusCode}};
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
     use tower::ServiceExt;
 
     #[tokio::test]

@@ -172,6 +172,7 @@ fn expand_facet_slots(lines: Vec<String>, abstractor: Option<&Abstractor>) -> Ve
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn generate_wildcards(
     db_state: Option<&DbState>,
     metadata: &dyn MetadataSource,
@@ -228,7 +229,8 @@ pub fn generate_wildcards(
         if filter.use_enhanced {
             return (None, None);
         }
-        let meta: Option<ImageMetadata> = metadata.read_metadata(Path::new(path)).ok().map(Into::into);
+        let meta: Option<ImageMetadata> =
+            metadata.read_metadata(Path::new(path)).ok().map(Into::into);
         let p = meta.as_ref().and_then(|m| m.prompt.clone());
         (p, meta)
     };
@@ -270,7 +272,10 @@ pub fn generate_wildcards(
         }
 
         tracker.finish();
-        return Ok(expand_facet_slots(dedup_lines(ordered), abstractor.as_ref()));
+        return Ok(expand_facet_slots(
+            dedup_lines(ordered),
+            abstractor.as_ref(),
+        ));
     }
 
     let results: Vec<(String, Option<String>, Option<ImageMetadata>)> = paths
@@ -434,21 +439,20 @@ pub fn compare_tags(
         })
         .collect();
 
-    let comparison_results: Vec<(String, Option<String>, Option<ImageMetadata>)> =
-        comparison_paths
-            .par_iter()
-            .map(|path| {
-                let key = comfy_core::normalize_path(path).to_lowercase();
-                if let Some(p) = db_prompts.get(&key) {
-                    (path.clone(), Some(p.clone()), None)
-                } else {
-                    let meta: Option<ImageMetadata> =
-                        metadata.read_metadata(Path::new(path)).ok().map(Into::into);
-                    let p = meta.as_ref().and_then(|m| m.prompt.clone());
-                    (path.clone(), p, meta)
-                }
-            })
-            .collect();
+    let comparison_results: Vec<(String, Option<String>, Option<ImageMetadata>)> = comparison_paths
+        .par_iter()
+        .map(|path| {
+            let key = comfy_core::normalize_path(path).to_lowercase();
+            if let Some(p) = db_prompts.get(&key) {
+                (path.clone(), Some(p.clone()), None)
+            } else {
+                let meta: Option<ImageMetadata> =
+                    metadata.read_metadata(Path::new(path)).ok().map(Into::into);
+                let p = meta.as_ref().and_then(|m| m.prompt.clone());
+                (path.clone(), p, meta)
+            }
+        })
+        .collect();
 
     let mut newly_parsed: Vec<(String, Option<ImageMetadata>)> = target_results
         .iter()
@@ -525,14 +529,19 @@ pub fn compare_tags(
             tracker.tick();
         }
         tracker.finish();
-        return Ok(expand_facet_slots(dedup_lines(ordered), abstractor.as_ref()));
+        return Ok(expand_facet_slots(
+            dedup_lines(ordered),
+            abstractor.as_ref(),
+        ));
     }
 
     let mut target_tags_sets: Vec<HashSet<String>> = target_results
         .into_iter()
         .map(|(_, prompt_opt, _)| {
             let tags = if let Some(prompt) = prompt_opt {
-                split_prompt_tags(&prompt).into_iter().collect::<HashSet<_>>()
+                split_prompt_tags(&prompt)
+                    .into_iter()
+                    .collect::<HashSet<_>>()
             } else {
                 HashSet::new()
             };
@@ -544,7 +553,9 @@ pub fn compare_tags(
     let text_target_sets: Vec<HashSet<String>> = target_prompts
         .par_iter()
         .map(|prompt| {
-            let tags = split_prompt_tags(prompt).into_iter().collect::<HashSet<_>>();
+            let tags = split_prompt_tags(prompt)
+                .into_iter()
+                .collect::<HashSet<_>>();
             tracker.tick();
             tags
         })
@@ -558,9 +569,7 @@ pub fn compare_tags(
             let diff: HashSet<_> = s.difference(&comparison_tags).cloned().collect();
             apply_filters(diff, filter, ctx)
         })
-        .filter(|s| {
-            !s.is_empty() && (filter.min_tags == 0 || s.len() >= filter.min_tags as usize)
-        })
+        .filter(|s| !s.is_empty() && (filter.min_tags == 0 || s.len() >= filter.min_tags as usize))
         .collect();
 
     if filter.simple_mode {
@@ -640,10 +649,7 @@ pub fn pipeline_save_file(path: &Path, content: &str) -> Result<(), String> {
 }
 
 pub(crate) fn atomic_write_text(target: &Path, content: &str) -> Result<(), String> {
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("out");
+    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("out");
     let temp = target.with_file_name(format!(".{file_name}.{}.part", std::process::id()));
     std::fs::write(&temp, content).map_err(|e| e.to_string())?;
     std::fs::rename(&temp, target).map_err(|e| {
@@ -655,8 +661,10 @@ pub(crate) fn atomic_write_text(target: &Path, content: &str) -> Result<(), Stri
 pub fn filter_file_name(name: &str) -> Result<&str, String> {
     use std::path::Component;
     let mut parts = Path::new(name).components();
-    let plain = matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None))
-        && !name.contains(['/', '\\', ':']);
+    let plain = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) && !name.contains(['/', '\\', ':']);
     if !plain || !name.to_ascii_lowercase().ends_with(".txt") {
         return Err(format!("Not a filter list name: {name:?}"));
     }
@@ -789,7 +797,8 @@ mod tests {
             ..WildcardFilter::default()
         };
         let events = Mutex::new(Vec::<f64>::new());
-        let progress = FnProgress::new(|_: &str, pct: f64, _: &str| events.lock().unwrap().push(pct));
+        let progress =
+            FnProgress::new(|_: &str, pct: f64, _: &str| events.lock().unwrap().push(pct));
         let targets = vec![
             "zebra, 1girl, apple, solo".to_string(),
             "mango, 1girl, banana".to_string(),
@@ -822,7 +831,10 @@ mod tests {
     fn save_and_load_filter_file_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         save_filter_file(dir.path(), "custom.txt", "tag1\ntag2").unwrap();
-        assert_eq!(load_filter_file(dir.path(), "custom.txt").unwrap(), "tag1\ntag2");
+        assert_eq!(
+            load_filter_file(dir.path(), "custom.txt").unwrap(),
+            "tag1\ntag2"
+        );
         assert!(load_filter_file(dir.path(), "../escape.txt").is_err());
     }
 

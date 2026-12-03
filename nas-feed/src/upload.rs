@@ -137,10 +137,7 @@ fn publish(part: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
             }
         }
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Other,
-        "no free file name",
-    ))
+    Err(std::io::Error::other("no free file name"))
 }
 
 pub async fn upload_handler(
@@ -218,7 +215,11 @@ pub async fn upload_handler(
     if stream_ended && expected.is_some_and(|n| n != head.len() as u64) {
         return err(
             StatusCode::BAD_REQUEST,
-            format!("Upload incomplete: {} of {} bytes", head.len(), expected.unwrap()),
+            format!(
+                "Upload incomplete: {} of {} bytes",
+                head.len(),
+                expected.unwrap()
+            ),
         );
     }
 
@@ -307,7 +308,8 @@ where
 
     if !stream_ended {
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| (StatusCode::BAD_REQUEST, format!("Upload failed: {}", e)))?;
+            let chunk =
+                chunk.map_err(|e| (StatusCode::BAD_REQUEST, format!("Upload failed: {}", e)))?;
             written = written.saturating_add(chunk.len() as u64);
             if written > MAX_UPLOAD {
                 return Err((StatusCode::PAYLOAD_TOO_LARGE, "File too large".into()));
@@ -366,17 +368,36 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("photos");
         std::fs::create_dir_all(&root).unwrap();
-        let roots = vec![root.to_string_lossy().to_string()];
+        let roots = [root.to_string_lossy().to_string()];
         let resolved_roots = mobile_core::resolve_roots(roots.iter());
 
         let sub = root.join("2026").join("oct");
-        let resolved_sub = validate_target_folder_precheck(sub.to_str().unwrap(), &resolved_roots).unwrap();
-        assert_eq!(resolved_sub, root.canonicalize().unwrap().join("2026").join("oct"));
-        assert!(!sub.exists(), "precheck must not create directories on disk");
+        let resolved_sub =
+            validate_target_folder_precheck(sub.to_str().unwrap(), &resolved_roots).unwrap();
+        assert_eq!(
+            resolved_sub,
+            root.canonicalize().unwrap().join("2026").join("oct")
+        );
+        assert!(
+            !sub.exists(),
+            "precheck must not create directories on disk"
+        );
 
-        assert!(validate_target_folder_precheck(root.join("../elsewhere").to_str().unwrap(), &resolved_roots).is_err());
-        assert!(validate_target_folder_precheck(tmp.path().join("other").to_str().unwrap(), &resolved_roots).is_err());
-        assert!(validate_target_folder_precheck(root.join("_Trash").to_str().unwrap(), &resolved_roots).is_err());
+        assert!(validate_target_folder_precheck(
+            root.join("../elsewhere").to_str().unwrap(),
+            &resolved_roots
+        )
+        .is_err());
+        assert!(validate_target_folder_precheck(
+            tmp.path().join("other").to_str().unwrap(),
+            &resolved_roots
+        )
+        .is_err());
+        assert!(validate_target_folder_precheck(
+            root.join("_Trash").to_str().unwrap(),
+            &resolved_roots
+        )
+        .is_err());
         assert!(validate_target_folder_precheck("relative/path", &resolved_roots).is_err());
     }
 
@@ -415,7 +436,10 @@ mod tests {
         let req_big = axum::http::Request::builder()
             .method("POST")
             .uri(format!("/api/upload?folder={q_dir}&name=big.png"))
-            .header(axum::http::header::CONTENT_LENGTH, (MAX_UPLOAD + 1).to_string())
+            .header(
+                axum::http::header::CONTENT_LENGTH,
+                (MAX_UPLOAD + 1).to_string(),
+            )
             .body(Body::empty())
             .unwrap();
         let res_big = app.clone().oneshot(req_big).await.unwrap();
@@ -457,7 +481,10 @@ mod tests {
         let req_ok = axum::http::Request::builder()
             .method("POST")
             .uri(format!("/api/upload?folder={q_dir}&name=ok.png"))
-            .header(axum::http::header::CONTENT_LENGTH, png_bytes.len().to_string())
+            .header(
+                axum::http::header::CONTENT_LENGTH,
+                png_bytes.len().to_string(),
+            )
             .body(Body::from(png_bytes.clone()))
             .unwrap();
         let res_ok = app.oneshot(req_ok).await.unwrap();

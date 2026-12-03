@@ -95,7 +95,10 @@ pub fn list_images(folder: &Path, recursive: bool) -> Vec<Listed> {
     out
 }
 
-pub async fn list_handler(State(ctx): State<Arc<AssistCtx>>, Query(q): Query<ListQuery>) -> Response {
+pub async fn list_handler(
+    State(ctx): State<Arc<AssistCtx>>,
+    Query(q): Query<ListQuery>,
+) -> Response {
     let folder = PathBuf::from(&q.folder);
     if !authorized(&ctx, &folder) {
         return (StatusCode::FORBIDDEN, "Access denied").into_response();
@@ -161,7 +164,11 @@ pub async fn meta_handler(
     if body.paths.len() > MAX_BATCH {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Too many paths").into_response();
     }
-    match per_path(ctx, body.paths, |p| comfy_core::metadata::read_metadata(p).ok()).await {
+    match per_path(ctx, body.paths, |p| {
+        comfy_core::metadata::read_metadata(p).ok()
+    })
+    .await
+    {
         Ok(v) => Json(v).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
@@ -232,11 +239,14 @@ pub fn subfolders(dir: &Path) -> Vec<FolderNode> {
             }
         })
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
-pub async fn tree_handler(State(ctx): State<Arc<AssistCtx>>, Query(q): Query<TreeQuery>) -> Response {
+pub async fn tree_handler(
+    State(ctx): State<Arc<AssistCtx>>,
+    Query(q): Query<TreeQuery>,
+) -> Response {
     let dir = PathBuf::from(&q.path);
     if !authorized(&ctx, &dir) {
         return (StatusCode::FORBIDDEN, "Access denied").into_response();
@@ -331,7 +341,10 @@ mod tests {
             flat.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
             ["a.png"]
         );
-        let mut deep: Vec<_> = list_images(root, true).into_iter().map(|l| l.name).collect();
+        let mut deep: Vec<_> = list_images(root, true)
+            .into_iter()
+            .map(|l| l.name)
+            .collect();
         deep.sort();
         assert_eq!(deep, ["a.png", "b.png", "c.png"]);
         let a = &flat[0];

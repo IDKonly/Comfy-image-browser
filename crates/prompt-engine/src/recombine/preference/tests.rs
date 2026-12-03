@@ -138,7 +138,10 @@ fn tags_that_never_arrive_apart_are_named_beside_each_other() {
     }
     let ledger = Ledger::build(rows);
     let effects = tag_effects(&ledger);
-    let found = effects.iter().find(|e| e.label == "leotard").expect("tested");
+    let found = effects
+        .iter()
+        .find(|e| e.label == "leotard")
+        .expect("tested");
     assert!(
         found.travels_with.contains(&"earclip".to_string())
             && found.travels_with.contains(&"grey sweater".to_string()),
@@ -195,7 +198,10 @@ fn an_interaction_separates_a_bad_pair_from_two_bad_tags() {
     let ledger = Ledger::build(rows);
     let found = interaction(&ledger, "nude", "bra").expect("all four cells are present");
     assert!((found.delta + 0.3).abs() < 0.05, "{:?}", found.delta);
-    assert!(found.high < 0.0, "the pair is worse than its parts: {found:?}");
+    assert!(
+        found.high < 0.0,
+        "the pair is worse than its parts: {found:?}"
+    );
 }
 
 #[test]
@@ -203,8 +209,16 @@ fn cached_baseline_conflicts_resolve_matches_uncached_verdicts() {
     let mut rows = Vec::new();
     for i in 0..120 {
         let mut tags = vec![
-            "1girl", "solo", "blue eyes", "blindfold", "outdoors", "day", "tree", "shirt",
-            "skirt", "smile",
+            "1girl",
+            "solo",
+            "blue eyes",
+            "blindfold",
+            "outdoors",
+            "day",
+            "tree",
+            "shirt",
+            "skirt",
+            "smile",
         ];
         if i % 2 == 0 {
             tags.push("nude");
@@ -285,8 +299,16 @@ fn a_rule_trial_pairs_a_real_conflict_with_the_same_prompt_resolved() {
     let mut rows = Vec::new();
     for i in 0..120 {
         let tags = vec![
-            "1girl", "solo", "blue eyes", "blindfold", "outdoors", "day", "tree", "shirt",
-            "skirt", "smile",
+            "1girl",
+            "solo",
+            "blue eyes",
+            "blindfold",
+            "outdoors",
+            "day",
+            "tree",
+            "shirt",
+            "skirt",
+            "smile",
         ];
         rows.push(obs(
             &format!("2026-01-01-{i:04}.png"),
@@ -297,7 +319,10 @@ fn a_rule_trial_pairs_a_real_conflict_with_the_same_prompt_resolved() {
     }
     let ledger = Ledger::build(rows);
     let cells = rule_trial(&ledger, "occlusion.eyes", 3, None);
-    assert!(!cells.is_empty(), "a blindfold beside an eye colour trips the eye rule");
+    assert!(
+        !cells.is_empty(),
+        "a blindfold beside an eye colour trips the eye rule"
+    );
     for block in cells.chunks(2) {
         assert_eq!(block[0].arm, Arm::Conflict);
         assert_eq!(block[1].arm, Arm::Resolved);
@@ -335,7 +360,11 @@ fn render_with(
             let draw = (fnv(&format!("{}|{r}", cell.id)) % 1000) as f64 / 1000.0;
             rows.push(from_prompt(
                 &format!("2026-02-01/_Keep/{}-{r}.png", cell.id),
-                if draw < rate { Verdict::Keep } else { Verdict::Drop },
+                if draw < rate {
+                    Verdict::Keep
+                } else {
+                    Verdict::Drop
+                },
                 &format!("{block}{}", cell.text),
                 "m".to_string(),
                 None,
@@ -371,16 +400,41 @@ fn a_round_reads_back_without_knowing_the_workflows_block() {
 
 pub(super) fn scenery(n: usize) -> Vec<Observation> {
     let hair = [
-        "black hair", "blonde hair", "red hair", "blue hair", "pink hair", "grey hair",
+        "black hair",
+        "blonde hair",
+        "red hair",
+        "blue hair",
+        "pink hair",
+        "grey hair",
         "brown hair",
     ];
     let where_ = [
-        "outdoors", "indoors", "beach", "classroom", "rooftop", "forest", "kitchen", "bedroom",
-        "park", "shrine", "cafe",
+        "outdoors",
+        "indoors",
+        "beach",
+        "classroom",
+        "rooftop",
+        "forest",
+        "kitchen",
+        "bedroom",
+        "park",
+        "shrine",
+        "cafe",
     ];
     let mood = [
-        "smile", "frown", "pout", "grin", "smirk", "blush", "sweatdrop", "surprised", "sleepy",
-        "serious", "wink", "laughing", "crying",
+        "smile",
+        "frown",
+        "pout",
+        "grin",
+        "smirk",
+        "blush",
+        "sweatdrop",
+        "surprised",
+        "sleepy",
+        "serious",
+        "wink",
+        "laughing",
+        "crying",
     ];
     let pose = ["standing", "sitting", "lying", "kneeling", "walking"];
     (0..n)
@@ -449,12 +503,7 @@ fn a_name_in_brackets_is_written_so_the_sampler_reads_it_as_a_name() {
             let mut tags: Vec<&str> = scene.tags.iter().map(String::as_str).collect();
             tags.push("mari (blue archive)");
             tags.push("alternate breast size (larger)");
-            obs(
-                &format!("2026-06-01-{i:04}.png"),
-                true,
-                "2026-06-01",
-                &tags,
-            )
+            obs(&format!("2026-06-01-{i:04}.png"), true, "2026-06-01", &tags)
         })
         .collect();
     let ledger = Ledger::build(rows);
@@ -466,7 +515,11 @@ fn a_name_in_brackets_is_written_so_the_sampler_reads_it_as_a_name() {
     };
     assert!(!trial.cells.is_empty());
     for cell in &trial.cells {
-        assert!(cell.text.contains(r"mari \(blue archive\)"), "{}", cell.text);
+        assert!(
+            cell.text.contains(r"mari \(blue archive\)"),
+            "{}",
+            cell.text
+        );
         assert!(
             cell.text.contains(r"alternate breast size \(larger\)"),
             "{}",
@@ -513,7 +566,11 @@ fn every_question_of_a_factorial_round_is_balanced_inside_every_block() {
             .filter(|t| !factor_tags.contains(t))
             .collect();
         scene.sort_unstable();
-        assert!(scenes_seen.insert(scene), "a scene came round twice: {}", cell.text);
+        assert!(
+            scenes_seen.insert(scene),
+            "a scene came round twice: {}",
+            cell.text
+        );
     }
 
     let mut columns: HashMap<&str, Vec<f64>> = HashMap::new();
@@ -560,14 +617,13 @@ fn every_question_of_a_factorial_round_is_balanced_inside_every_block() {
             let expected: HashSet<&str> = cell.factors.iter().map(String::as_str).collect();
             assert_eq!(added, expected, "{}", cell.text);
             for factor in &factors {
-                columns
-                    .entry(factor.id.as_str())
-                    .or_default()
-                    .push(if cell.factors.contains(&factor.id) {
+                columns.entry(factor.id.as_str()).or_default().push(
+                    if cell.factors.contains(&factor.id) {
                         1.0
                     } else {
                         -1.0
-                    });
+                    },
+                );
             }
         }
     }
@@ -608,7 +664,11 @@ pub(super) fn render_factorial(
             let draw = uniform(&format!("{}|{r}|salt", cell.id));
             rows.push(from_prompt(
                 &format!("2026-04-01/_Keep/{}-{r}.png", cell.id),
-                if draw < rate { Verdict::Keep } else { Verdict::Drop },
+                if draw < rate {
+                    Verdict::Keep
+                } else {
+                    Verdict::Drop
+                },
                 &cell.text,
                 "m".to_string(),
                 None,
@@ -642,7 +702,11 @@ fn a_factorial_round_recovers_every_effect_planted_in_it_at_once() {
             let mut rate: f64 = 0.55;
             rate += if has("no panties") { 0.20 } else { 0.0 };
             rate -= if has("thighhighs") { 0.10 } else { 0.0 };
-            rate -= if has("hat") && has("scarf") { 0.25 } else { 0.0 };
+            rate -= if has("hat") && has("scarf") {
+                0.25
+            } else {
+                0.0
+            };
             rate
         },
         2,
@@ -751,6 +815,9 @@ fn a_conflict_nobody_asked_about_still_turns_up_in_the_scan() {
         .map(|o| o.unit.as_str())
         .collect();
     assert_eq!(claims, vec![hidden.unit.as_str()], "{claims:?}");
-    let declared = found.iter().find(|o| o.unit == "headwear").expect("declared");
+    let declared = found
+        .iter()
+        .find(|o| o.unit == "headwear")
+        .expect("declared");
     assert!(declared.low < 0.0 && declared.high > 0.0, "{declared:?}");
 }

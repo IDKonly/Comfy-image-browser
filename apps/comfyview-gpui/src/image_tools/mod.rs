@@ -181,8 +181,7 @@ impl ImageToolsPanel {
     /// Returns `true` when consumed internally (blurring a focused input or clearing selected
     /// crop boxes), and `false` when the overlay closes (emitting `ShellViewAction::CloseOverlay`).
     pub fn has_open_popover(&self, cx: &App) -> bool {
-        self.active_tab == ImageToolTab::BatchCrop
-            && self.batch_crop.read(cx).has_open_popover(cx)
+        self.active_tab == ImageToolTab::BatchCrop && self.batch_crop.read(cx).has_open_popover(cx)
     }
 
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -290,13 +289,6 @@ impl Render for ImageToolsPanel {
             .flex_col()
             .bg(rgb(theme::SOLID_CANVAS))
             .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(body),
-            )
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
     }
 }

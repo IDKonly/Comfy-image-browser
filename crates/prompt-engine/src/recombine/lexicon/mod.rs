@@ -262,13 +262,28 @@ pub fn assign(tag: &str, dict: Option<&TagDict>) -> Assignment {
     // 0 — generator syntax and quality boosters. Both are pure string tests, so they fire
     // whether or not a dictionary is installed.
     if utils::is_prompt_syntax_token(tag) || tagdict::QUALITY_TAGS.contains(&tag) {
-        return Assignment::new(Component::Quality, Region::None, Role::None, Source::Quality);
+        return Assignment::new(
+            Component::Quality,
+            Region::None,
+            Role::None,
+            Source::Quality,
+        );
     }
     if tag.starts_with('@') {
-        return Assignment::new(Component::Quality, Region::None, Role::None, Source::Quality);
+        return Assignment::new(
+            Component::Quality,
+            Region::None,
+            Role::None,
+            Source::Quality,
+        );
     }
     if tag.starts_with('(') && tag.ends_with(')') {
-        return Assignment::new(Component::Quality, Region::None, Role::None, Source::Quality);
+        return Assignment::new(
+            Component::Quality,
+            Region::None,
+            Role::None,
+            Source::Quality,
+        );
     }
 
     // 1 — heads that lie.
@@ -309,7 +324,12 @@ pub fn assign(tag: &str, dict: Option<&TagDict>) -> Assignment {
 
     // 4 — morphology.
     if rules::is_head_count(tag) {
-        return Assignment::new(Component::Cast, Region::None, Role::None, Source::Morphology);
+        return Assignment::new(
+            Component::Cast,
+            Region::None,
+            Role::None,
+            Source::Morphology,
+        );
     }
     if rules::is_species_person(tag) {
         return Assignment::new(
@@ -324,7 +344,12 @@ pub fn assign(tag: &str, dict: Option<&TagDict>) -> Assignment {
         return Assignment::new(Component::Pose, *region, Role::Detail, Source::Morphology);
     }
     if rules::ACTION_GERUNDS.contains(&first) {
-        return Assignment::new(Component::Action, Region::Hands, Role::Detail, Source::Morphology);
+        return Assignment::new(
+            Component::Action,
+            Region::Hands,
+            Role::Detail,
+            Source::Morphology,
+        );
     }
     if let Some((_, component)) = rules::PAREN_QUALIFIERS
         .iter()
@@ -333,7 +358,12 @@ pub fn assign(tag: &str, dict: Option<&TagDict>) -> Assignment {
         return Assignment::new(*component, Region::None, Role::None, Source::Morphology);
     }
     if rules::EXPOSURE_SUFFIXES.iter().any(|s| tag.ends_with(s)) {
-        return Assignment::new(Component::Exposure, Region::Whole, Role::State, Source::Morphology);
+        return Assignment::new(
+            Component::Exposure,
+            Region::Whole,
+            Role::State,
+            Source::Morphology,
+        );
     }
 
     // 5 — what facets.rs and identity.rs already know.
@@ -358,14 +388,22 @@ pub fn assign(tag: &str, dict: Option<&TagDict>) -> Assignment {
                     Source::Dict,
                 );
             }
-            TagCategory::Artist | TagCategory::Meta | TagCategory::Quality | TagCategory::Syntax => {
+            TagCategory::Artist
+            | TagCategory::Meta
+            | TagCategory::Quality
+            | TagCategory::Syntax => {
                 return Assignment::new(Component::Quality, Region::None, Role::None, Source::Dict);
             }
             _ => {}
         }
     }
 
-    Assignment::new(Component::Unclassified, Region::None, Role::None, Source::None)
+    Assignment::new(
+        Component::Unclassified,
+        Region::None,
+        Role::None,
+        Source::None,
+    )
 }
 
 #[cfg(test)]
@@ -410,8 +448,17 @@ mod tests {
     #[test]
     fn marks_belong_to_the_character_wherever_they_sit() {
         for tag in [
-            "scar on face", "scar on cheek", "scar across eye", "arm tattoo", "leg tattoo",
-            "whisker markings", "body markings", "stitches", "bandaid on face", "scar", "tattoo",
+            "scar on face",
+            "scar on cheek",
+            "scar across eye",
+            "arm tattoo",
+            "leg tattoo",
+            "whisker markings",
+            "body markings",
+            "stitches",
+            "bandaid on face",
+            "scar",
+            "tattoo",
             "prosthetic arm",
         ] {
             assert_eq!(of(tag).component, Component::Character, "{tag}");
@@ -440,8 +487,15 @@ mod tests {
     #[test]
     fn expression_vocabulary_is_positive_not_just_identitys_exceptions() {
         for tag in [
-            "smile", "blush", "closed eyes", "narrowed eyes", "tears", "ahegao",
-            "open mouth", "crying", "expressionless",
+            "smile",
+            "blush",
+            "closed eyes",
+            "narrowed eyes",
+            "tears",
+            "ahegao",
+            "open mouth",
+            "crying",
+            "expressionless",
         ] {
             assert_eq!(of(tag).component, Component::Expression, "{tag}");
         }
@@ -482,7 +536,14 @@ mod tests {
 
     #[test]
     fn string_rules_still_fire_with_no_dictionary() {
-        for tag in ["white shirt", "blonde hair", "1girl", "from above", "smile", "masterpiece"] {
+        for tag in [
+            "white shirt",
+            "blonde hair",
+            "1girl",
+            "from above",
+            "smile",
+            "masterpiece",
+        ] {
             assert_ne!(of(tag).component, Component::Unclassified, "{tag}");
         }
         assert_eq!(of("hatsune miku").component, Component::Unclassified);
@@ -493,7 +554,11 @@ mod tests {
         assert_eq!(of("masterpiece").component, Component::Quality);
         assert_eq!(of("best quality").component, Component::Quality);
         assert_eq!(of("<lora:foo:1.0>").component, Component::Quality);
-        assert_eq!(of("@shim 46").component, Component::Quality, "an Anima artist handle");
+        assert_eq!(
+            of("@shim 46").component,
+            Component::Quality,
+            "an Anima artist handle"
+        );
         assert_eq!(of("masterpiece").source, Source::Quality);
     }
 
@@ -508,10 +573,23 @@ mod tests {
     #[test]
     fn character_traits_move_with_the_character() {
         for tag in [
-            "crossed bangs", "bangs pinned back", "braid over shoulder", "bun with braided base",
-            "jitome", "shiny-skin", "alternate skin color", "mole on collarbone", "mole under mouth",
-            "mole beside eye", "blunt bangs", "very long hair", "tareme", "large breasts",
-            "red eyes", "jimiko", "mojo",
+            "crossed bangs",
+            "bangs pinned back",
+            "braid over shoulder",
+            "bun with braided base",
+            "jitome",
+            "shiny-skin",
+            "alternate skin color",
+            "mole on collarbone",
+            "mole under mouth",
+            "mole beside eye",
+            "blunt bangs",
+            "very long hair",
+            "tareme",
+            "large breasts",
+            "red eyes",
+            "jimiko",
+            "mojo",
         ] {
             assert_eq!(assign(tag, None).component, Component::Character, "{tag}");
         }
@@ -527,10 +605,17 @@ mod tests {
             assert!(eyes.contains(&expected), "{expected} missing from {eyes:?}");
         }
         for excluded in [
-            "eyepatch", "one eye closed", "wink", "sunglasses", "half-closed eyes",
+            "eyepatch",
+            "one eye closed",
+            "wink",
+            "sunglasses",
+            "half-closed eyes",
             "hair over one eye",
         ] {
-            assert!(!eyes.contains(&excluded), "{excluded} should not be an occluder");
+            assert!(
+                !eyes.contains(&excluded),
+                "{excluded} should not be an occluder"
+            );
         }
         assert!(!tags_marked(Region::Mouth, Role::Occluder).is_empty());
         assert!(tags_marked(Region::Feet, Role::Occluder).is_empty());

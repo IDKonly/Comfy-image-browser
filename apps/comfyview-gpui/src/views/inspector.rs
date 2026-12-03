@@ -10,8 +10,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, rgb, rgba, App, Context, Entity, Focusable as _, ParentElement, SharedString,
-    Styled, Window,
+    div, px, rgb, rgba, App, Context, Entity, Focusable as _, ParentElement, SharedString, Styled,
+    Window,
 };
 
 use comfy_core::db::DbState;
@@ -131,7 +131,8 @@ pub fn diff_enhancement(prompt: Option<&str>, enhanced: Option<&str>) -> Enhance
         return EnhancementDiff::default();
     };
 
-    let collect_content = |src: Option<&str>| -> (Vec<(String, String)>, HashMap<String, String>, Vec<String>) {
+    type CollectedContent = (Vec<(String, String)>, HashMap<String, String>, Vec<String>);
+    let collect_content = |src: Option<&str>| -> CollectedContent {
         let (tags, prose) = split_tags_from_prose(src.unwrap_or(""));
         let mut ordered = Vec::new();
         let mut map = HashMap::new();
@@ -200,7 +201,6 @@ pub fn build_danbooru_url(tags: &[String]) -> Option<String> {
 }
 
 /// Query up to 2 rarest non-syntax tags for `current_image_path` via `comfy_core::scanner::search_similar_impl`.
-#[allow(dead_code)]
 pub fn find_danbooru_tags_from_db(
     db: &DbState,
     auth_folders: &[String],
@@ -220,7 +220,6 @@ pub fn find_danbooru_tags_from_db(
 }
 
 /// Open an `http(s)://` URL in the user's default browser without blocking the UI thread.
-#[allow(dead_code)]
 pub fn open_external_url(url: &str) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Refusing to open non-HTTP URL".to_string());
@@ -260,7 +259,6 @@ pub fn format_file_size(bytes: u64) -> String {
 
 /// Persistent Inspector state owning the 3 [`SelectableTextState`] blocks (`positive_text`,
 /// `negative_text`, `raw_text`) and Similarity Search / Danbooru controls.
-#[allow(dead_code)]
 pub struct InspectorPanel {
     pub positive_text: Entity<SelectableTextState>,
     pub negative_text: Entity<SelectableTextState>,
@@ -276,7 +274,6 @@ pub struct InspectorPanel {
     on_action: ActionSink,
 }
 
-#[allow(dead_code)]
 impl InspectorPanel {
     pub fn new(on_action: ActionSink, cx: &mut Context<Self>) -> Self {
         let style = selectable_text_style_dark();
@@ -327,17 +324,24 @@ impl InspectorPanel {
         self.authorized_folders = authorized_folders;
         self.search_library_folders = search_library_folders;
 
-        let path_key = item.map(|i| format!("{}|{}", i.path, i.mtime)).unwrap_or_default();
+        let path_key = item
+            .map(|i| format!("{}|{}", i.path, i.mtime))
+            .unwrap_or_default();
         let pos = meta.and_then(|m| m.prompt.as_deref()).unwrap_or("");
-        let neg = meta.and_then(|m| m.negative_prompt.as_deref()).unwrap_or("");
+        let neg = meta
+            .and_then(|m| m.negative_prompt.as_deref())
+            .unwrap_or("");
         let raw = meta.map(|m| m.raw.as_str()).unwrap_or("");
         let full_key = format!("{path_key}|{}|{}|{}", pos.len(), neg.len(), raw.len());
 
         if full_key != self.last_synced_key {
             self.last_synced_key = full_key;
-            self.positive_text.update(cx, |s, cx| s.set_text(pos.to_string(), cx));
-            self.negative_text.update(cx, |s, cx| s.set_text(neg.to_string(), cx));
-            self.raw_text.update(cx, |s, cx| s.set_text(raw.to_string(), cx));
+            self.positive_text
+                .update(cx, |s, cx| s.set_text(pos.to_string(), cx));
+            self.negative_text
+                .update(cx, |s, cx| s.set_text(neg.to_string(), cx));
+            self.raw_text
+                .update(cx, |s, cx| s.set_text(raw.to_string(), cx));
             cx.notify();
         }
     }
@@ -582,8 +586,7 @@ impl InspectorPanel {
                                 .border_1()
                                 .border_color(rgba(BORDER_SUBTLE))
                                 .child(
-                                    SelectableTextElement::new(self.positive_text.clone())
-                                        .w_full(),
+                                    SelectableTextElement::new(self.positive_text.clone()).w_full(),
                                 ),
                         ),
                 );
@@ -691,11 +694,7 @@ impl InspectorPanel {
                         .icon(Icon::new(IconName::Copy))
                         .label("Copy full enhanced prompt")
                         .on_click(move |_, window, cx| {
-                            on_copy_enh(
-                                ShellViewAction::CopyText(enh_copy.clone()),
-                                window,
-                                cx,
-                            );
+                            on_copy_enh(ShellViewAction::CopyText(enh_copy.clone()), window, cx);
                         }),
                 );
 
@@ -716,15 +715,12 @@ impl InspectorPanel {
                                         .text_color(rgb(ACCENT_EMERALD_TEXT))
                                         .child("ADDED BY ENHANCER"),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child(SharedString::from(format!(
-                                            "{} → {} tags",
-                                            enhancement.input_count, enhancement.enhanced_count
-                                        ))),
-                                ),
+                                .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
+                                    SharedString::from(format!(
+                                        "{} → {} tags",
+                                        enhancement.input_count, enhancement.enhanced_count
+                                    )),
+                                )),
                         )
                         .child(enh_card),
                 );
@@ -774,8 +770,7 @@ impl InspectorPanel {
                                 .border_1()
                                 .border_color(rgba(BORDER_SUBTLE))
                                 .child(
-                                    SelectableTextElement::new(self.negative_text.clone())
-                                        .w_full(),
+                                    SelectableTextElement::new(self.negative_text.clone()).w_full(),
                                 ),
                         ),
                 );
@@ -959,15 +954,9 @@ impl InspectorPanel {
                                 .text_color(rgb(TEXT_SECONDARY))
                                 .child("MATCH RAREST TAGS"),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(ACCENT_BLUE_TEXT))
-                                .child(SharedString::from(format!(
-                                    "{} Tags",
-                                    self.similarity_num_tags
-                                ))),
-                        ),
+                        .child(div().text_xs().text_color(rgb(ACCENT_BLUE_TEXT)).child(
+                            SharedString::from(format!("{} Tags", self.similarity_num_tags)),
+                        )),
                 )
                 .child(count_chips)
                 .child(
@@ -1014,15 +1003,12 @@ impl InspectorPanel {
                 let sim_meta_d = sim_meta.clone();
 
                 sim_card = sim_card
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(ACCENT_GREEN_TEXT))
-                            .child(SharedString::from(format!(
-                                "Search Active · {} rarest tags",
-                                self.similarity_tags.len()
-                            ))),
-                    )
+                    .child(div().text_xs().text_color(rgb(ACCENT_GREEN_TEXT)).child(
+                        SharedString::from(format!(
+                            "Search Active · {} rarest tags",
+                            self.similarity_tags.len()
+                        )),
+                    ))
                     .child(matched_chips)
                     .child(
                         Button::new("inspector-sim-danbooru")
@@ -1046,11 +1032,7 @@ impl InspectorPanel {
                             .label("Clear Search")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_similarity_state(false, sim_num, Vec::new(), cx);
-                                (this.on_action)(
-                                    ShellViewAction::ClearSearchFilters,
-                                    window,
-                                    cx,
-                                );
+                                (this.on_action)(ShellViewAction::ClearSearchFilters, window, cx);
                             })),
                     );
             } else if !has_auth_folders {

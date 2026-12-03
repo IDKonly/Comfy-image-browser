@@ -14,10 +14,10 @@ use image::{
 use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use std::io::Cursor;
 
 pub use crate::elements::masonry_grid::{MasonryGrid, MasonryPrepaintState, TileQuickAction};
 pub use crate::elements::rgba_buffer_to_render_image;
@@ -222,7 +222,11 @@ impl MasonryLayout {
     }
 
     /// Visible indices expanded by `OVERSCAN_ROWS_ABOVE` and `OVERSCAN_ROWS_BELOW` times `col_width`.
-    pub fn visible_indices_with_overscan(&self, scroll_top: f32, viewport_height: f32) -> Vec<usize> {
+    pub fn visible_indices_with_overscan(
+        &self,
+        scroll_top: f32,
+        viewport_height: f32,
+    ) -> Vec<usize> {
         let top = scroll_top - OVERSCAN_ROWS_ABOVE * self.col_width;
         let bottom = scroll_top + viewport_height + OVERSCAN_ROWS_BELOW * self.col_width;
         self.visible_indices(top, bottom)
@@ -359,8 +363,12 @@ impl ScrollAnchorManager {
             .sticky_anchor
             .filter(|s| (current_scroll_top - s.last_reconciled_scroll).abs() <= 0.5)
         {
-            if let Some(b) = new_item_ids.iter().position(|&cand| cand == sticky.anchor_id) {
-                let preserved = (new_layout.y[b] + sticky.offset_within_tile).clamp(0.0, max_scroll);
+            if let Some(b) = new_item_ids
+                .iter()
+                .position(|&cand| cand == sticky.anchor_id)
+            {
+                let preserved =
+                    (new_layout.y[b] + sticky.offset_within_tile).clamp(0.0, max_scroll);
                 next_sticky = Some(StickyAnchor {
                     anchor_id: sticky.anchor_id,
                     offset_within_tile: sticky.offset_within_tile,
@@ -1052,9 +1060,7 @@ impl MasonryState {
             .items
             .iter()
             .enumerate()
-            .filter_map(|(i, it)| {
-                (it.checked || self.selected_indices.contains(&i)).then_some(i)
-            })
+            .filter_map(|(i, it)| (it.checked || self.selected_indices.contains(&i)).then_some(i))
             .collect();
         out.sort_unstable();
         out
@@ -1181,8 +1187,10 @@ pub struct MasonryBenchMetrics {
 pub fn process_memory_bytes() -> (u64, u64) {
     #[cfg(target_os = "windows")]
     unsafe {
-        let mut pmc = PROCESS_MEMORY_COUNTERS_EX::default();
-        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
         let handle = GetCurrentProcess();
         if GetProcessMemoryInfo(
             handle,
@@ -1256,7 +1264,11 @@ pub fn generate_synthetic_png_bytes(width: u32, height: u32, seed: u64) -> anyho
 }
 
 /// Generate encoded JPEG bytes for synthetic tile/benchmark decoding.
-pub fn generate_synthetic_jpeg_bytes(width: u32, height: u32, seed: u64) -> anyhow::Result<Vec<u8>> {
+pub fn generate_synthetic_jpeg_bytes(
+    width: u32,
+    height: u32,
+    seed: u64,
+) -> anyhow::Result<Vec<u8>> {
     let rgba = generate_rgba_pattern(width, height, seed);
     let rgb = image::DynamicImage::ImageRgba8(rgba).into_rgb8();
     let mut buf = Vec::new();
@@ -1569,7 +1581,11 @@ mod tests {
 
         // Verify RGBA -> BGRA swizzle (B=15 at index 0, G=30 at index 1, R=240 at index 2)
         let bytes = render_img.as_bytes(0).expect("frame 0 bytes");
-        assert!(bytes[0] < 30 && bytes[2] > 220, "expected BGRA order, got {:?}", &bytes[0..4]);
+        assert!(
+            bytes[0] < 30 && bytes[2] > 220,
+            "expected BGRA order, got {:?}",
+            &bytes[0..4]
+        );
         assert_eq!(bytes[3], 255);
 
         // Also test JPEG path
@@ -1653,7 +1669,10 @@ mod tests {
             let s = state.borrow();
             (
                 s.last_painted_count,
-                s.last_visible_indices.first().copied().unwrap_or(usize::MAX),
+                s.last_visible_indices
+                    .first()
+                    .copied()
+                    .unwrap_or(usize::MAX),
                 s.scroll_handle.offset().y,
             )
         };
@@ -1708,7 +1727,10 @@ mod tests {
             let s = state.borrow();
             (
                 s.last_painted_count,
-                s.last_visible_indices.first().copied().unwrap_or(usize::MAX),
+                s.last_visible_indices
+                    .first()
+                    .copied()
+                    .unwrap_or(usize::MAX),
                 s.scroll_handle.offset().y,
             )
         };
@@ -1732,9 +1754,11 @@ mod tests {
         let mut initial_imgs = Vec::new();
         for (i, item) in items.iter().take(4).enumerate() {
             let img = generate_solid_render_image(32, 32, [10 + i as u8, 50, 200, 255]);
-            state
-                .borrow_mut()
-                .insert_texture(item.texture_key(DEFAULT_TARGET_SIZE), img.clone(), None);
+            state.borrow_mut().insert_texture(
+                item.texture_key(DEFAULT_TARGET_SIZE),
+                img.clone(),
+                None,
+            );
             initial_imgs.push(img);
         }
 
@@ -1760,9 +1784,11 @@ mod tests {
         let mut retained_imgs = Vec::new();
         for (i, item) in items.iter().skip(4).take(4).enumerate() {
             let img = generate_solid_render_image(32, 32, [200, 80 + i as u8, 20, 255]);
-            state
-                .borrow_mut()
-                .insert_texture(item.texture_key(DEFAULT_TARGET_SIZE), img.clone(), None);
+            state.borrow_mut().insert_texture(
+                item.texture_key(DEFAULT_TARGET_SIZE),
+                img.clone(),
+                None,
+            );
             retained_imgs.push(img);
         }
         assert_eq!(state.borrow().texture_cache.eviction_count(), 4);
@@ -1818,8 +1844,14 @@ mod tests {
         labels.insert("C:/img/one.png".to_string(), SharedString::from("A"));
         labels.insert("C:/img/two.png".to_string(), SharedString::from("B"));
         state.set_compare_labels_by_path(&labels);
-        assert_eq!(state.compare_labels.get(&1).map(SharedString::as_ref), Some("A"));
-        assert_eq!(state.compare_labels.get(&2).map(SharedString::as_ref), Some("B"));
+        assert_eq!(
+            state.compare_labels.get(&1).map(SharedString::as_ref),
+            Some("A")
+        );
+        assert_eq!(
+            state.compare_labels.get(&2).map(SharedString::as_ref),
+            Some("B")
+        );
 
         // Triage mode clears follow_index for direct scroll control
         state.follow_index = Some(5);
@@ -1842,7 +1874,12 @@ mod tests {
         cx.update(gpui_kit::init);
 
         let items = generate_poc_items(4);
-        let state = Rc::new(RefCell::new(MasonryState::new(items, 2, 16, 4 * 1024 * 1024)));
+        let state = Rc::new(RefCell::new(MasonryState::new(
+            items,
+            2,
+            16,
+            4 * 1024 * 1024,
+        )));
         let recorded_action: Rc<RefCell<Option<(usize, TileQuickAction)>>> =
             Rc::new(RefCell::new(None));
         let recorded_ctx: Rc<RefCell<Option<usize>>> = Rc::new(RefCell::new(None));
@@ -1854,7 +1891,11 @@ mod tests {
         }
 
         impl Render for QuickActionTestView {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 let act_out = Rc::clone(&self.recorded_action);
                 let ctx_out = Rc::clone(&self.recorded_ctx);
                 MasonryGrid::new("quick-action-masonry", Rc::clone(&self.state))
@@ -1882,7 +1923,10 @@ mod tests {
 
         // Compute screen bounds of tile 0 and click its Keep quick-action pill
         let tile0_bounds = gpui_kit::Bounds::new(
-            point(px(state.borrow().layout.x[0]), px(state.borrow().layout.y[0])),
+            point(
+                px(state.borrow().layout.x[0]),
+                px(state.borrow().layout.y[0]),
+            ),
             gpui_kit::size(
                 px(state.borrow().layout.col_width),
                 px(state.borrow().layout.h[0]),
@@ -2008,9 +2052,7 @@ mod tests {
             height: 2,
             pixels: vec![
                 250, 10, 20, 255, // pixel 0: R=250, G=10, B=20, A=255
-                250, 10, 20, 255,
-                250, 10, 20, 255,
-                250, 10, 20, 255,
+                250, 10, 20, 255, 250, 10, 20, 255, 250, 10, 20, 255,
             ],
             cache_path: None,
         };

@@ -18,9 +18,7 @@ use comfy_core::nas_assist;
 
 use crate::elements::decode_full_res_render_image;
 use crate::elements::zoom_pan::{render_zoom_toolbar, ZoomPanState, ZoomPanViewer};
-use crate::theme::{
-    ACCENT_BLUE_TEXT, BORDER_DEFAULT, SOLID_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::theme::{ACCENT_BLUE_TEXT, BORDER_DEFAULT, SOLID_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::tokio_bridge::AppTokioRuntime;
 use crate::views::inspector::{is_inspector_visible, InspectorPanel};
 use crate::views::sidebar::SidebarPanel;
@@ -55,7 +53,6 @@ pub fn is_full_res_result_fresh(
 
 /// Async full-resolution image loader (`nas_assist::original` -> `tokio::fs::read` ->
 /// `decode_full_res_render_image` on `spawn_blocking`).
-#[allow(dead_code)]
 pub async fn load_full_res_image_async(
     path: String,
 ) -> Result<(Arc<RenderImage>, u32, u32, usize), String> {
@@ -82,7 +79,6 @@ pub async fn load_full_res_image_async(
 
 /// Spawn an async full-resolution load onto `tokio_rt` and commit to `zoom_state` only if
 /// both `generation_counter` and `zoom_state.image_id()` still match `path`.
-#[allow(dead_code)]
 pub fn spawn_full_res_image_load(
     tokio_rt: &AppTokioRuntime,
     generation_counter: Arc<AtomicU64>,
@@ -105,7 +101,7 @@ pub fn spawn_full_res_image_load(
         let Ok(res) = rx.await else {
             return;
         };
-        let _ = async_cx.update(|cx| {
+        async_cx.update(|cx| {
             let active_gen = generation_counter.load(Ordering::Acquire);
             let active_path = zoom_state.read(cx).image_id().to_string();
             if !is_full_res_result_fresh(active_gen, &active_path, generation, &path) {
@@ -124,7 +120,6 @@ pub fn spawn_full_res_image_load(
 
 /// Render the center `ZoomPanViewer` stage with zoom toolbar, edge `Prev`/`Next` chevrons,
 /// `Refine Tags` trigger, and bottom filename + MB pill.
-#[allow(dead_code)]
 pub fn render_single_stage(
     lib: &LibraryViewModel,
     folder_path: Option<&str>,
@@ -139,7 +134,7 @@ pub fn render_single_stage(
 
     let on_ctx = on_action.clone();
     let on_batch_crop_sink = on_action.clone();
-    let on_batch_crop: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+    let on_batch_crop: crate::elements::zoom_pan::BatchCropTrigger = Rc::new(move |window, cx| {
         on_batch_crop_sink(ShellViewAction::OpenBatchCropFromSingle, window, cx);
     });
     let on_prev = on_action.clone();
@@ -191,25 +186,21 @@ pub fn render_single_stage(
             )
             // Top-Right Refine Tags Trigger
             .child(
-                div()
-                    .absolute()
-                    .top(px(14.0))
-                    .right(px(16.0))
-                    .child(
-                        Button::new("single-refine-tags")
-                            .xsmall()
-                            .secondary()
-                            .icon(Icon::new(IconName::Search))
-                            .label("Refine Tags")
-                            .tooltip("Open Tag Refiner for this image")
-                            .on_click(move |_, window, cx| {
-                                on_refine(
-                                    ShellViewAction::OpenOverlay(ActiveOverlay::TagRefiner),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    ),
+                div().absolute().top(px(14.0)).right(px(16.0)).child(
+                    Button::new("single-refine-tags")
+                        .xsmall()
+                        .secondary()
+                        .icon(Icon::new(IconName::Search))
+                        .label("Refine Tags")
+                        .tooltip("Open Tag Refiner for this image")
+                        .on_click(move |_, window, cx| {
+                            on_refine(
+                                ShellViewAction::OpenOverlay(ActiveOverlay::TagRefiner),
+                                window,
+                                cx,
+                            );
+                        }),
+                ),
             )
             // Left Edge Prev Chevron
             .child(
@@ -303,7 +294,7 @@ pub fn render_single_stage(
 }
 
 /// Render the full `Single` view: Resizable Left `Sidebar` + Center `ZoomPanViewer` + Right `Inspector`.
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn render_single_view(
     lib: &LibraryViewModel,
     folder_path: Option<&str>,
@@ -341,8 +332,15 @@ pub fn render_single_view(
         .into_any_element();
 
     sidebar.update(cx, |sb, cx| {
-        sb.render_with_main_content("single-sidebar-split", lib, folder_path, main_area, window, cx)
-            .into_any_element()
+        sb.render_with_main_content(
+            "single-sidebar-split",
+            lib,
+            folder_path,
+            main_area,
+            window,
+            cx,
+        )
+        .into_any_element()
     })
 }
 

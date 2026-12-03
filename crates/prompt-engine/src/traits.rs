@@ -216,7 +216,9 @@ impl MetadataSource for DefaultMetadataSource {
         let buf = std::fs::read(path).map_err(|e| format!("Failed to read file: {e}"))?;
         if buf.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
             let chunks = png_text_chunks(&buf);
-            return Ok(metadata_from_png_chunks(&chunks, self.graph_fallback, || buf.clone()).into());
+            return Ok(
+                metadata_from_png_chunks(&chunks, self.graph_fallback, || buf.clone()).into(),
+            );
         }
 
         let mut raw_data = String::new();
@@ -397,16 +399,8 @@ fn metadata_from_png_chunks(
     }
 }
 
-fn metadata_from_chunk_map(
-    chunks: &HashMap<&str, &str>,
-    use_graph: bool,
-) -> Option<ImageMetadata> {
-    let text_of = |key: &str| {
-        chunks
-            .get(key)
-            .copied()
-            .filter(|s| !s.trim().is_empty())
-    };
+fn metadata_from_chunk_map(chunks: &HashMap<&str, &str>, use_graph: bool) -> Option<ImageMetadata> {
+    let text_of = |key: &str| chunks.get(key).copied().filter(|s| !s.trim().is_empty());
     let sources: &[&str] = if use_graph {
         &["parameters", "prompt", "workflow"]
     } else {
@@ -566,7 +560,11 @@ fn find_sampler(nodes: &Nodes) -> Option<(&String, &serde_json::Value)> {
             .and_then(|c| c.as_str())
             .map(|c| c.to_lowercase().contains("sampler"))
             .unwrap_or(false);
-        (!is_sampler, id.parse::<u64>().unwrap_or(u64::MAX), (*id).clone())
+        (
+            !is_sampler,
+            id.parse::<u64>().unwrap_or(u64::MAX),
+            (*id).clone(),
+        )
     });
     candidates.into_iter().next()
 }
@@ -595,7 +593,10 @@ fn parse_graph_roles(nodes: &Nodes, meta: &mut ImageMetadata) {
     }
 
     if meta.steps.is_none() {
-        meta.steps = inputs.get("steps").and_then(|s| s.as_u64()).map(|s| s as u32);
+        meta.steps = inputs
+            .get("steps")
+            .and_then(|s| s.as_u64())
+            .map(|s| s as u32);
     }
     if meta.seed.is_none() {
         meta.seed = inputs
@@ -679,7 +680,10 @@ fn parse_comfyui_extended(raw: &str) -> ImageMetadata {
 
                 if let Some(inputs) = inputs {
                     if meta.steps.is_none() {
-                        meta.steps = inputs.get("steps").and_then(|s| s.as_u64()).map(|s| s as u32);
+                        meta.steps = inputs
+                            .get("steps")
+                            .and_then(|s| s.as_u64())
+                            .map(|s| s as u32);
                     }
                     if meta.seed.is_none() {
                         meta.seed = inputs
@@ -794,9 +798,7 @@ fn brute_force_search(buf: &[u8]) -> String {
     for &kw in keywords {
         if let Some(pos) = buf.windows(kw.len()).position(|w| w == kw) {
             let mut data_start = pos + kw.len();
-            while data_start < buf.len()
-                && matches!(buf[data_start], 0 | b' ' | b'(' | b':')
-            {
+            while data_start < buf.len() && matches!(buf[data_start], 0 | b' ' | b'(' | b':') {
                 data_start += 1;
             }
             if data_start >= buf.len() {
@@ -830,8 +832,10 @@ fn is_likely_utf16(data: &[u8]) -> bool {
 
 fn decode_utf16_le(bytes: &[u8]) -> String {
     let u16_data: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| u16::from_le_bytes(chunk))
         .collect();
     String::from_utf16_lossy(&u16_data)
         .chars()
@@ -861,7 +865,9 @@ mod tests {
         png.extend(png_chunk(b"IHDR", &[0; 13]));
         png.extend(png_chunk(b"IDAT", &[7u8; 256]));
         let mut text_data = b"parameters\0".to_vec();
-        text_data.extend_from_slice(b"1girl, halo\nNegative prompt: worst\nSteps: 28, Seed: 42, Model: anim");
+        text_data.extend_from_slice(
+            b"1girl, halo\nNegative prompt: worst\nSteps: 28, Seed: 42, Model: anim",
+        );
         png.extend(png_chunk(b"tEXt", &text_data));
         png.extend(png_chunk(b"IEND", &[]));
         std::fs::write(&path, &png).unwrap();

@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn stops_cartesian_explosion_at_cap() {
         // 3^10 = 59_049 > DEFAULT_MAX_EXPANSIONS (10_000)
-        let explosive = vec!["{a|b|c}"; 10].join(", ");
+        let explosive = ["{a|b|c}"; 10].join(", ");
         let err = expand_single_line_bounded(&explosive, DEFAULT_MAX_EXPANSIONS).unwrap_err();
         assert!(err.contains("10000"), "{err}");
 

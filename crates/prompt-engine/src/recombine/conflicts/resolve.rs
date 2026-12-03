@@ -52,7 +52,10 @@ pub(super) fn holds(cond: &Cond, tags: &[PlacedTag]) -> bool {
 fn someone_else(tags: &[PlacedTag]) -> Vec<String> {
     let names: std::collections::BTreeSet<String> =
         tags.iter().map(|t| t.normalized.clone()).collect();
-    solo::others(&names).into_iter().map(str::to_string).collect()
+    solo::others(&names)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 fn names_colour_of(tag: &str, head: &str) -> bool {
@@ -63,8 +66,7 @@ fn names_colour_of(tag: &str, head: &str) -> bool {
         return false;
     };
     let words: Vec<&str> = modifier.split(' ').collect();
-    let last_two =
-        words.len() >= 2 && facets::is_colour_word(&words[words.len() - 2..].join(" "));
+    let last_two = words.len() >= 2 && facets::is_colour_word(&words[words.len() - 2..].join(" "));
     last_two || words.last().is_some_and(|w| facets::is_colour_word(w))
 }
 
@@ -318,7 +320,10 @@ pub fn supplement(
     options: &ResolveOptions<'_>,
 ) -> (Vec<PlacedTag>, Vec<Edit>) {
     let mut edits = Vec::new();
-    for rule in CURATED.iter().filter(|r| r.then.adds() && active(r, options)) {
+    for rule in CURATED
+        .iter()
+        .filter(|r| r.then.adds() && active(r, options))
+    {
         if !holds(&rule.when, &tags) || rule.except.iter().any(|c| holds(c, &tags)) {
             continue;
         }
@@ -411,10 +416,8 @@ fn spare_the_pinned(
         }
         Act::KeepOneOutfit => {
             let names: Vec<&str> = tags.iter().map(|t| t.normalized.as_str()).collect();
-            let groups: Vec<Vec<String>> = outfits::split(&names)
-                .into_iter()
-                .map(|o| o.tags)
-                .collect();
+            let groups: Vec<Vec<String>> =
+                outfits::split(&names).into_iter().map(|o| o.tags).collect();
             keep_the_pinned_group(&groups, victims, pinned)
         }
         _ => {

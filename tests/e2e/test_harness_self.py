@@ -1889,6 +1889,29 @@ class TestRepositoryGuardrails(unittest.TestCase):
                 errors,
             )
 
+    def test_guardrail_rejects_release_version_bump_without_cargo_lock(self) -> None:
+        import scripts.check_guardrails as check_guardrails
+
+        with TempWorkspace() as ws:
+            rel_wf = ws.root / ".github" / "workflows" / "release.yml"
+            rel_wf.parent.mkdir(parents=True, exist_ok=True)
+            rel_wf.write_text(
+                'file_pattern: "apps/comfyview-gpui/Cargo.toml"\n'
+                "run: cargo build --release -p comfyview-gpui --locked\n",
+                encoding="utf-8",
+            )
+            bad_errs = check_guardrails.check_entry_configs(repo_root=ws.root)
+            self.assertEqual(len(bad_errs), 1, f"Expected 1 lockfile config violation, got: {bad_errs}")
+            self.assertIn("Cargo.lock", bad_errs[0])
+
+            rel_wf.write_text(
+                'file_pattern: "apps/comfyview-gpui/Cargo.toml Cargo.lock"\n'
+                "run: cargo build --release -p comfyview-gpui --locked\n",
+                encoding="utf-8",
+            )
+            ok_errs = check_guardrails.check_entry_configs(repo_root=ws.root)
+            self.assertEqual(ok_errs, [], f"Expected zero violations, got: {ok_errs}")
+
 
 if __name__ == "__main__":
     unittest.main()

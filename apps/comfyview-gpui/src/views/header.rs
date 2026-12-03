@@ -25,7 +25,6 @@ use crate::views::{
 
 /// State snapshot consumed by [`render_app_header`].
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct HeaderProps {
     pub folder_path: Option<String>,
     pub recent_folders: Vec<String>,
@@ -88,10 +87,7 @@ pub fn format_index_progress_label(progress: &IndexProgress) -> Option<String> {
 }
 
 fn view_mode_tab_index(mode: ViewMode) -> usize {
-    ViewMode::ALL
-        .iter()
-        .position(|&m| m == mode)
-        .unwrap_or(0)
+    ViewMode::ALL.iter().position(|&m| m == mode).unwrap_or(0)
 }
 
 fn scope_count_suffix(props: &HeaderProps) -> String {
@@ -104,7 +100,6 @@ fn scope_count_suffix(props: &HeaderProps) -> String {
 }
 
 /// Render the 2-row native GPUI application header matching ComfyView R6 parity.
-#[allow(dead_code)]
 pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) -> gpui_kit::Div {
     let segments = folder_breadcrumb_chips(props.folder_path.as_deref());
     let full_folder_tooltip = props
@@ -341,7 +336,9 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
                         .item(
                             PopupMenuItem::new("Auto-Classify…")
                                 .icon(Icon::new(IconName::FolderOpen))
-                                .disabled(!folder_actions_state.can_run(FolderActionKind::AutoClassify))
+                                .disabled(
+                                    !folder_actions_state.can_run(FolderActionKind::AutoClassify),
+                                )
                                 .on_click(move |_, window, cx| {
                                     s_auto(
                                         ShellViewAction::TriggerFolderAction(
@@ -370,7 +367,9 @@ pub fn render_app_header(props: &HeaderProps, on_action: ActionSink, _cx: &App) 
                         .item(
                             PopupMenuItem::new("Move to NAS…")
                                 .icon(Icon::new(IconName::Folder))
-                                .disabled(!folder_actions_state.can_run(FolderActionKind::MoveToNas))
+                                .disabled(
+                                    !folder_actions_state.can_run(FolderActionKind::MoveToNas),
+                                )
                                 .on_click(move |_, window, cx| {
                                     s_nas(
                                         ShellViewAction::TriggerFolderAction(

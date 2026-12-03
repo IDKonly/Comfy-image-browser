@@ -226,7 +226,10 @@ mod tests {
             .unwrap();
 
         let store = SecretStore::with_backend(backend.clone());
-        assert_eq!(store.get_nas_token().unwrap().as_deref(), Some("legacy-tok"));
+        assert_eq!(
+            store.get_nas_token().unwrap().as_deref(),
+            Some("legacy-tok")
+        );
 
         let legacy = store.read_legacy_nas_config().unwrap().unwrap();
         assert_eq!(legacy.url, "http://nas:4882");
@@ -260,10 +263,7 @@ mod tests {
         store.set_nas_token("").unwrap();
 
         assert_eq!(store.get_nas_token().unwrap(), None);
-        assert_eq!(
-            backend.get(KEYRING_SERVICE, ENTRY_NAS_TOKEN).unwrap(),
-            None
-        );
+        assert_eq!(backend.get(KEYRING_SERVICE, ENTRY_NAS_TOKEN).unwrap(), None);
         assert_eq!(
             backend.get(KEYRING_SERVICE, ENTRY_NAS_LEGACY_JSON).unwrap(),
             None

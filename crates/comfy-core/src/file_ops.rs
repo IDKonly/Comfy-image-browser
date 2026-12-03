@@ -53,7 +53,8 @@ pub fn has_trash_ancestor(path: &Path) -> bool {
     let Some((dirs, _file)) = norm.rsplit_once('/') else {
         return false;
     };
-    dirs.split('/').any(|seg| seg.eq_ignore_ascii_case("_trash"))
+    dirs.split('/')
+        .any(|seg| seg.eq_ignore_ascii_case("_trash"))
 }
 
 /// True when any ancestor directory segment of `path` is `_Trash` or `_Keep` (case-insensitive).
@@ -505,10 +506,7 @@ pub fn preview_auto_classify(
         .moves
         .iter()
         .filter_map(|(folder, paths)| {
-            let name = Path::new(folder)
-                .file_name()?
-                .to_string_lossy()
-                .to_string();
+            let name = Path::new(folder).file_name()?.to_string_lossy().to_string();
             Some((name, paths.len()))
         })
         .collect();
@@ -556,7 +554,12 @@ pub fn auto_classify(
                     actual_moved += 1;
                 }
                 Err(e) => {
-                    log::warn!("[auto_classify] failed to move {} -> {}: {}", path_str, dest.display(), e);
+                    log::warn!(
+                        "[auto_classify] failed to move {} -> {}: {}",
+                        path_str,
+                        dest.display(),
+                        e
+                    );
                 }
             }
         }
@@ -674,31 +677,45 @@ mod tests {
     fn keep_never_overwrites_an_earlier_keeper_of_the_same_name() {
         let f = Fixture::new();
         let a = f.write("ComfyUI_00001_.png", b"first");
-        let r1 = move_to_keep(&f.db, &[a.clone()]).unwrap();
+        let r1 = move_to_keep(&f.db, std::slice::from_ref(&a)).unwrap();
         assert_eq!(r1.moved.len(), 1);
         assert!(r1.failed.is_empty());
 
         f.write("ComfyUI_00001_.png", b"second");
-        let r2 = move_to_keep(&f.db, &[a.clone()]).unwrap();
+        let r2 = move_to_keep(&f.db, std::slice::from_ref(&a)).unwrap();
         assert_eq!(r2.moved.len(), 1);
         assert!(r2.failed.is_empty());
 
         let keep = f.dir.join("_Keep");
-        assert_eq!(fs::read(keep.join("ComfyUI_00001_.png")).unwrap(), b"second");
-        assert_eq!(fs::read(keep.join("ComfyUI_00001__1.png")).unwrap(), b"first");
+        assert_eq!(
+            fs::read(keep.join("ComfyUI_00001_.png")).unwrap(),
+            b"second"
+        );
+        assert_eq!(
+            fs::read(keep.join("ComfyUI_00001__1.png")).unwrap(),
+            b"first"
+        );
 
-        restore_moved(&f.db, &a, &keep.join("ComfyUI_00001_.png").to_string_lossy()).unwrap();
+        restore_moved(
+            &f.db,
+            &a,
+            &keep.join("ComfyUI_00001_.png").to_string_lossy(),
+        )
+        .unwrap();
         assert_eq!(fs::read(&a).unwrap(), b"second");
-        assert_eq!(fs::read(keep.join("ComfyUI_00001__1.png")).unwrap(), b"first");
+        assert_eq!(
+            fs::read(keep.join("ComfyUI_00001__1.png")).unwrap(),
+            b"first"
+        );
     }
 
     #[test]
     fn trash_never_overwrites_an_earlier_trashed_file_and_handles_nested_trash_ancestors() {
         let f = Fixture::new();
         let a = f.write("x.png", b"one");
-        delete_to_trash(&f.db, &[a.clone()]).unwrap();
+        delete_to_trash(&f.db, std::slice::from_ref(&a)).unwrap();
         f.write("x.png", b"two");
-        delete_to_trash(&f.db, &[a.clone()]).unwrap();
+        delete_to_trash(&f.db, std::slice::from_ref(&a)).unwrap();
 
         let trash = f.dir.join("_Trash");
         assert_eq!(fs::read(trash.join("x.png")).unwrap(), b"two");
@@ -706,7 +723,7 @@ mod tests {
 
         // Nested file under `_Trash/sub/nested.png` is permanently removed, not moved to `_Trash/sub/_Trash`.
         let nested = f.write("_Trash/sub/nested.png", b"gone");
-        let res = delete_to_trash(&f.db, &[nested.clone()]).unwrap();
+        let res = delete_to_trash(&f.db, std::slice::from_ref(&nested)).unwrap();
         assert_eq!(res.moved.len(), 1);
         assert_eq!(res.moved[0].to, "");
         assert!(!Path::new(&nested).exists());
@@ -715,7 +732,7 @@ mod tests {
         // Filename containing `_trash` outside a `_Trash` directory is NOT treated as trashed.
         let tricky = f.write("my_trash.png", b"safe");
         assert!(!has_trash_ancestor(Path::new(&tricky)));
-        let res2 = delete_to_trash(&f.db, &[tricky.clone()]).unwrap();
+        let res2 = delete_to_trash(&f.db, std::slice::from_ref(&tricky)).unwrap();
         assert_eq!(res2.moved.len(), 1);
         assert!(f.dir.join("_Trash/my_trash.png").exists());
     }
@@ -745,9 +762,8 @@ mod tests {
 
         // DB was still updated for `existing` despite `missing` failing.
         let kept_path = normalize_path(&f.dir.join("_Keep/good.png").to_string_lossy());
-        let db_paths = f
-            .db
-            .read(|db| {
+        let db_paths =
+            f.db.read(|db| {
                 db.get_all_paths_in_folder(&normalize_folder_scope(&f.dir.to_string_lossy()), true)
                     .map_err(|e| e.to_string())
             })
@@ -782,9 +798,8 @@ mod tests {
 
         // Existing file moved to `_Trash` and missing stale DB row pruned.
         let trashed_path = normalize_path(&f.dir.join("_Trash/good.png").to_string_lossy());
-        let db_paths = f
-            .db
-            .read(|db| {
+        let db_paths =
+            f.db.read(|db| {
                 db.get_all_paths_in_folder(&normalize_folder_scope(&f.dir.to_string_lossy()), true)
                     .map_err(|e| e.to_string())
             })
@@ -822,7 +837,7 @@ mod tests {
     fn undo_does_not_overwrite_a_file_that_took_the_name_since() {
         let f = Fixture::new();
         let a = f.write("x.png", b"old");
-        delete_to_trash(&f.db, &[a.clone()]).unwrap();
+        delete_to_trash(&f.db, std::slice::from_ref(&a)).unwrap();
         f.write("x.png", b"new");
 
         let restored = restore_moved(
@@ -839,7 +854,17 @@ mod tests {
     #[test]
     fn a_results_folder_is_a_plain_name() {
         assert_eq!(plain_folder_name("blue_archive"), Ok("blue_archive"));
-        for bad in ["../x", r"..\x", "C:/Windows", r"C:\x", "a/b", "..", ".", "", "C:x"] {
+        for bad in [
+            "../x",
+            r"..\x",
+            "C:/Windows",
+            r"C:\x",
+            "a/b",
+            "..",
+            ".",
+            "",
+            "C:x",
+        ] {
             assert!(plain_folder_name(bad).is_err(), "{bad}");
         }
     }
@@ -851,19 +876,36 @@ mod tests {
         let p_clean = f.write("good.png", b"2");
         let p_nested = f.write("nsfw/sub/already.png", b"3");
 
-        let i1 = ImageInfo { path: p_nsfw.clone(), name: "bad.png".into(), mtime: 1, size: 1 };
-        let i2 = ImageInfo { path: p_clean.clone(), name: "good.png".into(), mtime: 1, size: 1 };
-        let i3 = ImageInfo { path: p_nested.clone(), name: "already.png".into(), mtime: 1, size: 1 };
-        let m_nsfw = ImageMetadata { prompt: Some("1girl, nude".into()), ..Default::default() };
-        let m_clean = ImageMetadata { prompt: Some("1girl, smile".into()), ..Default::default() };
+        let i1 = ImageInfo {
+            path: p_nsfw.clone(),
+            name: "bad.png".into(),
+            mtime: 1,
+            size: 1,
+        };
+        let i2 = ImageInfo {
+            path: p_clean.clone(),
+            name: "good.png".into(),
+            mtime: 1,
+            size: 1,
+        };
+        let i3 = ImageInfo {
+            path: p_nested.clone(),
+            name: "already.png".into(),
+            mtime: 1,
+            size: 1,
+        };
+        let m_nsfw = ImageMetadata {
+            prompt: Some("1girl, nude".into()),
+            ..Default::default()
+        };
+        let m_clean = ImageMetadata {
+            prompt: Some("1girl, smile".into()),
+            ..Default::default()
+        };
 
         f.db.write(|db| {
-            db.insert_images_batch(vec![
-                (&i1, m_nsfw.clone()),
-                (&i2, m_clean),
-                (&i3, m_nsfw),
-            ])
-            .map_err(|e| e.to_string())
+            db.insert_images_batch(vec![(&i1, m_nsfw.clone()), (&i2, m_clean), (&i3, m_nsfw)])
+                .map_err(|e| e.to_string())
         })
         .unwrap();
 

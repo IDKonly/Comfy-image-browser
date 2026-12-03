@@ -201,9 +201,7 @@ pub fn recombine_detect_injections(
         .map(|(tag, count)| {
             let judgement = dict.as_ref().map(|d| d.classify(&tag));
             InjectionCandidate {
-                component: super::lexicon::assign(&tag, dict.as_deref())
-                    .component
-                    .id(),
+                component: super::lexicon::assign(&tag, dict.as_deref()).component.id(),
                 posts: judgement.map_or(0, |j| j.count),
                 share: count as f32 / total as f32,
                 count,
@@ -396,12 +394,9 @@ pub fn recombine_benchmark_build_with_source(
     let inputs = benchmark::load_inputs_with_source(&options, metadata);
     let mut options = options;
     if !options.corpus_folder.is_empty() {
-        for node in recombine_workflow_injections_with_source(
-            &options.corpus_folder,
-            true,
-            24,
-            metadata,
-        ) {
+        for node in
+            recombine_workflow_injections_with_source(&options.corpus_folder, true, 24, metadata)
+        {
             if node.constant && !node.negative {
                 options.exclude_tags.extend(node.tags);
             }

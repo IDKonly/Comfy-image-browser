@@ -67,7 +67,7 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0u8; 32];
-    for (i, chunk) in s.as_bytes().chunks_exact(2).enumerate() {
+    for (i, chunk) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let pair = std::str::from_utf8(chunk).ok()?;
         out[i] = u8::from_str_radix(pair, 16).ok()?;
     }
@@ -79,7 +79,8 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
 
 /// Derive the `cv_session` cookie token from a 32-byte installation secret and the password.
 pub fn session_key(session_secret: &[u8; 32], password: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(session_secret).expect("HMAC takes any key length");
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(session_secret).expect("HMAC takes any key length");
     mac.update(b"cv-session-v2:");
     mac.update(password.as_bytes());
     encode_hex(&mac.finalize().into_bytes())
@@ -187,7 +188,8 @@ impl Auth {
                     }
                 }
                 let nonce: u32 = rand::random();
-                let tmp = secret_path.with_extension(format!("tmp.{}.{}", std::process::id(), nonce));
+                let tmp =
+                    secret_path.with_extension(format!("tmp.{}.{}", std::process::id(), nonce));
                 let hex = encode_hex(&sec);
                 {
                     let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
@@ -235,11 +237,7 @@ impl Auth {
     }
 
     pub fn session_token(&self) -> Option<String> {
-        self.secret
-            .read()
-            .unwrap()
-            .as_ref()
-            .map(|(_, s)| s.clone())
+        self.secret.read().unwrap().as_ref().map(|(_, s)| s.clone())
     }
 
     /// Atomically check rate limit, verify `given` against `password`, and record a failure if
@@ -436,7 +434,11 @@ mod tests {
         let a = session_key(&s1, "hunter2");
         assert_eq!(a, session_key(&s1, "hunter2"));
         assert_ne!(a, session_key(&s1, "hunter3"));
-        assert_ne!(a, session_key(&s2, "hunter2"), "different install secrets produce different tokens");
+        assert_ne!(
+            a,
+            session_key(&s2, "hunter2"),
+            "different install secrets produce different tokens"
+        );
         assert!(!a.contains("hunter2"));
         assert_eq!(a.len(), 64);
     }
@@ -463,7 +465,10 @@ mod tests {
         }
         // One more miss hits the cap; next check is locked out even with the right password.
         assert_eq!(auth.try_auth(ip, "pw", "wrong", t0), Some(false));
-        assert_eq!(auth.try_auth(ip, "pw", "pw", t0 + Duration::from_secs(59)), None);
+        assert_eq!(
+            auth.try_auth(ip, "pw", "pw", t0 + Duration::from_secs(59)),
+            None
+        );
         assert_eq!(
             auth.try_auth(ip, "pw", "pw", t0 + FAILURE_WINDOW),
             Some(true),

@@ -312,11 +312,10 @@ pub struct Effect {
     pub travels_with: Vec<String>,
 }
 
+pub(crate) type PooledStratum = (f64, f64, (usize, usize), (usize, usize), usize);
+
 /// Pool per-stratum risk differences with Cochran weights.
-pub(crate) fn pool(
-    cells: &[Strat],
-    total: usize,
-) -> Option<(f64, f64, (usize, usize), (usize, usize), usize)> {
+pub(crate) fn pool(cells: &[Strat], total: usize) -> Option<PooledStratum> {
     let (mut num, mut den, mut var) = (0.0, 0.0, 0.0);
     let (mut n1t, mut k1t, mut n0t, mut k0t, mut used) = (0, 0, 0, 0, 0);
     for &(n1, k1, n0, k0) in cells {
@@ -376,13 +375,12 @@ pub(crate) fn two_sided(z: f64) -> f64 {
     let t = 1.0 / (1.0 + 0.3275911 * x);
     let poly = t
         * (0.254829592
-            + t * (-0.284496736
-                + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
     (poly * (-x * x).exp()).clamp(0.0, 1.0)
 }
 
 /// Benjamini-Hochberg, in place. Sorts by p as a side effect.
-pub fn control_fdr(effects: &mut Vec<Effect>) {
+pub fn control_fdr(effects: &mut [Effect]) {
     effects.sort_by(|a, b| a.p.total_cmp(&b.p));
     let m = effects.len() as f64;
     let mut running = 1.0_f64;
@@ -433,7 +431,8 @@ mod tests {
                 _ => "(none)",
             })
             .collect();
-        let keys: [Box<dyn Fn(&Observation, &str) -> String>; 2] = [
+        type StratumKeyFn = Box<dyn Fn(&Observation, &str) -> String>;
+        let keys: [StratumKeyFn; 2] = [
             Box::new(|o: &Observation, w: &str| {
                 let look: Vec<&str> = o
                     .loras
@@ -441,7 +440,14 @@ mod tests {
                     .map(String::as_str)
                     .chain(o.style.iter().map(String::as_str))
                     .collect();
-                format!("{}|{}|{}|{}|{}", o.folder, o.day, o.model, look.join("+"), w)
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    o.folder,
+                    o.day,
+                    o.model,
+                    look.join("+"),
+                    w
+                )
             }),
             Box::new(|o: &Observation, w: &str| {
                 format!("{}|{}|{}|*|{}", o.folder, o.day, o.model, w)
@@ -491,7 +497,16 @@ mod tests {
                 &path,
                 i % 2 == 0,
                 "2026-01-01",
-                &["1girl", "solo", "<lora:styleA:0.8>", "shirt", "skirt", "smile", "tree", "day"],
+                &[
+                    "1girl",
+                    "solo",
+                    "<lora:styleA:0.8>",
+                    "shirt",
+                    "skirt",
+                    "smile",
+                    "tree",
+                    "day",
+                ],
             ));
         }
         // Group B: 10 rows with loraB + 12 rows with loraC in session1 -> both < 2*MIN_CELL, coarsen to level 1 together!
@@ -500,7 +515,16 @@ mod tests {
                 &format!("E:/out/session1/2026-01-01-b{i:02}.png"),
                 i % 2 == 0,
                 "2026-01-01",
-                &["1girl", "solo", "<lora:styleB:0.8>", "shirt", "skirt", "smile", "tree", "day"],
+                &[
+                    "1girl",
+                    "solo",
+                    "<lora:styleB:0.8>",
+                    "shirt",
+                    "skirt",
+                    "smile",
+                    "tree",
+                    "day",
+                ],
             ));
         }
         for i in 0..12 {
@@ -508,7 +532,16 @@ mod tests {
                 &format!("E:/out/session1/_Keep/2026-01-01-c{i:02}.png"),
                 true,
                 "2026-01-01",
-                &["1girl", "solo", "<lora:styleC:0.8>", "shirt", "skirt", "smile", "tree", "day"],
+                &[
+                    "1girl",
+                    "solo",
+                    "<lora:styleC:0.8>",
+                    "shirt",
+                    "skirt",
+                    "smile",
+                    "tree",
+                    "day",
+                ],
             ));
         }
         // Group C: different day -> separate stratum
@@ -517,7 +550,16 @@ mod tests {
                 &format!("E:/out/session1/2026-01-02-{i:02}.png"),
                 i % 3 == 0,
                 "2026-01-02",
-                &["1girl", "solo", "<lora:styleA:0.8>", "shirt", "skirt", "smile", "tree", "day"],
+                &[
+                    "1girl",
+                    "solo",
+                    "<lora:styleA:0.8>",
+                    "shirt",
+                    "skirt",
+                    "smile",
+                    "tree",
+                    "day",
+                ],
             ));
         }
 
@@ -526,8 +568,12 @@ mod tests {
         assert_eq!(ledger.strata_slice(), expected.as_slice());
         // Fine group A (0..24), merged coarse group B (24..46), fine group C (46..68) -> 3 strata
         assert_eq!(ledger.strata(), 3);
-        assert!(ledger.strata_slice()[..24].iter().all(|&s| s == ledger.stratum_of(0)));
-        assert!(ledger.strata_slice()[24..46].iter().all(|&s| s == ledger.stratum_of(24)));
+        assert!(ledger.strata_slice()[..24]
+            .iter()
+            .all(|&s| s == ledger.stratum_of(0)));
+        assert!(ledger.strata_slice()[24..46]
+            .iter()
+            .all(|&s| s == ledger.stratum_of(24)));
         assert_ne!(ledger.stratum_of(0), ledger.stratum_of(24));
         assert_ne!(ledger.stratum_of(0), ledger.stratum_of(46));
     }
@@ -537,7 +583,9 @@ mod tests {
         let mut rows = Vec::new();
         for day in 1..=4 {
             for i in 0..15 {
-                let mut tags = vec!["1girl", "solo", "shirt", "skirt", "outdoors", "day", "tree", "smile"];
+                let mut tags = vec![
+                    "1girl", "solo", "shirt", "skirt", "outdoors", "day", "tree", "smile",
+                ];
                 if i % 2 == 0 {
                     tags.push("no panties");
                 }
@@ -551,7 +599,11 @@ mod tests {
         }
         let ledger = Ledger::build(rows);
         assert_eq!(ledger.strata(), 4, "one stratum per day");
-        assert_eq!(ledger.informative(), 0, "fifteen rows is too few to compare inside a day");
+        assert_eq!(
+            ledger.informative(),
+            0,
+            "fifteen rows is too few to compare inside a day"
+        );
         assert_eq!(ledger.comparable(), 0);
     }
 
@@ -561,7 +613,13 @@ mod tests {
         for i in 0..60 {
             let label = format!("scene {i}");
             let tags = vec![
-                "1girl", "solo", "shirt", "skirt", "outdoors", "day", "tree",
+                "1girl",
+                "solo",
+                "shirt",
+                "skirt",
+                "outdoors",
+                "day",
+                "tree",
                 label.as_str(),
             ];
             for (r, seed) in [(0, 1), (1, 2)] {

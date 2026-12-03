@@ -264,12 +264,33 @@ mod tests {
         let p2 = normalize_path(&root.join("b.png").to_string_lossy());
         let p3 = normalize_path(&root.join("nsfw/sub/c.png").to_string_lossy());
 
-        let i1 = ImageInfo { path: p1.clone(), name: "a.png".into(), mtime: 1, size: 10 };
-        let i2 = ImageInfo { path: p2.clone(), name: "b.png".into(), mtime: 1, size: 10 };
-        let i3 = ImageInfo { path: p3.clone(), name: "c.png".into(), mtime: 1, size: 10 };
+        let i1 = ImageInfo {
+            path: p1.clone(),
+            name: "a.png".into(),
+            mtime: 1,
+            size: 10,
+        };
+        let i2 = ImageInfo {
+            path: p2.clone(),
+            name: "b.png".into(),
+            mtime: 1,
+            size: 10,
+        };
+        let i3 = ImageInfo {
+            path: p3.clone(),
+            name: "c.png".into(),
+            mtime: 1,
+            size: 10,
+        };
 
-        let m_nsfw = ImageMetadata { prompt: Some("1girl, nude".into()), ..Default::default() };
-        let m_sfw = ImageMetadata { prompt: Some("1girl, forest".into()), ..Default::default() };
+        let m_nsfw = ImageMetadata {
+            prompt: Some("1girl, nude".into()),
+            ..Default::default()
+        };
+        let m_sfw = ImageMetadata {
+            prompt: Some("1girl, forest".into()),
+            ..Default::default()
+        };
 
         db.write(|conn| {
             conn.insert_images_batch(vec![(&i1, m_nsfw.clone()), (&i2, m_sfw), (&i3, m_nsfw)])
@@ -310,11 +331,25 @@ mod tests {
         let db = DbState::with(DB::open(&dir.path().join("idx.db")).unwrap());
 
         let p_a = invert_dir_ascii_case(&normalize_path(&root.join("a.png").to_string_lossy()));
-        let p_b = invert_dir_ascii_case(&normalize_path(&root.join("nsfw/b.png").to_string_lossy()));
+        let p_b =
+            invert_dir_ascii_case(&normalize_path(&root.join("nsfw/b.png").to_string_lossy()));
 
-        let i_a = ImageInfo { path: p_a.clone(), name: "a.png".into(), mtime: 1, size: 10 };
-        let i_b = ImageInfo { path: p_b.clone(), name: "b.png".into(), mtime: 1, size: 10 };
-        let m_nsfw = ImageMetadata { prompt: Some("1girl, nude".into()), ..Default::default() };
+        let i_a = ImageInfo {
+            path: p_a.clone(),
+            name: "a.png".into(),
+            mtime: 1,
+            size: 10,
+        };
+        let i_b = ImageInfo {
+            path: p_b.clone(),
+            name: "b.png".into(),
+            mtime: 1,
+            size: 10,
+        };
+        let m_nsfw = ImageMetadata {
+            prompt: Some("1girl, nude".into()),
+            ..Default::default()
+        };
 
         db.write(|conn| {
             conn.insert_images_batch(vec![(&i_a, m_nsfw.clone()), (&i_b, m_nsfw)])
@@ -328,7 +363,10 @@ mod tests {
         assert_eq!(plan.to_move, vec![p_a]);
 
         // Also guard against partial folder-name prefix matches (`.../foo` vs `.../foobar/nsfw/sub/c.png`).
-        assert!(!is_already_in_nsfw_folder("C:/foo", "c:/foobar/nsfw/sub/c.png"));
+        assert!(!is_already_in_nsfw_folder(
+            "C:/foo",
+            "c:/foobar/nsfw/sub/c.png"
+        ));
         assert!(is_already_in_nsfw_folder("C:/foo", "c:/FOO/nsfw/sub/c.png"));
     }
 
@@ -336,7 +374,14 @@ mod tests {
     fn recursive_plan_nsfw_moves_excludes_trash_and_keep_buckets() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("lib");
-        for sub in ["_Trash", "sub/_trash", "_Keep", "sub/_KEEP", "loose", "_Keep_notes"] {
+        for sub in [
+            "_Trash",
+            "sub/_trash",
+            "_Keep",
+            "sub/_KEEP",
+            "loose",
+            "_Keep_notes",
+        ] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
         let db = DbState::with(DB::open(&dir.path().join("idx.db")).unwrap());

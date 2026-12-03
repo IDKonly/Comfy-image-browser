@@ -122,37 +122,7 @@ pub fn split_search_terms(query: &str) -> (Vec<String>, Vec<String>) {
     (fts_terms, like_terms)
 }
 
-/// Sanitize a search query into a safe single folder name (`Sidebar.tsx:18-26`).
-pub fn sanitize_search_folder_name(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_underscore = false;
-    for ch in raw.chars() {
-        if matches!(
-            ch,
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
-        ) || (ch as u32) < 0x20
-        {
-            continue;
-        }
-        if ch.is_whitespace() || ch == '_' {
-            if !prev_underscore {
-                out.push('_');
-                prev_underscore = true;
-            }
-        } else {
-            for lc in ch.to_lowercase() {
-                out.push(lc);
-            }
-            prev_underscore = false;
-        }
-    }
-    let trimmed = out.trim_matches(|c: char| c == '.' || c.is_whitespace() || c == '_');
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "filtered_results".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
+pub use crate::views::sanitize_search_folder_name;
 
 /// Query tag autocomplete suggestions synchronously from `DbState`.
 pub fn fetch_tag_suggestions_sync(
@@ -169,7 +139,6 @@ pub fn fetch_tag_suggestions_sync(
 }
 
 /// Move search result paths into `<dest_root>/<sanitized_query>` via `comfy_core::file_ops`.
-#[allow(dead_code)]
 pub fn save_search_results_to_folder(
     db: &DbState,
     dest_root: &Path,
@@ -221,7 +190,6 @@ fn build_sort_options() -> Vec<SortSelectOption> {
 }
 
 /// Interactive state and renderer for the sidebar Search & Filter panel.
-#[allow(dead_code)]
 pub struct FilterPanelState {
     pub search_input: Entity<InputState>,
     pub model_select: Entity<SelectState<SearchableVec<FilterSelectOption>>>,
@@ -243,10 +211,10 @@ pub struct FilterPanelState {
     _subscriptions: Vec<Subscription>,
 }
 
-#[allow(dead_code)]
 impl FilterPanelState {
     pub fn new(on_action: ActionSink, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter prompt... (/)"));
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter prompt... (/)"));
         let model_select = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(build_model_options(&[])),
@@ -306,7 +274,11 @@ impl FilterPanelState {
         let sub_model = cx.subscribe_in(
             &model_select,
             window,
-            |this: &mut Self, _, event: &SelectEvent<SearchableVec<FilterSelectOption>>, window, cx| {
+            |this: &mut Self,
+             _,
+             event: &SelectEvent<SearchableVec<FilterSelectOption>>,
+             window,
+             cx| {
                 let SelectEvent::Confirm(val) = event;
                 this.filter.selected_model = val.clone().unwrap_or_default();
                 this.emit_apply_search(window, cx);
@@ -317,7 +289,11 @@ impl FilterPanelState {
         let sub_sampler = cx.subscribe_in(
             &sampler_select,
             window,
-            |this: &mut Self, _, event: &SelectEvent<SearchableVec<FilterSelectOption>>, window, cx| {
+            |this: &mut Self,
+             _,
+             event: &SelectEvent<SearchableVec<FilterSelectOption>>,
+             window,
+             cx| {
                 let SelectEvent::Confirm(val) = event;
                 this.filter.selected_sampler = val.clone().unwrap_or_default();
                 this.emit_apply_search(window, cx);
@@ -328,7 +304,11 @@ impl FilterPanelState {
         let sub_sort = cx.subscribe_in(
             &sort_select,
             window,
-            |this: &mut Self, _, event: &SelectEvent<SearchableVec<SortSelectOption>>, window, cx| {
+            |this: &mut Self,
+             _,
+             event: &SelectEvent<SearchableVec<SortSelectOption>>,
+             window,
+             cx| {
                 let SelectEvent::Confirm(sort_opt) = event;
                 if let Some(sort) = sort_opt {
                     this.sort_method = *sort;
@@ -365,17 +345,24 @@ impl FilterPanelState {
     }
 
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
-        self.search_input.read(cx).focus_handle(cx).focus(window, cx);
+        self.search_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
     }
 
     pub fn has_focused_input(&self, window: &Window, cx: &App) -> bool {
-        self.search_input.read(cx).focus_handle(cx).is_focused(window)
+        self.search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
     }
 
     pub fn has_open_dropdown(&self, _cx: &App) -> bool {
         self.filter.suggestions_open && !self.suggestion_counts.is_empty()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn sync_from_state(
         &mut self,
         folder_path: Option<String>,
@@ -462,7 +449,11 @@ impl FilterPanelState {
         let on_action = self.on_action.clone();
 
         if db.is_none() {
-            on_action(ShellViewAction::RequestTagSuggestions(prefix.clone()), window, cx);
+            on_action(
+                ShellViewAction::RequestTagSuggestions(prefix.clone()),
+                window,
+                cx,
+            );
         }
 
         self._debounce_task = Some(cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
@@ -838,13 +829,12 @@ impl FilterPanelState {
                     .items_center()
                     .justify_between()
                     .gap_2()
+                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Sort"))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("Sort"),
-                    )
-                    .child(div().flex_1().child(Select::new(&self.sort_select).xsmall())),
+                            .flex_1()
+                            .child(Select::new(&self.sort_select).xsmall()),
+                    ),
             );
 
         let status_row = div()
@@ -928,41 +918,41 @@ impl FilterPanelState {
             )
             .child(search_row)
             .when(self.filters_expanded, |el| {
-                el.child(toggles_row)
-                    .child(select_grid)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("filter-apply-search")
-                                    .xsmall()
-                                    .primary()
-                                    .label("Search")
-                                    .disabled(folder_path.is_none() && !self.filter.search_library_folders)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.executed_query = this.filter.query.clone();
-                                        this.emit_apply_search(window, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(rgb(SOLID_BASE))
-                                    .border_1()
-                                    .border_color(rgba(BORDER_SUBTLE))
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(SharedString::from(format!(
-                                        "FTS/LIKE: {}+{}",
-                                        split_search_terms(&self.filter.query).0.len(),
-                                        split_search_terms(&self.filter.query).1.len()
-                                    ))),
-                            ),
-                    )
+                el.child(toggles_row).child(select_grid).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("filter-apply-search")
+                                .xsmall()
+                                .primary()
+                                .label("Search")
+                                .disabled(
+                                    folder_path.is_none() && !self.filter.search_library_folders,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.executed_query = this.filter.query.clone();
+                                    this.emit_apply_search(window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(rgb(SOLID_BASE))
+                                .border_1()
+                                .border_color(rgba(BORDER_SUBTLE))
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(SharedString::from(format!(
+                                    "FTS/LIKE: {}+{}",
+                                    split_search_terms(&self.filter.query).0.len(),
+                                    split_search_terms(&self.filter.query).1.len()
+                                ))),
+                        ),
+                )
             })
             .child(status_row)
     }
@@ -991,7 +981,10 @@ mod tests {
         assert_eq!(fts, vec!["1girl", "blue_eyes"]);
         assert_eq!(like, vec!["2", "x"]);
 
-        assert_eq!(sanitize_search_folder_name("1girl, blue:eyes?"), "1girl,_blueeyes");
+        assert_eq!(
+            sanitize_search_folder_name("1girl, blue:eyes?"),
+            "1girl,_blueeyes"
+        );
         assert_eq!(sanitize_search_folder_name("..."), "filtered_results");
     }
 

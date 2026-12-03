@@ -1033,7 +1033,8 @@ fn bench_scan_and_search(
     let mut search_results = Vec::new();
     let db_ref = &core.db;
     {
-        let search_cases: [(&str, Box<dyn Fn() -> usize>); 6] = [
+        type SearchBenchCase<'a> = (&'static str, Box<dyn Fn() -> usize + 'a>);
+        let search_cases: [SearchBenchCase<'_>; 6] = [
             (
                 "DB::search(\"1girl, smile\") [single subdir]",
                 Box::new(|| {
@@ -1059,7 +1060,10 @@ fn bench_scan_and_search(
                 "DB::search(\"1girl, classroom\") [single subdir]",
                 Box::new(|| {
                     db_ref
-                        .read(|db| db.search(sub, "1girl, classroom").map_err(|e| e.to_string()))
+                        .read(|db| {
+                            db.search(sub, "1girl, classroom")
+                                .map_err(|e| e.to_string())
+                        })
                         .expect("classroom search")
                         .len()
                 }),
@@ -1128,10 +1132,7 @@ fn bench_scan_and_search(
     // In-process `ImageInfo -> ImageItemDto` conversion cost vs JSON IPC serialization
     let sample_infos = core
         .db
-        .read(|db| {
-            db.search(sub, "1girl, smile")
-                .map_err(|e| e.to_string())
-        })
+        .read(|db| db.search(sub, "1girl, smile").map_err(|e| e.to_string()))
         .expect("sample hits for dto conversion");
     let sample_json_bytes = serde_json::to_vec(&sample_infos)
         .expect("serialize sample search hits")
@@ -1402,15 +1403,9 @@ fn bench_compare_gpui(
     let run_batch_pair = |db: &DbState, paths_a: &[String], paths_b: &[String], folder_b: &str| {
         let cache = Arc::new(CompareCache::new());
         let t_cold = Instant::now();
-        let cold_res = pair_images_by_prompt(
-            db,
-            paths_a,
-            paths_b,
-            Some(folder_b),
-            0.5,
-            Some(&cache),
-        )
-        .expect("cold batch pair");
+        let cold_res =
+            pair_images_by_prompt(db, paths_a, paths_b, Some(folder_b), 0.5, Some(&cache))
+                .expect("cold batch pair");
         let _state = ComparePairingState::from_core(
             ComparePairingOrigin::Folder {
                 path: folder_b.to_string(),
@@ -1427,15 +1422,9 @@ fn bench_compare_gpui(
         let mut warm_samples = Vec::with_capacity(50);
         for _ in 0..50 {
             let t = Instant::now();
-            let res = pair_images_by_prompt(
-                db,
-                paths_a,
-                paths_b,
-                Some(folder_b),
-                0.5,
-                Some(&cache),
-            )
-            .expect("warm batch pair");
+            let res =
+                pair_images_by_prompt(db, paths_a, paths_b, Some(folder_b), 0.5, Some(&cache))
+                    .expect("warm batch pair");
             let st = ComparePairingState::from_core(
                 ComparePairingOrigin::Folder {
                     path: folder_b.to_string(),
@@ -1462,83 +1451,61 @@ fn bench_compare_gpui(
     };
 
     // Interactive Compare Follow (`1 vs N`) matching `CompareViewController::schedule_follow_debounced`
-    let run_follow_1_vs_n =
-        |db: &DbState, paths_a: &[String], candidates: &[String]| {
-            let cache = Arc::new(CompareCache::new());
-            let slot_a = [paths_a[0].clone()];
-            let t_cold = Instant::now();
-            let cold_res = pair_images_by_prompt(
-                db,
-                &slot_a,
-                candidates,
-                None,
-                0.5,
-                Some(&cache),
-            )
+    let run_follow_1_vs_n = |db: &DbState, paths_a: &[String], candidates: &[String]| {
+        let cache = Arc::new(CompareCache::new());
+        let slot_a = [paths_a[0].clone()];
+        let t_cold = Instant::now();
+        let cold_res = pair_images_by_prompt(db, &slot_a, candidates, None, 0.5, Some(&cache))
             .expect("cold follow 1 vs N");
-            let cold_ms = ms(t_cold.elapsed());
-            let cold_matched = cold_res.matched;
+        let cold_ms = ms(t_cold.elapsed());
+        let cold_matched = cold_res.matched;
 
-            let json_bytes_saved = serde_json::to_vec(&cold_res)
-                .expect("measure saved Follow PairingResult JSON bytes")
-                .len();
+        let json_bytes_saved = serde_json::to_vec(&cold_res)
+            .expect("measure saved Follow PairingResult JSON bytes")
+            .len();
 
-            // 50 warm iterations on same slot_a (pure cache hit)
-            let mut warm_repeat_samples = Vec::with_capacity(50);
-            for _ in 0..50 {
-                let t = Instant::now();
-                let res = pair_images_by_prompt(
-                    db,
-                    &slot_a,
-                    candidates,
-                    None,
-                    0.5,
-                    Some(&cache),
-                )
+        // 50 warm iterations on same slot_a (pure cache hit)
+        let mut warm_repeat_samples = Vec::with_capacity(50);
+        for _ in 0..50 {
+            let t = Instant::now();
+            let res = pair_images_by_prompt(db, &slot_a, candidates, None, 0.5, Some(&cache))
                 .expect("warm repeat follow");
-                warm_repeat_samples.push(ms(t.elapsed()));
-                std::hint::black_box(res.matched);
-            }
-            let warm_repeat = summarize(&warm_repeat_samples);
+            warm_repeat_samples.push(ms(t.elapsed()));
+            std::hint::black_box(res.matched);
+        }
+        let warm_repeat = summarize(&warm_repeat_samples);
 
-            // 50 cursor steps across distinct slot_a images (warm candidate cache, new slot_a)
-            let mut warm_step_samples = Vec::with_capacity(50);
-            let mut step_matched_total = 0usize;
-            for i in 0..50 {
-                let step_slot = [paths_a[(i * 4) % paths_a.len()].clone()];
-                let t = Instant::now();
-                let res = pair_images_by_prompt(
-                    db,
-                    &step_slot,
-                    candidates,
-                    None,
-                    0.5,
-                    Some(&cache),
-                )
+        // 50 cursor steps across distinct slot_a images (warm candidate cache, new slot_a)
+        let mut warm_step_samples = Vec::with_capacity(50);
+        let mut step_matched_total = 0usize;
+        for i in 0..50 {
+            let step_slot = [paths_a[(i * 4) % paths_a.len()].clone()];
+            let t = Instant::now();
+            let res = pair_images_by_prompt(db, &step_slot, candidates, None, 0.5, Some(&cache))
                 .expect("warm cursor-step follow");
-                warm_step_samples.push(ms(t.elapsed()));
-                step_matched_total += res.matched;
-            }
-            let warm_step = summarize(&warm_step_samples);
+            warm_step_samples.push(ms(t.elapsed()));
+            step_matched_total += res.matched;
+        }
+        let warm_step = summarize(&warm_step_samples);
 
-            json!({
-                "a": 1,
-                "b": candidates.len(),
-                "cold_matched": cold_matched,
-                "step_50_matched_total": step_matched_total,
-                "ipc_json_bytes": 0,
-                "json_bytes_saved": json_bytes_saved,
-                "cold_ms": cold_ms,
-                "warm_repeat_p50_ms": warm_repeat.p50,
-                "warm_repeat_p95_ms": warm_repeat.p95,
-                "warm_repeat_p99_ms": warm_repeat.p99,
-                "warm_repeat_max_ms": warm_repeat.max,
-                "warm_cursor_step_p50_ms": warm_step.p50,
-                "warm_cursor_step_p95_ms": warm_step.p95,
-                "warm_cursor_step_p99_ms": warm_step.p99,
-                "warm_cursor_step_max_ms": warm_step.max,
-            })
-        };
+        json!({
+            "a": 1,
+            "b": candidates.len(),
+            "cold_matched": cold_matched,
+            "step_50_matched_total": step_matched_total,
+            "ipc_json_bytes": 0,
+            "json_bytes_saved": json_bytes_saved,
+            "cold_ms": cold_ms,
+            "warm_repeat_p50_ms": warm_repeat.p50,
+            "warm_repeat_p95_ms": warm_repeat.p95,
+            "warm_repeat_p99_ms": warm_repeat.p99,
+            "warm_repeat_max_ms": warm_repeat.max,
+            "warm_cursor_step_p50_ms": warm_step.p50,
+            "warm_cursor_step_p95_ms": warm_step.p95,
+            "warm_cursor_step_p99_ms": warm_step.p99,
+            "warm_cursor_step_max_ms": warm_step.max,
+        })
+    };
 
     let pair_500_1k = run_batch_pair(db_1k, &paths_a_from_10k, &ds_1k.paths, &folder_1k);
     let pair_500_10k = run_batch_pair(db_10k, &paths_a_from_1k, &ds_10k.paths, &folder_10k);
@@ -1731,10 +1698,7 @@ async fn bench_ai_composer_gpui(
 
     let t_cancel = Instant::now();
     cancel_tok.cancel();
-    service
-        .cancel_active_ml()
-        .await
-        .expect("cancel_active_ml");
+    service.cancel_active_ml().await.expect("cancel_active_ml");
     let join_res = handle.await.expect("join produce(200)");
     let cancel_ms = ms(t_cancel.elapsed());
 
@@ -1843,14 +1807,15 @@ fn main() {
     eprintln!("[phase2_bench] Running GPUI CoreServices + DirectScannerHost + Search (N=1,000)...");
     let (db_1k, scan_search_1k) = bench_scan_and_search("1k", &ds_1k, &app_data_dir);
 
-    eprintln!("[phase2_bench] Running GPUI CoreServices + DirectScannerHost + Search (N=10,000)...");
+    eprintln!(
+        "[phase2_bench] Running GPUI CoreServices + DirectScannerHost + Search (N=10,000)..."
+    );
     let (db_10k, scan_search_10k) = bench_scan_and_search("10k", &ds_10k, &app_data_dir);
 
     eprintln!(
         "[phase2_bench] Running Zero-Copy Thumbnail -> RenderImage + TextureLruCache + Masonry..."
     );
-    let thumbnails =
-        bench_thumbnails_gpui(&ds_1k.mixed_200_paths, &ds_1k.paths, &thumb_cache_dir);
+    let thumbnails = bench_thumbnails_gpui(&ds_1k.mixed_200_paths, &ds_1k.paths, &thumb_cache_dir);
 
     eprintln!("[phase2_bench] Running Compare Auto-Pair (500 vs N) + Compare Follow (1 vs N)...");
     let compare = bench_compare_gpui(&db_1k, &db_10k, &ds_1k, &ds_10k);

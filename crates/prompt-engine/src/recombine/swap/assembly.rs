@@ -49,7 +49,7 @@ pub(super) fn has_phrase(tag: &str, phrase: &str) -> bool {
     if !phrase.chars().any(char::is_alphanumeric) {
         return tag.contains(phrase);
     }
-    let boundary = |c: Option<char>| c.map_or(true, |c| !c.is_alphanumeric());
+    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
     tag.match_indices(phrase).any(|(at, _)| {
         boundary(tag[..at].chars().next_back()) && boundary(tag[at + phrase.len()..].chars().next())
     })
@@ -266,9 +266,11 @@ impl PreparedCorpus {
             .then(|| ColourStats::build(corpus_lines));
         let source_keys: HashSet<String> = sources.iter().map(|s| s.sorted.clone()).collect();
         let wardrobe = Wardrobe::build(
-            sources
-                .iter()
-                .map(|s| s.blocks.get(&Component::Clothing).map_or(&[][..], Vec::as_slice)),
+            sources.iter().map(|s| {
+                s.blocks
+                    .get(&Component::Clothing)
+                    .map_or(&[][..], Vec::as_slice)
+            }),
             &cooc,
         );
 
@@ -305,7 +307,10 @@ pub fn recombine_with_corpus(
     let cooc = &corpus.cooc;
     let wardrobe = &corpus.wardrobe;
     let default_colour_stats = ColourStats::default();
-    let colour_stats = corpus.colour_stats.as_ref().unwrap_or(&default_colour_stats);
+    let colour_stats = corpus
+        .colour_stats
+        .as_ref()
+        .unwrap_or(&default_colour_stats);
 
     let vary: HashSet<Component> = options
         .vary
@@ -340,10 +345,7 @@ pub fn recombine_with_corpus(
         block.sort_by_key(|p| order.get(&p.normalized).copied().unwrap_or(usize::MAX));
         block
     };
-    let pinned_names: HashSet<String> = pinned_block
-        .iter()
-        .map(|t| t.normalized.clone())
-        .collect();
+    let pinned_names: HashSet<String> = pinned_block.iter().map(|t| t.normalized.clone()).collect();
     let pin_wears_eyewear = pinned_block.iter().any(is_eyewear);
     let pin_dressed = pinned_block
         .iter()
@@ -476,10 +478,7 @@ pub fn recombine_with_corpus(
             let template: Vec<PlacedTag> = tags.iter().filter(|t| is_outfit(t)).cloned().collect();
             let context: Vec<PlacedTag> = tags.iter().filter(|t| !is_outfit(t)).cloned().collect();
             if let Some((outfit, edits)) = wardrobe.dress(&template, &context, cooc, &mut rng) {
-                let at = tags
-                    .iter()
-                    .position(|t| is_outfit(t))
-                    .unwrap_or(tags.len());
+                let at = tags.iter().position(is_outfit).unwrap_or(tags.len());
                 tags.retain(|t| !is_outfit(t));
                 let at = at.min(tags.len());
                 tags.splice(at..at, outfit);

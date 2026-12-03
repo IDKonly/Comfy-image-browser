@@ -3,7 +3,7 @@
 //! Wraps [`BatchCropState`] + [`BatchCropCanvasElement`], adding async full-res image loading
 //! (`nas_assist::original` -> `tokio::fs::read` -> `decode_full_res_render_image`), `R x C` and
 //! `W:H` numeric inputs, `settings.batch_crop` persistence (`SettingsStore::patch`), `Browse Image…`
-//! + `Use Current`, `SelectionActionBar`, `CropHints` footer, `Ctrl+C`/`Ctrl+V`/`Delete`/`Backspace`
+//! and `Use Current`, `SelectionActionBar`, `CropHints` footer, `Ctrl+C`/`Ctrl+V`/`Delete`/`Backspace`
 //! shortcuts, and `comfy_core::crop::batch_crop` background execution.
 
 use std::path::{Path, PathBuf};
@@ -297,8 +297,8 @@ impl BatchCropPanel {
         if let Some(img_path) = image_path {
             if opened_from_single || self.target_path.is_none() {
                 let norm = normalize_path(&img_path);
-                let resolved_root = allowed_root
-                    .filter(|r| validate_path(r, Path::new(&norm)).is_ok());
+                let resolved_root =
+                    allowed_root.filter(|r| validate_path(r, Path::new(&norm)).is_ok());
                 self.load_image(norm, resolved_root, cx);
             }
         }
@@ -438,7 +438,9 @@ impl BatchCropPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let added = self.crop_state.update(cx, |s, cx| s.add_grid(rows, cols, cx));
+        let added = self
+            .crop_state
+            .update(cx, |s, cx| s.add_grid(rows, cols, cx));
         if added {
             self.grid_rows_input
                 .update(cx, |i, cx| i.set_value(rows.to_string(), window, cx));
@@ -507,7 +509,12 @@ impl BatchCropPanel {
         let crop_state = self.crop_state.clone();
 
         let bg = cx.background_executor().spawn(async move {
-            crop::batch_crop(allowed_root.as_deref(), &target_path, &rects, Some(fill_rgb))
+            crop::batch_crop(
+                allowed_root.as_deref(),
+                &target_path,
+                &rects,
+                Some(fill_rgb),
+            )
         });
 
         cx.spawn_in(window, async move |_, async_cx| {
@@ -590,16 +597,16 @@ impl BatchCropPanel {
                 cx.stop_propagation();
             }
         } else if m.control && !m.alt && !m.platform && key.eq_ignore_ascii_case("v") {
-            let pasted = self.crop_state.update(cx, |s, cx| s.paste_size(cx).is_some());
+            let pasted = self
+                .crop_state
+                .update(cx, |s, cx| s.paste_size(cx).is_some());
             if pasted {
                 cx.stop_propagation();
             }
-        } else if !m.control
-            && !m.alt
-            && !m.platform
-            && matches!(key, "delete" | "backspace")
-        {
-            let deleted = self.crop_state.update(cx, |s, cx| s.delete_selected(cx) > 0);
+        } else if !m.control && !m.alt && !m.platform && matches!(key, "delete" | "backspace") {
+            let deleted = self
+                .crop_state
+                .update(cx, |s, cx| s.delete_selected(cx) > 0);
             if deleted {
                 cx.stop_propagation();
             }
@@ -683,14 +690,22 @@ impl Render for BatchCropPanel {
                     .bg(rgb(theme::SOLID_ACTIVE))
                     .border_1()
                     .border_color(rgba(theme::BORDER_SUBTLE))
-                    .child(div().w(px(40.)).child(Input::new(&self.grid_rows_input).xsmall()))
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .child(Input::new(&self.grid_rows_input).xsmall()),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child("×"),
                     )
-                    .child(div().w(px(40.)).child(Input::new(&self.grid_cols_input).xsmall()))
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .child(Input::new(&self.grid_cols_input).xsmall()),
+                    )
                     .child(
                         Button::new("bc-add-grid")
                             .xsmall()
@@ -743,14 +758,22 @@ impl Render for BatchCropPanel {
                                 this.crop_state.update(cx, |s, cx| s.clear_ratio(cx));
                             })),
                     )
-                    .child(div().w(px(36.)).child(Input::new(&self.ratio_w_input).xsmall()))
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .child(Input::new(&self.ratio_w_input).xsmall()),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child(":"),
                     )
-                    .child(div().w(px(36.)).child(Input::new(&self.ratio_h_input).xsmall()))
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .child(Input::new(&self.ratio_h_input).xsmall()),
+                    )
                     .child(
                         Button::new("bc-ratio-set")
                             .xsmall()
@@ -1005,9 +1028,18 @@ mod tests {
             .unwrap();
 
         let reloaded = svc.settings.get();
-        assert_eq!(reloaded.session.folder_path.as_deref(), Some("C:/test/library"));
-        assert_eq!(reloaded.batch_crop.recent_grids, vec![[5, 5], [4, 2], [3, 3]]);
-        assert_eq!(reloaded.batch_crop.recent_ratios, vec![[2, 3], [4, 5], [16, 9]]);
+        assert_eq!(
+            reloaded.session.folder_path.as_deref(),
+            Some("C:/test/library")
+        );
+        assert_eq!(
+            reloaded.batch_crop.recent_grids,
+            vec![[5, 5], [4, 2], [3, 3]]
+        );
+        assert_eq!(
+            reloaded.batch_crop.recent_ratios,
+            vec![[2, 3], [4, 5], [16, 9]]
+        );
     }
 
     #[gpui_kit::test]
@@ -1020,7 +1052,8 @@ mod tests {
             .save(&img_path)
             .unwrap();
 
-        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let recorded: Arc<Mutex<Vec<ShellViewAction>>> = Arc::new(Mutex::new(Vec::new()));
         let rec_clone = Arc::clone(&recorded);
@@ -1137,7 +1170,8 @@ mod tests {
             .save(&img_path)
             .unwrap();
 
-        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let sink: ActionSink = Rc::new(|_, _, _| {});
 

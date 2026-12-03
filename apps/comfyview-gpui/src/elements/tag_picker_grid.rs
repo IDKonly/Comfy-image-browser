@@ -202,7 +202,8 @@ pub fn estimate_chip_width_with_font(tag: &str, reach: usize, font_size: f32) ->
     } else {
         0.0
     };
-    ((char_count + reach_chars) * (7.2 * scale) + 20.0 * scale).clamp(36.0 * scale, 420.0 * scale.max(1.0))
+    ((char_count + reach_chars) * (7.2 * scale) + 20.0 * scale)
+        .clamp(36.0 * scale, 420.0 * scale.max(1.0))
 }
 
 #[inline]
@@ -320,8 +321,10 @@ impl TagGridLayout {
         viewport_height: f32,
     ) -> Range<usize> {
         let overscan = (self.row_height + TAG_GAP_Y) * 2.0;
-        let range = self.visible_row_range(scroll_top - overscan, scroll_top + viewport_height + overscan);
-        range
+        self.visible_row_range(
+            scroll_top - overscan,
+            scroll_top + viewport_height + overscan,
+        )
     }
 
     pub fn hit_test(&self, content_pos: Point<f32>) -> Option<&TagChipPlacement> {
@@ -335,12 +338,9 @@ impl TagGridLayout {
         if content_pos.y < row.y || content_pos.y > row.y + self.row_height {
             return None;
         }
-        for p in &self.placements[row.start_item..row.end_item] {
-            if content_pos.x >= p.x && content_pos.x <= p.x + p.width {
-                return Some(p);
-            }
-        }
-        None
+        self.placements[row.start_item..row.end_item]
+            .iter()
+            .find(|p| content_pos.x >= p.x && content_pos.x <= p.x + p.width)
     }
 }
 
@@ -443,7 +443,11 @@ impl TagPickerState {
     }
 
     pub fn toggle_default_tri_state(&mut self, tag: &str, cx: &mut Context<Self>) -> TagTriState {
-        let cur = self.tri_states.get(tag).copied().unwrap_or(TagTriState::Off);
+        let cur = self
+            .tri_states
+            .get(tag)
+            .copied()
+            .unwrap_or(TagTriState::Off);
         let next = cycle_tri_state(cur);
         if next == TagTriState::Off {
             self.tri_states.remove(tag);
@@ -455,7 +459,11 @@ impl TagPickerState {
     }
 
     pub fn default_visual(&self, tag: &str) -> TagVisual {
-        let state = self.tri_states.get(tag).copied().unwrap_or(TagTriState::Off);
+        let state = self
+            .tri_states
+            .get(tag)
+            .copied()
+            .unwrap_or(TagTriState::Off);
         let dimmed = self.upstream_claimed.contains(tag) && state == TagTriState::Off;
         let tone = match state {
             TagTriState::Off => TagTone::None,
@@ -557,10 +565,7 @@ impl TagPickerGrid {
         self
     }
 
-    pub fn on_toggle(
-        mut self,
-        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_toggle(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(handler));
         self
     }
@@ -671,11 +676,7 @@ impl Element for TagPickerGrid {
                             f32::from(event.position.x - bounds.origin.x - scroll_offset.x),
                             f32::from(event.position.y - bounds.origin.y - scroll_offset.y),
                         );
-                        state
-                            .read(cx)
-                            .layout
-                            .hit_test(rel)
-                            .map(|p| p.filtered_pos)
+                        state.read(cx).layout.hit_test(rel).map(|p| p.filtered_pos)
                     } else {
                         None
                     };
@@ -746,7 +747,10 @@ impl Element for TagPickerGrid {
                 }
 
                 // Collect visible placements & visuals while borrowing state briefly.
-                let (chip_font_size, chips): (f32, Vec<(TagChipPlacement, String, usize, TagVisual)>) = {
+                let (chip_font_size, chips): (
+                    f32,
+                    Vec<(TagChipPlacement, String, usize, TagVisual)>,
+                ) = {
                     let s = state_paint.read(cx);
                     let mut out = Vec::new();
                     for r_idx in visible_rows {
@@ -838,9 +842,12 @@ impl Element for TagPickerGrid {
                             color: fg,
                             ..Default::default()
                         };
-                        let shaped = window
-                            .text_system()
-                            .shape_line(clean, px(chip_font_size), &[run], None);
+                        let shaped = window.text_system().shape_line(
+                            clean,
+                            px(chip_font_size),
+                            &[run],
+                            None,
+                        );
                         let text_origin = point(
                             chip_bounds.origin.x + px(8.0),
                             chip_bounds.origin.y + (chip_bounds.size.height - line_height) * 0.5,
@@ -919,7 +926,9 @@ pub fn render_tag_picker_toolbar(state: &Entity<TagPickerState>, cx: &App) -> gp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{AppContext as _, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        AppContext as _, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext,
+    };
 
     fn naive_reach(tags: &[String]) -> HashMap<String, usize> {
         let mut out = HashMap::new();
@@ -1065,11 +1074,7 @@ mod tests {
 
     #[test]
     fn compute_reach_preserves_max_count_with_duplicate_tags() {
-        let dup_inputs = vec![
-            "foo".to_string(),
-            "foo".to_string(),
-            "foobar".to_string(),
-        ];
+        let dup_inputs = vec!["foo".to_string(), "foo".to_string(), "foobar".to_string()];
         let reach = compute_reach(&dup_inputs);
         assert_eq!(reach.get("foo").copied(), Some(3));
         assert_eq!(reach.get("foobar").copied(), Some(1));
@@ -1095,9 +1100,11 @@ mod tests {
         }
         impl Render for FontTestView {
             fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .size_full()
-                    .child(TagPickerGrid::new("test-tag-font-grid", self.state.clone(), cx))
+                div().size_full().child(TagPickerGrid::new(
+                    "test-tag-font-grid",
+                    self.state.clone(),
+                    cx,
+                ))
             }
         }
 
@@ -1129,24 +1136,34 @@ mod tests {
         state.update(&mut vcx, |s, cx| s.set_font_size(16.0, cx));
         vcx.run_until_parked();
 
-        let (new_font, new_row_h, new_total_h, new_first_w, hit_ok) = state.read_with(&vcx, |s, _| {
-            let p = s.layout.placements[0];
-            let hit = s
-                .layout
-                .hit_test(point(p.x + p.width * 0.5, p.y + p.height * 0.5))
-                .is_some_and(|h| h.tag_index == p.tag_index);
-            (
-                s.chip_font_size,
-                s.layout.row_height,
-                s.layout.total_height,
-                p.width,
-                hit,
-            )
-        });
+        let (new_font, new_row_h, new_total_h, new_first_w, hit_ok) =
+            state.read_with(&vcx, |s, _| {
+                let p = s.layout.placements[0];
+                let hit = s
+                    .layout
+                    .hit_test(point(p.x + p.width * 0.5, p.y + p.height * 0.5))
+                    .is_some_and(|h| h.tag_index == p.tag_index);
+                (
+                    s.chip_font_size,
+                    s.layout.row_height,
+                    s.layout.total_height,
+                    p.width,
+                    hit,
+                )
+            });
         assert_eq!(new_font, 16.0);
-        assert!(new_row_h > base_row_h, "row height should grow: {new_row_h} vs {base_row_h}");
-        assert!(new_total_h > base_total_h, "total height should grow: {new_total_h} vs {base_total_h}");
-        assert!(new_first_w > base_first_w, "chip width should grow: {new_first_w} vs {base_first_w}");
+        assert!(
+            new_row_h > base_row_h,
+            "row height should grow: {new_row_h} vs {base_row_h}"
+        );
+        assert!(
+            new_total_h > base_total_h,
+            "total height should grow: {new_total_h} vs {base_total_h}"
+        );
+        assert!(
+            new_first_w > base_first_w,
+            "chip width should grow: {new_first_w} vs {base_first_w}"
+        );
         assert!(hit_ok, "hit_test should still locate resized chip");
     }
 }

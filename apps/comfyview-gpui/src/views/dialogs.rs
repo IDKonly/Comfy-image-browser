@@ -24,9 +24,7 @@ use crate::views::{ActionSink, ShellViewAction};
 pub fn requires_confirmation(kind: FolderActionKind) -> bool {
     matches!(
         kind,
-        FolderActionKind::AutoClassify
-            | FolderActionKind::MoveNsfw
-            | FolderActionKind::MoveToNas
+        FolderActionKind::AutoClassify | FolderActionKind::MoveNsfw | FolderActionKind::MoveToNas
     )
 }
 
@@ -49,39 +47,7 @@ pub fn should_accept_drop_for_overlay(has_active_dialog: bool, overlay: &ActiveO
     )
 }
 
-/// Sanitize a search query into a valid single folder name under the active directory,
-/// matching `Sidebar.tsx::sanitizeSearchFolderName`.
-pub fn sanitize_search_folder_name(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_sep = false;
-    for ch in raw.chars() {
-        if matches!(
-            ch,
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\0'..='\x1f'
-        ) {
-            continue;
-        }
-        if ch.is_whitespace() || ch == '_' {
-            if !prev_sep {
-                out.push('_');
-                prev_sep = true;
-            }
-        } else {
-            for lc in ch.to_lowercase() {
-                out.push(lc);
-            }
-            prev_sep = false;
-        }
-    }
-    let trimmed = out
-        .trim_matches(|c: char| c == '.' || c.is_whitespace() || c == '_')
-        .to_string();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "filtered_results".to_string()
-    } else {
-        trimmed
-    }
-}
+pub use crate::views::sanitize_search_folder_name;
 
 /// Run [`file_ops::preview_auto_classify`] and build a deterministic, sorted [`AutoClassifyPreview`].
 pub fn build_auto_classify_preview(
@@ -206,7 +172,7 @@ pub fn confirm_auto_classify(
     recursive: bool,
     initial_enable_on_scan: bool,
     sink: ActionSink,
-    on_enable_on_scan: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    on_enable_on_scan: Option<crate::views::BoolWindowCallback>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -403,10 +369,7 @@ pub fn confirm_move_nsfw(
                     Ok(res) => {
                         sink_for_ok(
                             ShellViewAction::ShowToast {
-                                message: format!(
-                                    "No NSFW images found (scanned {}).",
-                                    res.scanned
-                                ),
+                                message: format!("No NSFW images found (scanned {}).", res.scanned),
                                 level: ToastLevel::Info,
                             },
                             window,
@@ -450,9 +413,8 @@ pub fn confirm_save_search_results(
         comfy_core::normalize_folder_scope(&dest_root.to_string_lossy()).trim_end_matches('/'),
         folder_name
     ));
-    let description = format!(
-        "Move {count} matching image(s) into subfolder /{folder_name} ({dest_display})?"
-    );
+    let description =
+        format!("Move {count} matching image(s) into subfolder /{folder_name} ({dest_display})?");
 
     window.open_alert_dialog(cx, move |alert, _, _| {
         let services_for_ok = Arc::clone(&services);
@@ -612,7 +574,10 @@ pub fn confirm_permanent_delete(
                     Ok(res) if res.failed.is_empty() => {
                         sink_for_ok(
                             ShellViewAction::ShowToast {
-                                message: format!("Permanently deleted {} image(s).", res.moved.len()),
+                                message: format!(
+                                    "Permanently deleted {} image(s).",
+                                    res.moved.len()
+                                ),
                                 level: ToastLevel::Info,
                             },
                             window,
@@ -715,8 +680,14 @@ mod tests {
             false,
             &ActiveOverlay::ImageTools(ImageToolTab::BatchCrop)
         ));
-        assert!(!should_accept_drop_for_overlay(false, &ActiveOverlay::TagRefiner));
-        assert!(!should_accept_drop_for_overlay(false, &ActiveOverlay::Settings));
+        assert!(!should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::TagRefiner
+        ));
+        assert!(!should_accept_drop_for_overlay(
+            false,
+            &ActiveOverlay::Settings
+        ));
     }
 
     #[test]
@@ -794,8 +765,14 @@ mod tests {
 
     #[test]
     fn dialog_sanitize_search_folder_name_and_permanent_delete_and_init_db() {
-        assert_eq!(sanitize_search_folder_name("1girl, blue eyes"), "1girl,_blue_eyes");
-        assert_eq!(sanitize_search_folder_name("  ..foo/bar\\:*?\"<>|  "), "foobar");
+        assert_eq!(
+            sanitize_search_folder_name("1girl, blue eyes"),
+            "1girl,_blue_eyes"
+        );
+        assert_eq!(
+            sanitize_search_folder_name("  ..foo/bar\\:*?\"<>|  "),
+            "foobar"
+        );
         assert_eq!(sanitize_search_folder_name("..."), "filtered_results");
         assert_eq!(sanitize_search_folder_name("   "), "filtered_results");
 

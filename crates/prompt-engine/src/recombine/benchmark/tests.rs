@@ -170,7 +170,12 @@ fn a_rule_pair_is_that_one_rule_applied_to_a_real_single_subject_prompt() {
                     ..Default::default()
                 },
             );
-            assert_eq!(tag_set(&kept), tags(&b.text), "{}", a.pair.as_deref().unwrap());
+            assert_eq!(
+                tag_set(&kept),
+                tags(&b.text),
+                "{}",
+                a.pair.as_deref().unwrap()
+            );
             let (_, edits) = conflicts::resolve(placed(&a.text), &ResolveOptions::default());
             assert!(
                 edits.iter().all(|e| e.rule_id == case.rule),
@@ -208,7 +213,10 @@ fn both_production_sources_feed_the_rule_study() {
         .filter(|p| p.unit == "eyes.closed")
         .map(|p| p.source)
         .collect();
-    assert!(sources.contains("expression") && sources.contains("queue"), "{sources:?}");
+    assert!(
+        sources.contains("expression") && sources.contains("queue"),
+        "{sources:?}"
+    );
 }
 
 #[test]
@@ -301,12 +309,8 @@ fn a_named_girl_beside_a_wildcard_boy_is_two_people() {
     assert!(one_subject(&placed(
         "hakos baelz, blue eyes, medium breasts, closed eyes"
     )));
-    assert!(one_subject(&placed(
-        "1girl, solo, closed eyes, blue eyes"
-    )));
-    assert!(one_subject(&placed(
-        "1boy, solo, short hair, closed eyes"
-    )));
+    assert!(one_subject(&placed("1girl, solo, closed eyes, blue eyes")));
+    assert!(one_subject(&placed("1boy, solo, short hair, closed eyes")));
 }
 
 #[test]
@@ -454,11 +458,10 @@ struct MockQueueMeta;
 impl MetadataSource for MockQueueMeta {
     fn read_metadata(&self, path: &Path) -> Result<ExtractedMetadata, String> {
         Ok(ExtractedMetadata {
-            prompt: Some(format!(
+            prompt: format!(
                 "1girl, solo, {}",
                 path.file_stem().unwrap().to_string_lossy()
-            ))
-            .unwrap_or_default(),
+            ),
             ..Default::default()
         })
     }

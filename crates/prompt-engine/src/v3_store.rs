@@ -345,11 +345,10 @@ pub fn sha1_hex(data: &[u8]) -> String {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
-        for i in 0..16 {
-            let j = i * 4;
-            w[i] = u32::from_be_bytes([chunk[j], chunk[j + 1], chunk[j + 2], chunk[j + 3]]);
+        for (dst, word_bytes) in w[..16].iter_mut().zip(chunk.as_chunks::<4>().0) {
+            *dst = u32::from_be_bytes(*word_bytes);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -772,7 +771,9 @@ pub fn read_comfyview_prompts(
         } else {
             // Legacy `.image_manager_v2.db` fallback
             let mut stmt = conn
-                .prepare("SELECT path, prompt FROM images WHERE prompt IS NOT NULL AND prompt != ''")
+                .prepare(
+                    "SELECT path, prompt FROM images WHERE prompt IS NOT NULL AND prompt != ''",
+                )
                 .map_err(|e| EngineError::Db(e.to_string()))?;
             let rows = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -1010,7 +1011,9 @@ pub fn list_retrain_history(
 /// Query job queue counts grouped by `(kind, status)` (including `'failed'`).
 pub fn job_counts(con: &Connection) -> Result<Vec<JobCount>, EngineError> {
     let mut stmt = con
-        .prepare("SELECT kind, status, count(*) FROM job GROUP BY kind, status ORDER BY kind, status")
+        .prepare(
+            "SELECT kind, status, count(*) FROM job GROUP BY kind, status ORDER BY kind, status",
+        )
         .map_err(|e| EngineError::Db(e.to_string()))?;
     let rows = stmt
         .query_map([], |r| {
@@ -1036,10 +1039,16 @@ pub fn get_retrain_status(
     let suite = suite_dir(data_dir);
     let db_path = v3_db_path(data_dir);
     let (folders, history) = if let Some(con) = open_v3_db_readonly(&db_path)? {
-        (discover_folders(&con, output_root)?, list_retrain_history(&con, 8)?)
+        (
+            discover_folders(&con, output_root)?,
+            list_retrain_history(&con, 8)?,
+        )
     } else {
         let con = open_v3_db(&db_path)?;
-        (discover_folders(&con, output_root)?, list_retrain_history(&con, 8)?)
+        (
+            discover_folders(&con, output_root)?,
+            list_retrain_history(&con, 8)?,
+        )
     };
 
     Ok(RetrainStatus {
@@ -1352,7 +1361,10 @@ mod tests {
             .unwrap();
             con.execute(
                 "INSERT INTO images (path, prompt) VALUES (?1, ?2)",
-                params![r"E:\out\v2\img2.png", "1girl, solo, classroom, dress, smile"],
+                params![
+                    r"E:\out\v2\img2.png",
+                    "1girl, solo, classroom, dress, smile"
+                ],
             )
             .unwrap();
         }
@@ -1404,19 +1416,20 @@ mod tests {
 
         // Simulate mid-swap failure on 2nd rename -> must restore original active state.
         let mut calls = 0usize;
-        let err = rollback_snapshot_with_replace(&data_dir, &kb_dir, "prev_20261104_0958", |s, d| {
-            calls += 1;
-            if calls == 2 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "simulated disk failure",
-                ));
-            }
-            fs::rename(s, d)
-        })
-        .unwrap_err();
+        let err =
+            rollback_snapshot_with_replace(&data_dir, &kb_dir, "prev_20261104_0958", |s, d| {
+                calls += 1;
+                if calls == 2 {
+                    return Err(std::io::Error::other("simulated disk failure"));
+                }
+                fs::rename(s, d)
+            })
+            .unwrap_err();
         assert!(err.to_string().contains("simulated disk failure"));
-        assert_eq!(fs::read_to_string(suite.join("best.pt")).unwrap(), "new_best");
+        assert_eq!(
+            fs::read_to_string(suite.join("best.pt")).unwrap(),
+            "new_best"
+        );
         assert!(suite.join("policy.json").exists());
         assert!(kb_dir.join("qwen_reranker.pt").exists());
 
@@ -1425,7 +1438,10 @@ mod tests {
         assert_eq!(res.status, "rolled_back");
         assert_eq!(res.restored, "prev_20261104_0958");
         assert!(suite.join(&res.backup).is_dir());
-        assert_eq!(fs::read_to_string(suite.join("best.pt")).unwrap(), "old_best");
+        assert_eq!(
+            fs::read_to_string(suite.join("best.pt")).unwrap(),
+            "old_best"
+        );
         assert!(!suite.join("policy.json").exists());
         assert!(!suite.join("lora_fail.pt").exists());
         assert!(!suite.join("active_meta.json").exists());

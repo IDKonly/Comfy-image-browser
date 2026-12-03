@@ -675,7 +675,7 @@ fn stream_png_text_and_dims(path: &Path) -> Option<(HashMap<String, String>, (u3
             break;
         }
 
-        if kind == "IHDR" && length >= 8 && length <= MAX_CHUNK {
+        if kind == "IHDR" && (8..=MAX_CHUNK).contains(&length) {
             let mut ihdr = vec![0u8; length as usize];
             reader.read_exact(&mut ihdr).ok()?;
             dims.0 = u32::from_be_bytes([ihdr[0], ihdr[1], ihdr[2], ihdr[3]]);
@@ -754,7 +754,8 @@ pub fn extract_webp_exif_bytes(buf: &[u8]) -> Option<&[u8]> {
     let mut at = 12usize;
     while at + 8 <= buf.len() {
         let fourcc = &buf[at..at + 4];
-        let size = u32::from_le_bytes([buf[at + 4], buf[at + 5], buf[at + 6], buf[at + 7]]) as usize;
+        let size =
+            u32::from_le_bytes([buf[at + 4], buf[at + 5], buf[at + 6], buf[at + 7]]) as usize;
         let data_start = at + 8;
         let Some(data_end) = data_start.checked_add(size) else {
             break;
@@ -828,12 +829,14 @@ fn inflate(bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn decode_utf16_with_endian(bytes: &[u8], big_endian: bool) -> String {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|chunk| {
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| {
             if big_endian {
-                u16::from_be_bytes([chunk[0], chunk[1]])
+                u16::from_be_bytes(chunk)
             } else {
-                u16::from_le_bytes([chunk[0], chunk[1]])
+                u16::from_le_bytes(chunk)
             }
         })
         .collect();
@@ -846,16 +849,18 @@ fn decode_utf16_with_endian(bytes: &[u8], big_endian: bool) -> String {
 }
 
 fn decode_strict_utf16_bmp(bytes: &[u8], big_endian: bool) -> Option<String> {
-    if bytes.len() < 2 || bytes.len() % 2 != 0 {
+    if bytes.len() < 2 || !bytes.len().is_multiple_of(2) {
         return None;
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|chunk| {
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| {
             if big_endian {
-                u16::from_be_bytes([chunk[0], chunk[1]])
+                u16::from_be_bytes(chunk)
             } else {
-                u16::from_le_bytes([chunk[0], chunk[1]])
+                u16::from_le_bytes(chunk)
             }
         })
         .collect();
@@ -890,7 +895,7 @@ fn decode_raw_user_comment(bytes: &[u8], tiff_big_endian: bool) -> String {
     if let Ok(s) = std::str::from_utf8(trimmed) {
         return s.trim().to_string();
     }
-    if bytes.len() >= 2 && bytes.len() % 2 == 0 {
+    if bytes.len() >= 2 && bytes.len().is_multiple_of(2) {
         let ascii_count = trimmed
             .iter()
             .filter(|&&b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
@@ -935,7 +940,11 @@ fn decode_user_comment(field_value: &Value, tiff_big_endian: bool) -> String {
         Value::Ascii(strings) => {
             let combined: Vec<String> = strings
                 .iter()
-                .map(|s| String::from_utf8_lossy(s).trim_end_matches('\0').to_string())
+                .map(|s| {
+                    String::from_utf8_lossy(s)
+                        .trim_end_matches('\0')
+                        .to_string()
+                })
                 .filter(|s| !s.is_empty())
                 .collect();
             combined.join(" ").trim().to_string()
@@ -1079,12 +1088,12 @@ fn brute_force_search(buf: &[u8]) -> String {
             let data_len = 4096.min(buf.len() - data_start);
             let data = &buf[data_start..data_start + data_len];
             if let Some(big_endian) = detect_utf16_endian(data, None) {
-                let payload =
-                    if data.starts_with(&[0xFE, 0xFF]) || data.starts_with(&[0xFF, 0xFE]) {
-                        &data[2..]
-                    } else {
-                        data
-                    };
+                let payload = if data.starts_with(&[0xFE, 0xFF]) || data.starts_with(&[0xFF, 0xFE])
+                {
+                    &data[2..]
+                } else {
+                    data
+                };
                 return decode_utf16_with_endian(payload, big_endian);
             } else {
                 let text = String::from_utf8_lossy(data);
@@ -1125,7 +1134,7 @@ fn detect_utf16_endian(data: &[u8], default_big_endian: Option<bool>) -> Option<
     let pairs = sample.len() / 2;
     let mut even_nulls = 0usize;
     let mut odd_nulls = 0usize;
-    for chunk in sample.chunks_exact(2) {
+    for chunk in sample.as_chunks::<2>().0 {
         if chunk[0] == 0 {
             even_nulls += 1;
         }
@@ -1262,7 +1271,7 @@ fn resolve_text(
     out
 }
 
-fn find_sampler<'a>(nodes: &'a Nodes) -> Option<(&'a String, &'a serde_json::Value)> {
+fn find_sampler(nodes: &Nodes) -> Option<(&String, &serde_json::Value)> {
     let mut candidates: Vec<(&String, &serde_json::Value)> = nodes
         .iter()
         .filter(|(_, node)| {
@@ -1284,7 +1293,11 @@ fn find_sampler<'a>(nodes: &'a Nodes) -> Option<(&'a String, &'a serde_json::Val
             .and_then(|c| c.as_str())
             .map(|c| c.to_lowercase().contains("sampler"))
             .unwrap_or(false);
-        (!is_sampler, id.parse::<u64>().unwrap_or(u64::MAX), (*id).clone())
+        (
+            !is_sampler,
+            id.parse::<u64>().unwrap_or(u64::MAX),
+            (*id).clone(),
+        )
     });
     candidates.into_iter().next()
 }
@@ -1350,7 +1363,10 @@ fn parse_comfyui_extended(raw: &str) -> ImageMetadata {
             parse_graph_roles(nodes, &mut meta);
 
             for (_, node) in nodes {
-                let class_type = node.get("class_type").and_then(|c| c.as_str()).unwrap_or("");
+                let class_type = node
+                    .get("class_type")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("");
                 let inputs = node.get("inputs").and_then(|i| i.as_object());
 
                 if class_type == "CLIPTextEncode"
@@ -1554,7 +1570,7 @@ fn split_enhanced_prompt(params_line: &str) -> (Option<String>, String) {
     let Some(size_at) = find_size_marker(params_line) else {
         return none();
     };
-    let Some(value_end) = params_line[size_at..].find(|c| matches!(c, ',' | '\n' | '\r')) else {
+    let Some(value_end) = params_line[size_at..].find([',', '\n', '\r']) else {
         return none();
     };
     let start = size_at + value_end + 1;
@@ -1741,7 +1757,10 @@ mod tests {
             parse_png_chunk("tEXt", "prompt\0{\"a\": \"별\"}".as_bytes()).as_deref(),
             Some("{\"a\": \"별\"}")
         );
-        assert_eq!(parse_png_chunk("tEXt", b"prompt\0caf\xe9").as_deref(), Some("café"));
+        assert_eq!(
+            parse_png_chunk("tEXt", b"prompt\0caf\xe9").as_deref(),
+            Some("café")
+        );
         assert_eq!(parse_png_chunk("tEXt", b"no separator"), None);
     }
 
@@ -1805,7 +1824,10 @@ mod tests {
 
         let meta = parse_universal(raw);
         assert_eq!(meta.prompt.as_deref(), Some("1girl, halo, blue eyes"));
-        assert_eq!(meta.negative_prompt.as_deref(), Some("worst quality, lowres"));
+        assert_eq!(
+            meta.negative_prompt.as_deref(),
+            Some("worst quality, lowres")
+        );
         assert_eq!(meta.steps, Some(30));
         assert_eq!(meta.sampler.as_deref(), Some("er_sde"));
     }
@@ -1902,9 +1924,11 @@ mod tests {
     fn disabling_the_fallback_restricts_reading_to_the_image_saver_block() {
         let partial = "saver positive\nSteps: 30, Seed: 7";
 
-        let meta =
-            metadata_from_chunks(&chunks(&[("parameters", partial), ("prompt", GRAPH)]), false)
-                .unwrap();
+        let meta = metadata_from_chunks(
+            &chunks(&[("parameters", partial), ("prompt", GRAPH)]),
+            false,
+        )
+        .unwrap();
         assert_eq!(meta.prompt.as_deref(), Some("saver positive"));
         assert_eq!(meta.model, None);
         assert_eq!(meta.negative_prompt, None);
@@ -1957,7 +1981,10 @@ mod tests {
         let meta = parse_universal(raw);
         let enhanced = meta.enhanced_prompt.expect("enhancer output");
         assert!(enhanced.contains("She wears a purple hood."), "{enhanced}");
-        assert!(enhanced.contains("Her expression is confident."), "{enhanced}");
+        assert!(
+            enhanced.contains("Her expression is confident."),
+            "{enhanced}"
+        );
         assert_eq!(meta.model.as_deref(), Some("anima"));
     }
 
@@ -2048,11 +2075,11 @@ mod tests {
         assert_eq!(extracted.height, 768);
         assert_eq!(extracted.metadata.prompt.as_deref(), Some("1girl, halo"));
         assert_eq!(extracted.metadata.model.as_deref(), Some("anima"));
+        assert_eq!(extracted.batch_key, crate::db::prompt_key("1girl, halo"));
         assert_eq!(
-            extracted.batch_key,
-            crate::db::prompt_key("1girl, halo")
+            extracted.tags,
+            vec!["1girl".to_string(), "halo".to_string()]
         );
-        assert_eq!(extracted.tags, vec!["1girl".to_string(), "halo".to_string()]);
     }
 
     /// Regression: trailing text chunks placed AFTER `IDAT` must be discovered by `stream_png_text_chunks`.
@@ -2071,7 +2098,13 @@ mod tests {
         png.extend(png_chunk(b"tEXt", &data));
         png.extend(png_chunk(
             b"iTXt",
-            &itxt("prompt", r#"{"1":{"class_type":"KSampler","inputs":{"seed":99}}}"#, true, "", ""),
+            &itxt(
+                "prompt",
+                r#"{"1":{"class_type":"KSampler","inputs":{"seed":99}}}"#,
+                true,
+                "",
+                "",
+            ),
         ));
         png.extend(png_chunk(b"IEND", &[]));
         std::fs::write(&path, png).unwrap();
@@ -2227,7 +2260,8 @@ mod tests {
     }
 
     #[test]
-    fn webp_with_comfy_graph_only_and_unicode_exif_roundtrips_via_read_metadata_and_read_text_chunks() {
+    fn webp_with_comfy_graph_only_and_unicode_exif_roundtrips_via_read_metadata_and_read_text_chunks(
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let webp_path = dir.path().join("comfy_only.webp");
 
@@ -2246,8 +2280,14 @@ mod tests {
         std::fs::write(&webp_path, wp.encoder().bytes().as_ref()).unwrap();
 
         let chunks = read_text_chunks(&webp_path).unwrap();
-        assert!(chunks.contains_key("prompt"), "Make chunk exposed via read_text_chunks");
-        assert!(chunks.contains_key("workflow"), "ImageDescription chunk exposed via read_text_chunks");
+        assert!(
+            chunks.contains_key("prompt"),
+            "Make chunk exposed via read_text_chunks"
+        );
+        assert!(
+            chunks.contains_key("workflow"),
+            "ImageDescription chunk exposed via read_text_chunks"
+        );
 
         let meta = read_metadata(&webp_path).unwrap();
         assert_eq!(meta.prompt.as_deref(), Some("graph positive"));
@@ -2278,8 +2318,20 @@ mod tests {
     fn build_user_comment_tiff(big_endian: bool, uc: &[u8]) -> Vec<u8> {
         let exif_ifd_off = 26u32;
         let uc_off = 44u32;
-        let u16_b = |v: u16| if big_endian { v.to_be_bytes() } else { v.to_le_bytes() };
-        let u32_b = |v: u32| if big_endian { v.to_be_bytes() } else { v.to_le_bytes() };
+        let u16_b = |v: u16| {
+            if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            }
+        };
+        let u32_b = |v: u32| {
+            if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            }
+        };
         let mut out = Vec::new();
         out.extend_from_slice(if big_endian { b"MM" } else { b"II" });
         out.extend_from_slice(&u16_b(42));
@@ -2302,7 +2354,13 @@ mod tests {
 
     fn encode_utf16_bytes(text: &str, big_endian: bool) -> Vec<u8> {
         text.encode_utf16()
-            .flat_map(|u| if big_endian { u.to_be_bytes() } else { u.to_le_bytes() })
+            .flat_map(|u| {
+                if big_endian {
+                    u.to_be_bytes()
+                } else {
+                    u.to_le_bytes()
+                }
+            })
             .collect()
     }
 
@@ -2321,33 +2379,54 @@ mod tests {
         // BOMed headerless UTF-16BE & UTF-16LE (even with mismatched container endianness)
         let mut bom_be = vec![0xFE, 0xFF];
         bom_be.extend(encode_utf16_bytes("1girl, bom_be\nSteps: 10", true));
-        assert_eq!(extract_exif_meta(&build_user_comment_tiff(false, &bom_be)).2, "1girl, bom_be\nSteps: 10");
+        assert_eq!(
+            extract_exif_meta(&build_user_comment_tiff(false, &bom_be)).2,
+            "1girl, bom_be\nSteps: 10"
+        );
 
         let mut bom_le = vec![0xFF, 0xFE];
         bom_le.extend(encode_utf16_bytes("1girl, bom_le\nSteps: 11", false));
-        assert_eq!(extract_exif_meta(&build_user_comment_tiff(true, &bom_le)).2, "1girl, bom_le\nSteps: 11");
+        assert_eq!(
+            extract_exif_meta(&build_user_comment_tiff(true, &bom_le)).2,
+            "1girl, bom_le\nSteps: 11"
+        );
 
         // CJK-majority mixed prompt (<=50% ASCII, fixed trailing [0, 0] padding)
         let cjk_mix = "밤하늘 별빛 은하수 아래\nSteps: 20";
         let mut padded_le = encode_utf16_bytes(cjk_mix, false);
         padded_le.extend_from_slice(&[0, 0, 0, 0]);
-        assert_eq!(extract_exif_meta(&build_user_comment_tiff(false, &padded_le)).2, cjk_mix);
+        assert_eq!(
+            extract_exif_meta(&build_user_comment_tiff(false, &padded_le)).2,
+            cjk_mix
+        );
 
         // Pure-Hangul 0-NUL raw UTF-16 (both LE and BE)
         let pure_ko = "별빛소녀";
         assert_eq!(
-            extract_exif_meta(&build_user_comment_tiff(false, &encode_utf16_bytes(pure_ko, false))).2,
+            extract_exif_meta(&build_user_comment_tiff(
+                false,
+                &encode_utf16_bytes(pure_ko, false)
+            ))
+            .2,
             pure_ko
         );
         assert_eq!(
-            extract_exif_meta(&build_user_comment_tiff(true, &encode_utf16_bytes(pure_ko, true))).2,
+            extract_exif_meta(&build_user_comment_tiff(
+                true,
+                &encode_utf16_bytes(pure_ko, true)
+            ))
+            .2,
             pure_ko
         );
 
         // Hangul U+AC00 ('가') in LE has even-index 0x00 bytes — container endianness must win.
         let ga_text = "가가가가가\nSteps: 5";
         assert_eq!(
-            extract_exif_meta(&build_user_comment_tiff(false, &encode_utf16_bytes(ga_text, false))).2,
+            extract_exif_meta(&build_user_comment_tiff(
+                false,
+                &encode_utf16_bytes(ga_text, false)
+            ))
+            .2,
             ga_text
         );
     }
@@ -2360,13 +2439,15 @@ mod tests {
         assert_eq!(m1.sampler.as_deref(), Some("euler"));
         assert_eq!(m1.model.as_deref(), Some("anima"));
 
-        let lowercase_no_prose = "1girl\nSteps: 20, size: 896x1152, model hash: abcd, sampler: euler, model: anima";
+        let lowercase_no_prose =
+            "1girl\nSteps: 20, size: 896x1152, model hash: abcd, sampler: euler, model: anima";
         let m2 = parse_universal(lowercase_no_prose);
         assert_eq!(m2.enhanced_prompt, None);
         assert_eq!(m2.sampler.as_deref(), Some("euler"));
         assert_eq!(m2.model.as_deref(), Some("anima"));
 
-        let multiline = "1girl\nSteps: 20, size: 896x1152,\n별빛 소녀가 웃는다,\nsampler: euler,\nmodel: anima";
+        let multiline =
+            "1girl\nSteps: 20, size: 896x1152,\n별빛 소녀가 웃는다,\nsampler: euler,\nmodel: anima";
         let m3 = parse_universal(multiline);
         assert_eq!(m3.enhanced_prompt.as_deref(), Some("별빛 소녀가 웃는다"));
         assert_eq!(m3.sampler.as_deref(), Some("euler"));
@@ -2401,7 +2482,8 @@ mod tests {
             .unwrap()
             .to_vec();
         let mut wp = WebP::from_bytes(raw_webp.into()).unwrap();
-        let be_exif = build_user_comment_tiff(true, &encode_utf16_bytes("1girl, raw_be\nSteps: 14", true));
+        let be_exif =
+            build_user_comment_tiff(true, &encode_utf16_bytes("1girl, raw_be\nSteps: 14", true));
         wp.set_exif(Some(Bytes::from(be_exif)));
         std::fs::write(&webp_path, wp.encoder().bytes().as_ref()).unwrap();
 
@@ -2414,8 +2496,11 @@ mod tests {
         let jpg_path = dir.path().join("dims.jpg");
         let jimg = image::RgbImage::new(80, 40);
         let mut jpg_bytes = Vec::new();
-        jimg.write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
-            .unwrap();
+        jimg.write_to(
+            &mut std::io::Cursor::new(&mut jpg_bytes),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
         let mut jp = Jpeg::from_bytes(jpg_bytes.into()).unwrap();
         jp.set_exif(Some(Bytes::from(crate::convert::build_exif_bytes(
             "",
@@ -2455,7 +2540,10 @@ mod tests {
             data.extend_from_slice(text.as_bytes());
             png.extend(verified_png_chunk(b"tEXt", &data));
         }
-        png.extend(verified_png_chunk(b"IDAT", &[0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01]));
+        png.extend(verified_png_chunk(
+            b"IDAT",
+            &[0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01],
+        ));
         png.extend(verified_png_chunk(b"IEND", &[]));
         png
     }
@@ -2493,8 +2581,11 @@ mod tests {
         let jpg_path = dir.path().join("valid.jpg");
         let jimg = image::RgbImage::new(16, 16);
         let mut jpg_bytes = Vec::new();
-        jimg.write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
-            .unwrap();
+        jimg.write_to(
+            &mut std::io::Cursor::new(&mut jpg_bytes),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
         let mut jp = Jpeg::from_bytes(jpg_bytes.into()).unwrap();
         jp.set_exif(Some(Bytes::from(crate::convert::build_exif_bytes(
             "",
@@ -2567,8 +2658,11 @@ mod tests {
         // 3. Truncated JPEG (missing EOI)
         let jimg = image::RgbImage::new(16, 16);
         let mut jpg_bytes = Vec::new();
-        jimg.write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
-            .unwrap();
+        jimg.write_to(
+            &mut std::io::Cursor::new(&mut jpg_bytes),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
         let trunc_jpg = dir.path().join("trunc.jpg");
         std::fs::write(&trunc_jpg, &jpg_bytes[..jpg_bytes.len() - 2]).unwrap();
         assert!(read_metadata_verified(&trunc_jpg).is_err());
@@ -2579,7 +2673,8 @@ mod tests {
             .encode_simple(true, 75.0)
             .unwrap()
             .to_vec();
-        let inflated = (u32::from_le_bytes([raw_webp[4], raw_webp[5], raw_webp[6], raw_webp[7]]) + 512)
+        let inflated = (u32::from_le_bytes([raw_webp[4], raw_webp[5], raw_webp[6], raw_webp[7]])
+            + 512)
             .to_le_bytes();
         raw_webp[4..8].copy_from_slice(&inflated);
         let trunc_webp = dir.path().join("trunc.webp");

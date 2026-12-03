@@ -13,10 +13,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, fill, point, px, quad, relative, rgb, rgba, size, App, AppContext as _, BorderStyle,
     Bounds, ContentMask, Context, Corners, CursorStyle, Edges, Element, ElementId, Entity,
-    GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, Interactivity,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window,
+    GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, Interactivity, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window,
 };
 
 use crate::elements::{
@@ -1064,8 +1064,15 @@ impl CompareState {
 
     pub fn any_selectable_focused(&self, window: &Window, cx: &App) -> bool {
         use gpui_kit::Focusable as _;
-        self.diff_text_a.read(cx).focus_handle(cx).is_focused(window)
-            || self.diff_text_b.read(cx).focus_handle(cx).is_focused(window)
+        self.diff_text_a
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self
+                .diff_text_b
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
     }
 
     pub fn toggle_shared_tags(&mut self, cx: &mut Context<Self>) {
@@ -1135,7 +1142,8 @@ impl CompareState {
                                     .rsplit_once('/')
                                     .map(|(dir, _)| dir)
                                     .unwrap_or(norm.as_str());
-                                normalize_compare_path_key(folder) == normalize_compare_path_key(&g.folder)
+                                normalize_compare_path_key(folder)
+                                    == normalize_compare_path_key(&g.folder)
                             })
                             .cloned()
                             .collect()
@@ -1200,9 +1208,9 @@ impl CompareState {
             self.clear_slot(slot, cx);
             return;
         };
-        let same_path = self.slots[slot]
-            .as_ref()
-            .is_some_and(|s| normalize_compare_path_key(&s.path) == normalize_compare_path_key(&path));
+        let same_path = self.slots[slot].as_ref().is_some_and(|s| {
+            normalize_compare_path_key(&s.path) == normalize_compare_path_key(&path)
+        });
         if same_path {
             self.record_slot_touch(slot);
             cx.notify();
@@ -1525,9 +1533,8 @@ impl Element for ComparePaneElement {
             self.interactivity
                 .on_scroll(move |event: &ScrollEvent, window, cx| {
                     let dy = scroll_delta_y_px(event.delta, 32.0);
-                    let need_orig = state.update(cx, |s, cx| {
-                        s.apply_pane_zoom(slot, event.position, dy, cx)
-                    });
+                    let need_orig =
+                        state.update(cx, |s, cx| s.apply_pane_zoom(slot, event.position, dy, cx));
                     if let Some(cb) = on_orig.as_ref() {
                         for idx in need_orig {
                             if let Some(path) =
@@ -1615,19 +1622,17 @@ impl Element for ComparePaneElement {
             cx,
             |_style, window, cx| {
                 let state_move = state_paint.clone();
-                window.on_mouse_event(
-                    move |event: &MouseMoveEvent, phase, _window, cx| {
-                        let active_drag = state_move.read(cx).dragging_slot == Some(slot);
-                        if !active_drag {
-                            return;
-                        }
-                        if phase.capture() && event.pressed_button != Some(MouseButton::Left) {
-                            state_move.update(cx, |s, cx| s.end_pane_drag(cx));
-                        } else if phase.bubble() {
-                            state_move.update(cx, |s, cx| s.update_pane_drag(event.position, cx));
-                        }
-                    },
-                );
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                    let active_drag = state_move.read(cx).dragging_slot == Some(slot);
+                    if !active_drag {
+                        return;
+                    }
+                    if phase.capture() && event.pressed_button != Some(MouseButton::Left) {
+                        state_move.update(cx, |s, cx| s.end_pane_drag(cx));
+                    } else if phase.bubble() {
+                        state_move.update(cx, |s, cx| s.update_pane_drag(event.position, cx));
+                    }
+                });
 
                 let state_up = state_paint.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
@@ -1675,9 +1680,8 @@ impl Element for ComparePaneElement {
                     window.paint_quad(fill(bounds, rgb(0x050505)));
 
                     if let Some((img, nat_w, nat_h)) = slot_img {
-                        let img_bounds = transformed_image_bounds(
-                            bounds, nat_w, nat_h, tf.scale, tf.x, tf.y,
-                        );
+                        let img_bounds =
+                            transformed_image_bounds(bounds, nat_w, nat_h, tf.scale, tf.x, tf.y);
                         let _ = window.paint_image(
                             bounds,
                             img_bounds,
@@ -1948,7 +1952,10 @@ fn render_enhancement_card(label: &str, diff: &EnhancementDiff) -> gpui_kit::Div
                 div()
                     .text_xs()
                     .text_color(ComfyTheme::text_muted())
-                    .child(format!("{} → {} tags", diff.input_count, diff.enhanced_count)),
+                    .child(format!(
+                        "{} → {} tags",
+                        diff.input_count, diff.enhanced_count
+                    )),
             ),
     );
 
@@ -2297,9 +2304,11 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
             }
             CompareDiffTab::Enhanced => {
                 if !ed_a.available && !ed_b.available {
-                    div().py_4().text_xs().text_color(ComfyTheme::text_muted()).child(
-                        "Neither image records what its prompt enhancer produced.",
-                    )
+                    div()
+                        .py_4()
+                        .text_xs()
+                        .text_color(ComfyTheme::text_muted())
+                        .child("Neither image records what its prompt enhancer produced.")
                 } else {
                     let mut root = div().flex().flex_col().gap_3().child(
                         div()
@@ -2450,23 +2459,23 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
                         "No embedded workflow on one or both sides. Only images saved with their ComfyUI graph can be compared at the node level.",
                     )
                 } else if wf_diffs == 0 {
-                    div().py_4().text_xs().text_color(ComfyTheme::text_muted()).child(format!(
-                        "Both images ran the same {} nodes with identical settings.",
-                        wf.matched
-                    ))
+                    div()
+                        .py_4()
+                        .text_xs()
+                        .text_color(ComfyTheme::text_muted())
+                        .child(format!(
+                            "Both images ran the same {} nodes with identical settings.",
+                            wf.matched
+                        ))
                 } else {
                     let mut root = div().flex().flex_col().gap_3();
                     if !wf.only_a.is_empty() || !wf.only_b.is_empty() {
-                        let mut col_a = div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(diff_section_title(
+                        let mut col_a = div().flex_1().min_w_0().flex().flex_col().gap_1p5().child(
+                            diff_section_title(
                                 format!("Nodes only in {label_a} ({})", wf.only_a.len()),
                                 rgb(0xfbbf24).into(),
-                            ));
+                            ),
+                        );
                         if wf.only_a.is_empty() {
                             col_a = col_a.child(
                                 div()
@@ -2480,16 +2489,12 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
                             }
                         }
 
-                        let mut col_b = div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(diff_section_title(
+                        let mut col_b = div().flex_1().min_w_0().flex().flex_col().gap_1p5().child(
+                            diff_section_title(
                                 format!("Nodes only in {label_b} ({})", wf.only_b.len()),
                                 rgb(0x34d399).into(),
-                            ));
+                            ),
+                        );
                         if wf.only_b.is_empty() {
                             col_b = col_b.child(
                                 div()
@@ -2507,11 +2512,8 @@ pub fn render_compare_diff_panel(state: &Entity<CompareState>, cx: &mut App) -> 
                     }
 
                     if !wf.changed.is_empty() {
-                        let mut changed_box = div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(diff_section_title(
+                        let mut changed_box =
+                            div().flex().flex_col().gap_1p5().child(diff_section_title(
                                 format!("Changed settings ({})", wf.changed.len()),
                                 ComfyTheme::text_secondary(),
                             ));
@@ -2865,7 +2867,9 @@ mod tests {
                     path: "C:/a.png".into(),
                     meta: Some(CompareImageMeta {
                         prompt: Some("1girl, blue_eyes".into()),
-                        enhanced_prompt: Some("1girl, blue_eyes, silver_hair\n\nSoft daylight.".into()),
+                        enhanced_prompt: Some(
+                            "1girl, blue_eyes, silver_hair\n\nSoft daylight.".into(),
+                        ),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2878,7 +2882,9 @@ mod tests {
                     path: "C:/b.png".into(),
                     meta: Some(CompareImageMeta {
                         prompt: Some("1girl, red_eyes".into()),
-                        enhanced_prompt: Some("1girl, red_eyes, golden_crown\n\nWarm twilight.".into()),
+                        enhanced_prompt: Some(
+                            "1girl, red_eyes, golden_crown\n\nWarm twilight.".into(),
+                        ),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2896,12 +2902,30 @@ mod tests {
                 s.diff_text_b.entity_id(),
             )
         });
-        assert!(text_a.contains("blue_eyes"), "expected cross-side unique A tag in {text_a:?}");
-        assert!(text_a.contains("silver_hair"), "expected per-side added A tag in {text_a:?}");
-        assert!(text_a.contains("Soft daylight."), "expected prose A in {text_a:?}");
-        assert!(text_b.contains("red_eyes"), "expected cross-side unique B tag in {text_b:?}");
-        assert!(text_b.contains("golden_crown"), "expected per-side added B tag in {text_b:?}");
-        assert!(text_b.contains("Warm twilight."), "expected prose B in {text_b:?}");
+        assert!(
+            text_a.contains("blue_eyes"),
+            "expected cross-side unique A tag in {text_a:?}"
+        );
+        assert!(
+            text_a.contains("silver_hair"),
+            "expected per-side added A tag in {text_a:?}"
+        );
+        assert!(
+            text_a.contains("Soft daylight."),
+            "expected prose A in {text_a:?}"
+        );
+        assert!(
+            text_b.contains("red_eyes"),
+            "expected cross-side unique B tag in {text_b:?}"
+        );
+        assert!(
+            text_b.contains("golden_crown"),
+            "expected per-side added B tag in {text_b:?}"
+        );
+        assert!(
+            text_b.contains("Warm twilight."),
+            "expected prose B in {text_b:?}"
+        );
 
         struct DiffPanelTestView {
             state: Entity<CompareState>,

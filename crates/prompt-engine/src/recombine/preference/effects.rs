@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::corpus::{cell_text, fnv, scenes, Observation};
 #[cfg(test)]
 use super::corpus::write_scene;
+use super::corpus::{cell_text, fnv, scenes, Observation};
 use super::strata::{control_fdr, effect, Effect, Ledger, Strat};
 use super::{
     Arm, Cell, Cross, Factor, Trial, CANDIDATES, COLUMNS, MAX_FACTORS, MAX_SCENE, MIN_BLOCKS,
@@ -139,8 +139,10 @@ pub fn tag_effects(ledger: &Ledger) -> Vec<Effect> {
         }
     }
 
-    let mut with: HashMap<&str, Vec<(usize, usize)>> =
-        names.iter().map(|&t| (t, vec![(0, 0); ledger.strata()])).collect();
+    let mut with: HashMap<&str, Vec<(usize, usize)>> = names
+        .iter()
+        .map(|&t| (t, vec![(0, 0); ledger.strata()]))
+        .collect();
     for (o, &s) in ledger.observations.iter().zip(ledger.strata_slice()) {
         for tag in &o.tags {
             if let Some(cells) = with.get_mut(tag.as_str()) {
@@ -167,7 +169,11 @@ pub fn tag_effects(ledger: &Ledger) -> Vec<Effect> {
     let mut by_delta: Vec<usize> = (0..out.len()).collect();
     by_delta.sort_by(|&a, &b| out[a].delta.total_cmp(&out[b].delta));
     let mut wanted = vec![false; out.len()];
-    for &i in by_delta.iter().take(60).chain(by_delta.iter().rev().take(30)) {
+    for &i in by_delta
+        .iter()
+        .take(60)
+        .chain(by_delta.iter().rev().take(30))
+    {
         wanted[i] = true;
     }
     out.par_iter_mut().enumerate().for_each(|(i, e)| {
@@ -178,11 +184,7 @@ pub fn tag_effects(ledger: &Ledger) -> Vec<Effect> {
     out
 }
 
-fn travelling_with(
-    ledger: &Ledger,
-    tag: &str,
-    holders: &HashMap<&str, Vec<usize>>,
-) -> Vec<String> {
+fn travelling_with(ledger: &Ledger, tag: &str, holders: &HashMap<&str, Vec<usize>>) -> Vec<String> {
     let Some(mine) = holders.get(tag) else {
         return Vec::new();
     };
@@ -199,7 +201,9 @@ fn travelling_with(
         .into_iter()
         .filter(|&(other, n)| {
             n >= floor.max(MIN_CELL)
-                && holders.get(other).is_some_and(|all| all.len() <= mine.len() * 2)
+                && holders
+                    .get(other)
+                    .is_some_and(|all| all.len() <= mine.len() * 2)
         })
         .map(|(t, n)| (n, t))
         .collect();
@@ -409,7 +413,7 @@ pub fn rule_trial(
 }
 
 fn hadamard(row: usize, col: usize) -> bool {
-    (row & col).count_ones() % 2 == 0
+    (row & col).count_ones().is_multiple_of(2)
 }
 
 fn column(factor: usize) -> usize {
@@ -505,7 +509,7 @@ pub fn factorial_trial(
         .collect();
     let pool = scenes(ledger, &exclude, MAX_SCENE, blocks * SPAN, avoided);
     let mut rng = Rng(0x5eed_f00d | 1);
-    for (b, chunk) in pool.chunks_exact(SPAN).enumerate() {
+    for (b, chunk) in pool.as_chunks::<SPAN>().0.iter().enumerate() {
         let mut chunk: Vec<(usize, &Observation)> = chunk.to_vec();
         for i in (1..chunk.len()).rev() {
             let j = (rng.next_u64() % (i as u64 + 1)) as usize;
@@ -629,7 +633,11 @@ pub fn propose_with_cache(
                 && !avoided.hits(&e.label)
         })
         .collect();
-    suspects.sort_by(|a, b| a.delta.total_cmp(&b.delta).then_with(|| a.label.cmp(&b.label)));
+    suspects.sort_by(|a, b| {
+        a.delta
+            .total_cmp(&b.delta)
+            .then_with(|| a.label.cmp(&b.label))
+    });
 
     if factors.len() + 2 <= MAX_FACTORS {
         for suspect in &suspects {

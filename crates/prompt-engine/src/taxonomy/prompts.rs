@@ -1,7 +1,9 @@
 //! Prompt tag classification against ordered `TaxonomySubset` waterfalls and `RegexSet`-prefiltered `TaxonomyWordGroup` aliases.
 
 use crate::workshop::utils::split_prompt_tags;
-use comfy_core::settings::{ClassifierPreset, ClassifierSettings, Subset, WordGroup as CoreWordGroup};
+use comfy_core::settings::{
+    ClassifierPreset, ClassifierSettings, Subset, WordGroup as CoreWordGroup,
+};
 use rayon::prelude::*;
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
@@ -101,29 +103,33 @@ impl From<&ClassifierPreset> for TaxonomyPreset {
 impl TaxonomyPreset {
     /// Resolve a preset by name from unified [`ClassifierSettings`], falling back to the
     /// active top-level `subsets` / `word_groups` / `registers` when `"default"` or matching `last_preset`.
-    pub fn from_classifier_settings(settings: &ClassifierSettings, preset_name: &str) -> Option<Self> {
+    pub fn from_classifier_settings(
+        settings: &ClassifierSettings,
+        preset_name: &str,
+    ) -> Option<Self> {
         if let Some(preset) = settings.presets.get(preset_name) {
             return Some(Self::from(preset));
         }
-        if preset_name == "default" || preset_name == settings.last_preset || preset_name.is_empty() {
-            if !settings.subsets.is_empty()
+        if (preset_name == "default"
+            || preset_name == settings.last_preset
+            || preset_name.is_empty())
+            && (!settings.subsets.is_empty()
                 || !settings.word_groups.is_empty()
-                || !settings.registers.is_empty()
-            {
-                return Some(Self {
-                    subsets: settings.subsets.iter().map(TaxonomySubset::from).collect(),
-                    word_groups: settings
-                        .word_groups
-                        .iter()
-                        .map(TaxonomyWordGroup::from)
-                        .collect(),
-                    registers: settings
-                        .registers
-                        .iter()
-                        .map(super::registers::TaxonomyRegister::from)
-                        .collect(),
-                });
-            }
+                || !settings.registers.is_empty())
+        {
+            return Some(Self {
+                subsets: settings.subsets.iter().map(TaxonomySubset::from).collect(),
+                word_groups: settings
+                    .word_groups
+                    .iter()
+                    .map(TaxonomyWordGroup::from)
+                    .collect(),
+                registers: settings
+                    .registers
+                    .iter()
+                    .map(super::registers::TaxonomyRegister::from)
+                    .collect(),
+            });
         }
         None
     }
@@ -343,9 +349,7 @@ mod tests {
 
     #[test]
     fn handles_newlines_and_glued_loras_and_less_than_three() {
-        let lines = vec![
-            "1girl\nwhite sports bra<lora:foo:1.0> <3\nschool uniform".to_string(),
-        ];
+        let lines = vec!["1girl\nwhite sports bra<lora:foo:1.0> <3\nschool uniform".to_string()];
         let subsets = vec![
             TaxonomySubset {
                 id: 1,
@@ -373,10 +377,7 @@ mod tests {
         );
         assert_eq!(results[0].data[1].matches, vec!["<3"]);
         // `<lora:foo:1.0>` stayed intact as a single unclassified tag
-        assert_eq!(
-            results[0].data[2].matches,
-            vec!["1girl", "<lora:foo:1.0>"]
-        );
+        assert_eq!(results[0].data[2].matches, vec!["1girl", "<lora:foo:1.0>"]);
     }
 
     #[test]

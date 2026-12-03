@@ -291,6 +291,8 @@ struct SharedState {
     watchdog_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+pub type MlProgressCallback = Arc<dyn Fn(&MlProgressEvent) + Send + Sync>;
+
 impl SharedState {
     fn touch_activity(&self) {
         let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
@@ -534,18 +536,14 @@ impl SharedState {
                                     .get("request_id")
                                     .and_then(|v| v.as_u64())
                                     .unwrap_or(0);
-                                let pct = params
-                                    .get("pct")
-                                    .and_then(|v| v.as_f64())
-                                    .unwrap_or(0.0);
+                                let pct = params.get("pct").and_then(|v| v.as_f64()).unwrap_or(0.0);
                                 let stage = params
                                     .get("stage")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("")
                                     .to_string();
-                                let device = stage
-                                    .strip_prefix("DEVICE ")
-                                    .map(|d| d.trim().to_string());
+                                let device =
+                                    stage.strip_prefix("DEVICE ").map(|d| d.trim().to_string());
                                 let ev = MlProgressEvent {
                                     request_id: req_id,
                                     pct,
@@ -573,10 +571,8 @@ impl SharedState {
                             };
                             if let Some(pending) = entry {
                                 if let Some(err) = val.get("error") {
-                                    let code = err
-                                        .get("code")
-                                        .and_then(|c| c.as_i64())
-                                        .unwrap_or(-32603);
+                                    let code =
+                                        err.get("code").and_then(|c| c.as_i64()).unwrap_or(-32603);
                                     let msg = err
                                         .get("message")
                                         .and_then(|m| m.as_str())
@@ -595,7 +591,8 @@ impl SharedState {
                                     let _ = pending.tx.send(Ok(res.clone()));
                                 } else {
                                     let _ = pending.tx.send(Err(EngineError::Metadata(
-                                        "Malformed JSON-RPC response without result or error".into(),
+                                        "Malformed JSON-RPC response without result or error"
+                                            .into(),
                                     )));
                                 }
                             }
@@ -965,7 +962,11 @@ impl MlWorkerClient {
         .await
     }
 
-    pub async fn gen(&self, params: Value, cancel: &CancellationToken) -> Result<Value, EngineError> {
+    pub async fn gen(
+        &self,
+        params: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, EngineError> {
         let timeout = self.shared.config.request_timeout;
         Self::call_raw_inner(&self.shared, "gen", params, None, cancel, timeout, true).await
     }
@@ -976,7 +977,7 @@ impl MlWorkerClient {
         &self,
         method: &str,
         params: Value,
-        progress: Option<Arc<dyn Fn(&MlProgressEvent) + Send + Sync>>,
+        progress: Option<MlProgressCallback>,
         cancel: &CancellationToken,
         timeout: Option<Duration>,
     ) -> Result<Value, EngineError> {
@@ -1013,7 +1014,9 @@ impl MlWorkerClient {
         marks_loaded: bool,
     ) -> Result<Value, EngineError> {
         if cancel.is_cancelled() {
-            return Err(EngineError::InvalidInput("ML worker request cancelled".into()));
+            return Err(EngineError::InvalidInput(
+                "ML worker request cancelled".into(),
+            ));
         }
 
         shared.ensure_running().await?;
@@ -1047,7 +1050,9 @@ impl MlWorkerClient {
             let mut guard = shared.process.lock().await;
             let Some(proc) = guard.as_mut() else {
                 shared.pending.lock().unwrap().remove(&id);
-                return Err(EngineError::Metadata("ML worker process not running".into()));
+                return Err(EngineError::Metadata(
+                    "ML worker process not running".into(),
+                ));
             };
             let line = format!("{frame}\n");
             proc.stdin
@@ -1209,7 +1214,9 @@ for line in sys.stdin:
 
         let logged_progress = events.lock().unwrap().clone();
         assert!(logged_progress.iter().any(|(_, s)| s == "DEVICE cpu"));
-        assert!(logged_progress.iter().any(|(p, _)| (*p - 100.0).abs() < 1e-6));
+        assert!(logged_progress
+            .iter()
+            .any(|(p, _)| (*p - 100.0).abs() < 1e-6));
 
         let _ = client.shutdown().await.unwrap();
         // Give stderr reader a brief moment to flush remaining lines.
@@ -1219,9 +1226,8 @@ for line in sys.stdin:
             stderr_lines.iter().any(|l| l.contains("cp949:")),
             "expected cp949 line in stderr: {stderr_lines:?}"
         );
-        assert_eq!(
+        assert!(
             stderr_lines.iter().any(|l| l.contains("after_non_utf8")),
-            true,
             "stderr reader must survive non-UTF8 bytes: {stderr_lines:?}"
         );
     }
@@ -1276,7 +1282,10 @@ for line in sys.stdin:
         client.set_progress_channel(tx);
 
         let cancel = CancellationToken::new();
-        let _ = client.lora_produce(json!({"count": 1}), None, &cancel).await.unwrap();
+        let _ = client
+            .lora_produce(json!({"count": 1}), None, &cancel)
+            .await
+            .unwrap();
         let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
             .expect("progress event must arrive after late set_progress_channel")
@@ -1315,7 +1324,10 @@ for line in sys.stdin:
             ]),
         });
         assert_eq!(long_client.status_timeout(), Duration::from_secs(600));
-        let ok_status = long_client.status().await.expect("status with 600s timeout");
+        let ok_status = long_client
+            .status()
+            .await
+            .expect("status with 600s timeout");
         assert_eq!(ok_status["ok"], json!(true));
         let _ = long_client.shutdown().await;
 
@@ -1339,7 +1351,8 @@ for line in sys.stdin:
     if req["method"] == "status":
         time.sleep(2.0)
         print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}}), flush=True)
-"#.into(),
+"#
+                .into(),
             ]),
         });
         assert_eq!(short_client.status_timeout(), Duration::from_millis(150));

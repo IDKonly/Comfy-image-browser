@@ -79,20 +79,78 @@ pub(super) const FAMILY: &[(&str, &str)] = &[
     ("habit", "nun"),
 ];
 pub(super) const TOPS: &[&str] = &[
-    "shirt", "blouse", "sweater", "hoodie", "jacket", "coat", "blazer", "cardigan", "tank top",
-    "crop top", "camisole", "t-shirt", "tube top", "vest", "bustier", "corset", "parka",
-    "windbreaker", "top",
+    "shirt",
+    "blouse",
+    "sweater",
+    "hoodie",
+    "jacket",
+    "coat",
+    "blazer",
+    "cardigan",
+    "tank top",
+    "crop top",
+    "camisole",
+    "t-shirt",
+    "tube top",
+    "vest",
+    "bustier",
+    "corset",
+    "parka",
+    "windbreaker",
+    "top",
 ];
 pub(super) const BOTTOMS: &[&str] = &[
-    "skirt", "miniskirt", "pants", "shorts", "jeans", "trousers", "hakama",
+    "skirt",
+    "miniskirt",
+    "pants",
+    "shorts",
+    "jeans",
+    "trousers",
+    "hakama",
 ];
 /// Words that make a garment tag describe something done to it, or a part of it, not a garment worn.
 const SKIP_WORDS: &[&str] = &[
-    "under", "unworn", "removed", "adjusting", "lift", "lifted", "pull", "pulled", "aside",
-    "grab", "tug", "around", "holding", "no", "without", "tied", "print", "trim", "trimmed",
-    "cutout", "strap", "straps", "bow", "frill", "frills", "collar", "sleeve", "sleeves",
-    "pocket", "button", "buttons", "zipper", "hem", "belt", "ribbon", "flower", "tie",
-    "removing", "open", "unbuttoned", "undone",
+    "under",
+    "unworn",
+    "removed",
+    "adjusting",
+    "lift",
+    "lifted",
+    "pull",
+    "pulled",
+    "aside",
+    "grab",
+    "tug",
+    "around",
+    "holding",
+    "no",
+    "without",
+    "tied",
+    "print",
+    "trim",
+    "trimmed",
+    "cutout",
+    "strap",
+    "straps",
+    "bow",
+    "frill",
+    "frills",
+    "collar",
+    "sleeve",
+    "sleeves",
+    "pocket",
+    "button",
+    "buttons",
+    "zipper",
+    "hem",
+    "belt",
+    "ribbon",
+    "flower",
+    "tie",
+    "removing",
+    "open",
+    "unbuttoned",
+    "undone",
 ];
 const SKIP_PHRASES: &[&str] = &["in mouth", "on head"];
 pub(super) const NOT_A_GARMENT: &[&str] = &[
@@ -151,8 +209,7 @@ pub fn colour_of(tag: &str) -> Option<String> {
 }
 
 pub(super) fn skipped(tag: &str) -> bool {
-    tag.split(' ').any(|w| SKIP_WORDS.contains(&w))
-        || SKIP_PHRASES.iter().any(|p| tag.contains(p))
+    tag.split(' ').any(|w| SKIP_WORDS.contains(&w)) || SKIP_PHRASES.iter().any(|p| tag.contains(p))
 }
 
 /// The outfits among `tags` (normalized), in the order they first appear.
@@ -239,7 +296,8 @@ pub fn split(tags: &[&str]) -> Vec<Outfit> {
         }
     }
     if !bottoms.is_empty() {
-        let mut kinds: Vec<(&str, Vec<(Option<String>, Vec<String>)>)> = Vec::new();
+        type ColourTagGroup = (Option<String>, Vec<String>);
+        let mut kinds: Vec<(&str, Vec<ColourTagGroup>)> = Vec::new();
         for t in &bottoms {
             let head = head_of(alias(t), BOTTOMS.iter().copied()).unwrap_or("");
             let colour = colour_of(t);
@@ -268,7 +326,12 @@ pub fn split(tags: &[&str]) -> Vec<Outfit> {
                 .map(|(_, v)| v)
                 .collect();
             if coloured.len() <= 1 {
-                sets.push(plain.into_iter().chain(coloured.into_iter().flatten()).collect());
+                sets.push(
+                    plain
+                        .into_iter()
+                        .chain(coloured.into_iter().flatten())
+                        .collect(),
+                );
             } else {
                 for (i, group) in coloured.into_iter().enumerate() {
                     sets.push(if i == 0 {
@@ -333,7 +396,10 @@ mod tests {
         );
         assert_eq!(
             o[2],
-            ("separates".into(), vec!["shirt".into(), "grey skirt".into()])
+            (
+                "separates".into(),
+                vec!["shirt".into(), "grey skirt".into()]
+            )
         );
     }
 
@@ -352,7 +418,10 @@ mod tests {
     fn full_facets_colour_vocabulary_classifies_crimson_and_compound_colours() {
         assert_eq!(colour_of("crimson dress"), Some("crimson".to_string()));
         assert_eq!(colour_of("scarlet ribbon"), Some("scarlet".to_string()));
-        assert_eq!(colour_of("light blue dress"), Some("light blue".to_string()));
+        assert_eq!(
+            colour_of("light blue dress"),
+            Some("light blue".to_string())
+        );
         assert_eq!(colour_of("dark grey skirt"), Some("dark grey".to_string()));
         // Differently coloured crimson vs ivory dresses split into two outfits.
         assert_eq!(kinds("crimson dress, ivory dress").len(), 2);

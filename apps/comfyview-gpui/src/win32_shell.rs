@@ -2,9 +2,7 @@
 
 use crate::PocItemStatus;
 use anyhow::{anyhow, Context as _};
-use gpui_kit::{
-    div, prelude::*, px, rgb, rgba, App, Div, Entity, ExternalPaths, Stateful, Window,
-};
+use gpui_kit::{div, prelude::*, px, rgb, rgba, App, Div, Entity, ExternalPaths, Stateful, Window};
 use raw_window_handle::{
     DisplayHandle, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
     Win32WindowHandle, WindowHandle,
@@ -21,7 +19,9 @@ use std::ffi::c_void;
 #[cfg(target_os = "windows")]
 use windows::core::{w, BOOL, PCWSTR};
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
@@ -278,7 +278,12 @@ pub fn open_files_dialog_with_filter(
     let fut = build_filtered_async_dialog(window, title, filter_name, extensions).pick_files();
     async move {
         fut.await
-            .map(|handles| handles.into_iter().map(|h| h.path().to_path_buf()).collect())
+            .map(|handles| {
+                handles
+                    .into_iter()
+                    .map(|h| h.path().to_path_buf())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -774,9 +779,7 @@ pub fn install_wm_dropfiles_fallback(
     if !subclass_ok {
         let _ = unsafe { RemovePropW(hwnd, FALLBACK_STATE_PROP) };
         unsafe { drop(Box::from_raw(state_ptr)) };
-        return Err(anyhow!(
-            "SetWindowSubclass failed for HWND 0x{hwnd_val:X}"
-        ));
+        return Err(anyhow!("SetWindowSubclass failed for HWND 0x{hwnd_val:X}"));
     }
 
     Ok(WmDropFilesInstallResult {
@@ -796,7 +799,9 @@ pub fn install_wm_dropfiles_fallback(
     _tx: async_channel::Sender<Vec<PathBuf>>,
     _force_revoke_ole: bool,
 ) -> anyhow::Result<WmDropFilesInstallResult> {
-    Err(anyhow!("WM_DROPFILES fallback is only supported on Windows"))
+    Err(anyhow!(
+        "WM_DROPFILES fallback is only supported on Windows"
+    ))
 }
 
 /// Removes the `WM_DROPFILES` subclass and frees its state if still installed on `hwnd`.
@@ -1195,7 +1200,9 @@ pub fn verify_stub() -> PocItemStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{point, size, Context, FileDropEvent, Render, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        point, size, Context, FileDropEvent, Render, TestAppContext, VisualTestContext,
+    };
 
     #[cfg(target_os = "windows")]
     mod win32_test_window {
@@ -1327,14 +1334,18 @@ mod tests {
         ];
 
         let hglobal = build_cf_hdrop_hglobal(&raw_inputs).expect("build CF_HDROP HGLOBAL");
-        let parsed = parse_cf_hdrop_raw(hglobal.as_raw_isize()).expect("parse CF_HDROP via DragQueryFileW");
+        let parsed =
+            parse_cf_hdrop_raw(hglobal.as_raw_isize()).expect("parse CF_HDROP via DragQueryFileW");
         assert_eq!(
             parsed,
             vec![korean_file.clone(), nested_file.clone(), sub_dir.clone()]
         );
 
         let classification = classify_dropped_paths(&parsed);
-        assert_eq!(classification.files, vec![korean_file.clone(), nested_file.clone()]);
+        assert_eq!(
+            classification.files,
+            vec![korean_file.clone(), nested_file.clone()]
+        );
         assert_eq!(classification.directories, vec![sub_dir.clone()]);
         assert!(classification.missing.is_empty());
 
@@ -1349,8 +1360,8 @@ mod tests {
         assert!(!diag_before.wm_dropfiles_fallback_installed);
 
         let (tx, rx) = async_channel::bounded(4);
-        let install = install_wm_dropfiles_fallback(hwnd, tx, false)
-            .expect("install WM_DROPFILES fallback");
+        let install =
+            install_wm_dropfiles_fallback(hwnd, tx, false).expect("install WM_DROPFILES fallback");
         assert!(install.installed);
         assert!(!install.revoked_ole_drop_target);
         assert!(!install.ole_already_registered);
@@ -1370,7 +1381,9 @@ mod tests {
             );
         }
 
-        let received = rx.try_recv().expect("WM_DROPFILES paths received via channel");
+        let received = rx
+            .try_recv()
+            .expect("WM_DROPFILES paths received via channel");
         assert_eq!(received, vec![korean_file, nested_file, sub_dir]);
 
         // Drop guard explicitly and also drop window cleanly.
@@ -1423,9 +1436,8 @@ mod tests {
         let file_a_forward = PathBuf::from(file_a.to_string_lossy().replace('\\', "/"));
         let virtual_path = PathBuf::from("C:/ComfyView/테스트/sample.webp");
 
-        let external = ExternalPaths(
-            vec![file_a_forward, file_a.clone(), virtual_path.clone()].into(),
-        );
+        let external =
+            ExternalPaths(vec![file_a_forward, file_a.clone(), virtual_path.clone()].into());
 
         let drop_pt = point(px(120.), px(120.));
 
@@ -1459,10 +1471,16 @@ mod tests {
             #[cfg(target_os = "windows")]
             assert_eq!(
                 state.dropped_paths,
-                vec![file_a.clone(), PathBuf::from(r"C:\ComfyView\테스트\sample.webp")]
+                vec![
+                    file_a.clone(),
+                    PathBuf::from(r"C:\ComfyView\테스트\sample.webp")
+                ]
             );
             #[cfg(not(target_os = "windows"))]
-            assert_eq!(state.dropped_paths, vec![file_a.clone(), virtual_path.clone()]);
+            assert_eq!(
+                state.dropped_paths,
+                vec![file_a.clone(), virtual_path.clone()]
+            );
         });
     }
 

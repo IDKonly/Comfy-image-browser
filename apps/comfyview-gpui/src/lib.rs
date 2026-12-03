@@ -283,14 +283,7 @@ mod api_verify_tests {
                 |_style, window, cx| {
                     let rect = Bounds::new(point(px(0.), px(0.)), size(px(4.), px(4.)));
                     window
-                        .paint_image(
-                            rect,
-                            rect,
-                            gpui_kit::Corners::default(),
-                            image,
-                            0,
-                            false,
-                        )
+                        .paint_image(rect, rect, gpui_kit::Corners::default(), image, 0, false)
                         .expect("paint_image during DrawPhase::Paint");
                     window.handle_input(
                         &focus_handle,
@@ -308,13 +301,13 @@ mod api_verify_tests {
     fn verify_gpui_kit_apis_compile_and_run(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
 
-        let window_handle = cx.open_window(size(px(640.), px(480.)), |_window, _cx| StubInputView {
-            text: String::new(),
-            marked: None,
-        });
+        let window_handle =
+            cx.open_window(size(px(640.), px(480.)), |_window, _cx| StubInputView {
+                text: String::new(),
+                marked: None,
+            });
 
-        let input_entity: Entity<StubInputView> =
-            window_handle.root(cx).expect("root view entity");
+        let input_entity: Entity<StubInputView> = window_handle.root(cx).expect("root view entity");
 
         let mut vcx = VisualTestContext::from_window(window_handle.into(), cx);
 
@@ -407,7 +400,12 @@ mod api_verify_tests {
 
         let partial_fail = PocVerifyReport::from_items(vec![
             PocItemStatus::pass(1, "ime", "ok", serde_json::json!({})),
-            PocItemStatus::fail(2, "selectable_text", "failed", serde_json::json!({"reason": "test"})),
+            PocItemStatus::fail(
+                2,
+                "selectable_text",
+                "failed",
+                serde_json::json!({"reason": "test"}),
+            ),
         ]);
         assert!(!partial_fail.all_passed);
 

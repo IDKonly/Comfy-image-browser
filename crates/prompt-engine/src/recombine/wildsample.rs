@@ -54,10 +54,15 @@ impl WildcardSet {
     /// Every `.txt` under a folder, keyed by its normalised path without the extension.
     pub fn load(dir: &Path) -> Self {
         let mut files = HashMap::new();
-        for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+        for entry in walkdir::WalkDir::new(dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
             let path = entry.path();
             if !entry.file_type().is_file()
-                || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+                || !path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
             {
                 continue;
             }
@@ -73,7 +78,10 @@ impl WildcardSet {
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
                 .map(str::to_string)
                 .collect();
-            files.insert(normalise(&relative.with_extension("").to_string_lossy()), lines);
+            files.insert(
+                normalise(&relative.with_extension("").to_string_lossy()),
+                lines,
+            );
         }
         WildcardSet { files }
     }
@@ -220,10 +228,7 @@ mod tests {
                 "chars".to_string(),
                 vec!["1girl, {blue|red} hair".to_string()],
             ),
-            (
-                "nested".to_string(),
-                vec!["__angle__, smile".to_string()],
-            ),
+            ("nested".to_string(), vec!["__angle__, smile".to_string()]),
         ]))
     }
 

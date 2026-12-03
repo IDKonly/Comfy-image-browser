@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::traits::{sanitize_comfy_json, DefaultMetadataSource, EngineError, MetadataSource, ProgressSink};
+use crate::traits::{
+    sanitize_comfy_json, DefaultMetadataSource, EngineError, MetadataSource, ProgressSink,
+};
 
 pub const DEFAULT_COMFY_URL: &str = "http://127.0.0.1:8188";
 pub const DEFAULT_SUBFOLDER: &str = "auto screening/v3auto/{date}";
@@ -359,10 +361,7 @@ fn restore_main(graph: &mut Map<String, Value>, ui: &Value) -> Result<String, En
         return Ok(key);
     }
 
-    let node_type = main_node
-        .get("type")
-        .and_then(|t| t.as_str())
-        .unwrap_or("");
+    let node_type = main_node.get("type").and_then(|t| t.as_str()).unwrap_or("");
     if node_type != "ImpactWildcardProcessor" {
         return Err(EngineError::InvalidInput(format!(
             "Unsupported 'main prompt' node type: {node_type}"
@@ -407,14 +406,12 @@ fn restore_main(graph: &mut Map<String, Value>, ui: &Value) -> Result<String, En
             if dst == key {
                 let input_name = ui_input_name(ui, &dst, dst_slot)?;
                 if let Some(main_entry) = graph.get_mut(&key) {
-                    ensure_inputs_obj(main_entry)
-                        .insert(input_name, json!([src, src_slot]));
+                    ensure_inputs_obj(main_entry).insert(input_name, json!([src, src_slot]));
                 }
             } else if src == key && graph.contains_key(&dst) {
                 let input_name = ui_input_name(ui, &dst, dst_slot)?;
                 if let Some(dst_entry) = graph.get_mut(&dst) {
-                    ensure_inputs_obj(dst_entry)
-                        .insert(input_name, json!([key, src_slot]));
+                    ensure_inputs_obj(dst_entry).insert(input_name, json!([key, src_slot]));
                 }
             }
         }
@@ -445,8 +442,14 @@ fn inject_prompt(
         let main_id = restore_main(graph, ui_val)?;
         if let Some(node) = graph.get_mut(&main_id) {
             let ins = ensure_inputs_obj(node);
-            ins.insert("wildcard_text".into(), Value::String(escaped_text.to_string()));
-            ins.insert("populated_text".into(), Value::String(escaped_text.to_string()));
+            ins.insert(
+                "wildcard_text".into(),
+                Value::String(escaped_text.to_string()),
+            );
+            ins.insert(
+                "populated_text".into(),
+                Value::String(escaped_text.to_string()),
+            );
             ins.insert("mode".into(), Value::String("fixed".to_string()));
         }
         return Ok(main_id);
@@ -461,8 +464,14 @@ fn inject_prompt(
     if let Some(k) = wildcard_id {
         if let Some(node) = graph.get_mut(&k) {
             let ins = ensure_inputs_obj(node);
-            ins.insert("wildcard_text".into(), Value::String(escaped_text.to_string()));
-            ins.insert("populated_text".into(), Value::String(escaped_text.to_string()));
+            ins.insert(
+                "wildcard_text".into(),
+                Value::String(escaped_text.to_string()),
+            );
+            ins.insert(
+                "populated_text".into(),
+                Value::String(escaped_text.to_string()),
+            );
             ins.insert("mode".into(), Value::String("fixed".to_string()));
         }
         return Ok(k);
@@ -894,8 +903,7 @@ pub async fn comfy_send(
                             if has_node_errors {
                                 let ne = val.get("node_errors").unwrap();
                                 errors.push(format!("#{}: {ne}", idx + 1));
-                            } else if let Some(pid) =
-                                val.get("prompt_id").and_then(|v| v.as_str())
+                            } else if let Some(pid) = val.get("prompt_id").and_then(|v| v.as_str())
                             {
                                 prompt_ids.push(pid.to_string());
                             } else {
@@ -1013,7 +1021,9 @@ pub async fn poll_history_until_done(
 
     loop {
         if cancel.is_cancelled() {
-            return Err(EngineError::InvalidInput("History polling cancelled".into()));
+            return Err(EngineError::InvalidInput(
+                "History polling cancelled".into(),
+            ));
         }
 
         let q_resp = client
@@ -1063,13 +1073,7 @@ pub async fn poll_history_until_done(
                 .await
                 .map_err(|e| EngineError::Http(format!("Invalid /history JSON: {e}")))?;
 
-            let next_state = if let Some(entry) = h_json.get(pid).and_then(|v| {
-                if v.is_null() {
-                    None
-                } else {
-                    Some(v)
-                }
-            }) {
+            let next_state = if let Some(entry) = h_json.get(pid).filter(|v| !v.is_null()) {
                 parse_history_entry(entry).unwrap_or(ComfyPromptState::Waiting)
             } else if waiting.contains(pid) {
                 ComfyPromptState::Waiting
@@ -1129,8 +1133,7 @@ mod tests {
         body: String,
     }
 
-    type MockHandler =
-        Arc<dyn Fn(&str, &str, &str) -> MockRouteResponse + Send + Sync + 'static>;
+    type MockHandler = Arc<dyn Fn(&str, &str, &str) -> MockRouteResponse + Send + Sync + 'static>;
 
     async fn spawn_mock_http_server(handler: MockHandler) -> (String, tokio::task::JoinHandle<()>) {
         let listener = crate::bind_test_loopback_listener();
@@ -1309,7 +1312,10 @@ mod tests {
         assert_eq!(g["5"]["inputs"]["width"], json!(896));
         assert_eq!(g["5"]["inputs"]["height"], json!(1152));
         assert_eq!(g["6"]["inputs"]["seed"], json!(123456));
-        assert_eq!(g["7"]["inputs"]["filename_prefix"], json!("v3auto/test/img_001"));
+        assert_eq!(
+            g["7"]["inputs"]["filename_prefix"],
+            json!("v3auto/test/img_001")
+        );
         assert_eq!(g["12"]["inputs"]["seed_value"], json!(123456));
         assert_eq!(g["12"]["inputs"]["note"], json!("512"));
     }
@@ -1332,9 +1338,21 @@ mod tests {
             ]
         });
         let tpl = WorkflowTemplate { api, ui: Some(ui) };
-        let g = build_prompt_graph(&tpl, "1girl, smile (cute)", 42, "v3auto/d", "shot_1", None, None).unwrap();
+        let g = build_prompt_graph(
+            &tpl,
+            "1girl, smile (cute)",
+            42,
+            "v3auto/d",
+            "shot_1",
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(g["99"]["class_type"], json!("ImpactWildcardProcessor"));
-        assert_eq!(g["99"]["inputs"]["wildcard_text"], json!("1girl, smile \\(cute\\)"));
+        assert_eq!(
+            g["99"]["inputs"]["wildcard_text"],
+            json!("1girl, smile \\(cute\\)")
+        );
         assert_eq!(g["99"]["inputs"]["mode"], json!("fixed"));
         assert_eq!(g["20"]["inputs"]["text"], json!(["99", 0]));
         assert_eq!(g["40"]["inputs"]["filename"], json!("shot_1"));

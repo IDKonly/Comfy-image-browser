@@ -1,4 +1,4 @@
-﻿//! Static lexicon lookup tables and morphological classification helpers.
+//! Static lexicon lookup tables and morphological classification helpers.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -123,7 +123,11 @@ pub(super) const EXACT: &[Entry] = &[
     detail("crying with eyes open", Component::Expression, Region::Face),
     detail("eye contact", Component::Expression, Region::Eyes),
     detail("rubbing eyes", Component::Action, Region::Eyes),
-    detail("eyes visible through hair", Component::Character, Region::Eyes),
+    detail(
+        "eyes visible through hair",
+        Component::Character,
+        Region::Eyes,
+    ),
     // --- mouth --------------------------------------------------------------------------
     detail("open mouth", Component::Expression, Region::Mouth),
     detail("closed mouth", Component::Expression, Region::Mouth),
@@ -200,7 +204,10 @@ pub(super) const EXACT: &[Entry] = &[
     detail("w arms", Component::Pose, Region::Arms),
     detail("standing split", Component::Pose, Region::Legs),
     // --- character traits whose head is generic ------------------------------------------------
-    also(detail("cat ears", Component::Character, Region::Head), Component::Accessory),
+    also(
+        detail("cat ears", Component::Character, Region::Head),
+        Component::Accessory,
+    ),
     detail("flat chest", Component::Character, Region::Chest),
     detail("wide hips", Component::Character, Region::Torso),
     detail("narrow waist", Component::Character, Region::Torso),
@@ -209,24 +216,66 @@ pub(super) const EXACT: &[Entry] = &[
     detail("toned female", Component::Character, Region::Whole),
     detail("toned male", Component::Character, Region::Whole),
     // --- accessories worn on the hair ---------------------------------------------------------
-    also(detail("hair ornament", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair bow", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair ribbon", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair flower", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hairclip", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hairpin", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hairband", Component::Accessory, Region::Hair), Component::Character),
+    also(
+        detail("hair ornament", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair bow", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair ribbon", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair flower", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hairclip", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hairpin", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hairband", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
     // Anything worn *in* the hair reaches `identity`'s hair group before the accessory
     // tables, because that group claims any tag containing "hair". Without these, a
     // `black hairband` came back as part of the character and travelled with a swap.
-    also(detail("hair tie", Component::Accessory, Region::Hair), Component::Character),
+    also(
+        detail("hair tie", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
     // No head noun to give it away; it came back unclassified from the tag screening prompts.
-    also(detail("kanzashi", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair bobbles", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair tubes", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair stick", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair rings", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair scrunchie", Component::Accessory, Region::Hair), Component::Character),
+    also(
+        detail("kanzashi", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair bobbles", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair tubes", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair stick", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair rings", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair scrunchie", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
     // --- expression, the positive vocabulary ---------------------------------------------------
     detail("light blush", Component::Expression, Region::Face),
     detail("nose blush", Component::Expression, Region::Face),
@@ -409,10 +458,22 @@ pub(super) const PREFIX: &[Entry] = &[
 /// tag: `hair ornament` and `upper body` mean something the words `ornament` and `body` do
 /// not, and `blue hair ornament` needs the same answer as `hair ornament`.
 pub(super) const HEADS_2: &[Entry] = &[
-    also(detail("hair ornament", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair ribbon", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair bow", Component::Accessory, Region::Hair), Component::Character),
-    also(detail("hair flower", Component::Accessory, Region::Hair), Component::Character),
+    also(
+        detail("hair ornament", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair ribbon", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair bow", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
+    also(
+        detail("hair flower", Component::Accessory, Region::Hair),
+        Component::Character,
+    ),
     detail("hair bun", Component::Character, Region::Hair),
     detail("hair intakes", Component::Character, Region::Hair),
     detail("body hair", Component::Character, Region::Whole),
@@ -479,7 +540,9 @@ fn index(entries: &'static [Entry], source: Source) -> HashMap<&'static str, Ass
 pub(super) fn component_of_facet(facet_id: &str) -> Option<Assignment> {
     let assignment = |c, r| Some(Assignment::new(c, r, Role::Detail, Source::Facet));
     match facet_id {
-        "color:hair" | "style:hair" | "length:hair" => assignment(Component::Character, Region::Hair),
+        "color:hair" | "style:hair" | "length:hair" => {
+            assignment(Component::Character, Region::Hair)
+        }
         "color:eyes" | "color:pupils" => assignment(Component::Character, Region::Eyes),
         "size:breasts" => assignment(Component::Character, Region::Chest),
         "tone:skin" => assignment(Component::Character, Region::Whole),
@@ -495,9 +558,12 @@ pub(super) fn component_of_facet(facet_id: &str) -> Option<Assignment> {
             Role::None,
             Source::Facet,
         )),
-        "color:background" | "color:theme" => {
-            Some(Assignment::new(Component::Concept, Region::None, Role::None, Source::Facet))
-        }
+        "color:background" | "color:theme" => Some(Assignment::new(
+            Component::Concept,
+            Region::None,
+            Role::None,
+            Source::Facet,
+        )),
         other if crate::workshop::facets::head_of(other).is_some() => {
             assignment(Component::Clothing, Region::Whole)
         }
@@ -507,7 +573,14 @@ pub(super) fn component_of_facet(facet_id: &str) -> Option<Assignment> {
 
 /// The component an `identity` group stands for.
 pub(super) fn component_of_identity(group: &str) -> Option<Assignment> {
-    let assignment = |r| Some(Assignment::new(Component::Character, r, Role::Detail, Source::Identity));
+    let assignment = |r| {
+        Some(Assignment::new(
+            Component::Character,
+            r,
+            Role::Detail,
+            Source::Identity,
+        ))
+    };
     match group {
         "hair" => assignment(Region::Hair),
         "eyes" => assignment(Region::Eyes),
@@ -540,12 +613,53 @@ pub(super) const POSE_GERUNDS: &[(&str, Region)] = &[
 
 /// Verbs that make a tag an action rather than a pose.
 pub(super) const ACTION_GERUNDS: &[&str] = &[
-    "eating", "drinking", "reading", "writing", "playing", "cooking", "smoking", "waving",
-    "kissing", "licking", "biting", "sucking", "riding", "fighting", "shooting", "swimming",
-    "bathing", "cleaning", "opening", "closing", "throwing", "catching", "pulling", "lifting",
-    "adjusting", "removing", "wearing", "brushing", "petting", "feeding", "singing",
-    "pointing", "carrying", "reaching", "flying", "wading", "waving", "grabbing", "hugging",
-    "touching", "covering", "aiming", "pouring", "typing", "texting", "sleeping", "resting",
+    "eating",
+    "drinking",
+    "reading",
+    "writing",
+    "playing",
+    "cooking",
+    "smoking",
+    "waving",
+    "kissing",
+    "licking",
+    "biting",
+    "sucking",
+    "riding",
+    "fighting",
+    "shooting",
+    "swimming",
+    "bathing",
+    "cleaning",
+    "opening",
+    "closing",
+    "throwing",
+    "catching",
+    "pulling",
+    "lifting",
+    "adjusting",
+    "removing",
+    "wearing",
+    "brushing",
+    "petting",
+    "feeding",
+    "singing",
+    "pointing",
+    "carrying",
+    "reaching",
+    "flying",
+    "wading",
+    "waving",
+    "grabbing",
+    "hugging",
+    "touching",
+    "covering",
+    "aiming",
+    "pouring",
+    "typing",
+    "texting",
+    "sleeping",
+    "resting",
 ];
 
 /// Trailing `(qualifier)` groups danbooru uses to disambiguate a name.
@@ -564,11 +678,31 @@ pub(super) const PAREN_QUALIFIERS: &[(&str, Component)] = &[
 /// Garment states that read as exposure: `skirt lift`, `panty pull`, `clothes aside`.
 pub(super) const EXPOSURE_SUFFIXES: &[&str] = &[" lift", " pull", " aside", " tug", " slip"];
 
-const MARK_PREFIXES: &[&str] = &["scar on ", "scar across ", "scar over ", "scar under ", "scars on "];
-const MARK_SUFFIXES: &[&str] = &[
-    " tattoo", " tattoos", " scar", " scars", " markings", " marking", " birthmark", " stitches",
+const MARK_PREFIXES: &[&str] = &[
+    "scar on ",
+    "scar across ",
+    "scar over ",
+    "scar under ",
+    "scars on ",
 ];
-const MARK_WORDS: &[&str] = &["scars", "stitches", "markings", "birthmark", "prosthesis", "facial mark"];
+const MARK_SUFFIXES: &[&str] = &[
+    " tattoo",
+    " tattoos",
+    " scar",
+    " scars",
+    " markings",
+    " marking",
+    " birthmark",
+    " stitches",
+];
+const MARK_WORDS: &[&str] = &[
+    "scars",
+    "stitches",
+    "markings",
+    "birthmark",
+    "prosthesis",
+    "facial mark",
+];
 const BANDAID_COVERS: &[&str] = &[
     "pussy", "nipple", "nipples", "crotch", "ass", "breast", "breasts", "penis", "anus",
 ];
@@ -583,13 +717,72 @@ pub(super) fn is_head_count(tag: &str) -> bool {
 }
 
 const SPECIES: &[&str] = &[
-    "cat", "dog", "fox", "wolf", "rabbit", "bunny", "mouse", "rat", "bear", "bird", "deer",
-    "goat", "horse", "sheep", "cow", "pig", "squirrel", "tiger", "lion", "panther", "leopard",
-    "weasel", "raccoon", "ferret", "otter", "snake", "shark", "fish", "orca", "dolphin",
-    "whale", "penguin", "owl", "crow", "bat", "moth", "butterfly", "bee", "spider", "frog",
-    "crab", "dragon", "demon", "ghost", "oni", "angel", "succubus", "vampire", "mermaid",
-    "harpy", "centaur", "slime", "plant", "robot", "android", "alien", "monkey", "elf",
-    "dwarf", "orc", "goblin", "fairy", "lamia", "dinosaur", "insect", "monster",
+    "cat",
+    "dog",
+    "fox",
+    "wolf",
+    "rabbit",
+    "bunny",
+    "mouse",
+    "rat",
+    "bear",
+    "bird",
+    "deer",
+    "goat",
+    "horse",
+    "sheep",
+    "cow",
+    "pig",
+    "squirrel",
+    "tiger",
+    "lion",
+    "panther",
+    "leopard",
+    "weasel",
+    "raccoon",
+    "ferret",
+    "otter",
+    "snake",
+    "shark",
+    "fish",
+    "orca",
+    "dolphin",
+    "whale",
+    "penguin",
+    "owl",
+    "crow",
+    "bat",
+    "moth",
+    "butterfly",
+    "bee",
+    "spider",
+    "frog",
+    "crab",
+    "dragon",
+    "demon",
+    "ghost",
+    "oni",
+    "angel",
+    "succubus",
+    "vampire",
+    "mermaid",
+    "harpy",
+    "centaur",
+    "slime",
+    "plant",
+    "robot",
+    "android",
+    "alien",
+    "monkey",
+    "elf",
+    "dwarf",
+    "orc",
+    "goblin",
+    "fairy",
+    "lamia",
+    "dinosaur",
+    "insect",
+    "monster",
 ];
 
 pub(super) fn is_species_person(tag: &str) -> bool {

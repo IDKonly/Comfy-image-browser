@@ -566,7 +566,12 @@ impl AiComposerService {
             params.insert("critic_path".into(), json!(kb.join("failure_ml.pt")));
             params.insert("reranker_path".into(), json!(kb.join("qwen_reranker.pt")));
         }
-        if let Some(dev) = req.device.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(dev) = req
+            .device
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             params.insert("device".into(), json!(dev));
         }
         if let Some(seed) = req.seed {
@@ -745,9 +750,11 @@ impl AiComposerService {
     pub async fn monitor_snapshot(&self) -> Result<ComposerMonitorSnapshot, EngineError> {
         let data_dir = self.resolved_data_dir();
         let query_gpu = self.config.query_gpu_in_monitor;
-        tokio::task::spawn_blocking(move || v3_monitor::collect_monitor_snapshot(&data_dir, query_gpu))
-            .await
-            .map_err(|e| EngineError::Metadata(format!("monitor_snapshot task failed: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            v3_monitor::collect_monitor_snapshot(&data_dir, query_gpu)
+        })
+        .await
+        .map_err(|e| EngineError::Metadata(format!("monitor_snapshot task failed: {e}")))?
     }
 
     /// Query resident ML worker status without spawning Python if the worker has not yet started.
@@ -812,18 +819,17 @@ mod tests {
 
     #[test]
     fn resolve_effective_bans_rescues_exceptions_and_preserves_explicit_bans() {
-        let mut workshop = WildcardFilter::default();
-        workshop.exact_match = vec![
-            "Futanari".into(),
-            "white_shirt".into(),
-            "yuuka_(blue_archive)".into(),
-            "bad_tag".into(),
-            "WHITE SHIRT".into(),
-        ];
-        workshop.exceptions = vec![
-            "White Shirt".into(),
-            r"yuuka \(blue archive\)".into(),
-        ];
+        let workshop = WildcardFilter {
+            exact_match: vec![
+                "Futanari".into(),
+                "white_shirt".into(),
+                "yuuka_(blue_archive)".into(),
+                "bad_tag".into(),
+                "WHITE SHIRT".into(),
+            ],
+            exceptions: vec!["White Shirt".into(), r"yuuka \(blue archive\)".into()],
+            ..Default::default()
+        };
 
         // `white shirt` and `yuuka (blue archive)` are rescued from workshop.exact_match;
         // `futanari` and `bad tag` remain banned alongside explicit per-run bans.
@@ -833,7 +839,13 @@ mod tests {
         );
         assert_eq!(
             bans,
-            vec!["glasses", "white shirt", "futanari", "speech bubble", "bad tag"]
+            vec![
+                "glasses",
+                "white shirt",
+                "futanari",
+                "speech bubble",
+                "bad tag"
+            ]
         );
 
         // When workshop has no explicit ban overlapping exceptions, rescued tags never appear.
@@ -851,15 +863,17 @@ mod tests {
 
     #[test]
     fn screen_prompt_tags_exercises_recombine_ssot_and_workshop_bans() {
-        let mut workshop = WildcardFilter::default();
-        workshop.exact_match = vec![
-            "futanari".into(),
-            "white_shirt".into(),
-            "hair_ribbon".into(),
-            "speech_bubble".into(),
-        ];
-        workshop.partial_match = vec!["censor".into()];
-        workshop.exceptions = vec!["White Shirt".into(), "Hair Ribbon".into()];
+        let workshop = WildcardFilter {
+            exact_match: vec![
+                "futanari".into(),
+                "white_shirt".into(),
+                "hair_ribbon".into(),
+                "speech_bubble".into(),
+            ],
+            partial_match: vec!["censor".into()],
+            exceptions: vec!["White Shirt".into(), "Hair Ribbon".into()],
+            ..Default::default()
+        };
 
         let tags: Vec<String> = [
             "masterpiece",
@@ -928,7 +942,12 @@ mod tests {
 
         // Clean solo prompt check
         let clean = screen_prompt_tags(
-            &["1girl".into(), "solo".into(), "smile".into(), "outdoors".into()],
+            &[
+                "1girl".into(),
+                "solo".into(),
+                "smile".into(),
+                "outdoors".into(),
+            ],
             None,
         );
         assert!(clean.one_girl_alone);
@@ -964,7 +983,10 @@ mod tests {
         let data_dir = dir.path().join("v3_data");
         let suite = v3_store::suite_dir(&data_dir);
         let out_dir = dir.path().join("comfy_output");
-        let folder = out_dir.join("auto screening").join("v3auto").join("2026-11-29");
+        let folder = out_dir
+            .join("auto screening")
+            .join("v3auto")
+            .join("2026-11-29");
         fs::create_dir_all(&suite).unwrap();
         fs::create_dir_all(folder.join("_Keep")).unwrap();
         fs::create_dir_all(folder.join("_Trash")).unwrap();
@@ -1064,7 +1086,10 @@ mod tests {
         assert_eq!(mon.jobs.failed, 1);
         assert_eq!(mon.supervisor_lock, SupervisorLockStatus::Missing);
 
-        let cs = service.comfy_status(&format!("http://{addr}")).await.unwrap();
+        let cs = service
+            .comfy_status(&format!("http://{addr}"))
+            .await
+            .unwrap();
         assert!(cs.reachable);
         assert_eq!(cs.pending, 2);
         assert!(cs.default_template_ready);
@@ -1171,9 +1196,11 @@ for line in sys.stdin:
         );
 
         // Activate the resident mock worker via `produce` first.
-        let mut wf = WildcardFilter::default();
-        wf.exact_match = vec!["futanari".into(), "white_shirt".into()];
-        wf.exceptions = vec!["white shirt".into()];
+        let wf = WildcardFilter {
+            exact_match: vec!["futanari".into(), "white_shirt".into()],
+            exceptions: vec!["white shirt".into()],
+            ..Default::default()
+        };
         let prod = service
             .produce(
                 ProduceRequest {
@@ -1204,7 +1231,10 @@ for line in sys.stdin:
             log_txt.contains("unload_vram:best=new_best"),
             "unload_vram must execute before rollback swaps best.pt; got: {log_txt}"
         );
-        assert_eq!(fs::read_to_string(suite.join("best.pt")).unwrap(), "old_best");
+        assert_eq!(
+            fs::read_to_string(suite.join("best.pt")).unwrap(),
+            "old_best"
+        );
         assert!(!suite.join("policy.json").exists());
         assert!(!suite.join("lora_fail.pt").exists());
         assert!(!suite.join("active_meta.json").exists());

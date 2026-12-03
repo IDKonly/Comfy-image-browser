@@ -170,7 +170,8 @@ pub struct BatchCropState {
 impl BatchCropState {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let default_fill = white();
-        let color_picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(default_fill));
+        let color_picker =
+            cx.new(|cx| ColorPickerState::new(window, cx).default_value(default_fill));
         let sub = cx.subscribe(&color_picker, |this, _, event: &ColorPickerEvent, cx| {
             if let ColorPickerEvent::Change(Some(color)) = event {
                 this.fill_color = *color;
@@ -334,12 +335,16 @@ impl BatchCropState {
         }
     }
 
-    pub fn begin_save(&mut self, cx: &mut Context<Self>) -> Option<(Vec<RoundedCropRect>, [u8; 3])> {
+    pub fn begin_save(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Vec<RoundedCropRect>, [u8; 3])> {
         if self.saving || self.rects.is_empty() {
             return None;
         }
         self.saving = true;
-        let rounded: Vec<RoundedCropRect> = self.rects.iter().copied().map(CropRectF::rounded).collect();
+        let rounded: Vec<RoundedCropRect> =
+            self.rects.iter().copied().map(CropRectF::rounded).collect();
         let fill_rgb = self.fill_color_rgb();
         cx.notify();
         Some((rounded, fill_rgb))
@@ -405,10 +410,7 @@ impl BatchCropState {
             let sr = self.natural_rect_to_screen(*rect);
             for handle in CropHandle::ALL {
                 let c = Self::handle_screen_center(sr, handle);
-                let hb = Bounds::new(
-                    point(c.x - half, c.y - half),
-                    size(half * 2.0, half * 2.0),
-                );
+                let hb = Bounds::new(point(c.x - half, c.y - half), size(half * 2.0, half * 2.0));
                 if hb.contains(&pos) {
                     return Some((id, handle));
                 }
@@ -651,8 +653,11 @@ impl BatchCropState {
                 let Some(active_id) = self.active_rect_id else {
                     return;
                 };
-                let Some(init_active) =
-                    self.initial_rects.iter().find(|r| r.id == active_id).copied()
+                let Some(init_active) = self
+                    .initial_rects
+                    .iter()
+                    .find(|r| r.id == active_id)
+                    .copied()
                 else {
                     return;
                 };
@@ -770,9 +775,7 @@ impl BatchCropState {
                         rect.y = next_y;
                         rect.width = next_w;
                         rect.height = next_h;
-                    } else if let Some(init) =
-                        self.initial_rects.iter().find(|r| r.id == rect.id)
-                    {
+                    } else if let Some(init) = self.initial_rects.iter().find(|r| r.id == rect.id) {
                         rect.x = init.x + shift_x;
                         rect.y = init.y + shift_y;
                         rect.width = (init.width * scale_x).max(4.0);
@@ -966,21 +969,19 @@ impl Element for BatchCropCanvasElement {
             cx,
             |_style, window, cx| {
                 let state_move = state_paint.clone();
-                window.on_mouse_event(
-                    move |event: &MouseMoveEvent, phase, _window, cx| {
-                        let mode = state_move.read(cx).mode;
-                        if mode == CropInteractionMode::None {
-                            return;
-                        }
-                        if phase.capture() && event.pressed_button != Some(MouseButton::Left) {
-                            state_move.update(cx, |s, cx| s.on_pointer_up(cx));
-                        } else if phase.bubble() {
-                            state_move.update(cx, |s, cx| {
-                                s.on_pointer_move(event.position, event.modifiers, cx);
-                            });
-                        }
-                    },
-                );
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                    let mode = state_move.read(cx).mode;
+                    if mode == CropInteractionMode::None {
+                        return;
+                    }
+                    if phase.capture() && event.pressed_button != Some(MouseButton::Left) {
+                        state_move.update(cx, |s, cx| s.on_pointer_up(cx));
+                    } else if phase.bubble() {
+                        state_move.update(cx, |s, cx| {
+                            s.on_pointer_move(event.position, event.modifiers, cx);
+                        });
+                    }
+                });
 
                 let state_up = state_paint.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
@@ -1088,12 +1089,18 @@ impl Element for BatchCropCanvasElement {
                             for frac in [1.0 / 3.0, 2.0 / 3.0] {
                                 let vx = sr.origin.x + sr.size.width * frac;
                                 window.paint_quad(fill(
-                                    Bounds::new(point(vx, sr.origin.y), size(px(1.0), sr.size.height)),
+                                    Bounds::new(
+                                        point(vx, sr.origin.y),
+                                        size(px(1.0), sr.size.height),
+                                    ),
                                     third_color,
                                 ));
                                 let hy = sr.origin.y + sr.size.height * frac;
                                 window.paint_quad(fill(
-                                    Bounds::new(point(sr.origin.x, hy), size(sr.size.width, px(1.0))),
+                                    Bounds::new(
+                                        point(sr.origin.x, hy),
+                                        size(sr.size.width, px(1.0)),
+                                    ),
                                     third_color,
                                 ));
                             }
@@ -1141,21 +1148,16 @@ impl Element for BatchCropCanvasElement {
     }
 }
 
+/// Callback invoked when the user triggers Batch Crop export from the toolbar.
+pub type BatchCropSaveCallback = Rc<dyn Fn(Vec<RoundedCropRect>, [u8; 3], &mut Window, &mut App)>;
+
 /// Top Batch Crop toolbar with `ColorPicker`, grid/ratio presets, `Snap`, and `Process Batch`.
 pub fn render_crop_toolbar(
     state: &Entity<BatchCropState>,
-    on_save: Option<Rc<dyn Fn(Vec<RoundedCropRect>, [u8; 3], &mut Window, &mut App)>>,
+    on_save: Option<BatchCropSaveCallback>,
     cx: &App,
 ) -> gpui_kit::Div {
-    let (
-        color_picker,
-        recent_grids,
-        recent_ratios,
-        locked_ratio,
-        snap_enabled,
-        saving,
-        rect_count,
-    ) = {
+    let (color_picker, recent_grids, recent_ratios, locked_ratio, snap_enabled, saving, rect_count) = {
         let s = state.read(cx);
         (
             s.color_picker.clone(),
@@ -1183,11 +1185,7 @@ pub fn render_crop_toolbar(
         .flex()
         .items_center()
         .gap_1p5()
-        .child(
-            ColorPicker::new(&color_picker)
-                .xsmall()
-                .label("Fill"),
-        );
+        .child(ColorPicker::new(&color_picker).xsmall().label("Fill"));
 
     for &(r, c) in &recent_grids {
         let st = state.clone();
@@ -1270,9 +1268,7 @@ pub fn render_crop_toolbar(
                     format!("Process Batch ({rect_count})")
                 })
                 .on_click(move |_, window, cx| {
-                    if let Some((rects, fill_rgb)) =
-                        st_save.update(cx, |s, cx| s.begin_save(cx))
-                    {
+                    if let Some((rects, fill_rgb)) = st_save.update(cx, |s, cx| s.begin_save(cx)) {
                         if let Some(cb) = on_save.as_ref() {
                             cb(rects, fill_rgb, window, cx);
                         }
@@ -1393,7 +1389,9 @@ mod tests {
             }
         }
 
-        let wh = cx.open_window(size(px(800.), px(600.)), |_, _| CropTestView { state: None });
+        let wh = cx.open_window(size(px(800.), px(600.)), |_, _| CropTestView {
+            state: None,
+        });
         let view = wh.root(cx).expect("root view");
         let mut vcx = VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
@@ -1456,9 +1454,8 @@ mod tests {
         });
 
         // Shift+Drag axis lock on rect 0 center
-        let rect0_center = state.read_with(&vcx, |s, _| {
-            s.natural_rect_to_screen(s.rects[0]).center()
-        });
+        let rect0_center =
+            state.read_with(&vcx, |s, _| s.natural_rect_to_screen(s.rects[0]).center());
         let init_y = state.read_with(&vcx, |s, _| s.rects[0].y);
         vcx.simulate_mouse_down(rect0_center, MouseButton::Left, Modifiers::none());
         vcx.simulate_mouse_move(
@@ -1476,7 +1473,10 @@ mod tests {
             Modifiers::none(),
         );
         state.read_with(&vcx, |s, _| {
-            assert!((s.rects[0].y - init_y).abs() < 1e-3, "Shift+Drag should lock Y axis");
+            assert!(
+                (s.rects[0].y - init_y).abs() < 1e-3,
+                "Shift+Drag should lock Y axis"
+            );
         });
     }
 
@@ -1506,7 +1506,9 @@ mod tests {
             }
         }
 
-        let wh = cx.open_window(size(px(1000.), px(1000.)), |_, _| SnapCropView { state: None });
+        let wh = cx.open_window(size(px(1000.), px(1000.)), |_, _| SnapCropView {
+            state: None,
+        });
         let view = wh.root(cx).expect("root view");
         let mut vcx = VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
@@ -1537,9 +1539,7 @@ mod tests {
         vcx.run_until_parked();
 
         // 1. Horizontal Shift+Drag with snap enabled near y=100 target: y must stay 104.0
-        let r2_center = state.read_with(&vcx, |s, _| {
-            s.natural_rect_to_screen(s.rects[1]).center()
-        });
+        let r2_center = state.read_with(&vcx, |s, _| s.natural_rect_to_screen(s.rects[1]).center());
         vcx.simulate_mouse_down(r2_center, MouseButton::Left, Modifiers::none());
         vcx.simulate_mouse_move(
             point(r2_center.x + px(40.0), r2_center.y + px(2.0)),
@@ -1567,9 +1567,8 @@ mod tests {
             cx.notify();
         });
         vcx.run_until_parked();
-        let r2_center_v = state.read_with(&vcx, |s, _| {
-            s.natural_rect_to_screen(s.rects[1]).center()
-        });
+        let r2_center_v =
+            state.read_with(&vcx, |s, _| s.natural_rect_to_screen(s.rects[1]).center());
         vcx.simulate_mouse_down(r2_center_v, MouseButton::Left, Modifiers::none());
         vcx.simulate_mouse_move(
             point(r2_center_v.x + px(2.0), r2_center_v.y + px(40.0)),
@@ -1613,9 +1612,8 @@ mod tests {
         });
         vcx.run_until_parked();
 
-        let r2_aligned_center = state.read_with(&vcx, |s, _| {
-            s.natural_rect_to_screen(s.rects[1]).center()
-        });
+        let r2_aligned_center =
+            state.read_with(&vcx, |s, _| s.natural_rect_to_screen(s.rects[1]).center());
         vcx.simulate_mouse_down(r2_aligned_center, MouseButton::Left, Modifiers::none());
         vcx.simulate_mouse_move(
             point(r2_aligned_center.x, r2_aligned_center.y + px(40.0)),

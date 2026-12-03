@@ -140,7 +140,9 @@ pub fn render_toast_overlay(queue: &ToastQueue, sink: ActionSink) -> Option<AnyE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{size, Context as GpuiContext, Render, TestAppContext, VisualTestContext, Window};
+    use gpui_kit::{
+        size, Context as GpuiContext, Render, TestAppContext, VisualTestContext, Window,
+    };
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -179,14 +181,23 @@ mod tests {
         assert_eq!(q.items().len(), 4);
 
         // At 3500ms: remaining Info toasts expire, only Error (7000ms) stays
-        assert!(prune_expired_toasts(&mut q, t0 + Duration::from_millis(3500)));
+        assert!(prune_expired_toasts(
+            &mut q,
+            t0 + Duration::from_millis(3500)
+        ));
         assert_eq!(q.items().len(), 1);
         assert_eq!(q.items().front().unwrap().id, id_err);
 
         // At 7500ms: Error expires too
-        assert!(prune_expired_toasts(&mut q, t0 + Duration::from_millis(7500)));
+        assert!(prune_expired_toasts(
+            &mut q,
+            t0 + Duration::from_millis(7500)
+        ));
         assert!(q.items().is_empty());
-        assert_eq!(next_toast_expiry(&q, t0 + Duration::from_millis(7500)), None);
+        assert_eq!(
+            next_toast_expiry(&q, t0 + Duration::from_millis(7500)),
+            None
+        );
     }
 
     #[gpui_kit::test]
@@ -250,8 +261,14 @@ mod tests {
         );
 
         // Still alive at 4500ms, expired at 5500ms (while Error stays until 7000ms)
-        assert!(!prune_expired_toasts(&mut q, t0 + Duration::from_millis(4500)));
-        assert!(prune_expired_toasts(&mut q, t0 + Duration::from_millis(5500)));
+        assert!(!prune_expired_toasts(
+            &mut q,
+            t0 + Duration::from_millis(4500)
+        ));
+        assert!(prune_expired_toasts(
+            &mut q,
+            t0 + Duration::from_millis(5500)
+        ));
         assert_eq!(q.items().len(), 1);
         assert_eq!(q.items().front().unwrap().id, id_err);
     }

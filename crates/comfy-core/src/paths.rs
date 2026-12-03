@@ -10,7 +10,9 @@ pub fn normalize_path(path: &str) -> String {
         return String::new();
     }
     let s = path.replace('\\', "/");
-    let s = if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("//?/UNC"))
+    let s = if s
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("//?/UNC"))
         && (s.len() == 7 || s.as_bytes()[7] == b'/')
     {
         let rest = s[7..].trim_start_matches('/');
@@ -547,10 +549,7 @@ mod tests {
     #[test]
     fn split_prompt_tags_keeps_less_than_three_and_emoticon_literal() {
         let tags = split_prompt_tags("1girl, <3, smile <lora:foo:1.0>, >_<");
-        assert_eq!(
-            tags,
-            vec!["1girl", "<3", "smile", "<lora:foo:1.0>", ">_<"]
-        );
+        assert_eq!(tags, vec!["1girl", "<3", "smile", "<lora:foo:1.0>", ">_<"]);
 
         let unclosed_before_newline = split_prompt_tags("1girl, <3\n>_<");
         assert_eq!(unclosed_before_newline, vec!["1girl", "<3", ">_<"]);
@@ -619,10 +618,7 @@ mod tests {
     fn remove_unbalanced_braces_trims_exposed_whitespace_between_outer_braces() {
         let balanced = remove_unbalanced_braces("{{tag}, tag}}, a { b } }");
         assert_eq!(balanced, "{{tag}, tag}}, a { b");
-        assert_eq!(
-            balanced.matches('{').count(),
-            balanced.matches('}').count()
-        );
+        assert_eq!(balanced.matches('{').count(), balanced.matches('}').count());
         assert_eq!(remove_unbalanced_braces("{ { a { b }"), "a { b }");
         assert_eq!(remove_unbalanced_braces("  { { tag }  "), "{ tag }");
         assert_eq!(remove_unbalanced_braces("  "), "");

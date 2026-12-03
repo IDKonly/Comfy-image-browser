@@ -199,8 +199,7 @@ fn strip_emphasis(tag: &str) -> &str {
         }
     }
     if let Some((head, weight)) = t.rsplit_once(':') {
-        let numeric =
-            !weight.is_empty() && weight.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let numeric = !weight.is_empty() && weight.chars().all(|c| c.is_ascii_digit() || c == '.');
         if numeric && !head.is_empty() {
             return head.trim();
         }
@@ -292,11 +291,13 @@ impl TagDict {
             if fields.len() < 3 {
                 continue;
             }
-            let (code, count) =
-                match (fields[1].trim().parse::<u8>(), fields[2].trim().parse::<u32>()) {
-                    (Ok(c), Ok(n)) => (c, n),
-                    _ => continue,
-                };
+            let (code, count) = match (
+                fields[1].trim().parse::<u8>(),
+                fields[2].trim().parse::<u32>(),
+            ) {
+                (Ok(c), Ok(n)) => (c, n),
+                _ => continue,
+            };
             let category = TagCategory::from_danbooru(code);
             let name = normalize_tag(&fields[0]);
             if name.is_empty() {
@@ -390,8 +391,9 @@ impl TagDict {
 // Installed copy: location, cache, pure Rust operations
 // ---------------------------------------------------------------------------
 
-static CACHE: LazyLock<Mutex<Option<(PathBuf, u64, Arc<TagDict>)>>> =
-    LazyLock::new(|| Mutex::new(None));
+type CachedTagDict = (PathBuf, u64, Arc<TagDict>);
+
+static CACHE: LazyLock<Mutex<Option<CachedTagDict>>> = LazyLock::new(|| Mutex::new(None));
 
 pub fn dict_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("tags").join("danbooru.csv")
@@ -621,7 +623,10 @@ mod tests {
 
     #[test]
     fn normalizes_prompt_spelling_onto_csv_spelling() {
-        assert_eq!(normalize_tag("Yuuka \\(Blue Archive\\)"), "yuuka (blue archive)");
+        assert_eq!(
+            normalize_tag("Yuuka \\(Blue Archive\\)"),
+            "yuuka (blue archive)"
+        );
         assert_eq!(normalize_tag("blonde_hair"), "blonde hair");
         assert_eq!(normalize_tag("  long   hair  "), "long hair");
     }
@@ -634,7 +639,10 @@ mod tests {
         assert_eq!(d.classify("highres").category, TagCategory::Meta);
         assert_eq!(d.classify("blue archive").category, TagCategory::Copyright);
         assert_eq!(d.classify("wanke").category, TagCategory::Artist);
-        assert_eq!(d.classify("yuuka \\(blue archive\\)").category, TagCategory::Character);
+        assert_eq!(
+            d.classify("yuuka \\(blue archive\\)").category,
+            TagCategory::Character
+        );
     }
 
     #[test]
@@ -663,13 +671,19 @@ mod tests {
         assert_eq!(normalize_tag("(quasarcake)"), "quasarcake");
 
         let d = dict();
-        assert_eq!(d.classify("(blonde hair)").category, d.classify("blonde hair").category);
+        assert_eq!(
+            d.classify("(blonde hair)").category,
+            d.classify("blonde hair").category
+        );
         assert_eq!(d.classify("(blonde hair)").count, 1537942);
     }
 
     #[test]
     fn what_looks_like_emphasis_but_is_not() {
-        assert_eq!(normalize_tag(r"yuuka \(blue archive\)"), "yuuka (blue archive)");
+        assert_eq!(
+            normalize_tag(r"yuuka \(blue archive\)"),
+            "yuuka (blue archive)"
+        );
         assert_eq!(normalize_tag("(a) and (b)"), "(a) and (b)");
         assert_eq!(normalize_tag("rating:safe"), "rating:safe");
         assert_eq!(normalize_tag("{red|blue} hair"), "{red|blue} hair");
@@ -681,7 +695,10 @@ mod tests {
         let d = dict();
         assert_eq!(d.classify("<lora:foo:0.8>").category, TagCategory::Syntax);
         assert_eq!(d.classify("(abs:0.8)").category, TagCategory::Syntax);
-        assert_eq!(d.classify("(blonde hair:1.1)").category, TagCategory::Syntax);
+        assert_eq!(
+            d.classify("(blonde hair:1.1)").category,
+            TagCategory::Syntax
+        );
         assert_eq!(d.classify("(quasarcake)").category, TagCategory::Unknown);
         assert_ne!(d.classify("<3").category, TagCategory::Syntax);
     }
@@ -690,13 +707,17 @@ mod tests {
     fn franchise_heuristic_catches_characters_newer_than_the_snapshot() {
         let d = dict();
         assert_eq!(
-            d.classify("asuna \\(school uniform\\) \\(blue archive\\)").category,
+            d.classify("asuna \\(school uniform\\) \\(blue archive\\)")
+                .category,
             TagCategory::Character
         );
         let estella = d.classify("estella (arknights)");
         assert_eq!(estella.category, TagCategory::Character);
         assert!(!estella.in_dict);
-        assert_eq!(d.classify("priestess (cosplay)").category, TagCategory::Unknown);
+        assert_eq!(
+            d.classify("priestess (cosplay)").category,
+            TagCategory::Unknown
+        );
     }
 
     #[test]
@@ -742,7 +763,10 @@ mod tests {
         assert_eq!(status.tag_count, 14);
         assert!(status.alias_count >= 5);
 
-        let facts = tag_dict_classify(dir.path(), vec!["yuuka \\(blue archive\\)".into(), "blonde_hair".into()]);
+        let facts = tag_dict_classify(
+            dir.path(),
+            vec!["yuuka \\(blue archive\\)".into(), "blonde_hair".into()],
+        );
         assert_eq!(facts[0].category, TagCategory::Character);
         assert_eq!(facts[1].facet.as_deref(), Some("color:hair"));
     }

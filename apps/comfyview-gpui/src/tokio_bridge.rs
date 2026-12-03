@@ -94,9 +94,8 @@ struct BridgeRouterState {
 
 /// Async shutdown hook executed during [`AppTokioRuntime::shutdown`] in LIFO order
 /// (e.g. stopping `MobileServerController` and `AiComposerService` before tearing down Tokio).
-pub type AsyncShutdownHook = Box<
-    dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static,
->;
+pub type AsyncShutdownHook =
+    Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static>;
 
 /// Shared multi-thread Tokio runtime (`comfyview-tokio`) bridging background async services
 /// (`mobile-core`, `prompt-engine` AI Composer, scan/bridge streams) to GPUI's `smol` foreground.
@@ -365,9 +364,7 @@ impl TokioBridge {
                     {
                         task.abort();
                         let _ = tokio::time::timeout(Duration::from_millis(250), &mut task).await;
-                        log::warn!(
-                            "TokioBridge server task did not finish within 1.5s; aborted"
-                        );
+                        log::warn!("TokioBridge server task did not finish within 1.5s; aborted");
                     }
                 })
             }),
@@ -437,10 +434,15 @@ where
     V: 'static,
     F: FnMut(&mut V, &mut Context<V>) -> PocUiSnapshot + 'static,
 {
-    spawn_gpui_event_pump(bridge.recv_queries(), entity, cx, move |query, state, cx| {
-        let snapshot = snapshot_fn(state, cx);
-        let _ = query.reply(snapshot);
-    })
+    spawn_gpui_event_pump(
+        bridge.recv_queries(),
+        entity,
+        cx,
+        move |query, state, cx| {
+            let snapshot = snapshot_fn(state, cx);
+            let _ = query.reply(snapshot);
+        },
+    )
 }
 
 async fn health_handler() -> (StatusCode, Json<HealthResponse>) {
@@ -738,7 +740,11 @@ pub fn run_live_bridge_roundtrip(addr: SocketAddr, count: usize) -> RoundtripMet
     {
         Ok(rt) => rt,
         Err(err) => {
-            return failed_metrics(addr, count, format!("failed to build client runtime: {err}"));
+            return failed_metrics(
+                addr,
+                count,
+                format!("failed to build client runtime: {err}"),
+            );
         }
     };
 

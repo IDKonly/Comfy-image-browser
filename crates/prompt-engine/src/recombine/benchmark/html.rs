@@ -34,10 +34,7 @@ pub fn render_html<T: Serialize>(plan: &T) -> String {
 /// The plan a scoring page carries, as JSON.
 pub fn plan_from_html(html: &str) -> Result<serde_json::Value, String> {
     const OPEN: &str = "<script id=\"bench-data\" type=\"application/json\">";
-    let start = html
-        .find(OPEN)
-        .ok_or("the page holds no benchmark data")?
-        + OPEN.len();
+    let start = html.find(OPEN).ok_or("the page holds no benchmark data")? + OPEN.len();
     let end = html[start..]
         .find("</script>")
         .ok_or("the benchmark data is not closed")?
@@ -120,8 +117,7 @@ pub fn review(plan: &Plan) -> String {
             unit.id, unit.label, unit.planned
         ));
         let prompts: Vec<&PlanPrompt> = plan.prompts.iter().filter(|p| p.unit == unit.id).collect();
-        let mut shown = 0;
-        for p in &prompts {
+        for (shown, p) in prompts.iter().enumerate() {
             if shown >= 24 {
                 out.push_str("- …\n");
                 break;
@@ -149,7 +145,6 @@ pub fn review(plan: &Plan) -> String {
                 },
                 marked.join(", ")
             ));
-            shown += 1;
         }
     }
     out

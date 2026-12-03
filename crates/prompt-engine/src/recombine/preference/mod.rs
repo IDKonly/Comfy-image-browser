@@ -174,8 +174,7 @@ impl Outcome {
         let (conflict, resolved) = match self.kind {
             "rule" => (self.rate(Arm::Conflict), self.rate(Arm::Resolved)),
             "cross" if conflicts::catalog().iter().any(|r| r.id == self.unit) => {
-                let apart =
-                    self.rate(Arm::OnlyA) + self.rate(Arm::OnlyB) - self.rate(Arm::Neither);
+                let apart = self.rate(Arm::OnlyA) + self.rate(Arm::OnlyB) - self.rate(Arm::Neither);
                 (self.rate(Arm::Both), apart.clamp(0.0, 1.0))
             }
             _ => return None,
@@ -351,7 +350,10 @@ pub fn report(
                 .filter(|c| c.unit == unit)
                 .map(|c| c.block.as_str())
                 .collect();
-            out.push_str(&format!("- `{unit}` — {n} prompts in {} blocks\n", mine.len()));
+            out.push_str(&format!(
+                "- `{unit}` — {n} prompts in {} blocks\n",
+                mine.len()
+            ));
         }
     } else {
         out.push_str(&format!(
@@ -401,12 +403,7 @@ pub fn measure(trial: &Trial, rendered: &Ledger) -> Vec<Outcome> {
         .observations
         .par_iter()
         .map(|o| {
-            let mine: HashSet<&str> = o
-                .tags
-                .iter()
-                .chain(&o.style)
-                .map(String::as_str)
-                .collect();
+            let mine: HashSet<&str> = o.tags.iter().chain(&o.style).map(String::as_str).collect();
             let mut best: Option<(usize, &str)> = None;
             let mut tied = false;
             for (set, key) in &cells {
@@ -434,8 +431,7 @@ pub fn measure(trial: &Trial, rendered: &Ledger) -> Vec<Outcome> {
 
     if !trial.factors.is_empty() {
         let mut out = factorial(trial, &judged);
-        let mut asked: Vec<Outcome> =
-            out.iter().filter(|o| o.kind != "scan").cloned().collect();
+        let mut asked: Vec<Outcome> = out.iter().filter(|o| o.kind != "scan").cloned().collect();
         rank(&mut asked);
         asked.extend(out.drain(..).filter(|o| o.kind == "scan"));
         return asked;
@@ -543,7 +539,11 @@ fn p_of(o: &Outcome) -> f64 {
 }
 
 fn rank(out: &mut [Outcome]) {
-    out.sort_by(|a, b| p_of(a).total_cmp(&p_of(b)).then_with(|| a.unit.cmp(&b.unit)));
+    out.sort_by(|a, b| {
+        p_of(a)
+            .total_cmp(&p_of(b))
+            .then_with(|| a.unit.cmp(&b.unit))
+    });
     let m = out.len() as f64;
     let mut running = 1.0_f64;
     for (i, o) in out.iter_mut().enumerate().rev() {

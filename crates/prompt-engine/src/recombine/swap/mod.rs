@@ -126,7 +126,8 @@ mod tests {
 
     fn corpus() -> Vec<String> {
         vec![
-            "1girl, solo, blonde hair, blue eyes, smile, white shirt, pleated skirt, classroom".into(),
+            "1girl, solo, blonde hair, blue eyes, smile, white shirt, pleated skirt, classroom"
+                .into(),
             "1girl, solo, black hair, red eyes, covered eyes, blush, nun, church".into(),
             "1girl, solo, brown hair, green eyes, frown, black dress, gloves, night".into(),
             "1girl, solo, silver hair, purple eyes, grin, bikini, beach, day".into(),
@@ -169,7 +170,11 @@ mod tests {
         assert!(!result.prompts.is_empty());
         for prompt in &result.prompts {
             for booster in ["masterpiece", "best quality", "newest", "<lora:Foo:0.8>"] {
-                assert!(!prompt.text.contains(booster), "{booster} survived: {}", prompt.text);
+                assert!(
+                    !prompt.text.contains(booster),
+                    "{booster} survived: {}",
+                    prompt.text
+                );
             }
             assert!(prompt.text.contains("blonde hair"));
             assert!(prompt.text.contains("classroom"));
@@ -379,7 +384,11 @@ mod tests {
         assert!(!result.prompts.is_empty());
         for prompt in &result.prompts {
             assert!(prompt.text.contains("black hair"), "{}", prompt.text);
-            assert!(prompt.text.contains("absurdly long hair"), "{}", prompt.text);
+            assert!(
+                prompt.text.contains("absurdly long hair"),
+                "{}",
+                prompt.text
+            );
             for other in ["blonde hair", "brown hair", "silver hair", "pink hair"] {
                 assert!(!prompt.text.contains(other), "{} in {}", other, prompt.text);
             }
@@ -471,7 +480,11 @@ mod tests {
         let prepared = PreparedCorpus::build(&lines, &options, None);
         let via_prepared = recombine_with_corpus(&prepared, &options, None);
         let via_direct = recombine(lines, options, None);
-        let t1: Vec<&str> = via_prepared.prompts.iter().map(|p| p.text.as_str()).collect();
+        let t1: Vec<&str> = via_prepared
+            .prompts
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect();
         let t2: Vec<&str> = via_direct.prompts.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(t1, t2);
     }
@@ -503,7 +516,8 @@ mod tests {
             },
             None,
         );
-        let texts = |r: &RecombineRunResult| r.prompts.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
+        let texts =
+            |r: &RecombineRunResult| r.prompts.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
         assert_eq!(texts(&a), texts(&b));
         assert_ne!(texts(&a), texts(&c));
     }
@@ -632,19 +646,31 @@ mod tests {
 
     fn scenes() -> Vec<String> {
         vec![
-            "1girl, solo, blonde hair, blue eyes, round eyewear, smile, white shirt, classroom".into(),
-            "1girl, solo, pink hair, red eyes, hairclip, adjusting eyewear, grin, hoodie, street".into(),
-            "1girl, solo, silver hair, purple eyes, alternate costume, maid, closed eyes, kitchen".into(),
+            "1girl, solo, blonde hair, blue eyes, round eyewear, smile, white shirt, classroom"
+                .into(),
+            "1girl, solo, pink hair, red eyes, hairclip, adjusting eyewear, grin, hoodie, street"
+                .into(),
+            "1girl, solo, silver hair, purple eyes, alternate costume, maid, closed eyes, kitchen"
+                .into(),
             "1girl, solo, brown hair, green eyes, sunglasses, bikini, beach, day".into(),
-            "1girl, solo, red hair, yellow eyes, hatsune miku (cosplay), pout, black dress, night".into(),
+            "1girl, solo, red hair, yellow eyes, hatsune miku (cosplay), pout, black dress, night"
+                .into(),
         ]
     }
 
     #[test]
     fn a_pinned_character_arrives_whole_and_the_scene_keeps_nothing_of_whoever_wore_it() {
         let pinned: Vec<String> = [
-            "1girl", "black hair", "black eyes", "empty eyes", "long hair", "blunt bangs",
-            "glasses", "large breasts", "bags under eyes", "ringed eyes",
+            "1girl",
+            "black hair",
+            "black eyes",
+            "empty eyes",
+            "long hair",
+            "blunt bangs",
+            "glasses",
+            "large breasts",
+            "bags under eyes",
+            "ringed eyes",
         ]
         .iter()
         .map(|t| t.to_string())
@@ -701,7 +727,11 @@ mod tests {
             None,
         );
         for p in &result.prompts {
-            assert!(!p.text.contains("eyewear") && !p.text.contains("glasses"), "{}", p.text);
+            assert!(
+                !p.text.contains("eyewear") && !p.text.contains("glasses"),
+                "{}",
+                p.text
+            );
         }
     }
 
@@ -715,7 +745,8 @@ mod tests {
         .unwrap();
         let corpus: Vec<String> = vec![
             "1girl, solo, pink hair, red eyes, hairclip, grin, hoodie, street".into(),
-            "1girl, solo, blonde hair, blue eyes, hair ribbon, smile, white shirt, classroom".into(),
+            "1girl, solo, blonde hair, blue eyes, hair ribbon, smile, white shirt, classroom"
+                .into(),
         ];
         let result = recombine(
             corpus,
@@ -728,8 +759,18 @@ mod tests {
         );
         assert!(!result.prompts.is_empty());
         for p in &result.prompts {
-            assert_eq!(p.text.contains("pink hair"), p.text.contains("hairclip"), "{}", p.text);
-            assert_eq!(p.text.contains("classroom"), p.text.contains("hair ribbon"), "{}", p.text);
+            assert_eq!(
+                p.text.contains("pink hair"),
+                p.text.contains("hairclip"),
+                "{}",
+                p.text
+            );
+            assert_eq!(
+                p.text.contains("classroom"),
+                p.text.contains("hair ribbon"),
+                "{}",
+                p.text
+            );
         }
     }
 
@@ -767,8 +808,14 @@ mod tests {
             }
             assert!(p.text.contains("lipstick"), "{}", p.text);
         }
-        assert!(result.prompts.iter().any(|p| p.text.contains("textured blazer")));
-        assert!(result.prompts.iter().any(|p| p.text.contains("chibi inset")));
+        assert!(result
+            .prompts
+            .iter()
+            .any(|p| p.text.contains("textured blazer")));
+        assert!(result
+            .prompts
+            .iter()
+            .any(|p| p.text.contains("chibi inset")));
     }
 
     #[test]
@@ -778,7 +825,9 @@ mod tests {
         let minor = [
             "smile", "blush", "earrings", "choker", "hat", "bracelet", "necklace", "navel",
         ];
-        let off = recombine(vec![line.into()], opts(1), None).prompts[0].text.clone();
+        let off = recombine(vec![line.into()], opts(1), None).prompts[0]
+            .text
+            .clone();
         assert!(minor.iter().all(|t| off.contains(t)));
         let pinned = RecombineOptions {
             minor_tag_cap: 3,
@@ -805,19 +854,25 @@ mod tests {
     #[test]
     fn a_girl_alone_is_written_solo_and_a_known_misspelling_is_put_right() {
         let lines = vec!["1girl, vary long hair, smile, white shirt, classroom".to_string()];
-        let text = recombine(lines.clone(), opts(3), None).prompts[0].text.clone();
+        let text = recombine(lines.clone(), opts(3), None).prompts[0]
+            .text
+            .clone();
         assert!(text.starts_with("1girl, solo, "), "{text}");
-        assert!(text.contains("very long hair") && !text.contains("vary"), "{text}");
+        assert!(
+            text.contains("very long hair") && !text.contains("vary"),
+            "{text}"
+        );
         let pinned = RecombineOptions {
-            pinned_character: vec![
-                "1girl".into(),
-                "black hair".into(),
-                "vary long hair".into(),
-            ],
+            pinned_character: vec!["1girl".into(), "black hair".into(), "vary long hair".into()],
             ..opts(3)
         };
-        let text = recombine(lines.clone(), pinned, None).prompts[0].text.clone();
-        assert!(text.starts_with("1girl, solo, black hair, very long hair"), "{text}");
+        let text = recombine(lines.clone(), pinned, None).prompts[0]
+            .text
+            .clone();
+        assert!(
+            text.starts_with("1girl, solo, black hair, very long hair"),
+            "{text}"
+        );
         let raw = recombine(
             lines,
             RecombineOptions {

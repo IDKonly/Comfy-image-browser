@@ -87,7 +87,10 @@ pub fn read_labels_with_source(
     use rayon::prelude::*;
     let mut files: Vec<(PathBuf, Verdict)> = Vec::new();
     for root in roots {
-        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
+        for entry in walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_map(Result::ok)
+        {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -382,7 +385,9 @@ pub fn fold(observations: Vec<Observation>) -> Vec<Observation> {
         };
         match index.get(&key) {
             Some(&at) => {
-                let fresh = o.seed.is_none_or(|s| seeds.entry(at).or_default().insert(s));
+                let fresh = o
+                    .seed
+                    .is_none_or(|s| seeds.entry(at).or_default().insert(s));
                 let row: &mut Observation = &mut out[at];
                 if fresh {
                     row.renders += 1;
@@ -658,8 +663,12 @@ mod tests {
         );
         assert_eq!(obs.len(), 2);
         assert!(obs.iter().all(|o| o.folder == "sess"));
-        assert!(obs.iter().any(|o| o.verdict == Verdict::Keep && o.file.ends_with("a.png")));
-        assert!(obs.iter().any(|o| o.verdict == Verdict::Drop && o.file.ends_with("b.png")));
+        assert!(obs
+            .iter()
+            .any(|o| o.verdict == Verdict::Keep && o.file.ends_with("a.png")));
+        assert!(obs
+            .iter()
+            .any(|o| o.verdict == Verdict::Drop && o.file.ends_with("b.png")));
     }
 
     #[test]
@@ -689,7 +698,11 @@ mod tests {
             &boiler,
         );
         for tag in BLOCK.split(", ").chain(["@shim 46"]) {
-            assert!(o.style.contains(tag), "{tag} is the workflow's: {:?}", o.style);
+            assert!(
+                o.style.contains(tag),
+                "{tag} is the workflow's: {:?}",
+                o.style
+            );
             assert!(!o.tags.contains(tag), "{tag} must not be judged");
         }
         assert_eq!(
@@ -710,7 +723,11 @@ mod tests {
         for copy in 0..4 {
             let mut o = from_prompt(
                 &format!("2026-01-01/_Keep/2026-01-01-0001_{copy:05}.png"),
-                if copy == 3 { Verdict::Keep } else { Verdict::Drop },
+                if copy == 3 {
+                    Verdict::Keep
+                } else {
+                    Verdict::Drop
+                },
                 "1girl, solo, shirt, skirt, outdoors, day, tree, smile",
                 "m".into(),
                 None,
@@ -732,7 +749,11 @@ mod tests {
         assert_eq!(folded.len(), 1, "one prompt, one session, one row");
         assert_eq!(folded[0].renders, 2, "two generations, not five files");
         assert_eq!(folded[0].keeps, 1);
-        assert_eq!(folded[0].verdict, Verdict::Keep, "a prompt that produced a keeper");
+        assert_eq!(
+            folded[0].verdict,
+            Verdict::Keep,
+            "a prompt that produced a keeper"
+        );
     }
 
     #[test]

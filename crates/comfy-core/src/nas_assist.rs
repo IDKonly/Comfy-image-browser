@@ -404,27 +404,28 @@ pub async fn thumbnail(local: &str, size: u32) -> Option<Result<std::path::PathB
         .unwrap()
         .get(&normalize_path(local).to_lowercase());
     let local_owned = local.to_string();
-    let cache_lookup = tokio::task::spawn_blocking(move || -> Result<(std::path::PathBuf, bool), String> {
-        let (file_size, mtime) = match stamp {
-            Some(s) => s,
-            None => {
-                let meta = std::fs::metadata(&local_owned).map_err(|e| e.to_string())?;
-                (
-                    meta.len(),
-                    meta.modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0),
-                )
-            }
-        };
-        let cached = crate::thumbnails::remote_cache_path(&local_owned, size, file_size, mtime);
-        let exists = cached.exists();
-        Ok((cached, exists))
-    })
-    .await
-    .map_err(|e| e.to_string());
+    let cache_lookup =
+        tokio::task::spawn_blocking(move || -> Result<(std::path::PathBuf, bool), String> {
+            let (file_size, mtime) = match stamp {
+                Some(s) => s,
+                None => {
+                    let meta = std::fs::metadata(&local_owned).map_err(|e| e.to_string())?;
+                    (
+                        meta.len(),
+                        meta.modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0),
+                    )
+                }
+            };
+            let cached = crate::thumbnails::remote_cache_path(&local_owned, size, file_size, mtime);
+            let exists = cached.exists();
+            Ok((cached, exists))
+        })
+        .await
+        .map_err(|e| e.to_string());
     let (cached, exists) = match cache_lookup {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => return Some(Err(e)),
@@ -604,9 +605,11 @@ pub fn follow_changes(
                         // A change may have happened while disconnected.
                         on_change();
                         loop {
-                            let next =
-                                tokio::time::timeout(std::time::Duration::from_secs(2), res.chunk())
-                                    .await;
+                            let next = tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                res.chunk(),
+                            )
+                            .await;
                             if !running() {
                                 return;
                             }

@@ -115,9 +115,7 @@ impl CoocIndex {
                 let touches_exempt = exempt.contains(&a) || exempt.contains(&b);
                 if self.df[a as usize] >= min_df
                     && self.df[b as usize] >= min_df
-                    && !self
-                        .pair
-                        .contains_key(&if a < b { (a, b) } else { (b, a) })
+                    && !self.pair.contains_key(&if a < b { (a, b) } else { (b, a) })
                 {
                     if touches_exempt {
                         with_exempt += 1;

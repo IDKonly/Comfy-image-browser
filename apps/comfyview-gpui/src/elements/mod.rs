@@ -47,7 +47,7 @@ pub fn rgba_buffer_to_render_image(
             rgba_bytes.len()
         );
     }
-    for pixel in rgba_bytes.chunks_exact_mut(4) {
+    for pixel in rgba_bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let byte_len = rgba_bytes.len();
@@ -137,8 +137,16 @@ pub fn zoom_around_point(
     if !cur_scale.is_finite() || cur_scale <= 0.0 || !factor.is_finite() || factor <= 0.0 {
         let safe_scale = clamp_zoom_scale(cur_scale);
         let safe_pan = point(
-            if cur_pan.x.is_finite() { cur_pan.x } else { 0.0 },
-            if cur_pan.y.is_finite() { cur_pan.y } else { 0.0 },
+            if cur_pan.x.is_finite() {
+                cur_pan.x
+            } else {
+                0.0
+            },
+            if cur_pan.y.is_finite() {
+                cur_pan.y
+            } else {
+                0.0
+            },
         );
         return (safe_scale, safe_pan);
     }
@@ -202,7 +210,14 @@ pub fn paint_badge(
         origin.x + (w - shaped.width) * 0.5,
         origin.y + (height - font_size * 1.25) * 0.5,
     );
-    let _ = shaped.paint(text_origin, font_size * 1.25, TextAlign::Left, None, window, cx);
+    let _ = shaped.paint(
+        text_origin,
+        font_size * 1.25,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
     badge_bounds
 }
 
@@ -288,7 +303,7 @@ mod tests {
 
         for bad_scale in [0.0_f32, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let (scale, pan) = zoom_around_point(stage, cursor, bad_scale, point(12.0, -8.0), 1.15);
-            assert!(scale.is_finite() && scale >= MIN_ZOOM_SCALE && scale <= MAX_ZOOM_SCALE);
+            assert!(scale.is_finite() && (MIN_ZOOM_SCALE..=MAX_ZOOM_SCALE).contains(&scale));
             assert!(pan.x.is_finite() && pan.y.is_finite());
         }
 
@@ -308,10 +323,7 @@ mod tests {
     fn remove_unbalanced_braces_balances_spaced_outer_braces() {
         let balanced = remove_unbalanced_braces("{{tag}, tag}}, a { b } }");
         assert_eq!(balanced, "{{tag}, tag}}, a { b");
-        assert_eq!(
-            balanced.matches('{').count(),
-            balanced.matches('}').count()
-        );
+        assert_eq!(balanced.matches('{').count(), balanced.matches('}').count());
         assert_eq!(remove_unbalanced_braces("{ { a { b }"), "a { b }");
         assert_eq!(
             split_prompt_tags_pure("{ { a { b }, <3"),

@@ -492,7 +492,8 @@ impl SessionViewModel {
             .collect();
         self.recursive = settings.viewer.recursive;
         self.sort_method = SortMethod::from_setting_str(&settings.viewer.sort_method);
-        self.single_sidebar_width = (settings.viewer.single_sidebar_width as f32).clamp(180.0, 800.0);
+        self.single_sidebar_width =
+            (settings.viewer.single_sidebar_width as f32).clamp(180.0, 800.0);
         self.single_columns = (settings.viewer.single_columns as usize).clamp(1, 12);
         self.batch_sidebar_width = (settings.viewer.batch_sidebar_width as f32).clamp(180.0, 800.0);
         self.batch_columns = (settings.viewer.batch_columns as usize).clamp(1, 12);
@@ -968,7 +969,11 @@ impl ShortcutsConfig {
 
     /// Resolve an incoming GPUI [`Keystroke`] against fixed chords (`Ctrl+Z`, `Ctrl+Alt+D`, `Esc`),
     /// the 10 priority-ordered customizable shortcuts, and the fallback `'r'` reload.
-    pub fn resolve_keystroke(&self, keystroke: &Keystroke, has_images: bool) -> Option<ViewerCommand> {
+    pub fn resolve_keystroke(
+        &self,
+        keystroke: &Keystroke,
+        has_images: bool,
+    ) -> Option<ViewerCommand> {
         let key = keystroke.key.as_str();
         let m = &keystroke.modifiers;
 
@@ -1170,9 +1175,11 @@ pub fn intercept_component_input_ime_keystroke(
 
 /// Standalone `cx.intercept_keystrokes` guard for `gpui-component` inputs during IME composition.
 pub fn install_component_input_ime_guard(cx: &mut App) -> Subscription {
-    cx.intercept_keystrokes(|event: &KeystrokeEvent, window: &mut Window, cx: &mut App| {
-        let _ = intercept_component_input_ime_keystroke(event, false, window, cx);
-    })
+    cx.intercept_keystrokes(
+        |event: &KeystrokeEvent, window: &mut Window, cx: &mut App| {
+            let _ = intercept_component_input_ime_keystroke(event, false, window, cx);
+        },
+    )
 }
 
 /// Collect live [`ShortcutGuardInput`] from the GPUI window, Win32 `HWND`, and shell flags.
@@ -1430,46 +1437,60 @@ mod tests {
 
     #[test]
     fn view_mode_legacy_roundtrip_flattens_peaking_and_compare() {
-        assert_eq!(ViewMode::from_legacy_viewer("Peaking", "grid"), ViewMode::Triage);
-        assert_eq!(ViewMode::from_legacy_viewer("Batch", "compare"), ViewMode::Compare);
-        assert_eq!(ViewMode::from_legacy_viewer("Batch", "grid"), ViewMode::Batch);
-        assert_eq!(ViewMode::from_legacy_viewer("Single", "grid"), ViewMode::Single);
+        assert_eq!(
+            ViewMode::from_legacy_viewer("Peaking", "grid"),
+            ViewMode::Triage
+        );
+        assert_eq!(
+            ViewMode::from_legacy_viewer("Batch", "compare"),
+            ViewMode::Compare
+        );
+        assert_eq!(
+            ViewMode::from_legacy_viewer("Batch", "grid"),
+            ViewMode::Batch
+        );
+        assert_eq!(
+            ViewMode::from_legacy_viewer("Single", "grid"),
+            ViewMode::Single
+        );
         assert_eq!(ViewMode::Triage.to_legacy_viewer(), ("Peaking", "grid"));
         assert_eq!(ViewMode::Compare.to_legacy_viewer(), ("Batch", "compare"));
     }
 
     #[test]
     fn library_show_inspector_and_target_resolution_match_r6() {
-        let mut lib = LibraryViewModel::default();
-        lib.images = vec![
-            ImageItemDto {
-                path: "C:/a.png".into(),
-                name: "a.png".into(),
-                mtime: 1,
-                size: 10,
-                width: 512,
-                height: 512,
-                batch_key: 1,
-            },
-            ImageItemDto {
-                path: "C:/b.png".into(),
-                name: "b.png".into(),
-                mtime: 2,
-                size: 10,
-                width: 512,
-                height: 512,
-                batch_key: 1,
-            },
-            ImageItemDto {
-                path: "C:/c.png".into(),
-                name: "c.png".into(),
-                mtime: 3,
-                size: 10,
-                width: 512,
-                height: 512,
-                batch_key: 2,
-            },
-        ];
+        let mut lib = LibraryViewModel {
+            images: vec![
+                ImageItemDto {
+                    path: "C:/a.png".into(),
+                    name: "a.png".into(),
+                    mtime: 1,
+                    size: 10,
+                    width: 512,
+                    height: 512,
+                    batch_key: 1,
+                },
+                ImageItemDto {
+                    path: "C:/b.png".into(),
+                    name: "b.png".into(),
+                    mtime: 2,
+                    size: 10,
+                    width: 512,
+                    height: 512,
+                    batch_key: 1,
+                },
+                ImageItemDto {
+                    path: "C:/c.png".into(),
+                    name: "c.png".into(),
+                    mtime: 3,
+                    size: 10,
+                    width: 512,
+                    height: 512,
+                    batch_key: 2,
+                },
+            ],
+            ..Default::default()
+        };
         lib.current_index = 2;
         lib.batch_range = Some((0, 1));
 
@@ -1522,10 +1543,12 @@ mod tests {
 
     #[test]
     fn shortcuts_priority_r_shadow_and_ime_modal_guards() {
-        let mut cfg = ShortcutsConfig::default();
-        cfg.keep = "r".to_string();
-        cfg.random = "k".to_string();
-        cfg.search = "k".to_string();
+        let cfg = ShortcutsConfig {
+            keep: "r".to_string(),
+            random: "k".to_string(),
+            search: "k".to_string(),
+            ..Default::default()
+        };
         let notes = cfg.analyze_conflicts();
         assert_eq!(
             notes.get(&ShortcutSlot::Keep).map(String::as_str),
@@ -1537,7 +1560,10 @@ mod tests {
         );
 
         let ks_r = Keystroke::parse("r").unwrap();
-        assert_eq!(cfg.resolve_keystroke(&ks_r, true), Some(ViewerCommand::KeepImage));
+        assert_eq!(
+            cfg.resolve_keystroke(&ks_r, true),
+            Some(ViewerCommand::KeepImage)
+        );
 
         let default_cfg = ShortcutsConfig::default();
         assert_eq!(
@@ -1553,24 +1579,48 @@ mod tests {
             Some(ViewerCommand::ToggleDebugPanel)
         );
         assert_eq!(normalize_key_to_gpui("Tab"), None);
-        assert_eq!(normalize_key_to_gpui("ArrowRight"), Some("right".to_string()));
+        assert_eq!(
+            normalize_key_to_gpui("ArrowRight"),
+            Some("right".to_string())
+        );
 
         // Guard verification: IME blocks everything; DebugPanel allows only Ctrl+Alt+D + Esc
         let mut guard = ShortcutGuardInput::default();
-        assert!(should_dispatch_viewer_shortcut(ViewerCommand::KeepImage, &guard));
+        assert!(should_dispatch_viewer_shortcut(
+            ViewerCommand::KeepImage,
+            &guard
+        ));
 
         guard.component_input_marked = true;
-        assert!(!should_dispatch_viewer_shortcut(ViewerCommand::EscapeTopLayer, &guard));
-        assert!(!should_dispatch_viewer_shortcut(ViewerCommand::KeepImage, &guard));
+        assert!(!should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
+        assert!(!should_dispatch_viewer_shortcut(
+            ViewerCommand::KeepImage,
+            &guard
+        ));
         guard.component_input_marked = false;
 
         guard.debug_panel_open = true;
-        assert!(!should_dispatch_viewer_shortcut(ViewerCommand::KeepImage, &guard));
-        assert!(should_dispatch_viewer_shortcut(ViewerCommand::ToggleDebugPanel, &guard));
-        assert!(should_dispatch_viewer_shortcut(ViewerCommand::EscapeTopLayer, &guard));
+        assert!(!should_dispatch_viewer_shortcut(
+            ViewerCommand::KeepImage,
+            &guard
+        ));
+        assert!(should_dispatch_viewer_shortcut(
+            ViewerCommand::ToggleDebugPanel,
+            &guard
+        ));
+        assert!(should_dispatch_viewer_shortcut(
+            ViewerCommand::EscapeTopLayer,
+            &guard
+        ));
 
         guard.has_active_dialog = true;
-        assert!(!should_dispatch_viewer_shortcut(ViewerCommand::ToggleDebugPanel, &guard));
+        assert!(!should_dispatch_viewer_shortcut(
+            ViewerCommand::ToggleDebugPanel,
+            &guard
+        ));
 
         // Verify modified single keys don't trigger single-key shortcuts
         let ctrl_k = Keystroke {
@@ -1595,7 +1645,10 @@ mod tests {
         let mut stack = EscapeLayerStack::default();
         stack.push("prompt-studio", 10);
         stack.push("context-menu", 30);
-        assert_eq!(stack.pop_top().map(|e| e.id), Some("context-menu".to_string()));
+        assert_eq!(
+            stack.pop_top().map(|e| e.id),
+            Some("context-menu".to_string())
+        );
         assert_eq!(stack.top().map(|e| e.id.as_str()), Some("prompt-studio"));
     }
 
@@ -1653,11 +1706,14 @@ mod tests {
                         let input = cx.new(|cx| InputState::new(window, cx));
                         input.read(cx).focus_handle(cx).focus(window, cx);
                         cx.new(|cx| {
-                            let sub = cx.subscribe(&input, |this: &mut ModalInputHarness, _, ev: &InputEvent, _| {
-                                if matches!(ev, InputEvent::PressEnter { .. }) {
-                                    this.input_press_enter += 1;
-                                }
-                            });
+                            let sub = cx.subscribe(
+                                &input,
+                                |this: &mut ModalInputHarness, _, ev: &InputEvent, _| {
+                                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                                        this.input_press_enter += 1;
+                                    }
+                                },
+                            );
                             ModalInputHarness {
                                 input,
                                 parent_escape: 0,
@@ -1688,7 +1744,10 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         vcx.update(|window, cx| {
             let h = harness.read(cx);
-            assert_eq!(h.parent_escape, 0, "Escape during marked_text_range leaked to parent");
+            assert_eq!(
+                h.parent_escape, 0,
+                "Escape during marked_text_range leaked to parent"
+            );
             assert_eq!(h.parent_enter, 0);
             assert_eq!(h.input_press_enter, 0);
             assert!(
@@ -1709,9 +1768,15 @@ mod tests {
         vcx.simulate_keystrokes("enter");
         vcx.update(|window, cx| {
             let h = harness.read(cx);
-            assert_eq!(h.parent_enter, 0, "Enter during marked_text_range leaked to parent");
+            assert_eq!(
+                h.parent_enter, 0,
+                "Enter during marked_text_range leaked to parent"
+            );
             assert_eq!(h.parent_escape, 0);
-            assert_eq!(h.input_press_enter, 0, "Enter during marked_text_range leaked to InputState");
+            assert_eq!(
+                h.input_press_enter, 0,
+                "Enter during marked_text_range leaked to InputState"
+            );
             assert!(
                 input_entity.update(cx, |s, cx| s.marked_text_range(window, cx).is_none()),
                 "marked_text_range should be unmarked cleanly on Enter"

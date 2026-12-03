@@ -55,7 +55,7 @@ pub fn compute_reach(unique_tags: &[String]) -> HashMap<String, usize> {
                     break;
                 }
                 Some(bucket) => {
-                    if narrowest.map_or(true, |cur| bucket.len() < cur.len()) {
+                    if narrowest.is_none_or(|cur| bucket.len() < cur.len()) {
                         narrowest = Some(bucket.as_slice());
                     }
                 }
@@ -135,7 +135,10 @@ mod tests {
 
         let fast = compute_reach(&tags);
         for t in &tags {
-            let expected = tags.iter().filter(|other| other.contains(t.as_str())).count();
+            let expected = tags
+                .iter()
+                .filter(|other| other.contains(t.as_str()))
+                .count();
             assert_eq!(fast.get(t).copied(), Some(expected), "mismatch for {t:?}");
         }
     }

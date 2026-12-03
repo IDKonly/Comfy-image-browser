@@ -58,8 +58,12 @@ try {
         python -X utf8 scripts/check_guardrails.py
     }
 
-    Invoke-Step "Cargo Check (--workspace --locked --all-targets)" {
-        cargo check --workspace --locked --all-targets -j $env:CARGO_BUILD_JOBS
+    Invoke-Step "Rust Formatting Check (cargo fmt --all -- --check)" {
+        cargo fmt --all -- --check
+    }
+
+    Invoke-Step "Cargo Clippy (--workspace --locked --all-targets)" {
+        cargo clippy --workspace --locked --all-targets -j $env:CARGO_BUILD_JOBS
     }
 
     Invoke-Step "Rust Unit Tests (comfy-core, mobile-core, prompt-engine)" {

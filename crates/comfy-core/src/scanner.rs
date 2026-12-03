@@ -142,22 +142,12 @@ impl ScannerHost for DirectScannerHost {
     }
 }
 
+#[derive(Default)]
 pub struct FolderWatcher {
     pub watcher: Option<RecommendedWatcher>,
     pub current_path: Option<String>,
     pub current_recursive: Option<bool>,
     pub current_sort: Option<SortMethod>,
-}
-
-impl Default for FolderWatcher {
-    fn default() -> Self {
-        Self {
-            watcher: None,
-            current_path: None,
-            current_recursive: None,
-            current_sort: None,
-        }
-    }
 }
 
 /// Synchronized active folder watcher state.
@@ -323,9 +313,7 @@ pub fn walk_complete_images(root: &str, depth: usize) -> (Vec<ImageInfo>, usize)
 
 /// Read metadata and pixel dimensions for each image in `batch` (NAS server when mapped, else
 /// parallel local extraction). Blocking.
-fn read_metadata_chunk<'a>(
-    batch: &'a [ImageInfo],
-) -> Vec<(&'a ImageInfo, ImageMetadata, u32, u32)> {
+fn read_metadata_chunk(batch: &[ImageInfo]) -> Vec<(&ImageInfo, ImageMetadata, u32, u32)> {
     let paths: Vec<String> = batch.iter().map(|i| i.path.clone()).collect();
     match crate::nas_assist::metadata_blocking(&paths) {
         Some(Ok(metas)) => {
@@ -544,9 +532,7 @@ fn setup_watcher_with_slot(
             let _stop = &stop;
             match res {
                 Ok(event) => {
-                    if !(event.kind.is_modify()
-                        || event.kind.is_create()
-                        || event.kind.is_remove())
+                    if !(event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove())
                     {
                         return;
                     }
@@ -804,12 +790,7 @@ pub fn rescan_watched_folder_with_batch(
             .map(|(_, prev)| listing_delta(folder_str, prev, &images))
     };
     let changed: Option<HashSet<String>> = match &delta {
-        Some(Some(d)) => Some(
-            d.added
-                .iter()
-                .map(|(_, i)| i.path.to_lowercase())
-                .collect(),
-        ),
+        Some(Some(d)) => Some(d.added.iter().map(|(_, i)| i.path.to_lowercase()).collect()),
         Some(None) => Some(HashSet::new()),
         None => None,
     };
@@ -835,7 +816,11 @@ pub fn rescan_watched_folder_with_batch(
             return;
         };
         let indexed_stats: HashMap<String, (u64, u64)> = db_state
-            .read(|db| Ok(db.get_folder_stats(folder_str, is_recursive).unwrap_or_default()))
+            .read(|db| {
+                Ok(db
+                    .get_folder_stats(folder_str, is_recursive)
+                    .unwrap_or_default())
+            })
             .unwrap_or_default()
             .into_iter()
             .map(|(k, v)| (normalize_path(&k).to_lowercase(), v))
@@ -1068,7 +1053,11 @@ pub fn run_background_indexer(
         }
 
         let indexed_stats: HashMap<String, (u64, u64)> = db_state
-            .read(|db| Ok(db.get_folder_stats(root_str, is_recursive).unwrap_or_default()))
+            .read(|db| {
+                Ok(db
+                    .get_folder_stats(root_str, is_recursive)
+                    .unwrap_or_default())
+            })
             .unwrap_or_default()
             .into_iter()
             .map(|(k, v)| (normalize_path(&k).to_lowercase(), v))
@@ -1319,7 +1308,11 @@ pub fn scan_paths_blocking(
     let mut all_images = Vec::with_capacity(discovered_paths.len());
     let mut paths_to_stat = Vec::new();
 
-    match db_state.read(|db| Ok(db.get_images_by_paths(&discovered_paths).unwrap_or_default())) {
+    match db_state.read(|db| {
+        Ok(db
+            .get_images_by_paths(&discovered_paths)
+            .unwrap_or_default())
+    }) {
         Ok(indexed_data) => {
             let indexed_map: HashMap<String, ImageInfoWithTags> = indexed_data
                 .into_iter()
@@ -1347,7 +1340,12 @@ pub fn scan_paths_blocking(
             .filter_map(|path| {
                 let p = Path::new(path);
                 let meta = p.metadata().ok()?;
-                let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+                let mtime = meta
+                    .modified()
+                    .ok()?
+                    .duration_since(UNIX_EPOCH)
+                    .ok()?
+                    .as_secs();
                 Some(ImageInfo {
                     path: path.clone(),
                     name: p.file_name()?.to_string_lossy().to_string(),
@@ -1360,24 +1358,27 @@ pub fn scan_paths_blocking(
     }
 
     let path_strings: Vec<String> = all_images.iter().map(|img| img.path.clone()).collect();
-    let needs_parsing: Vec<ImageInfo> =
-        match db_state.read(|db| Ok(db.get_indexed_stats_batch(&path_strings).unwrap_or_default())) {
-            Ok(indexed_stats) => {
-                let indexed_ci: HashMap<String, (u64, u64)> = indexed_stats
-                    .into_iter()
-                    .map(|(k, v)| (normalize_path(&k).to_lowercase(), v))
-                    .collect();
-                all_images
-                    .iter()
-                    .filter(|img| match indexed_ci.get(&img.path.to_lowercase()) {
-                        Some(&(m, s)) => m != img.mtime || s != img.size,
-                        None => true,
-                    })
-                    .cloned()
-                    .collect()
-            }
-            Err(_) => Vec::new(),
-        };
+    let needs_parsing: Vec<ImageInfo> = match db_state.read(|db| {
+        Ok(db
+            .get_indexed_stats_batch(&path_strings)
+            .unwrap_or_default())
+    }) {
+        Ok(indexed_stats) => {
+            let indexed_ci: HashMap<String, (u64, u64)> = indexed_stats
+                .into_iter()
+                .map(|(k, v)| (normalize_path(&k).to_lowercase(), v))
+                .collect();
+            all_images
+                .iter()
+                .filter(|img| match indexed_ci.get(&img.path.to_lowercase()) {
+                    Some(&(m, s)) => m != img.mtime || s != img.size,
+                    None => true,
+                })
+                .cloned()
+                .collect()
+        }
+        Err(_) => Vec::new(),
+    };
 
     for chunk in needs_parsing.chunks(RESCAN_INDEX_CHUNK) {
         let results: Vec<(&ImageInfo, ImageMetadata, u32, u32)> = chunk
@@ -1421,13 +1422,12 @@ pub fn keep_existing(db_state: &DbState, rows: Vec<ImageInfo>) -> Vec<ImageInfo>
     kept
 }
 
-pub fn get_filter_options_impl(
-    db_state: &DbState,
-    folder: &str,
-) -> Result<FilterOptions, String> {
+pub fn get_filter_options_impl(db_state: &DbState, folder: &str) -> Result<FilterOptions, String> {
     db_state.read(|db| {
         let models = db.get_distinct_models(folder).map_err(|e| e.to_string())?;
-        let samplers = db.get_distinct_samplers(folder).map_err(|e| e.to_string())?;
+        let samplers = db
+            .get_distinct_samplers(folder)
+            .map_err(|e| e.to_string())?;
         Ok(FilterOptions { models, samplers })
     })
 }
@@ -1454,9 +1454,7 @@ pub fn search_advanced_images_impl(
 ) -> Result<Vec<ImageInfo>, String> {
     let rows = db_state.read(|db| {
         match auth_folders.filter(|f| !f.is_empty()) {
-            Some(folders) => {
-                db.search_advanced_multi(&folders, query, model, sampler, sort_method)
-            }
+            Some(folders) => db.search_advanced_multi(&folders, query, model, sampler, sort_method),
             None => db.search_advanced(folder, query, model, sampler, sort_method, recursive),
         }
         .map_err(|e| e.to_string())
@@ -1493,7 +1491,10 @@ where
     }
 
     let current_meta = db_state
-        .read(|db| db.get_metadata(current_image_path).map_err(|e| e.to_string()))?
+        .read(|db| {
+            db.get_metadata(current_image_path)
+                .map_err(|e| e.to_string())
+        })?
         .ok_or_else(|| "Current image metadata not found in database".to_string())?;
 
     let prompt = current_meta
@@ -1702,14 +1703,17 @@ pub fn suggest_tags(
     recursive: bool,
     prefix: &str,
 ) -> Result<Vec<(String, usize)>, String> {
-    let key = format!("{}|{}", normalize_folder_scope(folder).to_lowercase(), recursive);
+    let key = format!(
+        "{}|{}",
+        normalize_folder_scope(folder).to_lowercase(),
+        recursive
+    );
     let generation = write_generation();
     {
         let cache = SUGGESTION_TAGS.lock().unwrap();
-        if let Some(f) = cache
-            .iter()
-            .find(|f| f.key == key && (f.generation == generation || f.built.elapsed() < SUGGESTION_FRESH_FOR))
-        {
+        if let Some(f) = cache.iter().find(|f| {
+            f.key == key && (f.generation == generation || f.built.elapsed() < SUGGESTION_FRESH_FOR)
+        }) {
             return Ok(tags_with_prefix(&f.tags, prefix));
         }
     }
@@ -1796,7 +1800,10 @@ mod delta_tests {
         assert!(listing_delta("F", &prev, &prev).is_none());
         let reordered = vec![img("F/b.png", 2), img("F/a.png", 1)];
         assert_eq!(
-            paths(&apply(&prev, &listing_delta("F", &prev, &reordered).unwrap())),
+            paths(&apply(
+                &prev,
+                &listing_delta("F", &prev, &reordered).unwrap()
+            )),
             vec!["F/b.png", "F/a.png"]
         );
         let next = vec![img("F/a.png", 1), img("F/b.png", 2), img("F/c.png", 3)];
@@ -2006,7 +2013,9 @@ mod scanner_regression_tests {
 
         let (listed, _) = walk_complete_images(&lib.to_string_lossy(), 99);
         assert_eq!(listed.len(), 2);
-        assert!(listed.iter().all(|i| !i.path.contains("_Trash") && !i.path.contains("_Keep")));
+        assert!(listed
+            .iter()
+            .all(|i| !i.path.contains("_Trash") && !i.path.contains("_Keep")));
 
         // Opening _Trash directly (`depth == 0`) still works!
         let (trash_listed, _) = walk_complete_images(&lib.join("_Trash").to_string_lossy(), 99);
@@ -2156,12 +2165,25 @@ mod scanner_regression_tests {
         };
 
         let scan_id = CURRENT_SCAN_ID.fetch_add(1, Ordering::SeqCst) + 1;
-        run_background_indexer(&host, scan_id, &folder_str, false, false, 2, entries, sorted.clone());
+        run_background_indexer(
+            &host,
+            scan_id,
+            &folder_str,
+            false,
+            false,
+            2,
+            entries,
+            sorted.clone(),
+        );
 
         db.read(|conn| {
             let count: i64 = conn
                 .conn
-                .query_row("SELECT COUNT(*) FROM images WHERE width > 0 AND height > 0 AND batch_key > 0", [], |r| r.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM images WHERE width > 0 AND height > 0 AND batch_key > 0",
+                    [],
+                    |r| r.get(0),
+                )
                 .map_err(|e| e.to_string())?;
             assert_eq!(count, 5);
             Ok(())
@@ -2170,7 +2192,7 @@ mod scanner_regression_tests {
 
         let sim = search_similar_impl(
             &db,
-            &[folder_str.clone()],
+            std::slice::from_ref(&folder_str),
             &sorted[0].path,
             2,
             Some(&folder_str),
@@ -2193,7 +2215,9 @@ mod scanner_regression_tests {
         write_test_png(&keeper, 16, 16, "1girl, keep");
         write_test_png(&nested, 16, 16, "1girl, nested");
 
-        let db = Arc::new(DbState::with(DB::open(&dir.path().join("weird.db")).unwrap()));
+        let db = Arc::new(DbState::with(
+            DB::open(&dir.path().join("weird.db")).unwrap(),
+        ));
         let watcher = Arc::new(WatcherState::default());
         let events: Arc<Mutex<Vec<ScanEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let ev_clone = Arc::clone(&events);
@@ -2269,11 +2293,7 @@ mod scanner_regression_tests {
         let lib_fwd = normalize_path(&lib.to_string_lossy());
         let b_fwd = normalize_path(&b.to_string_lossy());
 
-        let imgs = scan_paths_blocking(
-            &db,
-            vec![a_win, a_fwd_lower, lib_fwd, b_fwd],
-            true,
-        );
+        let imgs = scan_paths_blocking(&db, vec![a_win, a_fwd_lower, lib_fwd, b_fwd], true);
         assert_eq!(imgs.len(), 2);
         db.read(|conn| {
             let paths = conn
@@ -2296,7 +2316,9 @@ mod scanner_regression_tests {
         write_test_png(&first, 16, 16, "1girl, alpha");
         let folder_str = normalize_folder_scope(&lib.to_string_lossy());
 
-        let db = Arc::new(DbState::with(DB::open(&dir.path().join("watch.db")).unwrap()));
+        let db = Arc::new(DbState::with(
+            DB::open(&dir.path().join("watch.db")).unwrap(),
+        ));
         let watcher = Arc::new(WatcherState::default());
         let active_gen = Arc::new(AtomicU64::new(1));
         let dropped_stale = Arc::new(AtomicUsize::new(0));
@@ -2316,10 +2338,7 @@ mod scanner_regression_tests {
                 db: Arc::clone(&db),
                 sink: Some(Arc::new(move |ev| {
                     if active_gen.load(Ordering::Acquire) != host_gen {
-                        if matches!(
-                            ev,
-                            ScanEvent::FolderDelta(_) | ScanEvent::FolderUpdated(_)
-                        ) {
+                        if matches!(ev, ScanEvent::FolderDelta(_) | ScanEvent::FolderUpdated(_)) {
                             dropped_stale.fetch_add(1, Ordering::SeqCst);
                         }
                         return;
@@ -2471,11 +2490,11 @@ mod scanner_regression_tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(
-            gen3_deltas
-                .lock()
-                .unwrap()
+            gen3_deltas.lock().unwrap().iter().any(|d| d
+                .removed
                 .iter()
-                .any(|d| d.removed.iter().any(|p| p.ends_with("01_alpha.png")) && d.total == 1),
+                .any(|p| p.ends_with("01_alpha.png"))
+                && d.total == 1),
             "expected FolderDelta removing 01_alpha.png on host3"
         );
     }
@@ -2492,7 +2511,9 @@ mod scanner_regression_tests {
         let norm_a = normalize_folder_scope(&folder_a.to_string_lossy());
         let norm_b = normalize_folder_scope(&folder_b.to_string_lossy());
 
-        let db = Arc::new(DbState::with(DB::open(&dir.path().join("scope.db")).unwrap()));
+        let db = Arc::new(DbState::with(
+            DB::open(&dir.path().join("scope.db")).unwrap(),
+        ));
         let watcher = Arc::new(WatcherState::default());
         let events_a = Arc::new(Mutex::new(Vec::<ScanEvent>::new()));
         let events_b = Arc::new(Mutex::new(Vec::<ScanEvent>::new()));
@@ -2614,7 +2635,9 @@ mod scanner_regression_tests {
         write_test_png(&first, 16, 16, "1girl, alpha");
         let folder_str = normalize_folder_scope(&lib.to_string_lossy());
 
-        let db = Arc::new(DbState::with(DB::open(&dir.path().join("toctou.db")).unwrap()));
+        let db = Arc::new(DbState::with(
+            DB::open(&dir.path().join("toctou.db")).unwrap(),
+        ));
         let watcher = Arc::new(WatcherState::default());
         let active_gen = Arc::new(AtomicU64::new(1));
 
@@ -2775,11 +2798,11 @@ mod scanner_regression_tests {
         }
 
         assert!(
-            host3_deltas
-                .lock()
-                .unwrap()
+            host3_deltas.lock().unwrap().iter().any(|d| d
+                .added
                 .iter()
-                .any(|d| d.added.iter().any(|(_, i)| i.name == "02_beta.png") && d.total == 2),
+                .any(|(_, i)| i.name == "02_beta.png")
+                && d.total == 2),
             "active host3 must receive live FolderDelta after superseded same_scope call"
         );
         assert!(

@@ -28,10 +28,7 @@ fn acquire_path_write_lock(target_path: &Path) -> Arc<Mutex<()>> {
     let key = crate::paths::normalize_path(&canonical.to_string_lossy()).to_ascii_lowercase();
     let map_mutex = PATH_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = map_mutex.lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        map.entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    )
+    Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
 pub use crate::nsfw::default_nsfw_tags;
@@ -1064,13 +1061,17 @@ fn deep_merge_json(dst: &mut Value, src: Value) {
 fn split_comma_or_newline(content: &str) -> Vec<String> {
     content
         .trim_start_matches('\u{FEFF}')
-        .split(|c| c == ',' || c == '\n' || c == '\r')
+        .split([',', '\n', '\r'])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect()
 }
 
-fn read_exclusion_txt(name: &str, app_data_dir: &Path, resource_dirs: &[&Path]) -> Option<Vec<String>> {
+fn read_exclusion_txt(
+    name: &str,
+    app_data_dir: &Path,
+    resource_dirs: &[&Path],
+) -> Option<Vec<String>> {
     let mut candidates = Vec::with_capacity(1 + resource_dirs.len() * 2);
     candidates.push(app_data_dir.join(name));
     for dir in resource_dirs {
@@ -1294,7 +1295,9 @@ fn migrate_legacy_settings_once_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::{KeyringBackend, MemoryKeyringBackend, ENTRY_NAS_LEGACY_JSON, KEYRING_SERVICE};
+    use crate::secrets::{
+        KeyringBackend, MemoryKeyringBackend, ENTRY_NAS_LEGACY_JSON, KEYRING_SERVICE,
+    };
     use std::sync::Arc;
     use tempfile::tempdir;
 
@@ -1388,9 +1391,21 @@ mod tests {
         .unwrap();
 
         // Exclusion txt files in resource dir
-        std::fs::write(res_dir.path().join("default_exact_exclusion.txt"), "1girl\nsolo\n").unwrap();
-        std::fs::write(res_dir.path().join("default_partial_exclusion.txt"), "artist,\nwatermark\n").unwrap();
-        std::fs::write(res_dir.path().join("default_exception_exclusion.txt"), "<3\n").unwrap();
+        std::fs::write(
+            res_dir.path().join("default_exact_exclusion.txt"),
+            "1girl\nsolo\n",
+        )
+        .unwrap();
+        std::fs::write(
+            res_dir.path().join("default_partial_exclusion.txt"),
+            "artist,\nwatermark\n",
+        )
+        .unwrap();
+        std::fs::write(
+            res_dir.path().join("default_exception_exclusion.txt"),
+            "<3\n",
+        )
+        .unwrap();
 
         // Legacy Keychain nas_feed JSON
         let backend = Arc::new(MemoryKeyringBackend::new());
@@ -1403,7 +1418,8 @@ mod tests {
             .unwrap();
         let secrets = SecretStore::with_backend(backend);
 
-        let store = SettingsStore::load_or_init(app_dir.path(), &[res_dir.path()], &secrets).unwrap();
+        let store =
+            SettingsStore::load_or_init(app_dir.path(), &[res_dir.path()], &secrets).unwrap();
         let s = store.get();
         assert!(s.migrated_sources.backend_legacy_v1);
         assert_eq!(s.workshop.threshold, 0.75);
@@ -1427,7 +1443,10 @@ mod tests {
         assert_eq!(s.nas.url, "http://192.168.1.10:4882");
         assert_eq!(s.nas.local_root, "Z:/img");
         assert_eq!(s.nas.remote_root, "/img");
-        assert_eq!(secrets.get_nas_token().unwrap().as_deref(), Some("secret-tok"));
+        assert_eq!(
+            secrets.get_nas_token().unwrap().as_deref(),
+            Some("secret-tok")
+        );
 
         // Verify token is NEVER written into settings.json
         let raw_settings = std::fs::read_to_string(store.settings_path()).unwrap();
@@ -1437,7 +1456,8 @@ mod tests {
         let mut modified = store.get();
         modified.workshop.threshold = 0.9;
         store.update(modified).unwrap();
-        let store2 = SettingsStore::load_or_init(app_dir.path(), &[res_dir.path()], &secrets).unwrap();
+        let store2 =
+            SettingsStore::load_or_init(app_dir.path(), &[res_dir.path()], &secrets).unwrap();
         assert_eq!(store2.get().workshop.threshold, 0.9);
     }
 

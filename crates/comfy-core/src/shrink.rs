@@ -336,9 +336,12 @@ pub fn positive_prompt(parameters: &str) -> String {
     }
 }
 
-fn rewrite_prompt(raw: &str, prompt: &str) -> Result<Option<(String, HashMap<String, i64>)>, String> {
+type RewrittenPrompt = (String, HashMap<String, i64>);
+
+fn rewrite_prompt(raw: &str, prompt: &str) -> Result<Option<RewrittenPrompt>, String> {
     let sanitized = sanitize_comfy_json(raw);
-    let mut graph: Value = serde_json::from_str(&sanitized).map_err(|e| format!("prompt JSON: {e}"))?;
+    let mut graph: Value =
+        serde_json::from_str(&sanitized).map_err(|e| format!("prompt JSON: {e}"))?;
     let Some(nodes) = graph.as_object_mut() else {
         return Ok(None);
     };
@@ -352,7 +355,10 @@ fn rewrite_prompt(raw: &str, prompt: &str) -> Result<Option<(String, HashMap<Str
         let Some(inputs) = node.get_mut("inputs").and_then(Value::as_object_mut) else {
             continue;
         };
-        indices.insert(id.clone(), inputs.get("index").and_then(Value::as_i64).unwrap_or(0));
+        indices.insert(
+            id.clone(),
+            inputs.get("index").and_then(Value::as_i64).unwrap_or(0),
+        );
         if inputs.contains_key("text") {
             inputs.insert("text".into(), Value::String(prompt.to_string()));
             changed = true;
@@ -371,7 +377,8 @@ fn rewrite_workflow(
     warnings: &mut Vec<String>,
 ) -> Result<Option<String>, String> {
     let sanitized = sanitize_comfy_json(raw);
-    let mut wf: Value = serde_json::from_str(&sanitized).map_err(|e| format!("workflow JSON: {e}"))?;
+    let mut wf: Value =
+        serde_json::from_str(&sanitized).map_err(|e| format!("workflow JSON: {e}"))?;
     let Some(nodes) = wf.get_mut("nodes").and_then(Value::as_array_mut) else {
         return Ok(None);
     };
@@ -392,7 +399,12 @@ fn rewrite_workflow(
             continue;
         }
         widgets[0] = Value::String(prompt.to_string());
-        reset_index_widget(widgets, indices.get(&id).copied().unwrap_or(0), &id, warnings);
+        reset_index_widget(
+            widgets,
+            indices.get(&id).copied().unwrap_or(0),
+            &id,
+            warnings,
+        );
         changed = true;
     }
     Ok(changed.then(|| to_ascii_json(&wf)))
@@ -478,8 +490,7 @@ fn write_atomic_streaming(
                         let take = remaining.min(scratch.len());
                         src.read_exact(&mut scratch[..take])
                             .map_err(|e| e.to_string())?;
-                        out.write_all(&scratch[..take])
-                            .map_err(|e| e.to_string())?;
+                        out.write_all(&scratch[..take]).map_err(|e| e.to_string())?;
                         remaining -= take;
                     }
                     out.write_all(&crc.to_be_bytes())
@@ -618,8 +629,8 @@ fn try_shrink(path: &Path, dry_run: bool) -> Result<Outcome, String> {
     for chunk in chunks {
         match chunk {
             ScannedChunk::Text { kind, data } => {
-                let swap = text_keyword(&data)
-                    .and_then(|kw| replacements.get(&kw).map(|v| (kw, v)));
+                let swap =
+                    text_keyword(&data).and_then(|kw| replacements.get(&kw).map(|v| (kw, v)));
                 if let Some((keyword, value)) = swap {
                     let form = &text[&keyword].1;
                     let (new_kind, new_data) = encode_text(&keyword, value, form)?;
@@ -900,7 +911,8 @@ mod tests {
         (prompt, workflow)
     }
 
-    const PARAMS: &str = "1girl, goddess, flower hair ornament\nNegative prompt: bad hands\nSteps: 28";
+    const PARAMS: &str =
+        "1girl, goddess, flower hair ornament\nNegative prompt: bad hands\nSteps: 28";
 
     #[test]
     fn the_queue_is_replaced_by_the_prompt_the_image_used() {
@@ -908,10 +920,16 @@ mod tests {
         let path = write(&dir, "a.png", &sample_png(b"tEXt", Some(PARAMS)));
         let before = fs::metadata(&path).unwrap().len();
 
-        assert!(matches!(try_shrink(&path, false).unwrap(), Outcome::Shrunk { .. }));
+        assert!(matches!(
+            try_shrink(&path, false).unwrap(),
+            Outcome::Shrunk { .. }
+        ));
 
         let (prompt, workflow) = graphs(&path);
-        assert_eq!(prompt["94"]["inputs"]["text"], "1girl, goddess, flower hair ornament");
+        assert_eq!(
+            prompt["94"]["inputs"]["text"],
+            "1girl, goddess, flower hair ornament"
+        );
         assert_eq!(
             workflow["nodes"][0]["widgets_values"][0],
             "1girl, goddess, flower hair ornament"
@@ -936,7 +954,10 @@ mod tests {
         let params = "1girl, 별빛, smile\nNegative prompt: bad hands";
         let path = write(&dir, "a.png", &sample_png(b"iTXt", Some(params)));
 
-        assert!(matches!(try_shrink(&path, false).unwrap(), Outcome::Shrunk { .. }));
+        assert!(matches!(
+            try_shrink(&path, false).unwrap(),
+            Outcome::Shrunk { .. }
+        ));
         let (prompt, _) = graphs(&path);
         assert_eq!(prompt["94"]["inputs"]["text"], "1girl, 별빛, smile");
     }
@@ -945,7 +966,10 @@ mod tests {
     fn parameters_are_found_in_a_ztxt_chunk_too() {
         let dir = tempfile::tempdir().unwrap();
         let path = write(&dir, "a.png", &sample_png(b"zTXt", Some(PARAMS)));
-        assert!(matches!(try_shrink(&path, false).unwrap(), Outcome::Shrunk { .. }));
+        assert!(matches!(
+            try_shrink(&path, false).unwrap(),
+            Outcome::Shrunk { .. }
+        ));
     }
 
     #[test]
@@ -1032,11 +1056,7 @@ mod tests {
             .write(true)
             .open(&path)
             .unwrap()
-            .set_times(
-                fs::FileTimes::new()
-                    .set_accessed(stamp)
-                    .set_modified(stamp),
-            )
+            .set_times(fs::FileTimes::new().set_accessed(stamp).set_modified(stamp))
             .unwrap();
 
         try_shrink(&path, false).unwrap();

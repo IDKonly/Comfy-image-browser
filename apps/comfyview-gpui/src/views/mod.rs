@@ -94,6 +94,9 @@ impl ContextMenuTarget {
 /// Callback sink emitted by views and dialogs into the shell controller.
 pub type ActionSink = Rc<dyn Fn(ShellViewAction, &mut Window, &mut App) + 'static>;
 
+/// Callback notified when a boolean toggle in a modal/dialog updates host shell state.
+pub type BoolWindowCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// Unified UI action contract dispatched by all views, bars, menus, and modals.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellViewAction {
@@ -194,7 +197,7 @@ pub enum ShellViewAction {
     },
     StartNasMove(MoveToNasPlan),
     SaveSettings {
-        settings: comfy_core::settings::AppSettings,
+        settings: Box<comfy_core::settings::AppSettings>,
         mobile_password: Option<String>,
         nas_token: Option<String>,
     },
@@ -262,15 +265,49 @@ pub fn split_breadcrumb_segments(path: &str) -> Vec<String> {
     if norm.starts_with('/') {
         segments.push("/".to_string());
     }
-    for part in norm.trim_start_matches('/').split('/').filter(|s| !s.is_empty()) {
+    for part in norm
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+    {
         segments.push(part.to_string());
     }
     segments
 }
 
+/// Sanitize a search query into a valid single folder name under the active directory.
+pub fn sanitize_search_folder_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_sep = false;
+    for ch in raw.chars() {
+        if matches!(
+            ch,
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\0'..='\x1f'
+        ) {
+            continue;
+        }
+        if ch.is_whitespace() || ch == '_' {
+            if !prev_sep {
+                out.push('_');
+                prev_sep = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_sep = false;
+        }
+    }
+    let trimmed = out.trim_matches(|c: char| c == '.' || c.is_whitespace() || c == '_');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "filtered_results".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Render a centered, contextual empty stage with a single Primary CTA (`Open Folder` or
 /// `Clear Filters`) per `docs/ux_guidelines.md` §3 & §5.
-#[allow(dead_code)]
 pub fn render_empty_stage_state(
     id_prefix: &'static str,
     spec: EmptyStateSpec,
@@ -311,20 +348,22 @@ pub fn render_empty_stage_state(
                 ),
         )
         .child(
-            Button::new(gpui_kit::SharedString::from(format!("{id_prefix}-empty-cta")))
-                .small()
-                .primary()
-                .icon(Icon::new(icon))
-                .label(spec.action_label)
-                .on_click(move |_, window, cx| {
-                    let act = match action_kind {
-                        EmptyStateAction::OpenFolder => {
-                            ShellViewAction::OpenOverlay(ActiveOverlay::OpenFolder)
-                        }
-                        EmptyStateAction::ClearFilters => ShellViewAction::ClearSearchFilters,
-                    };
-                    on_action(act, window, cx);
-                }),
+            Button::new(gpui_kit::SharedString::from(format!(
+                "{id_prefix}-empty-cta"
+            )))
+            .small()
+            .primary()
+            .icon(Icon::new(icon))
+            .label(spec.action_label)
+            .on_click(move |_, window, cx| {
+                let act = match action_kind {
+                    EmptyStateAction::OpenFolder => {
+                        ShellViewAction::OpenOverlay(ActiveOverlay::OpenFolder)
+                    }
+                    EmptyStateAction::ClearFilters => ShellViewAction::ClearSearchFilters,
+                };
+                on_action(act, window, cx);
+            }),
         )
 }
 
@@ -334,8 +373,10 @@ mod tests {
 
     #[test]
     fn test_view_mode_inspector_visibility_and_switching() {
-        let mut lib = LibraryViewModel::default();
-        lib.view_mode = ViewMode::Single;
+        let mut lib = LibraryViewModel {
+            view_mode: ViewMode::Single,
+            ..Default::default()
+        };
         assert!(lib.show_inspector());
         lib.view_mode = ViewMode::Batch;
         assert!(lib.show_inspector());

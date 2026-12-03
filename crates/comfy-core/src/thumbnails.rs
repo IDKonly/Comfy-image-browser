@@ -175,13 +175,14 @@ pub fn remote_cache_path_in(
     cache_dir.join(format!("{:016x}.jpg", hash))
 }
 
-pub fn remote_cache_path(
-    path: &str,
-    target_size: u32,
-    file_size: u64,
-    mtime_secs: u64,
-) -> PathBuf {
-    remote_cache_path_in(shared_scheduler().cache_dir(), path, target_size, file_size, mtime_secs)
+pub fn remote_cache_path(path: &str, target_size: u32, file_size: u64, mtime_secs: u64) -> PathBuf {
+    remote_cache_path_in(
+        shared_scheduler().cache_dir(),
+        path,
+        target_size,
+        file_size,
+        mtime_secs,
+    )
 }
 
 fn unique_part_path(cache_dir: &Path, stem: &str) -> PathBuf {
@@ -301,21 +302,23 @@ impl DiskLru {
             entry.seq = seq;
         } else if let Some(size) = size_hint {
             self.total_bytes = self.total_bytes.saturating_add(size);
-            self.entries.insert(filename.to_string(), LruEntry { size, seq });
+            self.entries
+                .insert(filename.to_string(), LruEntry { size, seq });
         }
     }
 
     fn record_write(&mut self, filename: &str, size: u64) {
         let seq = self.next_seq;
         self.next_seq += 1;
-        if let Some(prev) = self.entries.insert(
-            filename.to_string(),
-            LruEntry { size, seq },
-        ) {
+        if let Some(prev) = self
+            .entries
+            .insert(filename.to_string(), LruEntry { size, seq })
+        {
             self.total_bytes = self.total_bytes.saturating_sub(prev.size);
         }
         self.total_bytes = self.total_bytes.saturating_add(size);
-        self.recent_writes.insert(filename.to_string(), Instant::now());
+        self.recent_writes
+            .insert(filename.to_string(), Instant::now());
         self.evict_if_needed(Some(filename));
     }
 
@@ -846,10 +849,7 @@ fn process_job(
         return Err("Cancelled".to_string());
     }
 
-    let cache_dir = job
-        .cache_path
-        .parent()
-        .unwrap_or(&inner.config.cache_dir);
+    let cache_dir = job.cache_path.parent().unwrap_or(&inner.config.cache_dir);
     let _ = fs::create_dir_all(cache_dir);
 
     {
@@ -992,7 +992,7 @@ fn resize_to_rgba(
                 dst.into_vec()
             };
             let mut rgba = Vec::with_capacity((dst_w as usize) * (dst_h as usize) * 4);
-            for px in rgb.chunks_exact(3) {
+            for px in rgb.as_chunks::<3>().0 {
                 rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             Ok(rgba)
@@ -1058,8 +1058,12 @@ mod tests {
         RgbaImage::new(64, 32).save(&src).unwrap();
         let path_str = src.to_string_lossy().to_string();
 
-        let a = sched.request_file(&path_str, 16, ThumbPriority::Main, None).unwrap();
-        let b = sched.request_file(&path_str, 16, ThumbPriority::Main, None).unwrap();
+        let a = sched
+            .request_file(&path_str, 16, ThumbPriority::Main, None)
+            .unwrap();
+        let b = sched
+            .request_file(&path_str, 16, ThumbPriority::Main, None)
+            .unwrap();
         assert_eq!(a, b);
         assert_eq!(image::image_dimensions(&a).unwrap(), (16, 8));
         assert_eq!(sched.decoded_count(), 1);
@@ -1106,14 +1110,22 @@ mod tests {
             assert_eq!(p, &paths[0]);
             assert_eq!(image::image_dimensions(p).unwrap(), (64, 64));
         }
-        assert_eq!(sched.decoded_count(), 1, "16 concurrent misses must coalesce into 1 decode");
+        assert_eq!(
+            sched.decoded_count(),
+            1,
+            "16 concurrent misses must coalesce into 1 decode"
+        );
 
         let leftovers: Vec<_> = fs::read_dir(cache.path())
             .unwrap()
             .flatten()
             .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("part"))
             .collect();
-        assert!(leftovers.is_empty(), "leftover .part files: {:?}", leftovers);
+        assert!(
+            leftovers.is_empty(),
+            "leftover .part files: {:?}",
+            leftovers
+        );
     }
 
     #[test]
@@ -1224,7 +1236,10 @@ mod tests {
         {
             let mut q = sched.inner.queue.lock().unwrap();
             let job = Arc::new(InFlightJob {
-                key: JobKey { hash: 999, want_rgba: false },
+                key: JobKey {
+                    hash: 999,
+                    want_rgba: false,
+                },
                 src_path: img_b.clone(),
                 cache_path: cache.path().join("999.jpg"),
                 target_size: 64,
@@ -1271,13 +1286,17 @@ mod tests {
         });
 
         let pinned = cache.path().join("pinned.jpg");
-        sched.store_remote_bytes(&pinned, &vec![7u8; 104_000]).unwrap();
+        sched
+            .store_remote_bytes(&pinned, &vec![7u8; 104_000])
+            .unwrap();
         sched.pin_cache_file(&pinned);
 
         // Write 8 more ~104KB entries immediately (<2s) without aging recent_writes.
         for idx in 1..=8 {
             let p = cache.path().join(format!("burst_{idx:02}.jpg"));
-            sched.store_remote_bytes(&p, &vec![idx as u8; 104_000]).unwrap();
+            sched
+                .store_remote_bytes(&p, &vec![idx as u8; 104_000])
+                .unwrap();
         }
 
         assert!(pinned.exists(), "pinned file must survive burst eviction");
@@ -1327,7 +1346,7 @@ mod tests {
         }
         out.extend_from_slice(&[0x00, 0x3F, 0x00]);
         // 1 byte (8 bits = 4 blocks * 2 zero bits) per 8x8 MCU
-        let mcus = ((usize::from(width) + 7) / 8) * ((usize::from(height) + 7) / 8);
+        let mcus = usize::from(width).div_ceil(8) * usize::from(height).div_ceil(8);
         out.extend(std::iter::repeat_n(0x00u8, mcus));
         // EOI
         out.extend_from_slice(&[0xFF, 0xD9]);
@@ -1359,7 +1378,11 @@ mod tests {
             let jpg_path = sched
                 .request_file(&path_str, 256, ThumbPriority::Main, None)
                 .unwrap();
-            assert_eq!(image::image_dimensions(&jpg_path).unwrap(), (256, 128), "{name}");
+            assert_eq!(
+                image::image_dimensions(&jpg_path).unwrap(),
+                (256, 128),
+                "{name}"
+            );
         }
     }
 
@@ -1449,6 +1472,10 @@ mod tests {
             .flatten()
             .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("part"))
             .collect();
-        assert!(leftovers.is_empty(), "leftover .part files: {:?}", leftovers);
+        assert!(
+            leftovers.is_empty(),
+            "leftover .part files: {:?}",
+            leftovers
+        );
     }
 }

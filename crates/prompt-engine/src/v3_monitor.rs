@@ -100,7 +100,11 @@ pub struct MonitorSnapshot {
 }
 
 /// Parse `EPOCH` progress and lifecycle markers from a `retrain*.log` text payload.
-pub fn parse_retrain_log(file_name: &str, raw_text: &str, modified_at: Option<f64>) -> RetrainLogSummary {
+pub fn parse_retrain_log(
+    file_name: &str,
+    raw_text: &str,
+    modified_at: Option<f64>,
+) -> RetrainLogSummary {
     let clean = raw_text.replace('\0', "");
     let mut samples = Vec::new();
     for cap in EPOCH_RX.captures_iter(&clean) {
@@ -395,13 +399,17 @@ the new model is in use\n";
     #[test]
     fn supervisor_lock_detects_missing_unlocked_and_locked() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(check_supervisor_lock(dir.path()), SupervisorLockStatus::Missing);
+        assert_eq!(
+            check_supervisor_lock(dir.path()),
+            SupervisorLockStatus::Missing
+        );
 
         let lock_path = dir.path().join("supervise.lock");
         let f = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
+            .truncate(false)
             .open(&lock_path)
             .unwrap();
         f.try_lock().unwrap();

@@ -38,9 +38,19 @@ pub enum Kind {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Evidence {
     Curated,
-    Measured { raw: f32, keep: f32 },
-    Rendered { conflict: f32, resolved: f32, pairs: u16 },
-    Contradicted { raw: f32, keep: f32 },
+    Measured {
+        raw: f32,
+        keep: f32,
+    },
+    Rendered {
+        conflict: f32,
+        resolved: f32,
+        pairs: u16,
+    },
+    Contradicted {
+        raw: f32,
+        keep: f32,
+    },
 }
 
 impl Evidence {
@@ -78,7 +88,10 @@ pub enum Act {
     DropTags(&'static [&'static str]),
     DropColoursOf(&'static str),
     KeepFirstOf(&'static [&'static str]),
-    KeepHues { head: &'static str, max: u8 },
+    KeepHues {
+        head: &'static str,
+        max: u8,
+    },
     PickOne(&'static [&'static str]),
     PickSide(&'static [&'static str], &'static [&'static str]),
     PickCluster {
@@ -128,17 +141,12 @@ pub struct Edit {
 }
 
 /// Whether a rule may remove a tag the user pinned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PinPolicy {
+    #[default]
     OccluderWins,
     PinWins,
-}
-
-impl Default for PinPolicy {
-    fn default() -> Self {
-        PinPolicy::OccluderWins
-    }
 }
 
 impl PinPolicy {
@@ -196,8 +204,16 @@ mod tests {
 
     fn across_scenes(line: &str) -> Vec<Vec<String>> {
         [
-            "smile", "maid cafe", "hoodie", "jacket", "sweater", "earrings", "choker", "blush",
-            "wind", "sparkle",
+            "smile",
+            "maid cafe",
+            "hoodie",
+            "jacket",
+            "sweater",
+            "earrings",
+            "choker",
+            "blush",
+            "wind",
+            "sparkle",
         ]
         .iter()
         .map(|scene| run(&format!("{line}, {scene}")).0)
@@ -230,8 +246,18 @@ mod tests {
     #[test]
     fn exclusive_composition_tags_keep_one_chosen_at_random() {
         let scenes = [
-            "white shirt", "maid", "sweater", "school uniform", "dress", "hoodie", "bikini",
-            "jacket", "kimono", "pajamas", "apron", "coat",
+            "white shirt",
+            "maid",
+            "sweater",
+            "school uniform",
+            "dress",
+            "hoodie",
+            "bikini",
+            "jacket",
+            "kimono",
+            "pajamas",
+            "apron",
+            "coat",
         ];
         let mut outcome = std::collections::HashSet::new();
         for scene in scenes {
@@ -241,30 +267,58 @@ mod tests {
                 .iter()
                 .filter(|t| *t == "full body" || *t == "upper body")
                 .collect();
-            assert_eq!(shots.len(), 1, "exactly one shot size must survive: {kept:?}");
+            assert_eq!(
+                shots.len(),
+                1,
+                "exactly one shot size must survive: {kept:?}"
+            );
             outcome.insert(shots[0].clone());
             assert_eq!(run(&line).0, kept);
         }
-        assert_eq!(outcome.len(), 2, "over a dozen prompts the choice should go both ways: {outcome:?}");
+        assert_eq!(
+            outcome.len(),
+            2,
+            "over a dozen prompts the choice should go both ways: {outcome:?}"
+        );
 
         let (kept, _) = run("1girl, solo, looking up, looking down, smile");
-        assert_eq!(kept.iter().filter(|t| t.starts_with("looking ")).count(), 1, "{kept:?}");
+        assert_eq!(
+            kept.iter().filter(|t| t.starts_with("looking ")).count(),
+            1,
+            "{kept:?}"
+        );
         let (kept, edits) = run("1girl, solo, looking up, looking at viewer, smile");
-        assert!(edits.is_empty() && kept.contains(&"looking up".to_string()), "{kept:?}");
+        assert!(
+            edits.is_empty() && kept.contains(&"looking up".to_string()),
+            "{kept:?}"
+        );
     }
 
     #[test]
     fn a_side_is_kept_or_dropped_whole() {
         let mut sides = std::collections::HashSet::new();
         for scene in [
-            "white shirt", "maid", "sweater", "school uniform", "dress", "hoodie", "bikini",
+            "white shirt",
+            "maid",
+            "sweater",
+            "school uniform",
+            "dress",
+            "hoodie",
+            "bikini",
             "jacket",
         ] {
-            let (kept, _) = run(&format!("1girl, solo, straight-on, profile, from side, {scene}"));
+            let (kept, _) = run(&format!(
+                "1girl, solo, straight-on, profile, from side, {scene}"
+            ));
             let front = kept.contains(&"straight-on".to_string());
-            let side = kept.contains(&"profile".to_string()) && kept.contains(&"from side".to_string());
-            let partial = kept.contains(&"profile".to_string()) != kept.contains(&"from side".to_string());
-            assert!(front != side && !partial, "one whole side must survive: {kept:?}");
+            let side =
+                kept.contains(&"profile".to_string()) && kept.contains(&"from side".to_string());
+            let partial =
+                kept.contains(&"profile".to_string()) != kept.contains(&"from side".to_string());
+            assert!(
+                front != side && !partial,
+                "one whole side must survive: {kept:?}"
+            );
             sides.insert(front);
         }
         assert_eq!(sides.len(), 2, "the choice should go both ways");
@@ -276,19 +330,32 @@ mod tests {
     fn a_side_takes_the_coloured_kinds_of_what_it_names() {
         let mut sides = std::collections::HashSet::new();
         for scene in [
-            "smile", "maid", "dress", "hoodie", "bikini", "jacket", "school uniform", "sweater",
+            "smile",
+            "maid",
+            "dress",
+            "hoodie",
+            "bikini",
+            "jacket",
+            "school uniform",
+            "sweater",
         ] {
             let (kept, _) = run(&format!(
                 "1girl, solo, upper body, white pantyhose, squatting, {scene}"
             ));
             let frame = kept.contains(&"upper body".to_string());
             let legs = ["white pantyhose", "squatting"].map(|t| kept.contains(&t.to_string()));
-            assert!(legs[0] == legs[1] && frame != legs[0], "one whole side must survive: {kept:?}");
+            assert!(
+                legs[0] == legs[1] && frame != legs[0],
+                "one whole side must survive: {kept:?}"
+            );
             sides.insert(frame);
         }
         assert_eq!(sides.len(), 2, "the choice should go both ways");
         let (kept, edits) = run("1girl, solo, cropped legs, no shoes, smile");
-        assert!(edits.is_empty() && kept.contains(&"no shoes".to_string()), "{kept:?}");
+        assert!(
+            edits.is_empty() && kept.contains(&"no shoes".to_string()),
+            "{kept:?}"
+        );
         assert!(
             resolve::names_kind_of("black shoes", "shoes")
                 && !resolve::names_kind_of("without shoes", "shoes")
@@ -304,7 +371,8 @@ mod tests {
         let mut kept_bikini = std::collections::HashSet::new();
         for kept in across_scenes("1girl, solo, bikini, playboy bunny, leotard, detached collar") {
             let bikini = kept.contains(&"bikini".to_string());
-            let bunny = kept.contains(&"playboy bunny".to_string()) && kept.contains(&"leotard".to_string());
+            let bunny = kept.contains(&"playboy bunny".to_string())
+                && kept.contains(&"leotard".to_string());
             assert!(bikini != bunny, "{kept:?}");
             assert!(
                 kept.contains(&"detached collar".to_string()),
@@ -313,7 +381,9 @@ mod tests {
             kept_bikini.insert(bikini);
         }
         assert_eq!(kept_bikini.len(), 2, "the choice should go both ways");
-        for kept in across_scenes("1girl, solo, bikini, dress, grey skirt, shirt, swimsuit, white dress") {
+        for kept in
+            across_scenes("1girl, solo, bikini, dress, grey skirt, shirt, swimsuit, white dress")
+        {
             let outfits = [
                 kept.contains(&"bikini".to_string()) && kept.contains(&"swimsuit".to_string()),
                 kept.contains(&"dress".to_string()) && kept.contains(&"white dress".to_string()),
@@ -321,19 +391,26 @@ mod tests {
             ];
             assert_eq!(outfits.iter().filter(|o| **o).count(), 1, "{kept:?}");
         }
-        let (kept, _) = run("1girl, solo, serafuku, school uniform, pleated skirt, white shirt, smile");
+        let (kept, _) =
+            run("1girl, solo, serafuku, school uniform, pleated skirt, white shirt, smile");
         assert_eq!(kept.len(), 7, "{kept:?}");
     }
 
     #[test]
     fn a_figure_facing_away_shows_no_face_unless_she_turns_it() {
-        let (kept, _) = run("1girl, solo, facing away, red eyes, smile, open mouth, blush, black hair");
+        let (kept, _) =
+            run("1girl, solo, facing away, red eyes, smile, open mouth, blush, black hair");
         for gone in ["red eyes", "smile", "open mouth", "blush"] {
             assert!(!kept.contains(&gone.to_string()), "{gone}: {kept:?}");
         }
-        assert!(kept.contains(&"black hair".to_string()) && kept.contains(&"facing away".to_string()));
+        assert!(
+            kept.contains(&"black hair".to_string()) && kept.contains(&"facing away".to_string())
+        );
         let (kept, _) = run("1girl, solo, facing away, looking back, red eyes, smile");
-        assert!(kept.contains(&"red eyes".to_string()) && kept.contains(&"smile".to_string()), "{kept:?}");
+        assert!(
+            kept.contains(&"red eyes".to_string()) && kept.contains(&"smile".to_string()),
+            "{kept:?}"
+        );
         let (kept, _) = run("1girl, solo, closed eyes, looking at viewer, smile");
         assert!(
             !kept.contains(&"looking at viewer".to_string())
@@ -359,13 +436,22 @@ mod tests {
         }
         assert_eq!(seen.len(), 2, "the posture choice should go both ways");
         for kept in across_scenes("1girl, solo, bedroom, indoors, beach") {
-            assert!(one_of(&kept, &["bedroom", "indoors"], &["beach"]), "{kept:?}");
+            assert!(
+                one_of(&kept, &["bedroom", "indoors"], &["beach"]),
+                "{kept:?}"
+            );
         }
         for kept in across_scenes("1girl, solo, white background, outdoors") {
-            assert!(one_of(&kept, &["white background"], &["outdoors"]), "{kept:?}");
+            assert!(
+                one_of(&kept, &["white background"], &["outdoors"]),
+                "{kept:?}"
+            );
         }
         for kept in across_scenes("1girl, solo, night, sunset, evening") {
-            assert!(one_of(&kept, &["night"], &["sunset", "evening"]), "{kept:?}");
+            assert!(
+                one_of(&kept, &["night"], &["sunset", "evening"]),
+                "{kept:?}"
+            );
         }
         for kept in across_scenes("1girl, solo, looking at viewer, looking to the side") {
             assert!(
@@ -379,7 +465,9 @@ mod tests {
                 "{kept:?}"
             );
         }
-        let (kept, edits) = run("1girl, solo, outdoors, beach, day, looking at viewer, looking up, black thighhighs");
+        let (kept, edits) = run(
+            "1girl, solo, outdoors, beach, day, looking at viewer, looking up, black thighhighs",
+        );
         assert!(edits.is_empty(), "{edits:?} {kept:?}");
     }
 
@@ -411,7 +499,8 @@ mod tests {
 
     #[test]
     fn a_colour_with_a_word_in_front_is_still_a_colour_on_a_shut_eye() {
-        let (kept, _) = run("1girl, solo, closed eyes, deep red eyes, big blue eyes, glowing red eyes, smile");
+        let (kept, _) =
+            run("1girl, solo, closed eyes, deep red eyes, big blue eyes, glowing red eyes, smile");
         for gone in ["deep red eyes", "big blue eyes", "glowing red eyes"] {
             assert!(!kept.contains(&gone.to_string()), "{gone}: {kept:?}");
         }
@@ -425,7 +514,8 @@ mod tests {
 
     #[test]
     fn a_closed_eye_takes_its_pupils_and_rings_with_it() {
-        let (kept, _) = run("1girl, solo, closed eyes, heart-shaped pupils, ringed eyes, red eyes, smile");
+        let (kept, _) =
+            run("1girl, solo, closed eyes, heart-shaped pupils, ringed eyes, red eyes, smile");
         for gone in ["heart-shaped pupils", "ringed eyes", "red eyes"] {
             assert!(!kept.contains(&gone.to_string()), "{gone}: {kept:?}");
         }
@@ -454,7 +544,9 @@ mod tests {
         assert!(!kept.contains(&"heterochromia".to_string()));
         assert!(kept.contains(&"covered eyes".to_string()));
         assert!(kept.contains(&"white shirt".to_string()));
-        assert!(edits.iter().all(|e| e.rule_id.starts_with("occlusion.eyes")));
+        assert!(edits
+            .iter()
+            .all(|e| e.rule_id.starts_with("occlusion.eyes")));
 
         let (kept, _) = run("1girl, one eye closed, red eyes");
         assert!(kept.contains(&"red eyes".to_string()));
@@ -564,10 +656,8 @@ mod tests {
             kept.into_iter().map(|t| t.normalized).collect()
         };
         assert!(!resolve_on("1girl, from behind, red eyes").contains(&"red eyes".to_string()));
-        assert!(
-            resolve_on("1girl, from behind, looking back, red eyes")
-                .contains(&"red eyes".to_string())
-        );
+        assert!(resolve_on("1girl, from behind, looking back, red eyes")
+            .contains(&"red eyes".to_string()));
     }
 
     #[test]
@@ -595,17 +685,30 @@ mod tests {
             kept.contains(&"from behind".to_string()) && kept.contains(&"pussy".to_string()),
             "{kept:?}"
         );
-        assert!(!edits.iter().any(|e| e.rule_id == "framing.back-front"), "{edits:?}");
+        assert!(
+            !edits.iter().any(|e| e.rule_id == "framing.back-front"),
+            "{edits:?}"
+        );
     }
 
     #[test]
     fn a_plain_backdrop_gives_way_to_a_place() {
-        let (kept, edits) = run("1girl, solo, white background, simple background, classroom, smile");
-        assert!(kept.contains(&"classroom".to_string()) && kept.contains(&"smile".to_string()), "{kept:?}");
+        let (kept, edits) =
+            run("1girl, solo, white background, simple background, classroom, smile");
+        assert!(
+            kept.contains(&"classroom".to_string()) && kept.contains(&"smile".to_string()),
+            "{kept:?}"
+        );
         assert!(!kept.iter().any(|t| t.ends_with("background")), "{kept:?}");
-        assert!(edits.iter().all(|e| e.rule_id == "setting.backdrop"), "{edits:?}");
+        assert!(
+            edits.iter().all(|e| e.rule_id == "setting.backdrop"),
+            "{edits:?}"
+        );
         let (kept, edits) = run("1girl, solo, white background, smile");
-        assert!(kept.contains(&"white background".to_string()) && edits.is_empty(), "{kept:?}");
+        assert!(
+            kept.contains(&"white background".to_string()) && edits.is_empty(),
+            "{kept:?}"
+        );
     }
 
     #[test]
@@ -619,9 +722,14 @@ mod tests {
                 "1girl, solo, black boots, sneakers, shoes, sandals, high heels, {scene}"
             ));
             let boots = kept.contains(&"black boots".to_string());
-            let shoes = kept.contains(&"sneakers".to_string()) && kept.contains(&"shoes".to_string());
+            let shoes =
+                kept.contains(&"sneakers".to_string()) && kept.contains(&"shoes".to_string());
             let sandals = kept.contains(&"sandals".to_string());
-            assert_eq!([boots, shoes, sandals].iter().filter(|k| **k).count(), 1, "{kept:?}");
+            assert_eq!(
+                [boots, shoes, sandals].iter().filter(|k| **k).count(),
+                1,
+                "{kept:?}"
+            );
             assert!(
                 kept.contains(&"high heels".to_string()) && kept.contains(&scene.to_string()),
                 "{kept:?}"
@@ -635,7 +743,10 @@ mod tests {
             "1girl, solo, sandals, flip-flops",
         ] {
             let (_, edits) = run(line);
-            assert!(!edits.iter().any(|e| e.rule_id == "attire.footwear"), "{line}: {edits:?}");
+            assert!(
+                !edits.iter().any(|e| e.rule_id == "attire.footwear"),
+                "{line}: {edits:?}"
+            );
         }
     }
 
@@ -643,7 +754,9 @@ mod tests {
     fn solo_is_written_right_after_1girl_when_she_is_alone() {
         let (out, edits) = supplemented("1girl, long hair, smile, white shirt, classroom");
         assert_eq!(&out[..2], ["1girl", "solo"], "{out:?}");
-        assert!(edits.iter().any(|e| e.op == "add" && e.rule_id == "cast.write-solo"));
+        assert!(edits
+            .iter()
+            .any(|e| e.op == "add" && e.rule_id == "cast.write-solo"));
         for line in [
             "1girl, solo, smile, classroom",
             "1girl, 1boy, hetero, smile, classroom",
@@ -653,8 +766,15 @@ mod tests {
             "2girls, smile, classroom",
         ] {
             let (out, _) = supplemented(line);
-            assert!(out.iter().filter(|t| *t == "solo").count() <= 1, "{line}: {out:?}");
-            assert_eq!(out.contains(&"solo".to_string()), line.contains("solo"), "{line}: {out:?}");
+            assert!(
+                out.iter().filter(|t| *t == "solo").count() <= 1,
+                "{line}: {out:?}"
+            );
+            assert_eq!(
+                out.contains(&"solo".to_string()),
+                line.contains("solo"),
+                "{line}: {out:?}"
+            );
         }
         let d = decompose_line("1girl, smile", None);
         let (kept, edits) = resolve(d.placed().cloned().collect(), &ResolveOptions::default());
@@ -675,7 +795,11 @@ mod tests {
                 .filter(|t| *t == "indoors" || *t == "outdoors")
                 .collect();
             assert_eq!(added.len(), 1, "{out:?}");
-            assert_eq!(out.last(), added.last().copied(), "added at the end: {out:?}");
+            assert_eq!(
+                out.last(),
+                added.last().copied(),
+                "added at the end: {out:?}"
+            );
             places.insert(added[0].clone());
         }
         assert_eq!(places.len(), 2, "both places are chosen somewhere");
@@ -691,11 +815,17 @@ mod tests {
                 !out.contains(&"indoors".to_string()) && !out.contains(&"outdoors".to_string()),
                 "{line}: {out:?}"
             );
-            assert!(!edits.iter().any(|e| e.rule_id == "setting.add-place"), "{line}");
+            assert!(
+                !edits.iter().any(|e| e.rule_id == "setting.add-place"),
+                "{line}"
+            );
         }
-        let off: HashSet<String> = ["setting.add-place".to_string(), "cast.write-solo".to_string()]
-            .into_iter()
-            .collect();
+        let off: HashSet<String> = [
+            "setting.add-place".to_string(),
+            "cast.write-solo".to_string(),
+        ]
+        .into_iter()
+        .collect();
         let d = decompose_line("1girl, smile", None);
         let (out, edits) = supplement(
             d.placed().cloned().collect(),
@@ -747,16 +877,27 @@ mod tests {
             },
         );
         assert!(kept.iter().any(|t| t.normalized == "red eyes"));
-        assert!(!kept.iter().any(|t| t.normalized == "covered eyes"), "{kept:?}");
-        assert!(edits
-            .iter()
-            .any(|e| e.reason.contains("instead of the pinned red eyes")), "{edits:?}");
+        assert!(
+            !kept.iter().any(|t| t.normalized == "covered eyes"),
+            "{kept:?}"
+        );
+        assert!(
+            edits
+                .iter()
+                .any(|e| e.reason.contains("instead of the pinned red eyes")),
+            "{edits:?}"
+        );
     }
 
     #[test]
     fn a_pinned_character_loses_only_what_the_scene_hides() {
         let pinned: HashSet<String> = [
-            "black hair", "black eyes", "empty eyes", "ringed eyes", "long hair", "glasses",
+            "black hair",
+            "black eyes",
+            "empty eyes",
+            "ringed eyes",
+            "long hair",
+            "glasses",
         ]
         .iter()
         .map(|t| t.to_string())
@@ -784,7 +925,8 @@ mod tests {
         }
         let kept = run_pinned("1girl, solo, black hair, long hair, very long hair, smile");
         assert!(
-            kept.contains(&"long hair".to_string()) && !kept.contains(&"very long hair".to_string()),
+            kept.contains(&"long hair".to_string())
+                && !kept.contains(&"very long hair".to_string()),
             "{kept:?}"
         );
         let (kept, _) = run("1girl, solo, black hair, long hair, very long hair, smile");
@@ -806,7 +948,14 @@ mod tests {
             ..Default::default()
         };
         for scene in [
-            "smile", "maid", "dress", "hoodie", "bikini", "jacket", "school uniform", "sweater",
+            "smile",
+            "maid",
+            "dress",
+            "hoodie",
+            "bikini",
+            "jacket",
+            "school uniform",
+            "sweater",
         ] {
             let d = decompose_line(
                 &format!("1girl, solo, straight-on, profile, from side, {scene}"),
@@ -818,8 +967,7 @@ mod tests {
                 .map(|t| t.normalized)
                 .collect();
             assert!(
-                kept.contains(&"profile".to_string())
-                    && !kept.contains(&"straight-on".to_string()),
+                kept.contains(&"profile".to_string()) && !kept.contains(&"straight-on".to_string()),
                 "{kept:?}"
             );
         }
@@ -833,8 +981,14 @@ mod tests {
         );
         assert!(!edits.is_empty());
         let again = decompose_line(&kept.join(", "), None);
-        let (_, second) = resolve(again.placed().cloned().collect(), &ResolveOptions::default());
-        assert!(second.is_empty(), "a resolved prompt must be stable: {second:?}");
+        let (_, second) = resolve(
+            again.placed().cloned().collect(),
+            &ResolveOptions::default(),
+        );
+        assert!(
+            second.is_empty(),
+            "a resolved prompt must be stable: {second:?}"
+        );
     }
 
     #[test]
@@ -857,7 +1011,10 @@ mod tests {
 
     #[test]
     fn the_vocabulary_no_curated_rule_uses_yet_still_works() {
-        let d = decompose_line("1girl, closed eyes, red eyes, heterochromia, white shirt", None);
+        let d = decompose_line(
+            "1girl, closed eyes, red eyes, heterochromia, white shirt",
+            None,
+        );
         let tags: Vec<PlacedTag> = d.placed().cloned().collect();
 
         assert!(resolve::holds(
@@ -869,7 +1026,10 @@ mod tests {
             &tags
         ));
         assert!(resolve::holds(&Cond::Not(&Cond::Tag("wink")), &tags));
-        assert!(!resolve::holds(&Cond::Not(&Cond::Tag("closed eyes")), &tags));
+        assert!(!resolve::holds(
+            &Cond::Not(&Cond::Tag("closed eyes")),
+            &tags
+        ));
 
         let whole = ConflictRule {
             id: "test.region",

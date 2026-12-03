@@ -260,15 +260,15 @@ pub fn leaked(requested: &BTreeSet<String>, seen: &HashMap<String, f64>) -> bool
     }) {
         return false;
     }
-    seen.iter()
-        .filter(|(_, p)| **p >= SEEN)
-        .any(|(tag, _)| match facets::split_colour(&tag.replace('_', " ")) {
+    seen.iter().filter(|(_, p)| **p >= SEEN).any(|(tag, _)| {
+        match facets::split_colour(&tag.replace('_', " ")) {
             Some((colour, head)) => {
                 mixed.contains(&head.to_string())
                     && !asked.contains(&(colour.to_string(), head.to_string()))
             }
             None => false,
-        })
+        }
+    })
 }
 
 /// Read a stage 1 round: every candidate against the blocks rendered for it.
@@ -311,12 +311,11 @@ pub fn read_screen(
             note: candidate.note.clone(),
             ..Reading::default()
         };
-        for (_, arms) in blocks.iter().filter(|(block, _)| block.starts_with(&prefix)) {
-            let Some(arms) = arms
-                .iter()
-                .map(|a| *a)
-                .collect::<Option<Vec<&Render<'_>>>>()
-            else {
+        for (_, arms) in blocks
+            .iter()
+            .filter(|(block, _)| block.starts_with(&prefix))
+        {
+            let Some(arms) = arms.iter().copied().collect::<Option<Vec<&Render<'_>>>>() else {
                 continue;
             };
             reading.blocks += 1;
@@ -455,7 +454,10 @@ mod tests {
     }
 
     fn seen_of(pairs: &[(&str, f64)]) -> HashMap<String, f64> {
-        pairs.iter().map(|(t, p)| (t.replace(' ', "_"), *p)).collect()
+        pairs
+            .iter()
+            .map(|(t, p)| (t.replace(' ', "_"), *p))
+            .collect()
     }
 
     #[test]
@@ -517,7 +519,10 @@ mod tests {
 
     #[test]
     fn a_colour_on_a_head_noun_the_prompt_asked_about_differently_is_a_leak() {
-        let asked: BTreeSet<String> = ["1girl", "blonde hair"].iter().map(|t| t.to_string()).collect();
+        let asked: BTreeSet<String> = ["1girl", "blonde hair"]
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
         assert!(leaked(&asked, &seen_of(&[("pink hair", 0.8)])));
         assert!(!leaked(
             &asked,

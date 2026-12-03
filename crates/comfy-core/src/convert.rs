@@ -224,7 +224,12 @@ fn apply_timestamps_and_rename(
     fs::rename(tmp, dst).map_err(|e| e.to_string())
 }
 
-fn write_beside(dst: &Path, label: &str, bytes: &[u8], src_meta: &fs::Metadata) -> Result<(), String> {
+fn write_beside(
+    dst: &Path,
+    label: &str,
+    bytes: &[u8],
+    src_meta: &fs::Metadata,
+) -> Result<(), String> {
     let tmp = unique_tmp_path(dst, label);
     let written = (|| -> Result<(), String> {
         let mut file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
@@ -676,7 +681,10 @@ mod tests {
         assert!(deleted.is_empty());
         assert_eq!(res.skipped.len(), 1);
         assert!(again.exists());
-        assert_eq!(fs::read(dir.path().join("b.webp")).unwrap(), b"already here");
+        assert_eq!(
+            fs::read(dir.path().join("b.webp")).unwrap(),
+            b"already here"
+        );
     }
 
     #[test]

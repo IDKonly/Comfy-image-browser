@@ -131,9 +131,7 @@ fn condition(cond: &Cond, dialect: Dialect) -> Result<Vec<String>, String> {
                 Ok(tags.iter().map(|t| (*t).to_string()).collect())
             }
         }
-        Cond::AnyHead(list) if extended => {
-            Ok(list.iter().map(|h| format!("any {h}")).collect())
-        }
+        Cond::AnyHead(list) if extended => Ok(list.iter().map(|h| format!("any {h}")).collect()),
         Cond::AnyHead(_) => Err(
             "matches a head noun across every colour of every garment; the original node \
              compares whole tags, so this would need one line per garment colour"
@@ -203,9 +201,9 @@ fn actions(
             tags.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
             Ok(tags.iter().map(|t| format!("delete {t}")).collect())
         }
-        Act::DropColoursOf(head) if !facets::is_colour_head(head) => {
-            Err(format!("`{head}` does not take a colour, so there is nothing to delete"))
-        }
+        Act::DropColoursOf(head) if !facets::is_colour_head(head) => Err(format!(
+            "`{head}` does not take a colour, so there is nothing to delete"
+        )),
         Act::DropColoursOf(head) => match options.mode {
             Mode::Compact => Ok(vec![format!("delete {{color}} {head}")]),
             Mode::Explicit => {
@@ -279,8 +277,11 @@ pub fn export(
     dict: Option<&TagDict>,
 ) -> ExportResult {
     let disabled: HashSet<&str> = options.disabled_rules.iter().map(String::as_str).collect();
-    let enabled_extra: HashSet<&str> =
-        options.enabled_extra_rules.iter().map(String::as_str).collect();
+    let enabled_extra: HashSet<&str> = options
+        .enabled_extra_rules
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut out = String::new();
     let mut skipped = Vec::new();
     let mut written = 0usize;
@@ -325,14 +326,20 @@ pub fn export(
         let clauses = match condition(&rule.when, options.dialect) {
             Ok(clauses) => clauses,
             Err(reason) => {
-                skipped.push(Skipped { id: rule.id, reason });
+                skipped.push(Skipped {
+                    id: rule.id,
+                    reason,
+                });
                 continue;
             }
         };
         let lines = match actions(&rule.then, options, dict) {
             Ok(lines) => lines,
             Err(reason) => {
-                skipped.push(Skipped { id: rule.id, reason });
+                skipped.push(Skipped {
+                    id: rule.id,
+                    reason,
+                });
                 continue;
             }
         };
@@ -524,7 +531,9 @@ mod tests {
             },
             None,
         );
-        assert!(rule_lines(&result.text).iter().any(|l| l.contains("{color}")));
+        assert!(rule_lines(&result.text)
+            .iter()
+            .any(|l| l.contains("{color}")));
         let patch = result
             .colours_patch
             .expect("compact mode must explain how to make it work");
@@ -546,8 +555,16 @@ mod tests {
     fn a_rule_the_dsl_cannot_express_is_reported_rather_than_dropped() {
         let result = export(CURATED, &opts(Mode::Explicit), None);
         let reasons: Vec<&str> = result.skipped.iter().map(|s| s.reason.as_str()).collect();
-        assert!(result.skipped.iter().any(|s| s.id.starts_with("exclusivity.")));
-        assert!(reasons.iter().any(|r| r.contains("cannot express a choice")), "{reasons:?}");
+        assert!(result
+            .skipped
+            .iter()
+            .any(|s| s.id.starts_with("exclusivity.")));
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("cannot express a choice")),
+            "{reasons:?}"
+        );
         assert!(result.skipped.iter().all(|s| !s.reason.is_empty()));
     }
 
@@ -565,10 +582,7 @@ mod tests {
     fn enabled_extra_rules_exports_selected_off_by_default_rules() {
         let base = export(CURATED, &extended(), None);
         assert!(!base.text.contains("framing.from-behind"));
-        assert!(base
-            .skipped
-            .iter()
-            .any(|s| s.id == "framing.from-behind"));
+        assert!(base.skipped.iter().any(|s| s.id == "framing.from-behind"));
 
         let with_extra = export(
             CURATED,
@@ -624,9 +638,7 @@ mod tests {
             None,
         );
         assert!(degraded.text.contains("occlusion.eyes"));
-        assert!(
-            degraded.text.contains("WARNING") && degraded.text.contains("one eye closed")
-        );
+        assert!(degraded.text.contains("WARNING") && degraded.text.contains("one eye closed"));
     }
 
     #[test]
@@ -643,7 +655,10 @@ mod tests {
             .filter(|l| l.contains(" eyes in modifying target"))
             .collect();
         assert!(eyes.iter().any(|l| l.contains("delete blue eyes")));
-        assert!(!eyes.iter().any(|l| l.contains("delete aqua eyes")), "{eyes:?}");
+        assert!(
+            !eyes.iter().any(|l| l.contains("delete aqua eyes")),
+            "{eyes:?}"
+        );
     }
 
     #[test]
@@ -657,7 +672,10 @@ mod tests {
             vec!["wink", "eyepatch", "one eye closed"]
         );
         let not = Cond::Not(&Cond::Tag("wink"));
-        assert_eq!(condition(&not, Dialect::Extended).unwrap(), vec!["not wink"]);
+        assert_eq!(
+            condition(&not, Dialect::Extended).unwrap(),
+            vec!["not wink"]
+        );
         assert!(condition(&not, Dialect::Legacy).is_err());
         let none = Cond::Not(&Cond::AnyTag(&["wink", "eyepatch"]));
         assert_eq!(
@@ -676,8 +694,13 @@ mod tests {
             .iter()
             .find(|l| l.contains("insert solo after 1girl"))
             .expect("write-solo should export");
-        assert!(solo.starts_with("if 1girl and not solo in condition : "), "{solo}");
-        let (_, guard) = solo.split_once(" unless ").expect("someone else excuses it");
+        assert!(
+            solo.starts_with("if 1girl and not solo in condition : "),
+            "{solo}"
+        );
+        let (_, guard) = solo
+            .split_once(" unless ")
+            .expect("someone else excuses it");
         for other in [
             "1boy",
             "hetero",
@@ -685,13 +708,19 @@ mod tests {
             "contains another's",
             "word sex",
         ] {
-            assert!(guard.split(" or ").any(|g| g == other), "`{other}` missing from: {guard}");
+            assert!(
+                guard.split(" or ").any(|g| g == other),
+                "`{other}` missing from: {guard}"
+            );
         }
         let place = lines
             .iter()
             .find(|l| l.contains("append random of indoors | outdoors"))
             .expect("add-place should export");
-        assert!(place.starts_with("if not any background in condition : "), "{place}");
+        assert!(
+            place.starts_with("if not any background in condition : "),
+            "{place}"
+        );
         assert!(place.contains(" unless outdoors or indoors or "), "{place}");
         let legacy = export(CURATED, &opts(Mode::Explicit), None);
         for id in ["cast.write-solo", "setting.add-place"] {
@@ -753,7 +782,12 @@ mod tests {
             .find(|l| l.contains("covered eyes") && l.contains("delete"))
             .expect("the eye-occlusion rule should export");
 
-        let condition = node_regex().captures(eyes).unwrap().get(1).unwrap().as_str();
+        let condition = node_regex()
+            .captures(eyes)
+            .unwrap()
+            .get(1)
+            .unwrap()
+            .as_str();
         assert!(condition.split(" or ").count() > 1, "{condition}");
         assert!(!condition.contains(" not "), "{condition}");
 
@@ -796,8 +830,13 @@ mod tests {
             .into_iter()
             .find(|l| l.contains("delete nude"))
             .expect("the nude rule should export");
-        assert!(nude.contains("any dress") || nude.contains("any shirt"), "{nude}");
-        let (_, guard) = nude.split_once(" unless ").expect("the nude rule needs its exception");
+        assert!(
+            nude.contains("any dress") || nude.contains("any shirt"),
+            "{nude}"
+        );
+        let (_, guard) = nude
+            .split_once(" unless ")
+            .expect("the nude rule needs its exception");
         assert!(guard.contains("any thighhighs"), "{guard}");
     }
 
@@ -825,7 +864,10 @@ mod tests {
         );
         let lines = rule_lines(&result.text).join("\n");
         for trigger in ["closed eyes", "covered eyes"] {
-            assert!(lines.contains(trigger), "{trigger} is not a trigger anywhere");
+            assert!(
+                lines.contains(trigger),
+                "{trigger} is not a trigger anywhere"
+            );
         }
         for target in ["delete red eyes", "delete empty eyes", "delete ringed eyes"] {
             assert!(lines.contains(target), "{target} missing");

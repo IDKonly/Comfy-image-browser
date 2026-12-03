@@ -162,7 +162,11 @@ impl ColourStats {
         heads
     }
 
-    fn donor_for(&self, wanted: &HashSet<String>, rng: &mut Rng) -> Option<&HashMap<String, String>> {
+    fn donor_for(
+        &self,
+        wanted: &HashSet<String>,
+        rng: &mut Rng,
+    ) -> Option<&HashMap<String, String>> {
         if self.outfits.is_empty() || wanted.is_empty() {
             return None;
         }
@@ -407,8 +411,10 @@ pub fn recolour(
         None
     };
 
-    let schemes: Vec<(&'static str, f32)> =
-        Scheme::ALL.iter().map(|s| (s.id(), s.weight() as f32)).collect();
+    let schemes: Vec<(&'static str, f32)> = Scheme::ALL
+        .iter()
+        .map(|s| (s.id(), s.weight() as f32))
+        .collect();
     let scheme = pick_weighted(rng, &schemes)
         .and_then(|id| Scheme::ALL.iter().find(|s| s.id() == id).copied())
         .unwrap_or(Scheme::NeutralAccent);
@@ -596,7 +602,10 @@ mod tests {
                         facets::is_hue_word(colour) || facets::is_colour_word(colour),
                         "{tag}"
                     );
-                    assert!(facets::facet_of(&tag).is_some(), "{tag} is not a facet member");
+                    assert!(
+                        facets::facet_of(&tag).is_some(),
+                        "{tag} is not a facet member"
+                    );
                 }
             }
         }
@@ -702,7 +711,7 @@ mod tests {
     #[test]
     fn a_donor_hands_over_a_real_outfits_palette() {
         let stats = ColourStats::build(&[
-            "1girl, purple shirt, purple skirt, purple thighhighs".to_string(),
+            "1girl, purple shirt, purple skirt, purple thighhighs".to_string()
         ]);
         let mut rng = Rng(3);
         let (kept, edits) = recolour(
@@ -744,10 +753,17 @@ mod tests {
                 &mut Rng(seed),
             );
             let tags = tags_of(&kept);
-            assert!(tags.contains(&"teal bow".to_string()), "seed {seed}: {tags:?}");
+            assert!(
+                tags.contains(&"teal bow".to_string()),
+                "seed {seed}: {tags:?}"
+            );
             let bowtie = tags
                 .iter()
-                .find_map(|t| facets::split_colour(t).filter(|(_, h)| *h == "bowtie").map(|(c, _)| c))
+                .find_map(|t| {
+                    facets::split_colour(t)
+                        .filter(|(_, h)| *h == "bowtie")
+                        .map(|(c, _)| c)
+                })
                 .unwrap_or_else(|| panic!("seed {seed}: the bowtie was left bare: {tags:?}"));
             let hue = palette::swatch(bowtie).expect("a hue").hue;
             assert!(

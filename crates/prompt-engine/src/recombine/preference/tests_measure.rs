@@ -76,7 +76,11 @@ fn no_two_cells_in_a_round_are_the_same_prompt() {
     }
     assert!(arms.values().all(|&n| n == 2 || n == 4), "{arms:?}");
     for (unit, blocks) in &units {
-        assert!(blocks.len() >= MIN_BLOCKS, "{unit} got {} blocks", blocks.len());
+        assert!(
+            blocks.len() >= MIN_BLOCKS,
+            "{unit} got {} blocks",
+            blocks.len()
+        );
     }
 }
 
@@ -116,7 +120,14 @@ fn a_block_missing_an_arm_answers_nothing_and_takes_its_other_arms_with_it() {
 
 #[test]
 fn a_rule_trial_reads_back_as_the_evidence_line_the_rule_would_carry() {
-    let scenery = ["outdoors", "indoors", "beach", "classroom", "rooftop", "forest"];
+    let scenery = [
+        "outdoors",
+        "indoors",
+        "beach",
+        "classroom",
+        "rooftop",
+        "forest",
+    ];
     let mut rows = Vec::new();
     for i in 0..120 {
         let tags = vec![
@@ -161,7 +172,15 @@ fn a_session_nobody_went_through_cannot_drag_down_the_tags_it_happened_to_hold()
     let mut rows = session("2026-01-01", 400, 0.7, "no panties", -0.2);
     for i in 0..400 {
         let tags = vec![
-            "1girl", "solo", "shirt", "skirt", "outdoors", "day", "tree", "smile", "no panties",
+            "1girl",
+            "solo",
+            "shirt",
+            "skirt",
+            "outdoors",
+            "day",
+            "tree",
+            "smile",
+            "no panties",
         ];
         rows.push(obs(
             &format!("2026-01-02-{i:04}.png"),
@@ -200,7 +219,10 @@ fn the_tag_to_pair_against_is_the_one_that_arrives_together_not_the_one_in_every
         ));
     }
     let ledger = Ledger::build(rows);
-    assert_eq!(companion(&ledger, "all fours").as_deref(), Some("from behind"));
+    assert_eq!(
+        companion(&ledger, "all fours").as_deref(),
+        Some("from behind")
+    );
 }
 
 #[test]

@@ -243,15 +243,10 @@ impl ShrinkPanel {
 
         let (prog_tx, prog_rx) = self.tokio_rt.bridge_stream::<f32>(128);
         let ent = cx.entity();
-        self._progress_task = Some(spawn_gpui_event_pump(
-            prog_rx,
-            &ent,
-            cx,
-            |pct, this, cx| {
-                this.progress = pct.clamp(0.0, 100.0);
-                cx.notify();
-            },
-        ));
+        self._progress_task = Some(spawn_gpui_event_pump(prog_rx, &ent, cx, |pct, this, cx| {
+            this.progress = pct.clamp(0.0, 100.0);
+            cx.notify();
+        }));
         cx.notify();
 
         let paths = self.files.clone();
@@ -407,7 +402,8 @@ impl Render for ShrinkPanel {
             .gap_2();
 
         if self.running {
-            config_bottom = config_bottom.child(Progress::new("shrink-progress").value(self.progress));
+            config_bottom =
+                config_bottom.child(Progress::new("shrink-progress").value(self.progress));
         }
 
         if let Some(report) = &self.report {
@@ -841,7 +837,10 @@ mod tests {
             error_count: 0,
             ..Default::default()
         };
-        assert!(!should_clear_queue_after_shrink(ShrinkMode::DryRun, &dry_ok));
+        assert!(!should_clear_queue_after_shrink(
+            ShrinkMode::DryRun,
+            &dry_ok
+        ));
         assert!(should_clear_queue_after_shrink(ShrinkMode::Apply, &dry_ok));
 
         let apply_zero = ShrinkReport {
@@ -871,7 +870,8 @@ mod tests {
     fn image_tools_shrink_panel_defaults_recursive_true_and_dry_run(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let app_dir = tempfile::tempdir().unwrap();
-        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let toasts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let t_clone = Arc::clone(&toasts);

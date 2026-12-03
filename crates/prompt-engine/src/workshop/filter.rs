@@ -239,7 +239,9 @@ pub fn apply_filters_ordered(
             .collect();
     }
     let rules = TagRules::prepare(filter, ctx);
-    tags.into_iter().filter_map(|tag| rules.judge(tag)).collect()
+    tags.into_iter()
+        .filter_map(|tag| rules.judge(tag))
+        .collect()
 }
 
 pub fn apply_filters(
@@ -251,7 +253,9 @@ pub fn apply_filters(
         return apply_simple_filter(tags, &filter.simple_exclusions);
     }
     let rules = TagRules::prepare(filter, ctx);
-    tags.into_iter().filter_map(|tag| rules.judge(tag)).collect()
+    tags.into_iter()
+        .filter_map(|tag| rules.judge(tag))
+        .collect()
 }
 
 struct PartialPattern {
@@ -396,8 +400,12 @@ mod dict_rule_tests {
         let dict = dict();
         let filter = filter_with(|f| {
             f.drop_categories = vec![
-                "character".into(), "copyright".into(), "artist".into(),
-                "meta".into(), "quality".into(), "syntax".into(),
+                "character".into(),
+                "copyright".into(),
+                "artist".into(),
+                "meta".into(),
+                "quality".into(),
+                "syntax".into(),
             ];
         });
         let line = r"masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, shiwudesu, chappii \(paon gunsou\), (quasarcake), Ambient Occlusion, <lora:DarkfireStyle20:0.45>, 1girl, solo, blonde hair, white shirt, simple background, classroom";
@@ -408,15 +416,27 @@ mod dict_rule_tests {
         );
 
         for injected in [
-            "masterpiece", "best quality", "amazing quality", "very aesthetic", "absurdres",
-            "newest", "shiwudesu", "Ambient Occlusion",
+            "masterpiece",
+            "best quality",
+            "amazing quality",
+            "very aesthetic",
+            "absurdres",
+            "newest",
+            "shiwudesu",
+            "Ambient Occlusion",
         ] {
-            assert!(!kept.iter().any(|t| t == injected), "{injected} survived: {kept:?}");
+            assert!(
+                !kept.iter().any(|t| t == injected),
+                "{injected} survived: {kept:?}"
+            );
         }
         assert!(!kept.iter().any(|t| t.contains("lora")), "{kept:?}");
         assert!(!kept.iter().any(|t| t.contains("chappii")), "{kept:?}");
         for content in ["1girl", "solo", "blonde hair", "white shirt", "classroom"] {
-            assert!(kept.iter().any(|t| t == content), "{content} was lost: {kept:?}");
+            assert!(
+                kept.iter().any(|t| t == content),
+                "{content} was lost: {kept:?}"
+            );
         }
         assert!(kept.iter().any(|t| t == "simple background"), "{kept:?}");
         assert!(kept.iter().any(|t| t == "(quasarcake)"), "{kept:?}");
@@ -440,7 +460,12 @@ mod dict_rule_tests {
             f.drop_categories = vec!["character".into(), "meta".into()];
             f.identity_groups = vec!["hair".into()];
         });
-        let tags = ["1girl", "yuuka \\(blue archive\\)", "absurdres", "blonde hair"];
+        let tags = [
+            "1girl",
+            "yuuka \\(blue archive\\)",
+            "absurdres",
+            "blonde hair",
+        ];
         assert_eq!(run(&tags, &filter, None).len(), 4);
     }
 
@@ -456,15 +481,26 @@ mod dict_rule_tests {
     fn categories_drop_identity_and_junk_keep_description() {
         let filter = filter_with(|f| {
             f.drop_categories = vec![
-                "character".into(), "copyright".into(), "artist".into(),
-                "meta".into(), "quality".into(), "syntax".into(),
+                "character".into(),
+                "copyright".into(),
+                "artist".into(),
+                "meta".into(),
+                "quality".into(),
+                "syntax".into(),
             ];
         });
         let d = dict();
         let kept = run(
             &[
-                "1girl", "outdoors", "yuuka \\(blue archive\\)", "blue archive",
-                "wanke", "absurdres", "masterpiece", "<lora:foo:0.8>", "blonde hair",
+                "1girl",
+                "outdoors",
+                "yuuka \\(blue archive\\)",
+                "blue archive",
+                "wanke",
+                "absurdres",
+                "masterpiece",
+                "<lora:foo:0.8>",
+                "blonde hair",
             ],
             &filter,
             Some(&d),
@@ -489,7 +525,11 @@ mod dict_rule_tests {
         let filter = filter_with(|f| f.min_post_count = 1000);
         let d = dict();
         assert_eq!(
-            run(&["outdoors", "obscure thing", "dokibird"], &filter, Some(&d)),
+            run(
+                &["outdoors", "obscure thing", "dokibird"],
+                &filter,
+                Some(&d)
+            ),
             vec!["outdoors", "dokibird"]
         );
     }
@@ -499,7 +539,11 @@ mod dict_rule_tests {
         let filter = filter_with(|f| f.drop_categories = vec!["unknown".into()]);
         let d = dict();
         assert_eq!(
-            run(&["outdoors", "obscure thing", "dokibird"], &filter, Some(&d)),
+            run(
+                &["outdoors", "obscure thing", "dokibird"],
+                &filter,
+                Some(&d)
+            ),
             vec!["outdoors", "obscure thing"]
         );
     }
@@ -512,7 +556,11 @@ mod dict_rule_tests {
             f.exceptions = vec!["blonde hair".into(), "yuuka \\(blue archive\\)".into()];
         });
         let d = dict();
-        let tags = ["blonde hair", "yuuka \\(blue archive\\)", "aris \\(blue archive\\)"];
+        let tags = [
+            "blonde hair",
+            "yuuka \\(blue archive\\)",
+            "aris \\(blue archive\\)",
+        ];
         assert_eq!(
             run(&tags, &filter, Some(&d)),
             vec!["blonde hair", "yuuka \\(blue archive\\)"]
@@ -561,7 +609,13 @@ mod dict_rule_tests {
             f.identity_groups = vec!["count".into()];
         });
         let d = dict();
-        let tags = ["1girl", "outdoors", "yuuka \\(blue archive\\)", "absurdres", "solo"];
+        let tags = [
+            "1girl",
+            "outdoors",
+            "yuuka \\(blue archive\\)",
+            "absurdres",
+            "solo",
+        ];
         let ordered: HashSet<String> = run(&tags, &filter, Some(&d)).into_iter().collect();
         let set = apply_filters(
             tags.iter().map(|s| s.to_string()).collect(),
@@ -579,7 +633,10 @@ mod dict_rule_tests {
             f.drop_categories = vec!["character".into()];
         });
         let d = dict();
-        assert_eq!(run(&["yuuka \\(blue archive\\)"], &filter, Some(&d)).len(), 1);
+        assert_eq!(
+            run(&["yuuka \\(blue archive\\)"], &filter, Some(&d)).len(),
+            1
+        );
     }
 }
 

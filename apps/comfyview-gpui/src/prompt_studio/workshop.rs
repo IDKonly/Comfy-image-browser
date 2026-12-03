@@ -21,7 +21,9 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue}
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Icon, IconName, IndexPath, Sizable as _, StyledExt as _};
+use gpui_kit::component::{
+    Disableable as _, Icon, IconName, IndexPath, Sizable as _, StyledExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgb, rgba, uniform_list, AnyElement, App, AppContext as _, AsyncApp, ClipboardItem,
@@ -32,7 +34,9 @@ use gpui_kit::{
 use prompt_engine::pipeline::batch::{
     run_workshop_batch, SeparationMode, WorkshopBatchRequest, WorkshopBatchResult,
 };
-use prompt_engine::tagdict::{self, normalize_tag, RuleCatalog, TagCategory, TagDictStatus, TagFacts};
+use prompt_engine::tagdict::{
+    self, normalize_tag, RuleCatalog, TagCategory, TagDictStatus, TagFacts,
+};
 use prompt_engine::taxonomy::TaxonomyPreset;
 use prompt_engine::traits::{DefaultMetadataSource, ProgressSink};
 use prompt_engine::workshop::ops;
@@ -242,7 +246,7 @@ pub fn now_unix_ms() -> u64 {
 /// Split comma- or newline-separated tag entries, trimming whitespace and dropping empties.
 pub fn parse_tag_list(input: &str) -> Vec<String> {
     input
-        .split(|c| c == ',' || c == '\n' || c == '\r')
+        .split([',', '\n', '\r'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -533,7 +537,7 @@ fn sort_by_similarity(lines: &[String]) -> Vec<String> {
     let mut sets: Vec<HashSet<usize>> = Vec::with_capacity(lines.len());
     for line in lines {
         let mut s = HashSet::new();
-        for raw in line.split(|c| matches!(c, ',' | '{' | '}' | '|')) {
+        for raw in line.split([',', '{', '}', '|']) {
             let tag = raw.trim();
             if tag.is_empty() {
                 continue;
@@ -658,8 +662,7 @@ pub fn tag_exclusion_reason(
                 .is_some_and(|g| filter.identity_groups.contains(g))
             {
                 reason = Some(TagExclusionReason::Identity);
-            } else if filter.min_post_count > 0 && f.count > 0 && f.count < filter.min_post_count
-            {
+            } else if filter.min_post_count > 0 && f.count > 0 && f.count < filter.min_post_count {
                 reason = Some(TagExclusionReason::Rarity);
             }
         }
@@ -704,11 +707,14 @@ fn category_label(cat: TagCategory) -> &'static str {
 // TagRefinerController (`TagRefinerModal`)
 // ---------------------------------------------------------------------------
 
+pub type TagRefinerCallback = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
+pub type SendToTaxonomyCallback = Rc<dyn Fn(Vec<String>, &mut Window, &mut App) + 'static>;
+
 pub struct TagRefinerController {
     core: Arc<CoreServices>,
     sink: ActionSink,
-    on_saved: Option<Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>>,
-    on_close: Option<Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>>,
+    on_saved: Option<TagRefinerCallback>,
+    on_close: Option<TagRefinerCallback>,
 
     image_path: Option<String>,
     source_prompt: String,
@@ -733,7 +739,7 @@ impl TagRefinerController {
         sink: ActionSink,
         image_path: Option<String>,
         prompt: String,
-        on_saved: Option<Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>>,
+        on_saved: Option<TagRefinerCallback>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -788,7 +794,7 @@ impl TagRefinerController {
         ctrl
     }
 
-    pub fn set_on_close(&mut self, cb: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>) {
+    pub fn set_on_close(&mut self, cb: TagRefinerCallback) {
         self.on_close = Some(cb);
     }
 
@@ -839,7 +845,11 @@ impl TagRefinerController {
 
     fn lookup_prompt_for_path(&self, path: &str) -> Option<String> {
         let norm = normalize_path(path);
-        if let Ok(Some(meta)) = self.core.db.read(|db| db.get_metadata(&norm).map_err(|e| e.to_string())) {
+        if let Ok(Some(meta)) = self
+            .core
+            .db
+            .read(|db| db.get_metadata(&norm).map_err(|e| e.to_string()))
+        {
             if let Some(p) = meta.prompt {
                 return Some(p);
             }
@@ -850,7 +860,11 @@ impl TagRefinerController {
     }
 
     pub fn has_focused_custom_input(&self, window: &Window, cx: &App) -> (bool, bool) {
-        let focused = self.search_input.read(cx).focus_handle(cx).is_focused(window)
+        let focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
             || self
                 .partial_stem_input
                 .read(cx)
@@ -1384,7 +1398,11 @@ fn render_refiner_row(
 
     let fact_badge = fact.as_ref().map(|f| {
         if f.count > 0 {
-            format!("{} · {}", category_label(f.category), format_post_count(f.count))
+            format!(
+                "{} · {}",
+                category_label(f.category),
+                format_post_count(f.count)
+            )
         } else {
             category_label(f.category).to_string()
         }
@@ -1561,7 +1579,7 @@ pub struct WorkshopController {
     core: Arc<CoreServices>,
     tokio_rt: Arc<AppTokioRuntime>,
     sink: ActionSink,
-    on_send_to_taxonomy: Option<Rc<dyn Fn(Vec<String>, &mut Window, &mut App) + 'static>>,
+    on_send_to_taxonomy: Option<SendToTaxonomyCallback>,
 
     // Viewer context
     viewer_folder: Option<String>,
@@ -1666,12 +1684,15 @@ impl WorkshopController {
             || !filter.exceptions.is_empty()
             || !filter.simple_exclusions.is_empty();
         if !has_saved_filter {
-            if let Ok(c) = ops::load_filter_file(&core.app_data_dir, "default_exact_exclusion.txt") {
+            if let Ok(c) = ops::load_filter_file(&core.app_data_dir, "default_exact_exclusion.txt")
+            {
                 if !c.trim().is_empty() {
                     filter.exact_match = parse_tag_list(&c);
                 }
             }
-            if let Ok(c) = ops::load_filter_file(&core.app_data_dir, "default_partial_exclusion.txt") {
+            if let Ok(c) =
+                ops::load_filter_file(&core.app_data_dir, "default_partial_exclusion.txt")
+            {
                 if !c.trim().is_empty() {
                     filter.partial_match = parse_tag_list(&c);
                 }
@@ -1716,15 +1737,12 @@ impl WorkshopController {
                 .step(0.05)
                 .default_value(SliderValue::Single(eff_sim))
         });
-        let max_words_input = cx.new(|cx| {
-            InputState::new(window, cx).default_value(filter.max_words.to_string())
-        });
-        let min_tags_input = cx.new(|cx| {
-            InputState::new(window, cx).default_value(filter.min_tags.to_string())
-        });
-        let max_depth_input = cx.new(|cx| {
-            InputState::new(window, cx).default_value(filter.max_depth.to_string())
-        });
+        let max_words_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(filter.max_words.to_string()));
+        let min_tags_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(filter.min_tags.to_string()));
+        let max_depth_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(filter.max_depth.to_string()));
         let mix_depth_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
@@ -1757,12 +1775,10 @@ impl WorkshopController {
                 .placeholder("0")
                 .default_value(filter.min_post_count.to_string())
         });
-        let exclusion_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter input tags...")
-        });
-        let manual_tag_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Add tags (comma/newline)...")
-        });
+        let exclusion_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter input tags..."));
+        let manual_tag_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Add tags (comma/newline)..."));
         let tag_picker_state = cx.new(|_| TagPickerState::new(Vec::new()));
         let merge_text_input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -1774,7 +1790,9 @@ impl WorkshopController {
                 .min(0.0)
                 .max(1.0)
                 .step(0.01)
-                .default_value(SliderValue::Single(pipeline.workshop_threshold.clamp(0.0, 1.0)))
+                .default_value(SliderValue::Single(
+                    pipeline.workshop_threshold.clamp(0.0, 1.0),
+                ))
         });
 
         let preset_opts: Vec<PresetSelectOption> = available_presets
@@ -1838,7 +1856,10 @@ impl WorkshopController {
             &max_words_input,
             window,
             |this: &mut Self, input, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let raw = input.read(cx).value().to_string();
                     if let Ok(v) = raw.trim().parse::<u32>() {
                         let clamped = v.clamp(1, 20);
@@ -1861,7 +1882,10 @@ impl WorkshopController {
             &min_tags_input,
             window,
             |this: &mut Self, input, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let raw = input.read(cx).value().to_string();
                     if let Ok(v) = raw.trim().parse::<u32>() {
                         let clamped = v.clamp(1, 20);
@@ -1884,7 +1908,10 @@ impl WorkshopController {
             &max_depth_input,
             window,
             |this: &mut Self, input, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let raw = input.read(cx).value().to_string();
                     if let Ok(v) = raw.trim().parse::<u32>() {
                         let clamped = v.clamp(1, 10);
@@ -1917,8 +1944,7 @@ impl WorkshopController {
             &mix_branches_slider,
             |this: &mut Self, _, ev: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = ev {
-                    this.filter.mix_tandem_min_branches =
-                        (val.start().round() as u32).clamp(1, 10);
+                    this.filter.mix_tandem_min_branches = (val.start().round() as u32).clamp(1, 10);
                     this.schedule_persist_workshop(cx);
                     cx.notify();
                 }
@@ -1950,7 +1976,10 @@ impl WorkshopController {
             &min_posts_input,
             window,
             |this: &mut Self, input, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
                     let raw = input.read(cx).value().to_string();
                     if raw.trim().is_empty() {
                         this.filter.min_post_count = 0;
@@ -2010,7 +2039,11 @@ impl WorkshopController {
         subs.push(cx.subscribe_in(
             &batch_preset_select,
             window,
-            |this: &mut Self, _, ev: &SelectEvent<SearchableVec<PresetSelectOption>>, _window, cx| {
+            |this: &mut Self,
+             _,
+             ev: &SelectEvent<SearchableVec<PresetSelectOption>>,
+             _window,
+             cx| {
                 let SelectEvent::Confirm(val) = ev;
                 let next = val.clone().unwrap_or_else(|| "default".to_string());
                 this.pipeline.preset_name = next;
@@ -2113,10 +2146,7 @@ impl WorkshopController {
         cx.notify();
     }
 
-    pub fn set_send_to_taxonomy_handler(
-        &mut self,
-        cb: Rc<dyn Fn(Vec<String>, &mut Window, &mut App) + 'static>,
-    ) {
+    pub fn set_send_to_taxonomy_handler(&mut self, cb: SendToTaxonomyCallback) {
         self.on_send_to_taxonomy = Some(cb);
     }
 
@@ -2139,10 +2169,7 @@ impl WorkshopController {
             if let Some(img) = normalized.iter().find(|p| is_image_file_path(p)) {
                 let norm_str = normalize_path(&img.to_string_lossy());
                 self.comparison_path = Some(norm_str.clone());
-                let name = img
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("image");
+                let name = img.file_name().and_then(|n| n.to_str()).unwrap_or("image");
                 self.emit_toast(
                     format!("Cleaning base image: {name}"),
                     ToastLevel::Success,
@@ -2203,8 +2230,11 @@ impl WorkshopController {
                     .into_iter()
                     .map(|img| normalize_path(&img.path))
                     .collect();
-                let current_norm: Vec<String> =
-                    this.target_paths.iter().map(|p| normalize_path(p)).collect();
+                let current_norm: Vec<String> = this
+                    .target_paths
+                    .iter()
+                    .map(|p| normalize_path(p))
+                    .collect();
                 let before = current_norm.len();
                 let merged = unique_merge(&current_norm, &new_paths);
                 let added = merged.len().saturating_sub(before);
@@ -2232,12 +2262,15 @@ impl WorkshopController {
         let eff_sim = compute_effective_similarity(self.filter.preserve_order, self.threshold);
         self.similarity_slider
             .update(cx, |s, cx| s.set_value(eff_sim, window, cx));
-        self.max_words_input
-            .update(cx, |s, cx| s.set_value(self.filter.max_words.to_string(), window, cx));
-        self.min_tags_input
-            .update(cx, |s, cx| s.set_value(self.filter.min_tags.to_string(), window, cx));
-        self.max_depth_input
-            .update(cx, |s, cx| s.set_value(self.filter.max_depth.to_string(), window, cx));
+        self.max_words_input.update(cx, |s, cx| {
+            s.set_value(self.filter.max_words.to_string(), window, cx)
+        });
+        self.min_tags_input.update(cx, |s, cx| {
+            s.set_value(self.filter.min_tags.to_string(), window, cx)
+        });
+        self.max_depth_input.update(cx, |s, cx| {
+            s.set_value(self.filter.max_depth.to_string(), window, cx)
+        });
         self.min_posts_input.update(cx, |s, cx| {
             s.set_value(self.filter.min_post_count.to_string(), window, cx)
         });
@@ -2249,27 +2282,51 @@ impl WorkshopController {
     }
 
     pub fn has_focused_custom_input(&self, window: &Window, cx: &App) -> (bool, bool) {
-        let mut focused = self.text_prompts_input.read(cx).focus_handle(cx).is_focused(window)
+        let mut focused = self
+            .text_prompts_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
             || self
                 .cleaning_base_text_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
-            || self.max_words_input.read(cx).focus_handle(cx).is_focused(window)
-            || self.min_tags_input.read(cx).focus_handle(cx).is_focused(window)
-            || self.max_depth_input.read(cx).focus_handle(cx).is_focused(window)
+            || self
+                .max_words_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .min_tags_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .max_depth_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
             || self
                 .simple_exclusions_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
-            || self.min_posts_input.read(cx).focus_handle(cx).is_focused(window)
+            || self
+                .min_posts_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
             || self
                 .exclusion_search_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
-            || self.manual_tag_input.read(cx).focus_handle(cx).is_focused(window)
+            || self
+                .manual_tag_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
             || (self.merge_modal.open
                 && self
                     .merge_modal
@@ -2463,12 +2520,7 @@ impl WorkshopController {
 
     fn import_from_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.viewer_images.is_empty() {
-            self.emit_toast(
-                "No images loaded in viewer",
-                ToastLevel::Info,
-                window,
-                cx,
-            );
+            self.emit_toast("No images loaded in viewer", ToastLevel::Info, window, cx);
             return;
         }
         let incoming: Vec<String> = self
@@ -2476,13 +2528,20 @@ impl WorkshopController {
             .iter()
             .map(|img| normalize_path(&img.path))
             .collect();
-        let current_norm: Vec<String> = self.target_paths.iter().map(|p| normalize_path(p)).collect();
+        let current_norm: Vec<String> = self
+            .target_paths
+            .iter()
+            .map(|p| normalize_path(p))
+            .collect();
         let merged = unique_merge(&current_norm, &incoming);
         let added = merged.len().saturating_sub(current_norm.len());
         self.target_paths = merged;
         self.input_tab = InputTab::Images;
         self.emit_toast(
-            format!("Imported {} image(s) from viewer (+{added} new)", incoming.len()),
+            format!(
+                "Imported {} image(s) from viewer (+{added} new)",
+                incoming.len()
+            ),
             ToastLevel::Success,
             window,
             cx,
@@ -2515,10 +2574,15 @@ impl WorkshopController {
                 .spawn(async move { scanner::scan_paths_blocking(&db, raw_strs, recursive) })
                 .await;
             let _ = weak.update(async_cx, |this, cx| {
-                let incoming: Vec<String> =
-                    scanned.into_iter().map(|i| normalize_path(&i.path)).collect();
-                let current_norm: Vec<String> =
-                    this.target_paths.iter().map(|p| normalize_path(p)).collect();
+                let incoming: Vec<String> = scanned
+                    .into_iter()
+                    .map(|i| normalize_path(&i.path))
+                    .collect();
+                let current_norm: Vec<String> = this
+                    .target_paths
+                    .iter()
+                    .map(|p| normalize_path(p))
+                    .collect();
                 this.target_paths = unique_merge(&current_norm, &incoming);
                 this.input_tab = InputTab::Images;
                 cx.notify();
@@ -2543,10 +2607,15 @@ impl WorkshopController {
                 .spawn(async move { scanner::scan_paths_blocking(&db, raw_strs, recursive) })
                 .await;
             let _ = weak.update(async_cx, |this, cx| {
-                let incoming: Vec<String> =
-                    scanned.into_iter().map(|i| normalize_path(&i.path)).collect();
-                let current_norm: Vec<String> =
-                    this.target_paths.iter().map(|p| normalize_path(p)).collect();
+                let incoming: Vec<String> = scanned
+                    .into_iter()
+                    .map(|i| normalize_path(&i.path))
+                    .collect();
+                let current_norm: Vec<String> = this
+                    .target_paths
+                    .iter()
+                    .map(|p| normalize_path(p))
+                    .collect();
                 this.target_paths = unique_merge(&current_norm, &incoming);
                 this.input_tab = InputTab::Images;
                 cx.notify();
@@ -2819,20 +2888,18 @@ impl WorkshopController {
                                 .update(cx, |s, cx| s.set_tags(unique, cx));
 
                             let on_saved_ws = workshop_entity.clone();
-                            let on_saved: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> =
-                                Arc::new(move |window, cx| {
-                                    let _ = on_saved_ws.update(cx, |ws, cx| {
-                                        ws.sync_filter_from_settings(window, cx);
-                                    });
+                            let on_saved: TagRefinerCallback = Arc::new(move |window, cx| {
+                                let _ = on_saved_ws.update(cx, |ws, cx| {
+                                    ws.sync_filter_from_settings(window, cx);
                                 });
+                            });
                             let on_close_ws = workshop_entity.clone();
-                            let on_close: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> =
-                                Arc::new(move |_window, cx| {
-                                    let _ = on_close_ws.update(cx, |ws, cx| {
-                                        ws.tag_refiner = None;
-                                        cx.notify();
-                                    });
+                            let on_close: TagRefinerCallback = Arc::new(move |_window, cx| {
+                                let _ = on_close_ws.update(cx, |ws, cx| {
+                                    ws.tag_refiner = None;
+                                    cx.notify();
                                 });
+                            });
                             let core_r = Arc::clone(&this.core);
                             let sink_r = sink.clone();
                             let refiner = cx.new(|cx| {
@@ -3187,9 +3254,9 @@ impl WorkshopController {
             return;
         }
         let input = self.ordered_results.clone();
-        let bg = cx.background_executor().spawn(async move {
-            ops::expand_wildcards(&input, Some(EXPAND_PREVIEW_CAP + 1))
-        });
+        let bg = cx
+            .background_executor()
+            .spawn(async move { ops::expand_wildcards(&input, Some(EXPAND_PREVIEW_CAP + 1)) });
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
             let res = bg.await;
@@ -3239,7 +3306,9 @@ impl WorkshopController {
                 .await;
             let _ = async_cx.update(|window, cx| {
                 let _ = weak.update(cx, |this, cx| match res {
-                    Ok(()) => this.emit_toast("Exported wildcards", ToastLevel::Success, window, cx),
+                    Ok(()) => {
+                        this.emit_toast("Exported wildcards", ToastLevel::Success, window, cx)
+                    }
                     Err(err) => this.emit_toast(err, ToastLevel::Error, window, cx),
                 });
             });
@@ -3311,12 +3380,7 @@ impl WorkshopController {
         cx.notify();
     }
 
-    fn pick_batch_folder(
-        &mut self,
-        is_source: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn pick_batch_folder(&mut self, is_source: bool, window: &mut Window, cx: &mut Context<Self>) {
         let title = if is_source {
             "Select Batch Source Folder"
         } else {
@@ -3811,10 +3875,9 @@ impl WorkshopController {
                                 theme::TEXT_MUTED
                             }))
                             .truncate()
-                            .child(
-                                base_label
-                                    .unwrap_or_else(|| "Drop base image here, or Pick Base…".to_string()),
-                            ),
+                            .child(base_label.unwrap_or_else(|| {
+                                "Drop base image here, or Pick Base…".to_string()
+                            })),
                     )
                     .child(
                         Button::new("ws-pick-base")
@@ -3826,7 +3889,8 @@ impl WorkshopController {
                             })),
                     )
                     .when(
-                        self.comparison_path.is_some() || !self.comparison_text_raw.trim().is_empty(),
+                        self.comparison_path.is_some()
+                            || !self.comparison_text_raw.trim().is_empty(),
                         |el| {
                             el.child(
                                 Button::new("ws-clear-base")
@@ -3880,9 +3944,9 @@ impl WorkshopController {
                                         .child("Similarity"),
                                 )
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .child(Slider::new(&self.similarity_slider).disabled(preserve)),
+                                    div().flex_1().child(
+                                        Slider::new(&self.similarity_slider).disabled(preserve),
+                                    ),
                                 )
                                 .child(
                                     div()
@@ -3908,7 +3972,11 @@ impl WorkshopController {
                                         .text_color(rgb(theme::TEXT_SECONDARY))
                                         .child("Max words"),
                                 )
-                                .child(div().w(px(52.)).child(Input::new(&self.max_words_input).small())),
+                                .child(
+                                    div()
+                                        .w(px(52.))
+                                        .child(Input::new(&self.max_words_input).small()),
+                                ),
                         )
                         .child(
                             div()
@@ -3921,7 +3989,11 @@ impl WorkshopController {
                                         .text_color(rgb(theme::TEXT_SECONDARY))
                                         .child("Min tags"),
                                 )
-                                .child(div().w(px(52.)).child(Input::new(&self.min_tags_input).small())),
+                                .child(
+                                    div()
+                                        .w(px(52.))
+                                        .child(Input::new(&self.min_tags_input).small()),
+                                ),
                         )
                         .child(
                             div()
@@ -3934,7 +4006,11 @@ impl WorkshopController {
                                         .text_color(rgb(theme::TEXT_SECONDARY))
                                         .child("Max depth"),
                                 )
-                                .child(div().w(px(52.)).child(Input::new(&self.max_depth_input).small())),
+                                .child(
+                                    div()
+                                        .w(px(52.))
+                                        .child(Input::new(&self.max_depth_input).small()),
+                                ),
                         ),
                 )
             })
@@ -4109,7 +4185,10 @@ impl WorkshopController {
         let installed = self.dict_status.as_ref().is_some_and(|s| s.installed);
         let status_summary = match &self.dict_status {
             Some(s) if s.installed => {
-                format!("Installed ({} tags, {} aliases)", s.tag_count, s.alias_count)
+                format!(
+                    "Installed ({} tags, {} aliases)",
+                    s.tag_count, s.alias_count
+                )
             }
             _ => "Not installed — dictionary rules are inert".to_string(),
         };
@@ -4157,11 +4236,14 @@ impl WorkshopController {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(Icon::new(if self.show_tag_rules {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            }).xsmall())
+                            .child(
+                                Icon::new(if self.show_tag_rules {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .xsmall(),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -4244,34 +4326,39 @@ impl WorkshopController {
                                         .text_color(rgb(theme::TEXT_SECONDARY))
                                         .child("Categories"),
                                 )
-                                .children(self.rule_catalog.categories.iter().enumerate().map(|(ix, rule)| {
-                                    let active = self.filter.drop_categories.contains(&rule.id);
-                                    let cnt = cat_counts.get(rule.id.as_str()).copied().unwrap_or(0);
-                                    let id_clone = rule.id.clone();
-                                    Button::new(("ws-cat", ix))
-                                        .xsmall()
-                                        .with_variant(if active {
-                                            ButtonVariant::Danger
-                                        } else {
-                                            ButtonVariant::Ghost
-                                        })
-                                        .label(format!("{} ({cnt})", rule.label))
-                                        .tooltip(rule.hint.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(pos) = this
-                                                .filter
-                                                .drop_categories
-                                                .iter()
-                                                .position(|x| x == &id_clone)
-                                            {
-                                                this.filter.drop_categories.remove(pos);
+                                .children(self.rule_catalog.categories.iter().enumerate().map(
+                                    |(ix, rule)| {
+                                        let active = self.filter.drop_categories.contains(&rule.id);
+                                        let cnt =
+                                            cat_counts.get(rule.id.as_str()).copied().unwrap_or(0);
+                                        let id_clone = rule.id.clone();
+                                        Button::new(("ws-cat", ix))
+                                            .xsmall()
+                                            .with_variant(if active {
+                                                ButtonVariant::Danger
                                             } else {
-                                                this.filter.drop_categories.push(id_clone.clone());
-                                            }
-                                            this.schedule_persist_workshop(cx);
-                                            cx.notify();
-                                        }))
-                                })),
+                                                ButtonVariant::Ghost
+                                            })
+                                            .label(format!("{} ({cnt})", rule.label))
+                                            .tooltip(rule.hint.clone())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(pos) = this
+                                                    .filter
+                                                    .drop_categories
+                                                    .iter()
+                                                    .position(|x| x == &id_clone)
+                                                {
+                                                    this.filter.drop_categories.remove(pos);
+                                                } else {
+                                                    this.filter
+                                                        .drop_categories
+                                                        .push(id_clone.clone());
+                                                }
+                                                this.schedule_persist_workshop(cx);
+                                                cx.notify();
+                                            }))
+                                    },
+                                )),
                         )
                         // Identity groups
                         .child(
@@ -4287,34 +4374,41 @@ impl WorkshopController {
                                         .text_color(rgb(theme::TEXT_SECONDARY))
                                         .child("Identity"),
                                 )
-                                .children(self.rule_catalog.identity_groups.iter().enumerate().map(|(ix, rule)| {
-                                    let active = self.filter.identity_groups.contains(&rule.id);
-                                    let cnt = id_counts.get(&rule.id).copied().unwrap_or(0);
-                                    let id_clone = rule.id.clone();
-                                    Button::new(("ws-id", ix))
-                                        .xsmall()
-                                        .with_variant(if active {
-                                            ButtonVariant::Danger
-                                        } else {
-                                            ButtonVariant::Ghost
-                                        })
-                                        .label(format!("{} ({cnt})", rule.label))
-                                        .tooltip(rule.hint.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(pos) = this
-                                                .filter
-                                                .identity_groups
-                                                .iter()
-                                                .position(|x| x == &id_clone)
-                                            {
-                                                this.filter.identity_groups.remove(pos);
-                                            } else {
-                                                this.filter.identity_groups.push(id_clone.clone());
-                                            }
-                                            this.schedule_persist_workshop(cx);
-                                            cx.notify();
-                                        }))
-                                })),
+                                .children(
+                                    self.rule_catalog.identity_groups.iter().enumerate().map(
+                                        |(ix, rule)| {
+                                            let active =
+                                                self.filter.identity_groups.contains(&rule.id);
+                                            let cnt = id_counts.get(&rule.id).copied().unwrap_or(0);
+                                            let id_clone = rule.id.clone();
+                                            Button::new(("ws-id", ix))
+                                                .xsmall()
+                                                .with_variant(if active {
+                                                    ButtonVariant::Danger
+                                                } else {
+                                                    ButtonVariant::Ghost
+                                                })
+                                                .label(format!("{} ({cnt})", rule.label))
+                                                .tooltip(rule.hint.clone())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(pos) = this
+                                                        .filter
+                                                        .identity_groups
+                                                        .iter()
+                                                        .position(|x| x == &id_clone)
+                                                    {
+                                                        this.filter.identity_groups.remove(pos);
+                                                    } else {
+                                                        this.filter
+                                                            .identity_groups
+                                                            .push(id_clone.clone());
+                                                    }
+                                                    this.schedule_persist_workshop(cx);
+                                                    cx.notify();
+                                                }))
+                                        },
+                                    ),
+                                ),
                         )
                         // Abstract facets (collapsible sub-section)
                         .child(
@@ -4370,34 +4464,57 @@ impl WorkshopController {
                                             .flex_wrap()
                                             .items_center()
                                             .gap_1()
-                                            .children(self.rule_catalog.facets.iter().enumerate().map(|(ix, rule)| {
-                                                let active = self.filter.abstract_facets.contains(&rule.id);
-                                                let cnt = facet_counts.get(&rule.id).copied().unwrap_or(0);
-                                                let id_clone = rule.id.clone();
-                                                Button::new(("ws-facet", ix))
-                                                    .xsmall()
-                                                    .with_variant(if active {
-                                                        ButtonVariant::Primary
-                                                    } else {
-                                                        ButtonVariant::Ghost
-                                                    })
-                                                    .label(format!("{} ({cnt})", rule.label))
-                                                    .tooltip(rule.hint.clone())
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(pos) = this
+                                            .children(
+                                                self.rule_catalog.facets.iter().enumerate().map(
+                                                    |(ix, rule)| {
+                                                        let active = self
                                                             .filter
                                                             .abstract_facets
-                                                            .iter()
-                                                            .position(|x| x == &id_clone)
-                                                        {
-                                                            this.filter.abstract_facets.remove(pos);
-                                                        } else {
-                                                            this.filter.abstract_facets.push(id_clone.clone());
-                                                        }
-                                                        this.schedule_persist_workshop(cx);
-                                                        cx.notify();
-                                                    }))
-                                            })),
+                                                            .contains(&rule.id);
+                                                        let cnt = facet_counts
+                                                            .get(&rule.id)
+                                                            .copied()
+                                                            .unwrap_or(0);
+                                                        let id_clone = rule.id.clone();
+                                                        Button::new(("ws-facet", ix))
+                                                            .xsmall()
+                                                            .with_variant(if active {
+                                                                ButtonVariant::Primary
+                                                            } else {
+                                                                ButtonVariant::Ghost
+                                                            })
+                                                            .label(format!(
+                                                                "{} ({cnt})",
+                                                                rule.label
+                                                            ))
+                                                            .tooltip(rule.hint.clone())
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    if let Some(pos) = this
+                                                                        .filter
+                                                                        .abstract_facets
+                                                                        .iter()
+                                                                        .position(|x| {
+                                                                            x == &id_clone
+                                                                        })
+                                                                    {
+                                                                        this.filter
+                                                                            .abstract_facets
+                                                                            .remove(pos);
+                                                                    } else {
+                                                                        this.filter
+                                                                            .abstract_facets
+                                                                            .push(id_clone.clone());
+                                                                    }
+                                                                    this.schedule_persist_workshop(
+                                                                        cx,
+                                                                    );
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                    },
+                                                ),
+                                            ),
                                     )
                                 }),
                         )
@@ -4414,7 +4531,11 @@ impl WorkshopController {
                                         .text_color(rgb(theme::TEXT_SECONDARY))
                                         .child("Min posts"),
                                 )
-                                .child(div().w(px(90.)).child(Input::new(&self.min_posts_input).small()))
+                                .child(
+                                    div()
+                                        .w(px(90.))
+                                        .child(Input::new(&self.min_posts_input).small()),
+                                )
                                 .child(
                                     div()
                                         .text_xs()
@@ -4466,11 +4587,14 @@ impl WorkshopController {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(Icon::new(if self.show_exclusions {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            }).xsmall())
+                            .child(
+                                Icon::new(if self.show_exclusions {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .xsmall(),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -4501,34 +4625,30 @@ impl WorkshopController {
                                 .items_center()
                                 .justify_between()
                                 .gap_1p5()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .children(FilterBucket::ALL.into_iter().map(|b| {
-                                            let selected = active_bucket == b;
-                                            let count = b.list(&self.filter).len();
-                                            let variant = if selected {
-                                                if b == FilterBucket::Exceptions {
-                                                    ButtonVariant::Primary
-                                                } else {
-                                                    ButtonVariant::Danger
-                                                }
+                                .child(div().flex().items_center().gap_1().children(
+                                    FilterBucket::ALL.into_iter().map(|b| {
+                                        let selected = active_bucket == b;
+                                        let count = b.list(&self.filter).len();
+                                        let variant = if selected {
+                                            if b == FilterBucket::Exceptions {
+                                                ButtonVariant::Primary
                                             } else {
-                                                ButtonVariant::Ghost
-                                            };
-                                            Button::new(("ws-bucket", b as usize))
-                                                .xsmall()
-                                                .with_variant(variant)
-                                                .label(format!("{} ({count})", b.label()))
-                                                .tooltip(b.hint())
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.active_filter_bucket = b;
-                                                    cx.notify();
-                                                }))
-                                        })),
-                                )
+                                                ButtonVariant::Danger
+                                            }
+                                        } else {
+                                            ButtonVariant::Ghost
+                                        };
+                                        Button::new(("ws-bucket", b as usize))
+                                            .xsmall()
+                                            .with_variant(variant)
+                                            .label(format!("{} ({count})", b.label()))
+                                            .tooltip(b.hint())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.active_filter_bucket = b;
+                                                cx.notify();
+                                            }))
+                                    }),
+                                ))
                                 .child(
                                     div()
                                         .flex()
@@ -4583,11 +4703,9 @@ impl WorkshopController {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .child(Input::new(&self.manual_tag_input).small().cleanable(true)),
-                                )
+                                .child(div().flex_1().child(
+                                    Input::new(&self.manual_tag_input).small().cleanable(true),
+                                ))
                                 .child(
                                     Button::new("ws-add-manual-tag")
                                         .xsmall()
@@ -4635,24 +4753,26 @@ impl WorkshopController {
                                             facts_snapshot.get(tag),
                                         )
                                     })
-                                    .on_toggle(move |tag, _window, cx| {
-                                        let tag_owned = tag.to_string();
-                                        let _ = workshop_entity.update(cx, |this, cx| {
-                                            let norm = normalize_tag(&tag_owned);
-                                            let list = this
-                                                .active_filter_bucket
-                                                .list_mut(&mut this.filter);
-                                            if let Some(pos) = list.iter().position(|t| {
-                                                t == &tag_owned || normalize_tag(t) == norm
-                                            }) {
-                                                list.remove(pos);
-                                            } else {
-                                                list.push(tag_owned);
-                                            }
-                                            this.schedule_persist_workshop(cx);
-                                            cx.notify();
-                                        });
-                                    }),
+                                    .on_toggle(
+                                        move |tag, _window, cx| {
+                                            let tag_owned = tag.to_string();
+                                            let _ = workshop_entity.update(cx, |this, cx| {
+                                                let norm = normalize_tag(&tag_owned);
+                                                let list = this
+                                                    .active_filter_bucket
+                                                    .list_mut(&mut this.filter);
+                                                if let Some(pos) = list.iter().position(|t| {
+                                                    t == &tag_owned || normalize_tag(t) == norm
+                                                }) {
+                                                    list.remove(pos);
+                                                } else {
+                                                    list.push(tag_owned);
+                                                }
+                                                this.schedule_persist_workshop(cx);
+                                                cx.notify();
+                                            });
+                                        },
+                                    ),
                                 ),
                         ),
                 )
@@ -4706,12 +4826,10 @@ impl WorkshopController {
                                 .items_center()
                                 .gap_2()
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .child(
-                                            Progress::new("ws-gen-progress")
-                                                .value(self.gen_progress as f32),
-                                        ),
+                                    div().flex_1().child(
+                                        Progress::new("ws-gen-progress")
+                                            .value(self.gen_progress as f32),
+                                    ),
                                 )
                                 .child(
                                     div()
@@ -4811,27 +4929,37 @@ impl WorkshopController {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .children([
-                                        ("source", "Source"),
-                                        ("similarity", "Similar"),
-                                        ("random", "Random"),
-                                    ].into_iter().enumerate().map(|(ix, (id, label))| {
-                                        let active = order == id || (id == "source" && order != "similarity" && order != "random");
-                                        Button::new(("ws-order", ix))
-                                            .xsmall()
-                                            .with_variant(if active {
-                                                ButtonVariant::Primary
-                                            } else {
-                                                ButtonVariant::Ghost
-                                            })
-                                            .label(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.filter.result_order = id.to_string();
-                                                this.recompute_ordered_results();
-                                                this.schedule_persist_workshop(cx);
-                                                cx.notify();
-                                            }))
-                                    }))
+                                    .children(
+                                        [
+                                            ("source", "Source"),
+                                            ("similarity", "Similar"),
+                                            ("random", "Random"),
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(
+                                            |(ix, (id, label))| {
+                                                let active = order == id
+                                                    || (id == "source"
+                                                        && order != "similarity"
+                                                        && order != "random");
+                                                Button::new(("ws-order", ix))
+                                                    .xsmall()
+                                                    .with_variant(if active {
+                                                        ButtonVariant::Primary
+                                                    } else {
+                                                        ButtonVariant::Ghost
+                                                    })
+                                                    .label(label)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.filter.result_order = id.to_string();
+                                                        this.recompute_ordered_results();
+                                                        this.schedule_persist_workshop(cx);
+                                                        cx.notify();
+                                                    }))
+                                            },
+                                        ),
+                                    )
                                     .when(order == "random", |el| {
                                         el.child(
                                             Button::new("ws-order-reroll")
@@ -4900,66 +5028,64 @@ impl WorkshopController {
                         )
                     }),
             )
-            .child(
-                div().flex_1().min_h_0().p_2().child(if count == 0 {
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child("Generate wildcards to see results here")
-                        .into_any_element()
-                } else {
-                    uniform_list(
-                        "ws-results-list",
-                        count,
-                        cx.processor(|this, range: Range<usize>, _window, _cx| {
-                            range
-                                .filter_map(|ix| {
-                                    let line = this.ordered_results.get(ix)?.clone();
-                                    Some(
-                                        div()
-                                            .id(("ws-res-row", ix))
-                                            .w_full()
-                                            .min_h(px(28.))
-                                            .px_2()
-                                            .py_1()
-                                            .mb_1()
-                                            .flex()
-                                            .items_start()
-                                            .gap_2()
-                                            .rounded_md()
-                                            .bg(rgb(theme::SOLID_CARD))
-                                            .border_1()
-                                            .border_color(rgba(theme::BORDER_SUBTLE))
-                                            .child(
-                                                div()
-                                                    .w(px(28.))
-                                                    .flex_shrink_0()
-                                                    .text_xs()
-                                                    .text_color(rgb(theme::TEXT_MUTED))
-                                                    .child(format!("{}", ix + 1)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_xs()
-                                                    .text_color(rgb(theme::TEXT_PRIMARY))
-                                                    .child(line),
-                                            ),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                        }),
-                    )
-                    .track_scroll(&self.results_scroll_handle)
+            .child(div().flex_1().min_h_0().p_2().child(if count == 0 {
+                div()
                     .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Generate wildcards to see results here")
                     .into_any_element()
-                }),
-            )
+            } else {
+                uniform_list(
+                    "ws-results-list",
+                    count,
+                    cx.processor(|this, range: Range<usize>, _window, _cx| {
+                        range
+                            .filter_map(|ix| {
+                                let line = this.ordered_results.get(ix)?.clone();
+                                Some(
+                                    div()
+                                        .id(("ws-res-row", ix))
+                                        .w_full()
+                                        .min_h(px(28.))
+                                        .px_2()
+                                        .py_1()
+                                        .mb_1()
+                                        .flex()
+                                        .items_start()
+                                        .gap_2()
+                                        .rounded_md()
+                                        .bg(rgb(theme::SOLID_CARD))
+                                        .border_1()
+                                        .border_color(rgba(theme::BORDER_SUBTLE))
+                                        .child(
+                                            div()
+                                                .w(px(28.))
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .child(format!("{}", ix + 1)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                                .child(line),
+                                        ),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.results_scroll_handle)
+                .size_full()
+                .into_any_element()
+            }))
     }
 
     fn render_batch_mode(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5463,24 +5589,22 @@ impl WorkshopController {
                                     .items_center()
                                     .justify_between()
                                     .gap_2()
-                                    .child(
-                                        div().flex().items_center().gap_1().children(
-                                            FilterBucket::ALL.into_iter().map(|b| {
-                                                Button::new(("merge-target", b as usize))
-                                                    .xsmall()
-                                                    .with_variant(if target == b {
-                                                        ButtonVariant::Primary
-                                                    } else {
-                                                        ButtonVariant::Ghost
-                                                    })
-                                                    .label(b.label())
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.merge_modal.target = b;
-                                                        cx.notify();
-                                                    }))
-                                            }),
-                                        ),
-                                    )
+                                    .child(div().flex().items_center().gap_1().children(
+                                        FilterBucket::ALL.into_iter().map(|b| {
+                                            Button::new(("merge-target", b as usize))
+                                                .xsmall()
+                                                .with_variant(if target == b {
+                                                    ButtonVariant::Primary
+                                                } else {
+                                                    ButtonVariant::Ghost
+                                                })
+                                                .label(b.label())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.merge_modal.target = b;
+                                                    cx.notify();
+                                                }))
+                                        }),
+                                    ))
                                     .child(
                                         Button::new("merge-pick-txt")
                                             .xsmall()
@@ -5648,16 +5772,18 @@ impl WorkshopController {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .children(self.expand_modal.lines.iter().enumerate().map(|(i, line)| {
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .bg(rgb(theme::SOLID_CARD))
-                                    .text_xs()
-                                    .text_color(rgb(theme::TEXT_PRIMARY))
-                                    .child(format!("{}. {line}", i + 1))
-                            })),
+                            .children(self.expand_modal.lines.iter().enumerate().map(
+                                |(i, line)| {
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .bg(rgb(theme::SOLID_CARD))
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                        .child(format!("{}. {line}", i + 1))
+                                },
+                            )),
                     ),
             )
     }
@@ -5689,13 +5815,21 @@ impl Render for WorkshopController {
                     .overflow_hidden()
                     .child(self.render_input_rail(cx))
                     .child(self.render_center_rail(cx))
-                    .when(self.results_open, |el| el.child(self.render_results_rail(cx)))
+                    .when(self.results_open, |el| {
+                        el.child(self.render_results_rail(cx))
+                    })
                     .into_any_element(),
                 WorkshopMode::Batch => self.render_batch_mode(cx).into_any_element(),
             })
-            .when(self.expand_modal.open, |el| el.child(self.render_expand_modal(cx)))
-            .when(self.merge_modal.open, |el| el.child(self.render_merge_modal(cx)))
-            .when_some(self.tag_refiner.as_ref(), |el, refiner| el.child(refiner.clone()))
+            .when(self.expand_modal.open, |el| {
+                el.child(self.render_expand_modal(cx))
+            })
+            .when(self.merge_modal.open, |el| {
+                el.child(self.render_merge_modal(cx))
+            })
+            .when_some(self.tag_refiner.as_ref(), |el, refiner| {
+                el.child(refiner.clone())
+            })
     }
 }
 
@@ -5873,13 +6007,17 @@ mod tests {
         let core_clone = Arc::clone(&core);
         let rt_clone = Arc::clone(&tokio_rt);
         let wh = cx.open_window(size(px(1100.), px(760.)), move |window, cx| {
-            let ws = cx.new(|cx| WorkshopController::new(core_clone, rt_clone, test_sink(), window, cx));
+            let ws =
+                cx.new(|cx| WorkshopController::new(core_clone, rt_clone, test_sink(), window, cx));
             Harness { ws }
         });
         let mut vcx = VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
 
-        let ws = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.ws.clone());
+        let ws = wh
+            .root(&mut vcx)
+            .unwrap()
+            .read_with(&vcx, |h, _| h.ws.clone());
         ws.update(&mut vcx, |ctrl, cx| {
             ctrl.threshold = 0.65;
             assert!(!ctrl.filter.preserve_order);
@@ -5918,7 +6056,8 @@ mod tests {
             .save(&target_b)
             .unwrap();
 
-        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
 
         struct Harness {
@@ -5937,7 +6076,10 @@ mod tests {
         let mut vcx = VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
 
-        let ws = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.ws.clone());
+        let ws = wh
+            .root(&mut vcx)
+            .unwrap()
+            .read_with(&vcx, |h, _| h.ws.clone());
 
         // Drop onto CleaningBase: sets comparison_path, leaves target_paths empty
         vcx.update(|window, cx| {
@@ -5982,7 +6124,7 @@ mod tests {
         let core = Arc::new(CoreServices::init_in_dir(dir.path().to_path_buf(), false).unwrap());
         let saved_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let saved_count_cb = Arc::clone(&saved_count);
-        let on_saved: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> = Arc::new(move |_, _| {
+        let on_saved: TagRefinerCallback = Arc::new(move |_, _| {
             saved_count_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         });
 
@@ -6022,7 +6164,10 @@ mod tests {
         // Cycle "blonde hair": Unassigned -> Exact -> Partial -> Exceptions -> Unassigned
         vcx.update(|window, cx| {
             refiner.update(cx, |r, cx| {
-                assert_eq!(r.bucket_for_tag("blonde hair").0, TagRefinerBucket::Unassigned);
+                assert_eq!(
+                    r.bucket_for_tag("blonde hair").0,
+                    TagRefinerBucket::Unassigned
+                );
                 r.cycle_tag_bucket("blonde hair", Some(window), cx);
                 assert_eq!(r.bucket_for_tag("blonde hair").0, TagRefinerBucket::Exact);
                 timestamps.push(core.settings.get().workshop.filter_saved_at);
@@ -6032,7 +6177,8 @@ mod tests {
                 timestamps.push(core.settings.get().workshop.filter_saved_at);
 
                 // Edit partial stem
-                r.editing_partial_tag = Some(("blonde hair".to_string(), "blonde hair".to_string()));
+                r.editing_partial_tag =
+                    Some(("blonde hair".to_string(), "blonde hair".to_string()));
                 r.commit_partial_stem_edit("blonde_", Some(window), cx);
                 assert!(core
                     .settings
@@ -6055,7 +6201,10 @@ mod tests {
         assert_eq!(saved_count.load(std::sync::atomic::Ordering::SeqCst), 4);
         assert!(timestamps[0] > 0);
         for w in timestamps.windows(2) {
-            assert!(w[1] > w[0], "filterSavedAt must strictly advance: {timestamps:?}");
+            assert!(
+                w[1] > w[0],
+                "filterSavedAt must strictly advance: {timestamps:?}"
+            );
         }
     }
 
@@ -6203,7 +6352,8 @@ mod tests {
             .save(&img_path)
             .unwrap();
 
-        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
 
         struct Harness {
@@ -6222,7 +6372,10 @@ mod tests {
         let mut vcx = VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
 
-        let ws = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.ws.clone());
+        let ws = wh
+            .root(&mut vcx)
+            .unwrap()
+            .read_with(&vcx, |h, _| h.ws.clone());
         ws.read_with(&vcx, |ctrl, _| assert!(!ctrl.has_open_modal()));
 
         // 1. MergeFilterModal open -> has_open_modal() is true and drop is ignored
@@ -6278,7 +6431,8 @@ mod tests {
     fn workshop_numeric_inputs_reject_invalid_and_revert_on_blur(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let app_dir = tempdir().unwrap();
-        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
 
         struct Harness {
@@ -6297,7 +6451,10 @@ mod tests {
         let mut vcx = VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
 
-        let ws = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.ws.clone());
+        let ws = wh
+            .root(&mut vcx)
+            .unwrap()
+            .read_with(&vcx, |h, _| h.ws.clone());
         let (orig_words, orig_min, orig_depth, mw_in, mt_in, md_in) =
             ws.read_with(&vcx, |ctrl, _| {
                 (
@@ -6334,9 +6491,18 @@ mod tests {
                 assert_eq!(ctrl.filter.max_words, orig_words);
                 assert_eq!(ctrl.filter.min_tags, orig_min);
                 assert_eq!(ctrl.filter.max_depth, orig_depth);
-                assert_eq!(ctrl.max_words_input.read(cx).value().as_ref(), orig_words.to_string());
-                assert_eq!(ctrl.min_tags_input.read(cx).value().as_ref(), orig_min.to_string());
-                assert_eq!(ctrl.max_depth_input.read(cx).value().as_ref(), orig_depth.to_string());
+                assert_eq!(
+                    ctrl.max_words_input.read(cx).value().as_ref(),
+                    orig_words.to_string()
+                );
+                assert_eq!(
+                    ctrl.min_tags_input.read(cx).value().as_ref(),
+                    orig_min.to_string()
+                );
+                assert_eq!(
+                    ctrl.max_depth_input.read(cx).value().as_ref(),
+                    orig_depth.to_string()
+                );
             });
         }
 
@@ -6400,7 +6566,8 @@ mod tests {
         std::fs::write(tags_dir.join("danbooru.csv"), csv).unwrap();
         tagdict::clear_cache();
 
-        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
 
         struct Harness {
@@ -6419,7 +6586,10 @@ mod tests {
         let mut vcx = VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
 
-        let ws = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.ws.clone());
+        let ws = wh
+            .root(&mut vcx)
+            .unwrap()
+            .read_with(&vcx, |h, _| h.ws.clone());
         vcx.update(|window, cx| {
             ws.update(cx, |ctrl, cx| {
                 ctrl.filter.drop_categories = vec!["character".to_string()];
@@ -6430,10 +6600,8 @@ mod tests {
                     "custom_keep_exact".to_string(),
                 ];
                 ctrl.filter.exceptions = vec!["hoshino (blue archive)".to_string()];
-                ctrl.filter.partial_match = vec![
-                    "blonde hair".to_string(),
-                    "watermark".to_string(),
-                ];
+                ctrl.filter.partial_match =
+                    vec!["blonde hair".to_string(), "watermark".to_string()];
                 ctrl.prune_covered_entries(window, cx);
             });
         });
@@ -6441,18 +6609,28 @@ mod tests {
 
         ws.read_with(&vcx, |ctrl, _| {
             assert!(
-                !ctrl.filter.exact_match.contains(&"aris (blue archive)".to_string()),
+                !ctrl
+                    .filter
+                    .exact_match
+                    .contains(&"aris (blue archive)".to_string()),
                 "rule-covered exact_match entry should be pruned"
             );
             assert!(
-                ctrl.filter.exact_match.contains(&"hoshino (blue archive)".to_string()),
+                ctrl.filter
+                    .exact_match
+                    .contains(&"hoshino (blue archive)".to_string()),
                 "exception-protected entry must not be pruned"
             );
             assert!(
-                ctrl.filter.exact_match.contains(&"custom_keep_exact".to_string()),
+                ctrl.filter
+                    .exact_match
+                    .contains(&"custom_keep_exact".to_string()),
                 "uncovered exact_match entry must be preserved"
             );
-            assert!(ctrl.filter.partial_match.contains(&"blonde hair".to_string()));
+            assert!(ctrl
+                .filter
+                .partial_match
+                .contains(&"blonde hair".to_string()));
             assert!(ctrl.filter.partial_match.contains(&"watermark".to_string()));
         });
         tagdict::clear_cache();

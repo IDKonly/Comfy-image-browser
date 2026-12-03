@@ -55,7 +55,7 @@ pub fn local_subfolders(dir: &Path) -> Vec<FolderNode> {
             }
         })
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -204,7 +204,11 @@ mod tests {
     fn drives_include_the_system_drive() {
         let d = drives();
         #[cfg(windows)]
-        assert!(d.iter().any(|n| n.path.eq_ignore_ascii_case("C:/")), "{:?}", d);
+        assert!(
+            d.iter().any(|n| n.path.eq_ignore_ascii_case("C:/")),
+            "{:?}",
+            d
+        );
         #[cfg(not(windows))]
         assert!(d.iter().any(|n| n.path == "/"), "{:?}", d);
     }
@@ -223,7 +227,10 @@ mod tests {
             },
         );
         let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_secs(2), "probe hung for {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "probe hung for {elapsed:?}"
+        );
         assert_eq!(res, vec![(0, "fast".to_string())]);
     }
 }

@@ -216,7 +216,7 @@ mod tests {
             .into_iter()
             .map(|t| normalize_tag(&t))
             .collect();
-        let rebuilt: std::collections::HashSet<String> = split_prompt_tags(&rebuild(&d))
+        let rebuilt: std::collections::HashSet<String> = split_prompt_tags(rebuild(&d))
             .into_iter()
             .map(|t| normalize_tag(&t))
             .collect();
@@ -251,7 +251,11 @@ mod tests {
 
     #[test]
     fn every_placed_tag_is_counted_by_exactly_one_stage() {
-        for line in [PROMPT, "", "1girl, 1girl, blonde_hair, blonde hair, <lora:x:1>"] {
+        for line in [
+            PROMPT,
+            "",
+            "1girl, 1girl, blonde_hair, blonde hair, <lora:x:1>",
+        ] {
             let d = decompose_line(line, None);
             let mut sources = SourceCounts::default();
             for placed in d.placed() {

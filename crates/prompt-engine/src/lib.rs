@@ -52,6 +52,9 @@ mod tests {
 
     #[test]
     fn links_comfy_core_helpers() {
-        assert_eq!(normalize_path(r"D:\prompts\test.txt"), "D:/prompts/test.txt");
+        assert_eq!(
+            normalize_path(r"D:\prompts\test.txt"),
+            "D:/prompts/test.txt"
+        );
     }
 }

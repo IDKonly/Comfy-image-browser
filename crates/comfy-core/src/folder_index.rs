@@ -35,7 +35,11 @@ pub fn index_folder_impl(
     let root_str = normalize_folder_scope(&root.to_string_lossy());
     let known_ci: HashMap<String, (u64, u64)> = {
         db_state
-            .read(|db| Ok(db.get_folder_stats(&root_str, recursive).unwrap_or_default()))
+            .read(|db| {
+                Ok(db
+                    .get_folder_stats(&root_str, recursive)
+                    .unwrap_or_default())
+            })
             .map_err(|_| "The library database is not open".to_string())?
             .into_iter()
             .map(|(k, v)| (normalize_path(&k).to_lowercase(), v))
@@ -193,11 +197,7 @@ mod tests {
 
             let raw_len: i64 = conn
                 .conn
-                .query_row(
-                    "SELECT COUNT(*) FROM image_raw",
-                    [],
-                    |r| r.get(0),
-                )
+                .query_row("SELECT COUNT(*) FROM image_raw", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
             assert_eq!(raw_len, 1);
 
@@ -211,7 +211,9 @@ mod tests {
                 .map_err(|e| e.to_string())?;
             assert_eq!(tag_hit, 1);
 
-            let fts_hits = conn.search(&normalize_folder_scope(&dir.to_string_lossy()), "sunset").map_err(|e| e.to_string())?;
+            let fts_hits = conn
+                .search(&normalize_folder_scope(&dir.to_string_lossy()), "sunset")
+                .map_err(|e| e.to_string())?;
             assert_eq!(fts_hits.len(), 1);
             Ok(())
         })

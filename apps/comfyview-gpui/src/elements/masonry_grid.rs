@@ -9,8 +9,8 @@ use gpui_kit::{
     fill, point, px, quad, relative, rgb, rgba, size, App, BorderStyle, Bounds, Corners,
     CursorStyle, Edges, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId,
     InteractiveElement, Interactivity, LayoutId, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Overflow, Pixels, Point, Rgba, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window,
+    MouseMoveEvent, Overflow, Pixels, Point, Rgba, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window,
 };
 
 use crate::elements::paint_badge;
@@ -24,8 +24,7 @@ pub enum TileQuickAction {
 
 type TileMissHandler = Rc<dyn Fn(usize, &MasonryItem, TextureKey, &mut Window, &mut App)>;
 type TileClickHandler = Rc<dyn Fn(usize, usize, Modifiers, &mut Window, &mut App)>;
-type TileContextMenuHandler =
-    Rc<dyn Fn(usize, &MasonryItem, Point<Pixels>, &mut Window, &mut App)>;
+type TileContextMenuHandler = Rc<dyn Fn(usize, &MasonryItem, Point<Pixels>, &mut Window, &mut App)>;
 type TileQuickActionHandler =
     Rc<dyn Fn(usize, &MasonryItem, TileQuickAction, &mut Window, &mut App)>;
 

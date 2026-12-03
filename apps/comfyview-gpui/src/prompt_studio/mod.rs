@@ -79,12 +79,10 @@ impl PromptStudioController {
                 cx,
             )
         });
-        let taxonomy = cx.new(|cx| {
-            TaxonomyController::new(Arc::clone(&core), Rc::clone(&sink), window, cx)
-        });
-        let recombiner = cx.new(|cx| {
-            RecombinerController::new(Arc::clone(&core), Rc::clone(&sink), window, cx)
-        });
+        let taxonomy =
+            cx.new(|cx| TaxonomyController::new(Arc::clone(&core), Rc::clone(&sink), window, cx));
+        let recombiner =
+            cx.new(|cx| RecombinerController::new(Arc::clone(&core), Rc::clone(&sink), window, cx));
         let ai_composer = cx.new(|cx| {
             AiComposerController::new(
                 Arc::clone(&core),
@@ -96,8 +94,7 @@ impl PromptStudioController {
             )
         });
 
-        let workshop_prompts_cache =
-            Arc::new(RwLock::new(workshop.read(cx).generated_prompts()));
+        let workshop_prompts_cache = Arc::new(RwLock::new(workshop.read(cx).generated_prompts()));
 
         // Wire Workshop -> Tag Taxonomy ("Send to Taxonomy") without re-entering
         // WorkshopController or PromptStudioController entity leases.
@@ -230,16 +227,20 @@ impl PromptStudioController {
 
     pub fn has_focused_custom_input(&self, window: &Window, cx: &App) -> (bool, bool) {
         match self.active_tab {
-            PromptStudioTab::Workshop => self.workshop.read(cx).has_focused_custom_input(window, cx),
+            PromptStudioTab::Workshop => {
+                self.workshop.read(cx).has_focused_custom_input(window, cx)
+            }
             PromptStudioTab::TagTaxonomy => {
                 self.taxonomy.read(cx).has_focused_custom_input(window, cx)
             }
-            PromptStudioTab::Recombiner => {
-                self.recombiner.read(cx).has_focused_custom_input(window, cx)
-            }
-            PromptStudioTab::AiComposer => {
-                self.ai_composer.read(cx).has_focused_custom_input(window, cx)
-            }
+            PromptStudioTab::Recombiner => self
+                .recombiner
+                .read(cx)
+                .has_focused_custom_input(window, cx),
+            PromptStudioTab::AiComposer => self
+                .ai_composer
+                .read(cx)
+                .has_focused_custom_input(window, cx),
         }
     }
 
@@ -344,13 +345,6 @@ impl Render for PromptStudioController {
             .flex_col()
             .bg(rgb(theme::SOLID_BASE))
             .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(body),
-            )
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
     }
 }

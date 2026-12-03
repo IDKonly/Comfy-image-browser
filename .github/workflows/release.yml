@@ -36,7 +36,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Bump version in apps/comfyview-gpui/Cargo.toml
+      - name: Bump version in apps/comfyview-gpui/Cargo.toml and Cargo.lock
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.version_update != 'none'
         env:
           BUMP_KIND: ${{ github.event.inputs.version_update }}
@@ -58,6 +58,16 @@ jobs:
           new_ver = f'{major}.{minor}.{patch}'
           updated = text[:m.start()] + f'version = \"{new_ver}\"' + text[m.end():]
           p.write_text(updated, encoding='utf-8')
+
+          lock_path = pathlib.Path('Cargo.lock')
+          lock_text = lock_path.read_text(encoding='utf-8')
+          lock_pat = re.compile(
+              r'(\[\[package\]\]\r?\nname = \"comfyview-gpui\"\r?\nversion = \")([^\"]+)(\")'
+          )
+          lock_updated, count = lock_pat.subn(rf'\g<1>{new_ver}\g<3>', lock_text, count=1)
+          assert count == 1, 'Could not update comfyview-gpui version in Cargo.lock'
+          lock_path.write_text(lock_updated, encoding='utf-8')
+
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f'NEW_VERSION={new_ver}\n')
           "
@@ -67,7 +77,7 @@ jobs:
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "chore: bump version to ${{ env.NEW_VERSION }}"
-          file_pattern: "apps/comfyview-gpui/Cargo.toml"
+          file_pattern: "apps/comfyview-gpui/Cargo.toml Cargo.lock"
           tagging_message: "v${{ env.NEW_VERSION }}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

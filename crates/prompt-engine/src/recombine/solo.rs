@@ -12,21 +12,61 @@ use std::collections::BTreeSet;
 
 /// Counts and pairings that put anyone else in the picture.
 pub const OTHERS: &[&str] = &[
-    "1boy", "2boys", "3boys", "4boys", "5boys", "6+boys", "multiple boys",
-    "2girls", "3girls", "4girls", "5girls", "6+girls", "multiple girls",
-    "hetero", "yuri", "yaoi", "couple", "group", "solo focus",
-    "faceless male", "male focus", "penis", "multiple penises",
-    "walk-in", "groping", "pov hands", "holding hands", "interlocked fingers", "headpat",
-    "princess carry", "piggyback",
+    "1boy",
+    "2boys",
+    "3boys",
+    "4boys",
+    "5boys",
+    "6+boys",
+    "multiple boys",
+    "2girls",
+    "3girls",
+    "4girls",
+    "5girls",
+    "6+girls",
+    "multiple girls",
+    "hetero",
+    "yuri",
+    "yaoi",
+    "couple",
+    "group",
+    "solo focus",
+    "faceless male",
+    "male focus",
+    "penis",
+    "multiple penises",
+    "walk-in",
+    "groping",
+    "pov hands",
+    "holding hands",
+    "interlocked fingers",
+    "headpat",
+    "princess carry",
+    "piggyback",
     // Not a person, but a second figure all the same: `1other` failed the solo judge in 95% of
     // the screening pictures that had it (conflict scan, 2026-10-05).
-    "1other", "2others", "3others", "multiple others",
+    "1other",
+    "2others",
+    "3others",
+    "multiple others",
 ];
 
 /// Phrases that describe part of someone else, wherever they sit in a tag.
 pub const PARTS: &[&str] = &[
-    "disembodied", "another's", "other's", "others'", "paizuri", "fellatio", "handjob", "footjob",
-    "cunnilingus", "irrumatio", "kissing", "imminent penetration", "cum on", "cum in",
+    "disembodied",
+    "another's",
+    "other's",
+    "others'",
+    "paizuri",
+    "fellatio",
+    "handjob",
+    "footjob",
+    "cunnilingus",
+    "irrumatio",
+    "kissing",
+    "imminent penetration",
+    "cum on",
+    "cum in",
 ];
 
 /// Whole words that mean a second person — `sex` in `sex from behind`, not in `sexy`.
@@ -69,7 +109,10 @@ mod tests {
             assert!(!one_girl_alone(&set(&["1girl", "solo", tag])), "{tag}");
         }
         assert!(!one_girl_alone(&set(&["1girl", "1boy", "hetero"])));
-        assert!(!one_girl_alone(&set(&["1girl", "grabbing another's breast"])));
+        assert!(!one_girl_alone(&set(&[
+            "1girl",
+            "grabbing another's breast"
+        ])));
         assert!(!one_girl_alone(&set(&["1girl", "sex from behind"])));
     }
 
@@ -83,6 +126,9 @@ mod tests {
             "sexy",
             "hand on own chest"
         ])));
-        assert!(!one_girl_alone(&set(&["solo", "smile"])), "no girl asked for");
+        assert!(
+            !one_girl_alone(&set(&["solo", "smile"])),
+            "no girl asked for"
+        );
     }
 }

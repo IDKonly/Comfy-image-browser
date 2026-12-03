@@ -111,11 +111,7 @@ impl DbState {
 
     /// Make `db` the active writer and point the reader pool at its file.
     pub fn install(&self, db: DB) {
-        let path = db
-            .conn
-            .path()
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from);
+        let path = db.conn.path().filter(|p| !p.is_empty()).map(PathBuf::from);
         *self.1.path.lock().unwrap() = path;
         self.1.idle.lock().unwrap().clear();
         *self.0.lock().unwrap() = Some(db);
@@ -553,8 +549,8 @@ impl DB {
         push_folder_scope_params(&mut sample_sql, &mut sample_params, folder, true);
         sample_sql.push_str(" LIMIT 3");
         let mut stmt = self.conn.prepare(&sample_sql)?;
-        let samples_iter =
-            stmt.query_map(rusqlite::params_from_iter(sample_params.iter()), |r| {
+        let samples_iter = stmt
+            .query_map(rusqlite::params_from_iter(sample_params.iter()), |r| {
                 r.get::<_, String>(0)
             })?;
         let mut samples = Vec::new();
@@ -752,7 +748,8 @@ impl DB {
                  ON CONFLICT(image_id) DO UPDATE SET raw_metadata = excluded.raw_metadata",
             )?;
             let mut delete_raw = tx.prepare_cached("DELETE FROM image_raw WHERE image_id = ?1")?;
-            let mut delete_tags = tx.prepare_cached("DELETE FROM image_tags WHERE image_id = ?1")?;
+            let mut delete_tags =
+                tx.prepare_cached("DELETE FROM image_tags WHERE image_id = ?1")?;
             let mut insert_tag = tx.prepare_cached(
                 "INSERT OR IGNORE INTO image_tags (image_id, tag) VALUES (?1, ?2)",
             )?;
@@ -916,11 +913,7 @@ impl DB {
 
             if let Some(id) = src_id {
                 let new_folder = parent_folder_scope(&to_norm);
-                let new_name = to_norm
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_string();
+                let new_name = to_norm.rsplit('/').next().unwrap_or_default().to_string();
                 tx.prepare_cached(
                     "UPDATE images SET path = ?1, name = ?2, folder = ?3 WHERE id = ?4",
                 )?
@@ -1693,8 +1686,11 @@ mod scope_tests {
 
     fn fixture() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute("CREATE TABLE images (path TEXT PRIMARY KEY, folder TEXT)", [])
-            .unwrap();
+        conn.execute(
+            "CREATE TABLE images (path TEXT PRIMARY KEY, folder TEXT)",
+            [],
+        )
+        .unwrap();
         for folder in [
             "C:/out/day",
             "C:/out/day/sub",
@@ -1762,7 +1758,9 @@ mod scope_tests {
         let old = "(folder = ?1 COLLATE NOCASE OR folder LIKE ?1 || '/%' COLLATE NOCASE)";
         for folder in ["C:/out/day", "C:/out", "C:/out/day0", "C:/out/missing"] {
             let mut stmt = conn
-                .prepare(&format!("SELECT folder FROM images WHERE {old} ORDER BY folder"))
+                .prepare(&format!(
+                    "SELECT folder FROM images WHERE {old} ORDER BY folder"
+                ))
                 .unwrap();
             let mut expected: Vec<String> = stmt
                 .query_map([folder], |r| r.get(0))
@@ -1898,8 +1896,11 @@ mod tag_count_and_v3_tests {
         });
         drop(writer);
 
-        let write_via_reader =
-            state.read(|db| db.conn.execute("DELETE FROM images", []).map_err(|e| e.to_string()));
+        let write_via_reader = state.read(|db| {
+            db.conn
+                .execute("DELETE FROM images", [])
+                .map_err(|e| e.to_string())
+        });
         assert!(write_via_reader.is_err());
         state.close();
         assert!(state.read(|_| Ok(())).is_err(), "closed: nothing to read");
@@ -1953,11 +1954,8 @@ mod tag_count_and_v3_tests {
         let mut db = DB::open(&dir.path().join(DB_FILE_NAME)).unwrap();
         let a = info("C:/f/a.png");
         let b = info("C:/f/b.png");
-        db.insert_images_batch(vec![
-            (&a, meta("1girl, cat ears")),
-            (&b, meta("1girl")),
-        ])
-        .unwrap();
+        db.insert_images_batch(vec![(&a, meta("1girl, cat ears")), (&b, meta("1girl"))])
+            .unwrap();
         db.delete_images(&[r"C:\f\a.png".to_string(), "C:/f/missing.png".to_string()])
             .unwrap();
         assert_eq!(count(&db, "1girl"), Some(1));
@@ -2012,7 +2010,9 @@ mod tag_count_and_v3_tests {
             let mut db = DB::open(&path).unwrap();
             db.insert_images_batch(vec![(&info("C:/f/a.png"), meta("1girl, smile"))])
                 .unwrap();
-            db.conn.execute("UPDATE tag_counts SET count = 99", []).unwrap();
+            db.conn
+                .execute("UPDATE tag_counts SET count = 99", [])
+                .unwrap();
             db.conn.pragma_update(None, "user_version", 0).unwrap();
         }
         let db = DB::open(&path).unwrap();
@@ -2079,11 +2079,8 @@ mod tag_count_and_v3_tests {
             raw: String::new(),
             ..Default::default()
         };
-        db.insert_images_batch_with_dims(vec![
-            (&a, meta_a, 832, 1216),
-            (&b, meta_b, 1024, 1024),
-        ])
-        .unwrap();
+        db.insert_images_batch_with_dims(vec![(&a, meta_a, 832, 1216), (&b, meta_b, 1024, 1024)])
+            .unwrap();
 
         // `images` schema stores width, height, batch_key, has_metadata, and no `raw` column
         let (w, h, bk, has_m): (i64, i64, i64, i64) = db
@@ -2173,7 +2170,14 @@ mod tag_count_and_v3_tests {
 
         // Quoted/operator characters never cause FTS5 syntax errors
         let safe_weird = db
-            .search_advanced("C:/art", "foo\"bar OR NOT (baz)*", "", "", SortMethod::Newest, false)
+            .search_advanced(
+                "C:/art",
+                "foo\"bar OR NOT (baz)*",
+                "",
+                "",
+                SortMethod::Newest,
+                false,
+            )
             .unwrap();
         assert!(safe_weird.is_empty());
 

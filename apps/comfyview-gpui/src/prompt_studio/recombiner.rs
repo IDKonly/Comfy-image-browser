@@ -22,7 +22,9 @@ use gpui_kit::{
 };
 use prompt_engine::recombine::colour::{DecolourOptions, RecolourOptions};
 use prompt_engine::recombine::conflicts::{Evidence, Kind, PinPolicy};
-use prompt_engine::recombine::export::{ColourSource, Dialect, ExportOptions, ExportResult, Mode, OnUnexportable};
+use prompt_engine::recombine::export::{
+    ColourSource, Dialect, ExportOptions, ExportResult, Mode, OnUnexportable,
+};
 use prompt_engine::recombine::lexicon::Role;
 use prompt_engine::recombine::ops::{
     recombine_conflict_rules, recombine_decompose, recombine_detect_injections,
@@ -597,7 +599,9 @@ impl RecombinerController {
                 .min(10.0)
                 .max(2000.0)
                 .step(10.0)
-                .default_value(SliderValue::Single((cfg.sample_size as f32).clamp(10.0, 2000.0)))
+                .default_value(SliderValue::Single(
+                    (cfg.sample_size as f32).clamp(10.0, 2000.0),
+                ))
         });
         let pasted_textarea = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -666,7 +670,9 @@ impl RecombinerController {
                 .min(0.0)
                 .max(5000.0)
                 .step(100.0)
-                .default_value(SliderValue::Single((cfg.min_tag_count as f32).clamp(0.0, 5000.0)))
+                .default_value(SliderValue::Single(
+                    (cfg.min_tag_count as f32).clamp(0.0, 5000.0),
+                ))
         });
         let minor_tag_cap_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -818,17 +824,16 @@ impl RecombinerController {
                 _ => {}
             },
         ));
-        subs.push(cx.subscribe(
-            &count_slider,
-            |this: &mut Self, _, ev: &SliderEvent, cx| {
+        subs.push(
+            cx.subscribe(&count_slider, |this: &mut Self, _, ev: &SliderEvent, cx| {
                 if let SliderEvent::Change(val) = ev {
                     let n = (val.start().round() as usize).clamp(1, 2000);
                     this.cfg.count = n;
                     this.schedule_save(cx);
                     cx.notify();
                 }
-            },
-        ));
+            }),
+        );
         subs.push(cx.subscribe_in(
             &seed_input,
             window,
@@ -977,9 +982,10 @@ impl RecombinerController {
         if !pasted.is_empty() {
             return Ok(pasted.to_vec());
         }
-        let lines = core
-            .db
-            .read(|c| c.get_all_prompts(source_folder, recursive).map_err(|e| e.to_string()))?;
+        let lines = core.db.read(|c| {
+            c.get_all_prompts(source_folder, recursive)
+                .map_err(|e| e.to_string())
+        })?;
         let cleaned: Vec<String> = lines
             .into_iter()
             .map(|l| l.trim().to_string())
@@ -1257,7 +1263,12 @@ impl RecombinerController {
         .detach();
     }
 
-    fn pin_character_from_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn pin_character_from_text(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let core = Arc::clone(&self.core);
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
@@ -1309,7 +1320,12 @@ impl RecombinerController {
         .detach();
     }
 
-    fn append_exclude_tags(&mut self, tags: &[String], window: &mut Window, cx: &mut Context<Self>) {
+    fn append_exclude_tags(
+        &mut self,
+        tags: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let next = add_tags_comma(&self.cfg.exclude_tags, tags);
         self.cfg.exclude_tags = next.clone();
         self.suppress_sync = true;
@@ -1704,21 +1720,17 @@ impl RecombinerController {
                 ));
         }
 
-        let mut detect_row = div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .child(
-                Button::new("rec-detect-inj")
-                    .xsmall()
-                    .secondary()
-                    .disabled(self.running || !self.can_run_corpus())
-                    .icon(Icon::new(IconName::Search))
-                    .label("Detect")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.do_detect_injections(window, cx);
-                    })),
-            );
+        let mut detect_row = div().flex().items_center().gap_1p5().child(
+            Button::new("rec-detect-inj")
+                .xsmall()
+                .secondary()
+                .disabled(self.running || !self.can_run_corpus())
+                .icon(Icon::new(IconName::Search))
+                .label("Detect")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.do_detect_injections(window, cx);
+                })),
+        );
         if self.injections.is_some() || self.nodes.is_some() {
             detect_row = detect_row.child(
                 Button::new("rec-hide-inj")
@@ -1753,18 +1765,13 @@ impl RecombinerController {
             .child(Self::render_field_row("", detect_row));
 
         if let Some(nodes) = self.nodes.as_deref().filter(|n| !n.is_empty()) {
-            let mut node_list = div()
-                .pl(px(118.))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child("Fixed in the workflow"),
-                );
+            let mut node_list = div().pl(px(118.)).flex().flex_col().gap_1().child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Fixed in the workflow"),
+            );
             let node_views: Vec<(Vec<String>, String, String)> = nodes
                 .iter()
                 .map(|node| {
@@ -1818,19 +1825,13 @@ impl RecombinerController {
         }
 
         if let Some(found) = self.injections.clone().filter(|f| !f.is_empty()) {
-            let mut inj_box = div()
-                .pl(px(118.))
-                .pt_1()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child("Also on nearly every prompt"),
-                );
+            let mut inj_box = div().pl(px(118.)).pt_1().flex().flex_col().gap_1p5().child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Also on nearly every prompt"),
+            );
             for conf in [
                 InjectionConfidence::Certain,
                 InjectionConfidence::Likely,
@@ -1868,9 +1869,15 @@ impl RecombinerController {
                             row.component,
                             row.why
                         ))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.append_exclude_tags(&[tag_one.clone()], window, cx);
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.append_exclude_tags(
+                                    std::slice::from_ref(&tag_one),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
                     );
                 }
                 inj_box = inj_box.child(
@@ -2109,7 +2116,11 @@ impl RecombinerController {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_1().child(Slider::new(&self.min_tag_count_slider)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Slider::new(&self.min_tag_count_slider)),
+                            )
                             .child(
                                 div()
                                     .w(px(44.))
@@ -2126,7 +2137,11 @@ impl RecombinerController {
             .flex()
             .items_center()
             .gap_1p5()
-            .child(div().w(px(110.)).child(Input::new(&self.seed_input).xsmall()))
+            .child(
+                div()
+                    .w(px(110.))
+                    .child(Input::new(&self.seed_input).xsmall()),
+            )
             .child(
                 Button::new("rec-seed-lock")
                     .xsmall()
@@ -2185,7 +2200,11 @@ impl RecombinerController {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(84.)).child(Input::new(&self.minor_tag_cap_input).xsmall()))
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .child(Input::new(&self.minor_tag_cap_input).xsmall()),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -2471,7 +2490,11 @@ impl RecombinerController {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(Slider::new(&self.min_tag_count_slider)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Slider::new(&self.min_tag_count_slider)),
+                    )
                     .child(
                         div()
                             .w(px(44.))
@@ -2643,7 +2666,8 @@ impl RecombinerController {
             }
         }
 
-        if !self.running && self.run.is_none() && self.decomposed.is_empty() && self.error.is_none() {
+        if !self.running && self.run.is_none() && self.decomposed.is_empty() && self.error.is_none()
+        {
             scroll = scroll.child(
                 div()
                     .p_4()
@@ -2783,7 +2807,10 @@ impl RecombinerController {
                                     .flex_shrink_0()
                                     .text_xs()
                                     .text_color(rgb(theme::TEXT_MUTED))
-                                    .child(format!("{:.0}%", result.decomposition.coverage * 100.0)),
+                                    .child(format!(
+                                        "{:.0}%",
+                                        result.decomposition.coverage * 100.0
+                                    )),
                             )
                             .child(
                                 div()
@@ -2795,23 +2822,17 @@ impl RecombinerController {
                             ),
                     );
                 if is_open {
-                    row_card = row_card
-                        .child(Self::render_component_blocks(result))
-                        .child(
-                            div().px_2().pb_2().pl(px(96.)).child(
-                                Button::new(("rec-pin-dec", i))
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Pin this character")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.pin_character_from_text(
-                                            line_for_pin.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                        );
+                    row_card = row_card.child(Self::render_component_blocks(result)).child(
+                        div().px_2().pb_2().pl(px(96.)).child(
+                            Button::new(("rec-pin-dec", i))
+                                .xsmall()
+                                .ghost()
+                                .label("Pin this character")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.pin_character_from_text(line_for_pin.clone(), window, cx);
+                                })),
+                        ),
+                    );
                 }
                 scroll = scroll.child(row_card);
             }
@@ -2929,7 +2950,12 @@ impl RecombinerController {
         for row in cards.chunks(4) {
             let mut r = div().flex().items_stretch().gap_1p5();
             for (lbl, val) in row {
-                r = r.child(div().flex_1().min_w_0().child(Self::render_stat_cell(lbl, val.clone())));
+                r = r.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Self::render_stat_cell(lbl, val.clone())),
+                );
             }
             grid = grid.child(r);
         }
@@ -2941,26 +2967,22 @@ impl RecombinerController {
             .flex()
             .items_stretch()
             .gap_1p5()
-            .child(
-                div()
-                    .flex_1()
-                    .child(Self::render_stat_cell("Coverage", format_pct(summary.coverage))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .child(Self::render_stat_cell("Prompts", format_thousands(summary.prompts))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .child(Self::render_stat_cell("Tags", format_thousands(summary.total_tags))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .child(Self::render_stat_cell("By exact", format_pct(summary.exact_share))),
-            );
+            .child(div().flex_1().child(Self::render_stat_cell(
+                "Coverage",
+                format_pct(summary.coverage),
+            )))
+            .child(div().flex_1().child(Self::render_stat_cell(
+                "Prompts",
+                format_thousands(summary.prompts),
+            )))
+            .child(div().flex_1().child(Self::render_stat_cell(
+                "Tags",
+                format_thousands(summary.total_tags),
+            )))
+            .child(div().flex_1().child(Self::render_stat_cell(
+                "By exact",
+                format_pct(summary.exact_share),
+            )));
 
         let mut src_row = div().flex().flex_wrap().gap_2();
         for s in &summary.sources {
@@ -3028,13 +3050,7 @@ impl RecombinerController {
                 .child("Nothing to change — this prompt came through as it was.");
         }
 
-        let mut container = div()
-            .px_2()
-            .pb_2()
-            .pl(px(44.))
-            .flex()
-            .flex_col()
-            .gap_1p5();
+        let mut container = div().px_2().pb_2().pl(px(44.)).flex().flex_col().gap_1p5();
         for stage in shown {
             let mut edits_col = div().flex().flex_col().gap_0p5();
             for edit in &stage.edits {
@@ -3159,7 +3175,11 @@ impl RecombinerController {
         container
     }
 
-    fn render_export_view(&mut self, result: ExportResult, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn render_export_view(
+        &mut self,
+        result: ExportResult,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let text_copy = result.text.clone();
         let text_save = result.text.clone();
 
@@ -3177,7 +3197,10 @@ impl RecombinerController {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(theme::TEXT_PRIMARY))
-                    .child(format!("{} rules · {} lines", result.rules_written, result.lines)),
+                    .child(format!(
+                        "{} rules · {} lines",
+                        result.rules_written, result.lines
+                    )),
             )
             .child(div().flex_1())
             .child(
@@ -3338,21 +3361,25 @@ mod tests {
 
     #[test]
     fn settings_to_recombine_options_merges_workshop_exclusions_and_extra_rules() {
-        let mut cfg = RecombinerSettings::default();
-        cfg.exclude_tags = "simple background, watermark".to_string();
-        cfg.dislike_tags = "furry, Simple Background".to_string();
-        cfg.dislike_words = "inset, text".to_string();
-        cfg.dislike_exceptions = ":|".to_string();
-        cfg.use_workshop_filter = true;
-        cfg.minor_tag_cap = 6;
-        cfg.disabled_rules = vec!["occlusion.mouth".to_string()];
-        cfg.enabled_extra_rules = vec!["framing.from-behind".to_string()];
-        cfg.min_tag_count = 700;
+        let cfg = RecombinerSettings {
+            exclude_tags: "simple background, watermark".to_string(),
+            dislike_tags: "furry, Simple Background".to_string(),
+            dislike_words: "inset, text".to_string(),
+            dislike_exceptions: ":|".to_string(),
+            use_workshop_filter: true,
+            minor_tag_cap: 6,
+            disabled_rules: vec!["occlusion.mouth".to_string()],
+            enabled_extra_rules: vec!["framing.from-behind".to_string()],
+            min_tag_count: 700,
+            ..Default::default()
+        };
 
-        let mut workshop = WorkshopFilter::default();
-        workshop.exact_match = vec!["chibi".to_string(), "watermark".to_string()];
-        workshop.partial_match = vec!["censor".to_string(), "text".to_string()];
-        workshop.exceptions = vec!["chibi inset".to_string()];
+        let workshop = WorkshopFilter {
+            exact_match: vec!["chibi".to_string(), "watermark".to_string()],
+            partial_match: vec!["censor".to_string(), "text".to_string()],
+            exceptions: vec!["chibi inset".to_string()],
+            ..Default::default()
+        };
 
         let opts = settings_to_recombine_options(&cfg, &workshop, 42);
         assert_eq!(opts.seed, 42);

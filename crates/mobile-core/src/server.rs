@@ -87,7 +87,7 @@ pub struct FeedEvent {
 
 /// A folder watcher plus the number of `/api/feed` streams currently relying on it.
 pub struct FeedWatch {
-    #[allow(dead_code)]
+    /// Held alive for RAII watch lifetime; dropped when `subscribers` hits zero.
     pub watcher: notify::RecommendedWatcher,
     pub subscribers: usize,
 }
@@ -102,7 +102,7 @@ pub struct AuthorizedRoots {
 }
 
 impl AuthorizedRoots {
-    pub fn from_iter<'a>(roots: impl Iterator<Item = &'a String>) -> Self {
+    pub fn from_roots<'a>(roots: impl Iterator<Item = &'a String>) -> Self {
         let source_keys: Vec<String> = roots.cloned().collect();
         let (resolved, resolved_by_key) = resolve_roots_with_map(source_keys.iter(), None);
         Self {
@@ -221,7 +221,7 @@ impl GlobalMobileState {
         state: MobileState,
         host: Option<Arc<dyn FeedHost>>,
     ) -> Self {
-        let authorized_roots = AuthorizedRoots::from_iter(
+        let authorized_roots = AuthorizedRoots::from_roots(
             settings
                 .authorized_folders
                 .iter()
@@ -368,8 +368,8 @@ impl MobileServerController {
 
         let (stop_or_restart, already_running_same, prev_roots, needs_resolve) = {
             let mut gs = self.state.lock().unwrap();
-            let same_endpoint = gs.settings.port == settings.port
-                && gs.settings.local_only == settings.local_only;
+            let same_endpoint =
+                gs.settings.port == settings.port && gs.settings.local_only == settings.local_only;
             let was_running = gs.handle.is_some();
             gs.settings = settings.clone();
             gs.state.recent_folders = recent_folders;
@@ -889,9 +889,10 @@ fn cached_listing(
         .is_some_and(|age| age >= LISTING_SETTLE);
     if settled {
         let cache = listing_cache().lock().unwrap();
-        if let Some(c) = cache.iter().find(|c| {
-            c.folder_key == folder_key && c.order == order && c.sfw_key == sfw_key
-        }) {
+        if let Some(c) = cache
+            .iter()
+            .find(|c| c.folder_key == folder_key && c.order == order && c.sfw_key == sfw_key)
+        {
             let ttl = if c.listing.hidden_unknown > 0 {
                 LISTING_TTL_UNJUDGED
             } else {
@@ -967,8 +968,12 @@ fn list_folder_images(
     }
 
     match order {
-        Order::MtimeAsc => candidates.sort_by(|a, b| a.0.mtime.cmp(&b.0.mtime).then_with(|| a.1.cmp(&b.1))),
-        Order::MtimeDesc => candidates.sort_by(|a, b| b.0.mtime.cmp(&a.0.mtime).then_with(|| b.1.cmp(&a.1))),
+        Order::MtimeAsc => {
+            candidates.sort_by(|a, b| a.0.mtime.cmp(&b.0.mtime).then_with(|| a.1.cmp(&b.1)))
+        }
+        Order::MtimeDesc => {
+            candidates.sort_by(|a, b| b.0.mtime.cmp(&a.0.mtime).then_with(|| b.1.cmp(&a.1)))
+        }
         Order::NameAsc => candidates.sort_by(|a, b| a.0.name.cmp(&b.0.name)),
         Order::NameDesc => candidates.sort_by(|a, b| b.0.name.cmp(&a.0.name)),
     }
@@ -1411,7 +1416,9 @@ fn is_device_namespace_path(path: &Path) -> bool {
     // NT object / device-namespace paths. On non-Windows (POSIX), a single leading `/` like
     // `/device/photos` is a valid local directory, whereas `//device/...`, `///...`, or
     // backslash-prefixed `\Device\...` / `\??\...` are Windows device-namespace forms.
-    if raw.starts_with('/') && is_nt_object_name && (cfg!(windows) || raw.starts_with("//") || has_backslash)
+    if raw.starts_with('/')
+        && is_nt_object_name
+        && (cfg!(windows) || raw.starts_with("//") || has_backslash)
     {
         return true;
     }
@@ -1478,7 +1485,10 @@ fn safe_normalized_unc_fallback(root: &str) -> Option<PathBuf> {
     let norm = comfy_core::normalize_folder_scope(root);
     let rest = norm.strip_prefix("//")?;
     if cfg!(windows) {
-        Some(PathBuf::from(format!(r"\\?\UNC\{}", rest.replace('/', r"\"))))
+        Some(PathBuf::from(format!(
+            r"\\?\UNC\{}",
+            rest.replace('/', r"\")
+        )))
     } else {
         Some(PathBuf::from(norm))
     }
@@ -1762,7 +1772,9 @@ fn authorize_path_blocking(path: &Path, resolved_roots: &[PathBuf]) -> bool {
         std::thread::spawn(move || {
             let _ = tx.send(is_under_resolved_roots(&path, &roots));
         });
-        return rx.recv_timeout(CANONICALIZE_REMOTE_TIMEOUT).unwrap_or(false);
+        return rx
+            .recv_timeout(CANONICALIZE_REMOTE_TIMEOUT)
+            .unwrap_or(false);
     }
     is_under_resolved_roots(path, resolved_roots)
 }
@@ -2062,29 +2074,30 @@ async fn get_images_handler(
 
     let page = tokio::task::spawn_blocking(move || {
         let host_for_sfw = host.clone();
-        let (listing, base_index) = cached_listing(&folder, order, sfw_key, host.as_deref(), || {
-            if !sfw_mode {
-                return None;
-            }
-            let matcher = NsfwMatcher::new(&nsfw_tags);
-            if matcher.is_empty() {
-                return None;
-            }
-            let mut indexed = HashMap::new();
-            if let Some(host) = &host_for_sfw {
-                let scope = comfy_core::normalize_folder_scope(&folder);
-                for (p, prompt) in host.folder_prompts(&scope) {
-                    let base = Path::new(&p)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_lowercase())
-                        .unwrap_or_default();
-                    if !base.is_empty() {
-                        indexed.insert(base, prompt);
+        let (listing, base_index) =
+            cached_listing(&folder, order, sfw_key, host.as_deref(), || {
+                if !sfw_mode {
+                    return None;
+                }
+                let matcher = NsfwMatcher::new(&nsfw_tags);
+                if matcher.is_empty() {
+                    return None;
+                }
+                let mut indexed = HashMap::new();
+                if let Some(host) = &host_for_sfw {
+                    let scope = comfy_core::normalize_folder_scope(&folder);
+                    for (p, prompt) in host.folder_prompts(&scope) {
+                        let base = Path::new(&p)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        if !base.is_empty() {
+                            indexed.insert(base, prompt);
+                        }
                     }
                 }
-            }
-            Some(SfwCtx { matcher, indexed })
-        });
+                Some(SfwCtx { matcher, indexed })
+            });
 
         let filtered_entries: Cow<'_, [ImageEntry]> = if search_q.trim().is_empty() {
             Cow::Borrowed(&listing.entries)
@@ -2111,9 +2124,9 @@ async fn get_images_handler(
         let total = filtered_entries.len();
 
         let find = |want: &str| filtered_index.get(&path_key(want)).copied();
-        let locate_index = locate.as_deref().and_then(&find);
-        let after_index = after.as_deref().and_then(&find);
-        let before_index = before.as_deref().and_then(&find);
+        let locate_index = locate.as_deref().and_then(find);
+        let after_index = after.as_deref().and_then(find);
+        let before_index = before.as_deref().and_then(find);
 
         let (offset, end) = if tail {
             (total.saturating_sub(limit), total)
@@ -2245,7 +2258,9 @@ async fn get_image_handler(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return (StatusCode::NOT_FOUND, "Image not found").into_response()
         }
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read image").into_response(),
+        Err(_) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read image").into_response()
+        }
     };
 
     let len_opt = file.metadata().await.ok().map(|m| m.len());
@@ -2273,14 +2288,21 @@ async fn get_image_handler(
         let ascii = sanitize_header_filename(&name);
         builder = builder.header(
             axum::http::header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii, encoded),
+            format!(
+                "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+                ascii, encoded
+            ),
         );
     }
 
     let stream = ReaderStream::new(file);
-    builder
-        .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to build response").into_response())
+    builder.body(Body::from_stream(stream)).unwrap_or_else(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to build response",
+        )
+            .into_response()
+    })
 }
 
 const THUMB_SIZE: u32 = 384;
@@ -2301,7 +2323,11 @@ async fn get_thumb_handler(
     }
 
     let Some(host) = host else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Server host not available").into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Server host not available",
+        )
+            .into_response();
     };
 
     let Ok(_permit) = thumb_permits().acquire().await else {
@@ -2324,11 +2350,19 @@ async fn get_thumb_handler(
             )
             .body(Body::from(bytes))
             .unwrap_or_else(|_| {
-                (StatusCode::INTERNAL_SERVER_ERROR, "Failed to build response").into_response()
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to build response",
+                )
+                    .into_response()
             }),
         Ok(Err(e)) => {
             log::warn!("Thumbnail failed for {:?}: {}", query.path, e);
-            (StatusCode::INTERNAL_SERVER_ERROR, "Failed to make thumbnail").into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to make thumbnail",
+            )
+                .into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -2509,7 +2543,9 @@ fn apply_action_inner(
         ("keep", Some(_)) => Ok(()),
         ("trash", Some(("keep", home))) => match home_of(&home) {
             Some(back) => {
-                let res = host.undo(&back, path_str).and_then(|landed| host.trash(&landed));
+                let res = host
+                    .undo(&back, path_str)
+                    .and_then(|landed| host.trash(&landed));
                 if let (Ok(Some(dest)), Some(st)) = (&res, state) {
                     st.lock().unwrap().undo_records.record(
                         path_str,
@@ -2598,7 +2634,11 @@ async fn post_action_handler(
     let resolved_roots = ensure_roots_async(&state).await;
     let host = { state.lock().unwrap().host.clone() };
     let Some(host) = host else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Server host not available").into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Server host not available",
+        )
+            .into_response();
     };
 
     let state_clone = state.clone();
@@ -2606,7 +2646,7 @@ async fn post_action_handler(
         let prev = payload.prev_action.as_deref();
         let authorized = |p: &Path| authorize_path_blocking(p, &resolved_roots);
         if let Some(paths) = payload.paths {
-            return Ok(Json(apply_batch(
+            return Json(apply_batch(
                 Some(&state_clone),
                 &authorized,
                 host.as_ref(),
@@ -2614,10 +2654,10 @@ async fn post_action_handler(
                 &payload.action,
                 prev,
             ))
-            .into_response());
+            .into_response();
         }
         let Some(path) = payload.path else {
-            return Ok((StatusCode::BAD_REQUEST, "Missing path").into_response());
+            return (StatusCode::BAD_REQUEST, "Missing path").into_response();
         };
         match apply_action_inner(
             Some(&state_clone),
@@ -2627,15 +2667,14 @@ async fn post_action_handler(
             &payload.action,
             prev,
         ) {
-            Ok(()) => Ok((StatusCode::OK, "Action processed").into_response()),
-            Err((code, e)) => Ok((code, e).into_response()),
+            Ok(()) => (StatusCode::OK, "Action processed").into_response(),
+            Err((code, e)) => (code, e).into_response(),
         }
     })
     .await;
 
     match res {
-        Ok(Ok(resp)) => resp,
-        Ok(Err(e)) => e,
+        Ok(resp) => resp,
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -2801,16 +2840,10 @@ mod tests {
 
     #[test]
     fn feed_image_still_skips_buckets_below_the_root() {
-        assert!(!is_feed_image(
-            Path::new("D:/out/_Trash/a.png"),
-            "D:/out"
-        ));
+        assert!(!is_feed_image(Path::new("D:/out/_Trash/a.png"), "D:/out"));
         assert!(!is_feed_image(Path::new("D:/out/_Keep/a.png"), "D:/out"));
         assert!(!is_feed_image(Path::new("D:/out/.cache/a.png"), "D:/out"));
-        assert!(is_feed_image(
-            Path::new("D:/out/batch1/a.png"),
-            "D:/out"
-        ));
+        assert!(is_feed_image(Path::new("D:/out/batch1/a.png"), "D:/out"));
     }
 
     #[test]
@@ -2895,7 +2928,7 @@ mod tests {
 
         let state = test_server_state(&dir);
         let host = DiskTestHost::new();
-        let roots = vec![dir.to_string_lossy().to_string()];
+        let roots = [dir.to_string_lossy().to_string()];
         let authorized = |p: &Path| is_under_roots(p, roots.iter());
 
         let r = apply_batch(
@@ -2958,16 +2991,27 @@ mod tests {
             png(&p, 4, 4);
             p.to_string_lossy().to_string()
         };
-        let (t1, t2, k1) = (file("_Trash/t1.png"), file("_Trash/t2.png"), file("_Keep/k1.png"));
+        let (t1, t2, k1) = (
+            file("_Trash/t1.png"),
+            file("_Trash/t2.png"),
+            file("_Keep/k1.png"),
+        );
         let state = test_server_state(&dir);
         let host = DiskTestHost::new();
-        let roots = vec![dir.to_string_lossy().to_string()];
+        let roots = [dir.to_string_lossy().to_string()];
         let authorized = |p: &Path| is_under_roots(p, roots.iter());
 
         assert_eq!(
-            apply_batch(Some(&state), &authorized, &host, vec![t1.clone()], "keep", None)
-                .done
-                .len(),
+            apply_batch(
+                Some(&state),
+                &authorized,
+                &host,
+                vec![t1.clone()],
+                "keep",
+                None
+            )
+            .done
+            .len(),
             1
         );
         assert!(dir.join("t1.png").exists() && !dir.join("_Trash/t1.png").exists());
@@ -2987,9 +3031,16 @@ mod tests {
         assert!(dir.join("_Trash/t1.png").exists() && !dir.join("t1.png").exists());
 
         assert_eq!(
-            apply_batch(Some(&state), &authorized, &host, vec![t2.clone()], "trash", None)
-                .done
-                .len(),
+            apply_batch(
+                Some(&state),
+                &authorized,
+                &host,
+                vec![t2.clone()],
+                "trash",
+                None
+            )
+            .done
+            .len(),
             1
         );
         assert!(!dir.join("_Trash/t2.png").exists());
@@ -3004,9 +3055,16 @@ mod tests {
         assert!(r.done.is_empty() && r.failed[0].error.contains("permanently"));
 
         assert_eq!(
-            apply_batch(Some(&state), &authorized, &host, vec![k1.clone()], "trash", None)
-                .done
-                .len(),
+            apply_batch(
+                Some(&state),
+                &authorized,
+                &host,
+                vec![k1.clone()],
+                "trash",
+                None
+            )
+            .done
+            .len(),
             1
         );
         assert!(
@@ -3030,9 +3088,16 @@ mod tests {
         assert!(dir.join("_Keep/k1.png").exists() && !dir.join("_Trash/k1.png").exists());
 
         assert_eq!(
-            apply_batch(Some(&state), &authorized, &host, vec![k1.clone()], "keep", None)
-                .done
-                .len(),
+            apply_batch(
+                Some(&state),
+                &authorized,
+                &host,
+                vec![k1.clone()],
+                "keep",
+                None
+            )
+            .done
+            .len(),
             1
         );
         assert!(dir.join("_Keep/k1.png").exists() && !dir.join("_Keep/_Keep").exists());
@@ -3053,15 +3118,22 @@ mod tests {
 
         let state = test_server_state(&dir);
         let host = DiskTestHost::new();
-        let roots = vec![dir.to_string_lossy().to_string()];
+        let roots = [dir.to_string_lossy().to_string()];
         let authorized = |p: &Path| is_under_roots(p, roots.iter());
 
         // 1. Keep _Trash/a.png -> collides with home/a.png, lands at home/a_1.png
         let t_str = trash_a.to_string_lossy().to_string();
         assert_eq!(
-            apply_batch(Some(&state), &authorized, &host, vec![t_str.clone()], "keep", None)
-                .done
-                .len(),
+            apply_batch(
+                Some(&state),
+                &authorized,
+                &host,
+                vec![t_str.clone()],
+                "keep",
+                None
+            )
+            .done
+            .len(),
             1
         );
         assert!(home_a.exists());
@@ -3097,9 +3169,16 @@ mod tests {
         let k_str = keep_b.to_string_lossy().to_string();
 
         assert_eq!(
-            apply_batch(Some(&state), &authorized, &host, vec![k_str.clone()], "trash", None)
-                .done
-                .len(),
+            apply_batch(
+                Some(&state),
+                &authorized,
+                &host,
+                vec![k_str.clone()],
+                "trash",
+                None
+            )
+            .done
+            .len(),
             1
         );
         assert!(!keep_b.exists());
@@ -3141,15 +3220,22 @@ mod tests {
 
         let state = test_server_state(&dir);
         let host = DiskTestHost::new();
-        let roots = vec![dir.to_string_lossy().to_string()];
+        let roots = [dir.to_string_lossy().to_string()];
         let authorized = |p: &Path| is_under_roots(p, roots.iter());
         let target_str = trash_target.to_string_lossy().to_string();
 
         // 1. Keep _Trash/target.png -> collides with home/target.png, lands at home/target_1.png.
         assert_eq!(
-            apply_batch(Some(&state), &authorized, &host, vec![target_str.clone()], "keep", None)
-                .done
-                .len(),
+            apply_batch(
+                Some(&state),
+                &authorized,
+                &host,
+                vec![target_str.clone()],
+                "keep",
+                None
+            )
+            .done
+            .len(),
             1
         );
         assert!(dir.join("target_1.png").exists());
@@ -3174,9 +3260,16 @@ mod tests {
         // 3. Recreate _Trash/target.png and keep again -> lands at home/target_1.png.
         png(&trash_target, 2, 2);
         assert_eq!(
-            apply_batch(Some(&state), &authorized, &host, vec![target_str.clone()], "keep", None)
-                .done
-                .len(),
+            apply_batch(
+                Some(&state),
+                &authorized,
+                &host,
+                vec![target_str.clone()],
+                "keep",
+                None
+            )
+            .done
+            .len(),
             1
         );
         assert!(dir.join("target_1.png").exists());
@@ -3184,7 +3277,10 @@ mod tests {
         // 4. Perform 511 unrelated keeps (total live entries = 512 == UNDO_RECORDS_CAP).
         let mut tiny_png = Vec::new();
         image::RgbImage::new(2, 2)
-            .write_to(&mut std::io::Cursor::new(&mut tiny_png), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut tiny_png),
+                image::ImageFormat::Png,
+            )
             .unwrap();
         let unrelated: Vec<String> = (0..(UNDO_RECORDS_CAP - 1))
             .map(|i| {
@@ -3774,7 +3870,10 @@ mod tests {
             let shutdown_tx = {
                 let mut gs = state.lock().unwrap();
                 assert!(gs.handle.is_some(), "active handle was clobbered");
-                assert!(gs.status.running, "active server status.running was clobbered");
+                assert!(
+                    gs.status.running,
+                    "active server status.running was clobbered"
+                );
                 assert_eq!(gs.status.bound_port, Some(port));
                 assert!(
                     gs.status.last_error.is_none(),
@@ -3792,18 +3891,30 @@ mod tests {
     fn watcher_deduper_unit_suppresses_inflight_and_same_mtime_size() {
         let mut d = WatcherDeduper::default();
         assert!(d.begin("d:/out/a.png"));
-        assert!(!d.begin("d:/out/a.png"), "duplicate while inflight is suppressed");
+        assert!(
+            !d.begin("d:/out/a.png"),
+            "duplicate while inflight is suppressed"
+        );
         d.finish_inflight("d:/out/a.png");
 
         assert!(d.should_emit("d:/out/a.png", 1000, 42));
-        assert!(!d.should_emit("d:/out/a.png", 1000, 42), "same (mtime, size) suppressed");
-        assert!(d.should_emit("d:/out/a.png", 1001, 42), "updated mtime emits again");
+        assert!(
+            !d.should_emit("d:/out/a.png", 1000, 42),
+            "same (mtime, size) suppressed"
+        );
+        assert!(
+            d.should_emit("d:/out/a.png", 1001, 42),
+            "updated mtime emits again"
+        );
     }
 
     #[tokio::test]
     async fn watcher_deduper_suppresses_duplicate_bursts() {
         let dir = tempfile::tempdir().unwrap();
-        let watch_dir = dir.path().canonicalize().unwrap_or_else(|_| dir.path().to_path_buf());
+        let watch_dir = dir
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| dir.path().to_path_buf());
         let state = test_server_state(&watch_dir);
         let folder_norm = normalize_folder_key(&watch_dir.to_string_lossy());
         let _sub = acquire_feed_watcher(&state, &folder_norm).expect("watcher started");
@@ -3865,10 +3976,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        let names: Vec<&str> = subs
-            .iter()
-            .filter_map(|v| v["name"].as_str())
-            .collect();
+        let names: Vec<&str> = subs.iter().filter_map(|v| v["name"].as_str()).collect();
         assert_eq!(names, vec!["alpha", "_Keep"]);
 
         // Thumbnail: 200 JPEG for authorized image, 403 for outside image
@@ -4057,24 +4165,27 @@ mod tests {
             r"///?/UNC/203.0.113.96/offline_share",
             r"////203.0.113.95/offline_share",
         ] {
-            assert!(!is_under_resolved_roots(Path::new(p), &[]), "empty roots: {p}");
             assert!(
-                !is_under_resolved_roots(Path::new(p), &[canonical_local.clone()]),
+                !is_under_resolved_roots(Path::new(p), &[]),
+                "empty roots: {p}"
+            );
+            assert!(
+                !is_under_resolved_roots(Path::new(p), std::slice::from_ref(&canonical_local)),
                 "local root: {p}"
             );
         }
         assert!(is_under_resolved_roots(
             &canonical_local,
-            &[canonical_local.clone()]
+            std::slice::from_ref(&canonical_local)
         ));
         let local_fwd = comfy_core::normalize_path(&dir.path().to_string_lossy());
         assert!(is_under_resolved_roots(
             Path::new(&local_fwd),
-            &[canonical_local.clone()]
+            std::slice::from_ref(&canonical_local)
         ));
         assert!(is_under_resolved_roots(
             dir.path(),
-            &[canonical_local.clone()]
+            std::slice::from_ref(&canonical_local)
         ));
         let unc_root = [PathBuf::from(r"\\?\UNC\nas\share")];
         assert!(passes_lexical_root_precheck(
@@ -4144,10 +4255,8 @@ mod tests {
                 "authorize_path must not yield/block on: {raw_path}"
             );
 
-            let encoded = percent_encoding::utf8_percent_encode(
-                raw_path,
-                percent_encoding::NON_ALPHANUMERIC,
-            );
+            let encoded =
+                percent_encoding::utf8_percent_encode(raw_path, percent_encoding::NON_ALPHANUMERIC);
             let uri = format!("/api/subfolders?path={encoded}");
             let resp = app
                 .clone()
@@ -4168,7 +4277,9 @@ mod tests {
     fn device_namespace_rules_cover_double_slash_and_scope_posix_paths() {
         assert!(is_device_namespace_path(Path::new("//device/Mup/share")));
         assert!(is_device_namespace_path(Path::new(r"\\device\Mup\share")));
-        assert!(is_device_namespace_path(Path::new("//dosdevices/UNC/nas/s")));
+        assert!(is_device_namespace_path(Path::new(
+            "//dosdevices/UNC/nas/s"
+        )));
         assert!(is_device_namespace_path(Path::new(
             r"\\dosdevices\UNC\nas\s"
         )));
@@ -4196,10 +4307,9 @@ mod tests {
         let existing_resolved = dir.path().canonicalize().unwrap();
         {
             let mut gs = state.lock().unwrap();
-            gs.authorized_roots.resolved_by_key.insert(
-                existing_key.clone(),
-                existing_resolved.clone(),
-            );
+            gs.authorized_roots
+                .resolved_by_key
+                .insert(existing_key.clone(), existing_resolved.clone());
             gs.authorized_roots.resolved.push(existing_resolved.clone());
             gs.authorized_roots.source_keys.push(existing_key.clone());
         }
@@ -4256,7 +4366,9 @@ mod tests {
             "apply_settings must still be waiting on bounded UNC timeout"
         );
         // Mutex MUST NOT be held while `spawn_blocking` canonicalizes UNC roots.
-        let _lock_check = state.try_lock().expect("GlobalMobileState mutex must be free");
+        let _lock_check = state
+            .try_lock()
+            .expect("GlobalMobileState mutex must be free");
         drop(_lock_check);
         let st_while_inflight = controller.status();
         assert!(!st_while_inflight.running);
@@ -4396,11 +4508,11 @@ mod tests {
         );
 
         let connect_err = tokio::task::spawn_blocking(move || {
-            let err = std::net::TcpStream::connect_timeout(
-                &addr,
-                std::time::Duration::from_secs(5),
-            )
-            .expect_err("port must refuse connections after controller.stop() even with live child");
+            let err =
+                std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5))
+                    .expect_err(
+                        "port must refuse connections after controller.stop() even with live child",
+                    );
             let rebind = std::net::TcpListener::bind(addr)
                 .expect("bound port must be rebindable immediately while child is still alive");
             drop(rebind);

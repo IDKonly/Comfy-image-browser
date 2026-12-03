@@ -12,9 +12,7 @@ use comfy_core::file_ops;
 use comfy_core::metadata;
 use comfy_core::nas_assist;
 use comfy_core::paths::{normalize_folder_scope, normalize_path};
-use comfy_core::scanner::{
-    self, FolderDelta, IndexProgress, ScanEvent,
-};
+use comfy_core::scanner::{self, FolderDelta, IndexProgress, ScanEvent};
 use comfy_core::settings::FolderPosition;
 use comfy_core::thumbnails::{RgbaThumbnail, ThumbPriority, ThumbScheduler};
 use comfy_core::types::ImageInfo;
@@ -24,13 +22,10 @@ use comfyview_gpui::{
         EscapeLayerStack, FolderActionConfirm, FolderActionKind, FolderActionsMenuState,
         FolderPositionDto, ImageItemDto, ImageMetadataDto, ImageToolTab, LibraryViewModel,
         PromptStudioTab, SearchFilterState, SessionViewModel, ShortcutsConfig, ToastLevel,
-        ToastQueue, UndoAction, UndoActionKind, UndoImageEntry, UndoStack, ViewMode,
-        ViewerCommand, MAX_FOLDER_POSITIONS,
+        ToastQueue, UndoAction, UndoActionKind, UndoImageEntry, UndoStack, ViewMode, ViewerCommand,
+        MAX_FOLDER_POSITIONS,
     },
-    elements::{
-        compare_pane::CompareState,
-        zoom_pan::ZoomPanState,
-    },
+    elements::{compare_pane::CompareState, zoom_pan::ZoomPanState},
     image_tools::{batch_crop::resolve_allowed_root, ImageToolsPanel},
     ime, masonry, mobile_host,
     prompt_studio::{
@@ -41,9 +36,7 @@ use comfyview_gpui::{
     startup::{self, CoreServices, PositionalLaunchOutcome},
     theme,
     tokio_bridge::{self, AppTokioRuntime},
-    views::{
-        self, ActionSink, ShellViewAction,
-    },
+    views::{self, ActionSink, ShellViewAction},
     win32_shell, PocItemStatus, PocVerifyReport,
 };
 use gpui_kit::component::WindowExt as _;
@@ -130,9 +123,7 @@ fn poc_button(
         .border_color(if active { rgb(0x3b82f6) } else { rgb(0x303642) })
         .bg(if active { rgb(0x1d4ed8) } else { rgb(0x1f242d) })
         .text_color(if active { rgb(0xffffff) } else { rgb(0xd4d4d8) })
-        .hover(|s| {
-            s.bg(if active { rgb(0x2563eb) } else { rgb(0x2a303c) })
-        })
+        .hover(|s| s.bg(if active { rgb(0x2563eb) } else { rgb(0x2a303c) }))
         .child(label.into())
 }
 
@@ -145,8 +136,18 @@ fn info_row(label: impl Into<SharedString>, value: impl Into<SharedString>) -> g
         .py_1()
         .border_b_1()
         .border_color(rgb(0x232731))
-        .child(div().text_xs().text_color(rgb(0x9ca3af)).child(label.into()))
-        .child(div().text_xs().text_color(rgb(0xf4f4f5)).child(value.into()))
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(0x9ca3af))
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(0xf4f4f5))
+                .child(value.into()),
+        )
 }
 
 struct PocApp {
@@ -203,11 +204,16 @@ impl PocApp {
     ) -> Self {
         ime::bind_ime_text_input_keys(cx);
         let ime_input = ime::ImeTextInput::new(cx)
-            .with_placeholder("한글 / CJK / ASCII 입력 테스트 (Enter=Submit, Esc=Cancel)", cx)
+            .with_placeholder(
+                "한글 / CJK / ASCII 입력 테스트 (Enter=Submit, Esc=Cancel)",
+                cx,
+            )
             .with_hwnd(hwnd, cx);
         let ime_active_flag = ime_input.state.read(cx).ime_active_flag.clone();
         let ime_hook_installed = if !verify_mode {
-            hwnd.is_some_and(|raw| ime::install_ime_subclass_hook(raw, ime_active_flag.clone()).is_ok())
+            hwnd.is_some_and(|raw| {
+                ime::install_ime_subclass_hook(raw, ime_active_flag.clone()).is_ok()
+            })
         } else {
             false
         };
@@ -217,7 +223,8 @@ impl PocApp {
         let sample_prompt = "masterpiece, best quality, ultra-detailed, 1girl, blue_eyes, silver_hair, cinematic_lighting\n\
             한국어 프롬프트 테스트: 고해상도 일러스트레이션, 부드러운 역광, 세밀한 배경 묘사\n\
             Steps: 28, Sampler: Euler a, CFG scale: 7, Seed: 421908312, Model: animagine_xl_v31";
-        let selectable_state = cx.new(|cx| selectable_text::SelectableTextState::new(sample_prompt, cx));
+        let selectable_state =
+            cx.new(|cx| selectable_text::SelectableTextState::new(sample_prompt, cx));
         let state_for_view = selectable_state.clone();
         let selectable_view = cx.new(|cx| {
             cx.observe(&state_for_view, |_, _, cx| cx.notify()).detach();
@@ -587,10 +594,9 @@ impl PocApp {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0xf4f4f5))
-                            .child("PoC Item 2: SelectableText (Drag, Double/Triple Click, Ctrl+C)"),
+                        div().text_sm().text_color(rgb(0xf4f4f5)).child(
+                            "PoC Item 2: SelectableText (Drag, Double/Triple Click, Ctrl+C)",
+                        ),
                     )
                     .child(
                         div()
@@ -607,10 +613,11 @@ impl PocApp {
                             .child(
                                 poc_button("sel-copy-btn", "Copy Selection (Ctrl+C)", true)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        let ok = selectable_text::SelectableTextState::copy_to_clipboard(
-                                            &this.selectable_state,
-                                            cx,
-                                        );
+                                        let ok =
+                                            selectable_text::SelectableTextState::copy_to_clipboard(
+                                                &this.selectable_state,
+                                                cx,
+                                            );
                                         this.copy_feedback = Some(if ok {
                                             "Copied selected text to Windows clipboard".to_string()
                                         } else {
@@ -619,16 +626,14 @@ impl PocApp {
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                poc_button("sel-clear-btn", "Clear", false).on_click(cx.listener(
-                                    |this, _: &ClickEvent, _window, cx| {
-                                        this.selectable_state
-                                            .update(cx, |s, cx| s.clear_selection(cx));
-                                        this.copy_feedback = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                            .child(poc_button("sel-clear-btn", "Clear", false).on_click(
+                                cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.selectable_state
+                                        .update(cx, |s, cx| s.clear_selection(cx));
+                                    this.copy_feedback = None;
+                                    cx.notify();
+                                }),
+                            )),
                     ),
             )
             .child(
@@ -809,10 +814,9 @@ impl PocApp {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0xf4f4f5))
-                            .child("PoC Item 5: rfd HWND Parent Ownership & OLE ExternalPaths Drop"),
+                        div().text_sm().text_color(rgb(0xf4f4f5)).child(
+                            "PoC Item 5: rfd HWND Parent Ownership & OLE ExternalPaths Drop",
+                        ),
                     )
                     .child(
                         div()
@@ -893,7 +897,11 @@ impl PocApp {
                             .map_or_else(|| "<none>".to_string(), |p| p.display().to_string()),
                     )),
             )
-            .child(div().flex_1().child(win32_shell::render_drop_zone(&self.drop_zone, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .child(win32_shell::render_drop_zone(&self.drop_zone, cx)),
+            )
     }
 }
 
@@ -935,24 +943,20 @@ impl Render for PocApp {
                     .bg(rgb(0x161920))
                     .border_1()
                     .border_color(rgb(0x262b36))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .children(PocTab::ALL.into_iter().map(|tab| {
-                                poc_button(tab.id(), tab.label(), self.active_tab == tab).on_click(
-                                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.active_tab = tab;
-                                        if tab == PocTab::Ime {
-                                            let focus = this.ime_input.focus_handle(cx);
-                                            focus.focus(window, cx);
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                            })),
-                    )
+                    .child(div().flex().items_center().gap_2().children(
+                        PocTab::ALL.into_iter().map(|tab| {
+                            poc_button(tab.id(), tab.label(), self.active_tab == tab).on_click(
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.active_tab = tab;
+                                    if tab == PocTab::Ime {
+                                        let focus = this.ime_input.focus_handle(cx);
+                                        focus.focus(window, cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                    ))
                     .child(
                         div()
                             .flex()
@@ -1100,7 +1104,11 @@ fn run_verify_step(
         if let Some(prev) = s.last_frame_at {
             s.frame_draw_ms.push(prev.elapsed().as_secs_f64() * 1000.0);
         }
-        let painted = app_entity.read(cx).masonry_state.borrow().last_painted_count;
+        let painted = app_entity
+            .read(cx)
+            .masonry_state
+            .borrow()
+            .last_painted_count;
         s.max_painted_tiles = s.max_painted_tiles.max(painted);
         if step == VERIFY_SCROLL_FRAMES / 2 {
             s.mem_mid = masonry::process_memory_bytes();
@@ -1511,11 +1519,10 @@ fn build_tile_miss_callback(
                 let mut state = app.masonry_state.borrow_mut();
                 if let Some((img, byte_len, w, h)) = decoded {
                     state.insert_texture(key, img, Some(byte_len));
-                    if state
-                        .items
-                        .get(idx)
-                        .is_some_and(|it| it.path == key_path_hint(&state, idx, &key) && (it.width == 0 || it.height == 0))
-                    {
+                    if state.items.get(idx).is_some_and(|it| {
+                        it.path == key_path_hint(&state, idx, &key)
+                            && (it.width == 0 || it.height == 0)
+                    }) {
                         state.set_item_dims(idx, w, h);
                     }
                     state.set_item_error(idx, false);
@@ -1532,7 +1539,11 @@ fn build_tile_miss_callback(
     })
 }
 
-fn key_path_hint<'a>(state: &'a masonry::MasonryState, idx: usize, key: &masonry::TextureKey) -> &'a str {
+fn key_path_hint<'a>(
+    state: &'a masonry::MasonryState,
+    idx: usize,
+    key: &masonry::TextureKey,
+) -> &'a str {
     state
         .items
         .get(idx)
@@ -1661,8 +1672,10 @@ impl ComfyShellApp {
             &initial_settings.viewer.batch_sub_mode,
         );
 
-        let mut library = LibraryViewModel::default();
-        library.view_mode = initial_view_mode;
+        let library = LibraryViewModel {
+            view_mode: initial_view_mode,
+            ..Default::default()
+        };
 
         let masonry_state = Rc::new(RefCell::new(masonry::MasonryState::new(
             Vec::new(),
@@ -1756,8 +1769,7 @@ impl ComfyShellApp {
         ];
 
         let (scan_tx, scan_rx) = tokio_rt.bridge_stream::<(u64, ScanEvent)>(256);
-        let (mobile_status_tx, mobile_status_rx) =
-            tokio_rt.bridge_stream::<MobileServerStatus>(16);
+        let (mobile_status_tx, mobile_status_rx) = tokio_rt.bridge_stream::<MobileServerStatus>(16);
 
         let entity = cx.entity();
         let scan_pump =
@@ -1873,13 +1885,7 @@ impl ComfyShellApp {
                 app.session.recursive = recursive;
                 app.session.sort_method = app_state::SortMethod::from_core(sort_method);
                 app.pending_selected_file = selected_file;
-                app.start_folder_scan(
-                    folder,
-                    recursive,
-                    app.session.sort_method,
-                    false,
-                    cx,
-                );
+                app.start_folder_scan(folder, recursive, app.session.sort_method, false, cx);
             }
             Some(PositionalLaunchOutcome::Missing { raw, .. }) => {
                 app.push_toast(
@@ -2035,11 +2041,7 @@ impl ComfyShellApp {
         );
     }
 
-    fn make_scan_host(
-        &self,
-        scan_gen: u64,
-        expected_folder: String,
-    ) -> Arc<ShellScannerHost> {
+    fn make_scan_host(&self, scan_gen: u64, expected_folder: String) -> Arc<ShellScannerHost> {
         let tx = self.scan_tx.clone();
         let active_scan_gen = Arc::clone(&self.scan_gen);
         let inner = self.core.make_scanner_host(Some(Arc::new(move |ev| {
@@ -2048,7 +2050,8 @@ impl ComfyShellApp {
             }
             match &ev {
                 ScanEvent::FolderUpdated(res)
-                    if !normalize_folder_scope(&res.folder).eq_ignore_ascii_case(&expected_folder) =>
+                    if !normalize_folder_scope(&res.folder)
+                        .eq_ignore_ascii_case(&expected_folder) =>
                 {
                     return;
                 }
@@ -2103,31 +2106,33 @@ impl ComfyShellApp {
             .await
             .map(Some)
         }) else {
-            self.push_toast("Background Tokio runtime unavailable", ToastLevel::Error, cx);
+            self.push_toast(
+                "Background Tokio runtime unavailable",
+                ToastLevel::Error,
+                cx,
+            );
             return;
         };
 
-        cx.spawn(async move |_, async_cx: &mut AsyncApp| {
-            match join.await {
-                Ok(Ok(Some(scan_res))) => {
-                    if active_scan_gen.load(Ordering::Acquire) == scan_gen {
-                        let _ = tx_err.try_send((scan_gen, ScanEvent::FolderUpdated(scan_res)));
-                    }
+        cx.spawn(async move |_, async_cx: &mut AsyncApp| match join.await {
+            Ok(Ok(Some(scan_res))) => {
+                if active_scan_gen.load(Ordering::Acquire) == scan_gen {
+                    let _ = tx_err.try_send((scan_gen, ScanEvent::FolderUpdated(scan_res)));
                 }
-                Ok(Ok(None)) => {}
-                Ok(Err(err)) => {
-                    if active_scan_gen.load(Ordering::Acquire) == scan_gen {
-                        let _ = weak_err.update(async_cx, |app, cx| {
-                            app.push_toast(format!("Scan failed: {err}"), ToastLevel::Error, cx);
-                        });
-                    }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                if active_scan_gen.load(Ordering::Acquire) == scan_gen {
+                    let _ = weak_err.update(async_cx, |app, cx| {
+                        app.push_toast(format!("Scan failed: {err}"), ToastLevel::Error, cx);
+                    });
                 }
-                Err(err) => {
-                    if active_scan_gen.load(Ordering::Acquire) == scan_gen {
-                        let _ = weak_err.update(async_cx, |app, cx| {
-                            app.push_toast(format!("Scan task failed: {err}"), ToastLevel::Error, cx);
-                        });
-                    }
+            }
+            Err(err) => {
+                if active_scan_gen.load(Ordering::Acquire) == scan_gen {
+                    let _ = weak_err.update(async_cx, |app, cx| {
+                        app.push_toast(format!("Scan task failed: {err}"), ToastLevel::Error, cx);
+                    });
                 }
             }
         })
@@ -2197,10 +2202,9 @@ impl ComfyShellApp {
                 let paths: Vec<String> =
                     self.library.images.iter().map(|i| i.path.clone()).collect();
                 self.library.batch_map =
-                    views::batch::compute_batch_map_from_db(&self.core.db, &paths)
-                        .unwrap_or_else(|_| {
-                            views::batch::compute_batch_map_from_items(&self.library.images)
-                        });
+                    views::batch::compute_batch_map_from_db(&self.core.db, &paths).unwrap_or_else(
+                        |_| views::batch::compute_batch_map_from_items(&self.library.images),
+                    );
                 self.library.batch_range = views::batch::batch_range_for_index(
                     &self.library.batch_map,
                     self.library.current_index,
@@ -2214,7 +2218,7 @@ impl ComfyShellApp {
                 }
 
                 self.record_current_folder_position();
-        self.sync_tool_viewer_context(cx);
+                self.sync_tool_viewer_context(cx);
                 self.persist_session_settings();
                 self.sync_mobile_server_from_settings();
 
@@ -2279,7 +2283,7 @@ impl ComfyShellApp {
                         .db
                         .read(|conn| conn.get_batch_keys(&paths).map_err(|e| e.to_string()))
                     {
-                        for (dto, key) in self.library.images.iter_mut().zip(keys.into_iter()) {
+                        for (dto, key) in self.library.images.iter_mut().zip(keys) {
                             dto.batch_key = key as u64;
                         }
                         self.library.batch_map =
@@ -2345,7 +2349,7 @@ impl ComfyShellApp {
 
         let added_infos: Vec<ImageInfo> = delta.added.iter().map(|(_, i)| i.clone()).collect();
         let added_dtos = hydrate_image_dtos(&self.core.db, &added_infos);
-        for ((idx, _), dto) in delta.added.into_iter().zip(added_dtos.into_iter()) {
+        for ((idx, _), dto) in delta.added.into_iter().zip(added_dtos) {
             let at = idx.min(next.len());
             next.insert(at, dto);
         }
@@ -2508,21 +2512,19 @@ impl ComfyShellApp {
             return tr;
         }
         let weak_saved = cx.entity().downgrade();
-        let on_saved: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> =
-            Arc::new(move |window, cx| {
-                let _ = weak_saved.update(cx, |app, cx| {
-                    if let Some(ps) = app.prompt_studio.clone() {
-                        ps.update(cx, |p, cx| p.sync_workshop_filter(window, cx));
-                    }
-                });
+        let on_saved: prompt_studio::workshop::TagRefinerCallback = Arc::new(move |window, cx| {
+            let _ = weak_saved.update(cx, |app, cx| {
+                if let Some(ps) = app.prompt_studio.clone() {
+                    ps.update(cx, |p, cx| p.sync_workshop_filter(window, cx));
+                }
             });
+        });
         let weak_close = cx.entity().downgrade();
-        let on_close: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync> =
-            Arc::new(move |_, cx| {
-                let _ = weak_close.update(cx, |app, cx| {
-                    app.close_overlay(cx);
-                });
+        let on_close: prompt_studio::workshop::TagRefinerCallback = Arc::new(move |_, cx| {
+            let _ = weak_close.update(cx, |app, cx| {
+                app.close_overlay(cx);
             });
+        });
         let sink = self.action_sink(cx);
         let tr = cx.new(|cx| {
             let mut ctrl = TagRefinerController::new(
@@ -2638,7 +2640,11 @@ impl ComfyShellApp {
                 }
                 Ok(_) => {}
                 Err(err) => {
-                    app.push_toast(format!("Auto-classify failed: {err}"), ToastLevel::Error, cx);
+                    app.push_toast(
+                        format!("Auto-classify failed: {err}"),
+                        ToastLevel::Error,
+                        cx,
+                    );
                 }
             });
         })
@@ -2715,9 +2721,9 @@ impl ComfyShellApp {
         let expected_path = item.path.clone();
         let need_dims = item.width == 0 || item.height == 0;
         let weak_meta = cx.entity().downgrade();
-        let bg_meta = cx.background_executor().spawn(async move {
-            load_image_metadata_blocking(&db, &path_for_meta, need_dims)
-        });
+        let bg_meta = cx
+            .background_executor()
+            .spawn(async move { load_image_metadata_blocking(&db, &path_for_meta, need_dims) });
 
         cx.spawn(async move |_, async_cx: &mut AsyncApp| {
             let (meta_dto, dims_opt) = bg_meta.await;
@@ -2958,7 +2964,10 @@ impl ComfyShellApp {
                 }
             }
         }
-        (custom_ime_composing, selectable_focused || custom_ime_focused)
+        (
+            custom_ime_composing,
+            selectable_focused || custom_ime_focused,
+        )
     }
 
     fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
@@ -3055,7 +3064,11 @@ impl ComfyShellApp {
                 );
             }
             PositionalLaunchOutcome::Missing { raw, .. } => {
-                self.push_toast(format!("Dropped path missing: {raw}"), ToastLevel::Error, cx);
+                self.push_toast(
+                    format!("Dropped path missing: {raw}"),
+                    ToastLevel::Error,
+                    cx,
+                );
             }
         }
     }
@@ -3181,7 +3194,11 @@ impl ComfyShellApp {
                     cx.notify();
                 }
                 Err(err) => {
-                    app.push_toast(format!("File operation failed: {err}"), ToastLevel::Error, cx);
+                    app.push_toast(
+                        format!("File operation failed: {err}"),
+                        ToastLevel::Error,
+                        cx,
+                    );
                 }
             });
         })
@@ -3276,6 +3293,7 @@ impl ComfyShellApp {
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_search(
         &mut self,
         query: String,
@@ -3390,12 +3408,7 @@ impl ComfyShellApp {
         .detach();
     }
 
-    fn execute_similarity_search(
-        &mut self,
-        path: String,
-        num_tags: usize,
-        cx: &mut Context<Self>,
-    ) {
+    fn execute_similarity_search(&mut self, path: String, num_tags: usize, cx: &mut Context<Self>) {
         let auth_folders = self.core.settings.get().mobile_server.authorized_folders;
         if auth_folders.is_empty() {
             self.push_toast(
@@ -3702,7 +3715,7 @@ impl ComfyShellApp {
                     });
                     cx.spawn(async move |_, async_cx: &mut AsyncApp| {
                         let hits = bg.await;
-                        let _ = async_cx.update(|cx| {
+                        async_cx.update(|cx| {
                             sidebar.update(cx, |sb, cx| {
                                 sb.filter_panel.update(cx, |fp, cx| {
                                     fp.set_suggestions(hits, cx);
@@ -3751,7 +3764,8 @@ impl ComfyShellApp {
                 cx.notify();
             }
             ShellViewAction::ClearCompareSlot(slot) => {
-                self.compare_view.update(cx, |cv, cx| cv.clear_slot(slot, cx));
+                self.compare_view
+                    .update(cx, |cv, cx| cv.clear_slot(slot, cx));
                 self.sync_compare_labels_in_masonry(cx);
                 cx.notify();
             }
@@ -3761,8 +3775,7 @@ impl ComfyShellApp {
                 cx.notify();
             }
             ShellViewAction::SwapCompareSlots(_, _) => {
-                self.compare_state
-                    .update(cx, |cs, cx| cs.rotate_slots(cx));
+                self.compare_state.update(cx, |cs, cx| cs.rotate_slots(cx));
                 self.sync_compare_labels_in_masonry(cx);
                 cx.notify();
             }
@@ -3837,11 +3850,7 @@ impl ComfyShellApp {
             ShellViewAction::OpenFolder { path, recursive } => {
                 let norm = normalize_folder_scope(&path);
                 if !Path::new(&norm).exists() {
-                    self.push_toast(
-                        format!("Folder not found: {norm}"),
-                        ToastLevel::Error,
-                        cx,
-                    );
+                    self.push_toast(format!("Folder not found: {norm}"), ToastLevel::Error, cx);
                     return;
                 }
                 self.session.folder_path = Some(norm.clone());
@@ -3852,13 +3861,7 @@ impl ComfyShellApp {
                 self.pending_auto_classify_folder = Some(norm.clone());
                 self.persist_session_settings();
                 self.sync_mobile_server_from_settings();
-                self.start_folder_scan(
-                    norm,
-                    recursive,
-                    self.session.sort_method,
-                    false,
-                    cx,
-                );
+                self.start_folder_scan(norm, recursive, self.session.sort_method, false, cx);
             }
             ShellViewAction::ToggleFavoriteFolder(path) => {
                 let norm = normalize_folder_scope(&path);
@@ -3976,7 +3979,7 @@ impl ComfyShellApp {
                 match kind {
                     FolderActionKind::AutoClassify => {
                         let weak_flag = cx.entity().downgrade();
-                        let on_enable: Rc<dyn Fn(bool, &mut Window, &mut App)> =
+                        let on_enable: views::BoolWindowCallback =
                             Rc::new(move |enabled, _window, cx| {
                                 let _ = weak_flag.update(cx, |app, _| {
                                     app.auto_classify_on_scan = enabled;
@@ -4089,8 +4092,11 @@ impl ComfyShellApp {
                     || file_ops::has_trash_ancestor(Path::new(target.path()));
                 let (compare_target_slot, nas_move_paths) = {
                     let cs = self.compare_state.read(cx);
-                    let slot_paths: Vec<Option<String>> =
-                        cs.slots.iter().map(|o| o.as_ref().map(|d| d.path.clone())).collect();
+                    let slot_paths: Vec<Option<String>> = cs
+                        .slots
+                        .iter()
+                        .map(|o| o.as_ref().map(|d| d.path.clone()))
+                        .collect();
                     let slot = views::context_menu::resolve_compare_target_slot(
                         &slot_paths,
                         cs.slot_count,
@@ -4138,7 +4144,7 @@ impl ComfyShellApp {
     fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sink = self.action_sink(cx);
         let weak_flag = cx.entity().downgrade();
-        let on_auto: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |enabled, _, cx| {
+        let on_auto: views::BoolWindowCallback = Rc::new(move |enabled, _, cx| {
             let _ = weak_flag.update(cx, |app, _| {
                 app.auto_classify_on_scan = enabled;
             });
@@ -4270,10 +4276,7 @@ impl ComfyShellApp {
                 true
             }
             ViewerCommand::FocusSearch => {
-                if matches!(
-                    self.library.view_mode,
-                    ViewMode::Triage | ViewMode::Compare
-                ) {
+                if matches!(self.library.view_mode, ViewMode::Triage | ViewMode::Compare) {
                     self.set_view_mode(ViewMode::Single, cx);
                 }
                 let fp = self.sidebar.read(cx).filter_panel.clone();
@@ -4325,15 +4328,18 @@ impl ComfyShellApp {
 
     fn render_overlay_panel(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         match &self.active_overlay {
-            ActiveOverlay::PromptStudio(_) => {
-                self.prompt_studio.as_ref().map(|ps| ps.clone().into_any_element())
-            }
-            ActiveOverlay::TagRefiner => {
-                self.tag_refiner.as_ref().map(|tr| tr.clone().into_any_element())
-            }
-            ActiveOverlay::ImageTools(_) => {
-                self.image_tools.as_ref().map(|it| it.clone().into_any_element())
-            }
+            ActiveOverlay::PromptStudio(_) => self
+                .prompt_studio
+                .as_ref()
+                .map(|ps| ps.clone().into_any_element()),
+            ActiveOverlay::TagRefiner => self
+                .tag_refiner
+                .as_ref()
+                .map(|tr| tr.clone().into_any_element()),
+            ActiveOverlay::ImageTools(_) => self
+                .image_tools
+                .as_ref()
+                .map(|it| it.clone().into_any_element()),
             _ => None,
         }
     }
@@ -4360,13 +4366,7 @@ impl Render for ComfyShellApp {
 
         let sink = self.action_sink(cx);
         let action_targets = self.resolve_current_action_targets();
-        let nsfw_tags_configured = !self
-            .core
-            .settings
-            .get()
-            .mobile_server
-            .nsfw_tags
-            .is_empty();
+        let nsfw_tags_configured = !self.core.settings.get().mobile_server.nsfw_tags.is_empty();
 
         let header_props = views::header::HeaderProps {
             folder_path: self.session.folder_path.clone(),
@@ -4479,16 +4479,9 @@ impl Render for ComfyShellApp {
             );
 
         if self.debug_panel_open {
-            root = root.child(
-                div()
-                    .absolute()
-                    .bottom(px(16.))
-                    .left(px(16.))
-                    .child(views::debug_panel::render_debug_panel(
-                        &self.debug_panel,
-                        sink.clone(),
-                    )),
-            );
+            root = root.child(div().absolute().bottom(px(16.)).left(px(16.)).child(
+                views::debug_panel::render_debug_panel(&self.debug_panel, sink.clone()),
+            ));
         }
 
         root = root
@@ -4511,8 +4504,7 @@ fn handle_comfy_keystroke(
         (ime_comp, focused, s.custom_ime_inputs.clone())
     };
 
-    if custom_ime_composing
-        && matches!(event.keystroke.key.as_str(), "enter" | "return" | "escape")
+    if custom_ime_composing && matches!(event.keystroke.key.as_str(), "enter" | "return" | "escape")
     {
         for ime_ent in &custom_ime_inputs {
             let matches_focused = {
@@ -4536,12 +4528,7 @@ fn handle_comfy_keystroke(
         return;
     }
 
-    if app_state::intercept_component_input_ime_keystroke(
-        event,
-        custom_ime_composing,
-        window,
-        cx,
-    ) {
+    if app_state::intercept_component_input_ime_keystroke(event, custom_ime_composing, window, cx) {
         return;
     }
 
@@ -4707,108 +4694,114 @@ fn run_comfy_shell(open_path: Option<PathBuf>) {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
-        gpui_kit::init(cx);
-        theme::init_theme(cx);
-        ime::bind_ime_text_input_keys(cx);
-        selectable_text::ensure_key_bindings(cx);
-        app_state::bind_viewer_fixed_keys(cx);
+            gpui_kit::init(cx);
+            theme::init_theme(cx);
+            ime::bind_ime_text_input_keys(cx);
+            selectable_text::ensure_key_bindings(cx);
+            app_state::bind_viewer_fixed_keys(cx);
 
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1360.), px(860.)),
-                cx,
-            ))),
-            ..Default::default()
-        };
-
-        let rt_for_close = Arc::clone(&tokio_rt);
-        let core_for_close = Arc::clone(&core_services);
-        let ai_for_close = Arc::clone(&shared_ai_composer);
-        let main_window_handle: Arc<Mutex<Option<AnyWindowHandle>>> = Arc::new(Mutex::new(None));
-        let main_window_for_close = Arc::clone(&main_window_handle);
-
-        cx.on_window_closed(move |cx, window_id| {
-            let is_main = main_window_for_close
-                .lock()
-                .ok()
-                .and_then(|g| *g)
-                .is_some_and(|h| h.window_id() == window_id);
-            if is_main {
-                let ctrl = Arc::clone(&core_for_close.mobile_controller);
-                let ai = Arc::clone(&ai_for_close);
-                let _ = rt_for_close.spawn_on_tokio(async move {
-                    let _ = ctrl.stop().await;
-                    ai.shutdown().await;
-                });
-                cx.quit();
-            }
-        })
-        .detach();
-
-        let core_for_win = Arc::clone(&core_services);
-        let rt_for_win = Arc::clone(&tokio_rt);
-        let ai_for_win = Arc::clone(&shared_ai_composer);
-        let open_path_for_win = open_path.clone();
-
-        let (window_handle, app_entity) = gpui_kit::open_window(options, cx, move |window, cx| {
-            let hwnd = win32_shell::extract_win32_hwnd(window)
-                .ok()
-                .or_else(|| ime::extract_hwnd(window));
-            let ime_active_flag = Arc::new(AtomicBool::new(false));
-            let ime_hook_installed = hwnd
-                .is_some_and(|h| ime::install_ime_subclass_hook(h, ime_active_flag.clone()).is_ok());
-
-            let (drop_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(32);
-            let wm_drop_fallback_installed = hwnd.is_some_and(|h| {
-                let diag = win32_shell::inspect_ole_drop_target(h);
-                if diag.ole_drop_target_registered {
-                    false
-                } else if let Ok(res) = win32_shell::install_wm_dropfiles_fallback(h, drop_tx, false)
-                {
-                    if let Some(guard) = res.guard {
-                        guard.detach();
-                    }
-                    res.installed
-                } else {
-                    false
-                }
-            });
-
-            let entity = cx.new(|cx| {
-                ComfyShellApp::new(
-                    Arc::clone(&core_for_win),
-                    Arc::clone(&rt_for_win),
-                    Arc::clone(&ai_for_win),
-                    open_path_for_win.clone(),
-                    hwnd,
-                    ime_active_flag.clone(),
-                    ime_hook_installed,
-                    wm_drop_fallback_installed,
-                    drop_rx,
-                    window,
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1360.), px(860.)),
                     cx,
-                )
-            });
+                ))),
+                ..Default::default()
+            };
 
-            let weak_ent = entity.downgrade();
-            cx.intercept_keystrokes(move |event: &KeystrokeEvent, window: &mut Window, cx: &mut App| {
-                let Some(ent) = weak_ent.upgrade() else {
-                    return;
-                };
-                handle_comfy_keystroke(&ent, event, window, cx);
+            let rt_for_close = Arc::clone(&tokio_rt);
+            let core_for_close = Arc::clone(&core_services);
+            let ai_for_close = Arc::clone(&shared_ai_composer);
+            let main_window_handle: Arc<Mutex<Option<AnyWindowHandle>>> =
+                Arc::new(Mutex::new(None));
+            let main_window_for_close = Arc::clone(&main_window_handle);
+
+            cx.on_window_closed(move |cx, window_id| {
+                let is_main = main_window_for_close
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .is_some_and(|h| h.window_id() == window_id);
+                if is_main {
+                    let ctrl = Arc::clone(&core_for_close.mobile_controller);
+                    let ai = Arc::clone(&ai_for_close);
+                    let _ = rt_for_close.spawn_on_tokio(async move {
+                        let _ = ctrl.stop().await;
+                        ai.shutdown().await;
+                    });
+                    cx.quit();
+                }
             })
             .detach();
 
-            entity
-        })
-        .expect("open ComfyView GPUI main window");
+            let core_for_win = Arc::clone(&core_services);
+            let rt_for_win = Arc::clone(&tokio_rt);
+            let ai_for_win = Arc::clone(&shared_ai_composer);
+            let open_path_for_win = open_path.clone();
 
-        if let Ok(mut guard) = main_window_handle.lock() {
-            *guard = Some(window_handle);
-        }
-        let _ = app_entity;
-    });
+            let (window_handle, app_entity) =
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    let hwnd = win32_shell::extract_win32_hwnd(window)
+                        .ok()
+                        .or_else(|| ime::extract_hwnd(window));
+                    let ime_active_flag = Arc::new(AtomicBool::new(false));
+                    let ime_hook_installed = hwnd.is_some_and(|h| {
+                        ime::install_ime_subclass_hook(h, ime_active_flag.clone()).is_ok()
+                    });
+
+                    let (drop_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(32);
+                    let wm_drop_fallback_installed = hwnd.is_some_and(|h| {
+                        let diag = win32_shell::inspect_ole_drop_target(h);
+                        if diag.ole_drop_target_registered {
+                            false
+                        } else if let Ok(res) =
+                            win32_shell::install_wm_dropfiles_fallback(h, drop_tx, false)
+                        {
+                            if let Some(guard) = res.guard {
+                                guard.detach();
+                            }
+                            res.installed
+                        } else {
+                            false
+                        }
+                    });
+
+                    let entity = cx.new(|cx| {
+                        ComfyShellApp::new(
+                            Arc::clone(&core_for_win),
+                            Arc::clone(&rt_for_win),
+                            Arc::clone(&ai_for_win),
+                            open_path_for_win.clone(),
+                            hwnd,
+                            ime_active_flag.clone(),
+                            ime_hook_installed,
+                            wm_drop_fallback_installed,
+                            drop_rx,
+                            window,
+                            cx,
+                        )
+                    });
+
+                    let weak_ent = entity.downgrade();
+                    cx.intercept_keystrokes(
+                        move |event: &KeystrokeEvent, window: &mut Window, cx: &mut App| {
+                            let Some(ent) = weak_ent.upgrade() else {
+                                return;
+                            };
+                            handle_comfy_keystroke(&ent, event, window, cx);
+                        },
+                    )
+                    .detach();
+
+                    entity
+                })
+                .expect("open ComfyView GPUI main window");
+
+            if let Ok(mut guard) = main_window_handle.lock() {
+                *guard = Some(window_handle);
+            }
+            let _ = app_entity;
+        });
 }
 
 fn run_poc_mode(verify_mode: bool, json_out: Option<PathBuf>) {
@@ -4823,7 +4816,9 @@ fn run_poc_mode(verify_mode: bool, json_out: Option<PathBuf>) {
                 let (lock, cvar) = &*watchdog_signal;
                 let guard = lock.lock().unwrap();
                 let (guard, timeout) = cvar
-                    .wait_timeout_while(guard, Duration::from_secs(VERIFY_TIMEOUT_SECS), |done| !*done)
+                    .wait_timeout_while(guard, Duration::from_secs(VERIFY_TIMEOUT_SECS), |done| {
+                        !*done
+                    })
                     .unwrap();
                 if !*guard && timeout.timed_out() {
                     eprintln!(
@@ -4840,98 +4835,100 @@ fn run_poc_mode(verify_mode: bool, json_out: Option<PathBuf>) {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
-        gpui_kit::init(cx);
+            gpui_kit::init(cx);
 
-        let (bridge_opt, bridge_addr, bridge_error) = match tokio_bridge::TokioBridge::start() {
-            Ok(b) => {
-                let addr = b.bound_addr();
-                (Some(b), Some(addr), None)
-            }
-            Err(err) => (None, None, Some(err.to_string())),
-        };
-        let bridge = Arc::new(Mutex::new(bridge_opt));
-
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1280.), px(800.)),
-                cx,
-            ))),
-            ..Default::default()
-        };
-
-        let bridge_for_close = Arc::clone(&bridge);
-        let main_window_handle: Arc<Mutex<Option<AnyWindowHandle>>> = Arc::new(Mutex::new(None));
-        let main_window_for_close = Arc::clone(&main_window_handle);
-
-        cx.on_window_closed(move |cx, window_id| {
-            let is_main = main_window_for_close
-                .lock()
-                .ok()
-                .and_then(|g| *g)
-                .is_some_and(|h| h.window_id() == window_id);
-            if is_main {
-                if let Ok(mut guard) = bridge_for_close.lock() {
-                    if let Some(mut b) = guard.take() {
-                        b.shutdown(Duration::from_secs(2));
-                    }
+            let (bridge_opt, bridge_addr, bridge_error) = match tokio_bridge::TokioBridge::start() {
+                Ok(b) => {
+                    let addr = b.bound_addr();
+                    (Some(b), Some(addr), None)
                 }
-                cx.quit();
-            }
-        })
-        .detach();
+                Err(err) => (None, None, Some(err.to_string())),
+            };
+            let bridge = Arc::new(Mutex::new(bridge_opt));
 
-        let bridge_for_window = Arc::clone(&bridge);
-        let json_out_for_window = json_out.clone();
-        let exit_code_for_window = Arc::clone(&exit_code_app);
-        let done_for_window = Arc::clone(&done_signal_app);
-
-        let (window_handle, app_entity) = gpui_kit::open_window(options, cx, move |window, cx| {
-            let hwnd = win32_shell::extract_win32_hwnd(window)
-                .ok()
-                .or_else(|| ime::extract_hwnd(window));
-            let entity = cx.new(|cx| {
-                PocApp::new(
-                    verify_mode,
-                    hwnd,
-                    Arc::clone(&bridge_for_window),
-                    bridge_addr,
-                    bridge_error,
-                    window,
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1280.), px(800.)),
                     cx,
-                )
-            });
+                ))),
+                ..Default::default()
+            };
 
-            if verify_mode {
-                let session = Rc::new(RefCell::new(VerifySession {
-                    app_entity: entity.clone(),
-                    bridge: Arc::clone(&bridge_for_window),
-                    bridge_addr,
-                    exit_code: exit_code_for_window,
-                    done_signal: done_for_window,
-                    json_out: json_out_for_window,
-                    item1: None,
-                    item2: None,
-                    item5: None,
-                    bridge_rx: None,
-                    mem_before: (0, 0),
-                    mem_mid: (0, 0),
-                    frame_draw_ms: Vec::with_capacity(VERIFY_SCROLL_FRAMES),
-                    max_painted_tiles: 0,
-                    last_frame_at: None,
-                }));
-                schedule_verify_step(session, 0, window);
+            let bridge_for_close = Arc::clone(&bridge);
+            let main_window_handle: Arc<Mutex<Option<AnyWindowHandle>>> =
+                Arc::new(Mutex::new(None));
+            let main_window_for_close = Arc::clone(&main_window_handle);
+
+            cx.on_window_closed(move |cx, window_id| {
+                let is_main = main_window_for_close
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .is_some_and(|h| h.window_id() == window_id);
+                if is_main {
+                    if let Ok(mut guard) = bridge_for_close.lock() {
+                        if let Some(mut b) = guard.take() {
+                            b.shutdown(Duration::from_secs(2));
+                        }
+                    }
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            let bridge_for_window = Arc::clone(&bridge);
+            let json_out_for_window = json_out.clone();
+            let exit_code_for_window = Arc::clone(&exit_code_app);
+            let done_for_window = Arc::clone(&done_signal_app);
+
+            let (window_handle, app_entity) =
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    let hwnd = win32_shell::extract_win32_hwnd(window)
+                        .ok()
+                        .or_else(|| ime::extract_hwnd(window));
+                    let entity = cx.new(|cx| {
+                        PocApp::new(
+                            verify_mode,
+                            hwnd,
+                            Arc::clone(&bridge_for_window),
+                            bridge_addr,
+                            bridge_error,
+                            window,
+                            cx,
+                        )
+                    });
+
+                    if verify_mode {
+                        let session = Rc::new(RefCell::new(VerifySession {
+                            app_entity: entity.clone(),
+                            bridge: Arc::clone(&bridge_for_window),
+                            bridge_addr,
+                            exit_code: exit_code_for_window,
+                            done_signal: done_for_window,
+                            json_out: json_out_for_window,
+                            item1: None,
+                            item2: None,
+                            item5: None,
+                            bridge_rx: None,
+                            mem_before: (0, 0),
+                            mem_mid: (0, 0),
+                            frame_draw_ms: Vec::with_capacity(VERIFY_SCROLL_FRAMES),
+                            max_painted_tiles: 0,
+                            last_frame_at: None,
+                        }));
+                        schedule_verify_step(session, 0, window);
+                    }
+
+                    entity
+                })
+                .expect("open ComfyView GPUI PoC window");
+
+            if let Ok(mut guard) = main_window_handle.lock() {
+                *guard = Some(window_handle);
             }
-
-            entity
-        })
-        .expect("open ComfyView GPUI PoC window");
-
-        if let Ok(mut guard) = main_window_handle.lock() {
-            *guard = Some(window_handle);
-        }
-        let _ = app_entity;
-    });
+            let _ = app_entity;
+        });
 
     let code = exit_code.load(Ordering::Acquire);
     if code != 0 {
@@ -5043,13 +5040,22 @@ mod comfy_shell_tests {
             s.set_debug_panel_open(true, cx);
             s.open_overlay(ActiveOverlay::PromptStudio(PromptStudioTab::Workshop), cx);
             s.set_folder_menu_open(true, cx);
-            assert_eq!(s.escape_stack.top().map(|e| e.id.as_str()), Some("folder-menu"));
+            assert_eq!(
+                s.escape_stack.top().map(|e| e.id.as_str()),
+                Some("folder-menu")
+            );
 
             s.set_folder_menu_open(false, cx);
-            assert_eq!(s.escape_stack.top().map(|e| e.id.as_str()), Some("prompt-studio"));
+            assert_eq!(
+                s.escape_stack.top().map(|e| e.id.as_str()),
+                Some("prompt-studio")
+            );
 
             s.close_overlay(cx);
-            assert_eq!(s.escape_stack.top().map(|e| e.id.as_str()), Some("debug-panel"));
+            assert_eq!(
+                s.escape_stack.top().map(|e| e.id.as_str()),
+                Some("debug-panel")
+            );
 
             s.set_debug_panel_open(false, cx);
             assert!(s.escape_stack.is_empty());
@@ -5061,7 +5067,12 @@ mod comfy_shell_tests {
 
         // 2. Focus FilterPanel's search_input with active marked_text_range -> Escape must NOT close Prompt Studio
         let search_input = shell_ent.read_with(&vcx, |s, cx| {
-            s.sidebar.read(cx).filter_panel.read(cx).search_input.clone()
+            s.sidebar
+                .read(cx)
+                .filter_panel
+                .read(cx)
+                .search_input
+                .clone()
         });
         vcx.update(|window, cx| {
             search_input.update(cx, |s, cx| {
@@ -5110,7 +5121,10 @@ mod comfy_shell_tests {
             vcx.run_until_parked();
             vcx.update(|window, cx| {
                 let (_, focused) = shell_ent.read(cx).custom_input_focus_and_ime(window, cx);
-                assert!(focused, "Inspector SelectableTextState focus must be reported");
+                assert!(
+                    focused,
+                    "Inspector SelectableTextState focus must be reported"
+                );
             });
             vcx.simulate_keystrokes("c");
             shell_ent.read_with(&vcx, |s, _| {
@@ -5129,7 +5143,8 @@ mod comfy_shell_tests {
         });
         vcx.run_until_parked();
 
-        let diff_a = shell_ent.read_with(&vcx, |s, cx| s.compare_state.read(cx).diff_text_a.clone());
+        let diff_a =
+            shell_ent.read_with(&vcx, |s, cx| s.compare_state.read(cx).diff_text_a.clone());
         vcx.update(|window, cx| {
             diff_a.read(cx).focus_handle(cx).focus(window, cx);
         });
@@ -5146,7 +5161,10 @@ mod comfy_shell_tests {
 
         // 5. Drop guard blocks external drops while a non-Workshop overlay is open (leaving a toast)
         shell_ent.update(&mut vcx, |s, cx| {
-            s.open_overlay(ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy), cx);
+            s.open_overlay(
+                ActiveOverlay::PromptStudio(PromptStudioTab::TagTaxonomy),
+                cx,
+            );
         });
         vcx.run_until_parked();
         vcx.update(|window, cx| {
@@ -5252,24 +5270,21 @@ mod comfy_shell_tests {
 
         let fetch_recents = |port: u16| -> Vec<String> {
             let url = format!("http://127.0.0.1:{port}/api/state");
-            let json: serde_json::Value = tokio_rt
-                .runtime_handle()
-                .unwrap()
-                .block_on(async move {
-                    let client = reqwest::Client::builder()
-                        .timeout(Duration::from_secs(3))
-                        .no_proxy()
-                        .build()
-                        .unwrap();
-                    client
-                        .get(url)
-                        .send()
-                        .await
-                        .unwrap()
-                        .json::<serde_json::Value>()
-                        .await
-                        .unwrap()
-                });
+            let json: serde_json::Value = tokio_rt.runtime_handle().unwrap().block_on(async move {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(3))
+                    .no_proxy()
+                    .build()
+                    .unwrap();
+                client
+                    .get(url)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<serde_json::Value>()
+                    .await
+                    .unwrap()
+            });
             json["recentFolders"]
                 .as_array()
                 .unwrap()
@@ -5356,9 +5371,8 @@ mod comfy_shell_tests {
             .save(&img_path)
             .unwrap();
 
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
@@ -5464,9 +5478,8 @@ mod comfy_shell_tests {
         cx.update(app_state::bind_viewer_fixed_keys);
 
         let app_dir = tempfile::tempdir().unwrap();
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
@@ -5588,9 +5601,8 @@ mod comfy_shell_tests {
         let norm_img = normalize_path(&img_path.to_string_lossy());
         let norm_dir = normalize_folder_scope(&img_dir.path().to_string_lossy());
 
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
@@ -5771,9 +5783,8 @@ mod comfy_shell_tests {
         let norm_img = normalize_path(&img_path.to_string_lossy());
         let norm_dir = normalize_folder_scope(&img_dir.path().to_string_lossy());
 
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
@@ -5865,7 +5876,10 @@ mod comfy_shell_tests {
                 .clone();
             bc.update(cx, |p, cx| {
                 p.crop_state.update(cx, |cs, cx| {
-                    assert!(cs.image.is_some(), "OpenBatchCropFromSingle must decode image");
+                    assert!(
+                        cs.image.is_some(),
+                        "OpenBatchCropFromSingle must decode image"
+                    );
                     assert!(cs.add_grid(2, 2, cx));
                 });
             });
@@ -6046,9 +6060,8 @@ mod comfy_shell_tests {
             .save(&img_path)
             .unwrap();
 
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
@@ -6100,7 +6113,8 @@ mod comfy_shell_tests {
                 );
                 let ps = s.prompt_studio.as_ref().unwrap().clone();
                 ps.update(cx, |p, cx| {
-                    p.workshop.update(cx, |ws, cx| ws.open_merge_filter_modal(cx));
+                    p.workshop
+                        .update(cx, |ws, cx| ws.open_merge_filter_modal(cx));
                     assert!(p.is_workshop_modal_open(cx));
                 });
                 s.accept_dropped_paths(vec![img_path.clone()], window, cx);
@@ -6166,9 +6180,8 @@ mod comfy_shell_tests {
         let norm_img = normalize_path(&img_path.to_string_lossy());
         let norm_dir = normalize_folder_scope(&img_dir.path().to_string_lossy());
 
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
@@ -6281,13 +6294,21 @@ mod comfy_shell_tests {
         vcx.run_until_parked();
         shell_ent.read_with(&vcx, |s, cx| {
             assert!(cp_ent.read(cx).is_open());
-            assert!(s.image_tools.as_ref().unwrap().read(cx).has_open_popover(cx));
+            assert!(s
+                .image_tools
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .has_open_popover(cx));
         });
 
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         shell_ent.read_with(&vcx, |s, cx| {
-            assert!(!cp_ent.read(cx).is_open(), "Esc must close ColorPicker popover");
+            assert!(
+                !cp_ent.read(cx).is_open(),
+                "Esc must close ColorPicker popover"
+            );
             assert_eq!(
                 s.active_overlay,
                 ActiveOverlay::ImageTools(ImageToolTab::BatchCrop),
@@ -6393,9 +6414,8 @@ mod comfy_shell_tests {
         cx.update(app_state::bind_viewer_fixed_keys);
 
         let app_dir = tempfile::tempdir().unwrap();
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let (_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
@@ -6456,7 +6476,7 @@ mod comfy_shell_tests {
                 vcx.run_until_parked();
                 vcx.simulate_keystrokes("down");
                 vcx.run_until_parked();
-                let open = vcx.read(|cx| gpui_kit::base::GlobalState::is_in_deferred_context(cx));
+                let open = vcx.read(gpui_kit::base::GlobalState::is_in_deferred_context);
                 if open {
                     return true;
                 }
@@ -6570,7 +6590,12 @@ mod comfy_shell_tests {
         // Esc must dismiss the Select dropdown (and not get intercepted by blur-to-shell
         // while the Select's internal search query input is focused).
         let model_select = shell_ent.read_with(&vcx, |s, cx| {
-            s.sidebar.read(cx).filter_panel.read(cx).model_select.clone()
+            s.sidebar
+                .read(cx)
+                .filter_panel
+                .read(cx)
+                .model_select
+                .clone()
         });
         vcx.update(|window, cx| {
             shell_ent.update(cx, |s, cx| {
@@ -6720,9 +6745,7 @@ mod comfy_shell_tests {
     }
 
     #[gpui_kit::test]
-    fn comfy_shell_folder_actions_dialogs_cancel_without_mutating_files(
-        cx: &mut TestAppContext,
-    ) {
+    fn comfy_shell_folder_actions_dialogs_cancel_without_mutating_files(cx: &mut TestAppContext) {
         use gpui_kit::component::WindowExt as _;
 
         cx.update(gpui_kit::init);
@@ -6860,9 +6883,7 @@ mod comfy_shell_tests {
     }
 
     #[gpui_kit::test]
-    fn comfy_shell_active_folder_b_scan_survives_stale_folder_a_updates(
-        cx: &mut TestAppContext,
-    ) {
+    fn comfy_shell_active_folder_b_scan_survives_stale_folder_a_updates(cx: &mut TestAppContext) {
         use comfy_core::scanner::ScannerHost as _;
 
         cx.update(gpui_kit::init);
@@ -7326,7 +7347,9 @@ mod comfy_shell_tests {
                 );
                 let stale_delta = FolderDelta {
                     folder: norm_lib.clone(),
-                    removed: vec![normalize_path(&lib_dir.path().join("top.png").to_string_lossy())],
+                    removed: vec![normalize_path(
+                        &lib_dir.path().join("top.png").to_string_lossy(),
+                    )],
                     added: Vec::new(),
                     total: 0,
                     checksum: 0,
@@ -7430,9 +7453,8 @@ mod comfy_shell_tests {
         cx.update(app_state::bind_viewer_fixed_keys);
 
         let app_dir = tempfile::tempdir().unwrap();
-        let core = Arc::new(
-            CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap(),
-        );
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let (drop_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(4);
         let ime_flag = Arc::new(AtomicBool::new(false));
@@ -7568,8 +7590,7 @@ mod comfy_shell_tests {
                     "ComfyShellApp::active_overlay must match clicked tab {expected:?}"
                 );
                 assert_eq!(
-                    ps.active_tab,
-                    expected,
+                    ps.active_tab, expected,
                     "PromptStudioController::active_tab must match clicked tab {expected:?}"
                 );
             });
@@ -7800,7 +7821,10 @@ mod comfy_shell_tests {
 
         // Trigger empty-results Send to Taxonomy path -> informational toast, stay on Workshop, no panic.
         vcx.update(|window, cx| {
-            let ws = prompt_studio_entity(&shell_ent, cx).read(cx).workshop.clone();
+            let ws = prompt_studio_entity(&shell_ent, cx)
+                .read(cx)
+                .workshop
+                .clone();
             ws.update(cx, |ws, cx| {
                 ws.send_results_to_taxonomy(window, cx);
             });
@@ -7867,11 +7891,9 @@ mod comfy_shell_tests {
                 "TaxonomyController must hold the transferred prompt lines"
             );
             assert!(
-                s.toasts
-                    .items()
-                    .back()
-                    .is_some_and(|t| t.level == ToastLevel::Success
-                        && t.message.contains("from Workshop")),
+                s.toasts.items().back().is_some_and(
+                    |t| t.level == ToastLevel::Success && t.message.contains("from Workshop")
+                ),
                 "Send to Taxonomy must emit the Workshop import success toast"
             );
         });
@@ -7884,7 +7906,8 @@ mod comfy_shell_tests {
         let media_dir = tempfile::tempdir().unwrap();
         let img_path = media_dir.path().join("crop_source.png");
         write_png_with_prompt(&img_path, "1girl, test crop source\nSteps: 20");
-        let norm_folder = comfy_core::paths::normalize_folder_scope(&media_dir.path().to_string_lossy());
+        let norm_folder =
+            comfy_core::paths::normalize_folder_scope(&media_dir.path().to_string_lossy());
         let norm_img = comfy_core::paths::normalize_path(&img_path.to_string_lossy());
 
         let PromptStudioShellHarness {
@@ -7924,7 +7947,11 @@ mod comfy_shell_tests {
                     ActiveOverlay::ImageTools(expected),
                     "ComfyShellApp::active_overlay must match ImageTools({expected:?})"
                 );
-                let it = s.image_tools.as_ref().expect("image_tools initialized").read(cx);
+                let it = s
+                    .image_tools
+                    .as_ref()
+                    .expect("image_tools initialized")
+                    .read(cx);
                 assert_eq!(
                     it.active_tab, expected,
                     "ImageToolsPanel::active_tab must match {expected:?}"
@@ -7934,14 +7961,11 @@ mod comfy_shell_tests {
 
         assert_image_tools_tab(&vcx, ImageToolTab::BatchCrop);
         shell_ent.read_with(&vcx, |s, cx| {
-            let bc = s
-                .image_tools
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .batch_crop
-                .read(cx);
-            assert!(bc.opened_from_single, "OpenBatchCropFromSingle must set opened_from_single");
+            let bc = s.image_tools.as_ref().unwrap().read(cx).batch_crop.read(cx);
+            assert!(
+                bc.opened_from_single,
+                "OpenBatchCropFromSingle must set opened_from_single"
+            );
         });
 
         // Cycle Converter -> Shrink -> BatchCrop -> repeat BatchCrop via live simulated clicks.
@@ -7998,13 +8022,7 @@ mod comfy_shell_tests {
         vcx.run_until_parked();
         assert_image_tools_tab(&vcx, ImageToolTab::BatchCrop);
         shell_ent.read_with(&vcx, |s, cx| {
-            let bc = s
-                .image_tools
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .batch_crop
-                .read(cx);
+            let bc = s.image_tools.as_ref().unwrap().read(cx).batch_crop.read(cx);
             assert!(
                 !bc.opened_from_single,
                 "Fresh header launch into BatchCrop must reset opened_from_single"

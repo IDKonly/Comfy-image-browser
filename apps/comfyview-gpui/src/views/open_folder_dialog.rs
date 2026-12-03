@@ -20,9 +20,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgb, rgba, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    StatefulInteractiveElement as _, Styled, Window,
+    div, px, rgb, rgba, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, StatefulInteractiveElement as _,
+    Styled, Window,
 };
 
 use crate::app_state::bidi_ltr_path;
@@ -360,13 +360,11 @@ impl OpenFolderModel {
     /// Apply keyboard navigation (`Up`, `Down`, `Home`, `End`, `Right`, `Left`, `Enter`).
     pub fn handle_key(&mut self, raw_key: &str) -> KeyNavEffect {
         let rows = self.visible_rows();
-        let current_idx = self
-            .selected
-            .as_ref()
-            .and_then(|sel| {
-                let sk = norm_folder_key(sel);
-                rows.iter().position(|r| norm_folder_key(&r.node.path) == sk)
-            });
+        let current_idx = self.selected.as_ref().and_then(|sel| {
+            let sk = norm_folder_key(sel);
+            rows.iter()
+                .position(|r| norm_folder_key(&r.node.path) == sk)
+        });
 
         let move_to = |idx: isize, rows: &[TreeRow], selected: &mut Option<String>| {
             if rows.is_empty() {
@@ -441,10 +439,8 @@ impl OpenFolderModel {
 }
 
 async fn fetch_folder_children(path: String) -> Result<Vec<FolderNode>, String> {
-    if let Some(res) = nas_assist::tree(&path).await {
-        if let Ok(nodes) = res {
-            return Ok(nodes);
-        }
+    if let Some(Ok(nodes)) = nas_assist::tree(&path).await {
+        return Ok(nodes);
     }
     tokio::task::spawn_blocking(move || local_subfolders(Path::new(&path)))
         .await
@@ -517,7 +513,10 @@ impl OpenFolderDialogController {
                 };
                 let _ = cx.update(|window, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        if !this.model.apply_initial_roots(seq, nas_opt.clone(), drv.clone()) {
+                        if !this
+                            .model
+                            .apply_initial_roots(seq, nas_opt.clone(), drv.clone())
+                        {
                             return;
                         }
                         if let Some(ref root) = nas_opt {
@@ -537,7 +536,13 @@ impl OpenFolderDialogController {
                         this.model.source = FolderSource::Pc;
                         if let Some(cur) = current.as_deref() {
                             if let Some(drive) = drv.iter().find(|d| is_under_root(&d.path, cur)) {
-                                this.reveal_path(seq, drive.path.clone(), cur.to_string(), window, cx);
+                                this.reveal_path(
+                                    seq,
+                                    drive.path.clone(),
+                                    cur.to_string(),
+                                    window,
+                                    cx,
+                                );
                             } else {
                                 this.model.selected = Some(cur.to_string());
                             }
@@ -551,7 +556,13 @@ impl OpenFolderDialogController {
         }
     }
 
-    fn load_children(&mut self, seq: u64, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_children(
+        &mut self,
+        seq: u64,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.model.mark_loading(&path);
         let weak = cx.entity().downgrade();
         let path_req = path.clone();
@@ -668,8 +679,7 @@ impl OpenFolderDialogController {
         };
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let picked =
-                win32_shell::open_folder_dialog_with_parent(&parent, "Open Folder").await;
+            let picked = win32_shell::open_folder_dialog_with_parent(&parent, "Open Folder").await;
             let Some(path) = picked else {
                 return;
             };
@@ -683,7 +693,12 @@ impl OpenFolderDialogController {
         .detach();
     }
 
-    fn on_tree_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_tree_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.model.handle_key(&event.keystroke.key) {
             KeyNavEffect::None => {
                 cx.notify();
@@ -901,9 +916,7 @@ impl OpenFolderDialogController {
         } else {
             for (idx, row) in rows.into_iter().enumerate() {
                 let key = norm_folder_key(&row.node.path);
-                let is_sel = selected
-                    .as_ref()
-                    .is_some_and(|s| norm_folder_key(s) == key);
+                let is_sel = selected.as_ref().is_some_and(|s| norm_folder_key(s) == key);
                 let is_expanded = self.model.expanded.contains(&key);
                 let child_state = self.model.children.get(&key).cloned();
                 let expandable = source != FolderSource::Recent && row.node.has_children;
@@ -969,15 +982,13 @@ impl OpenFolderDialogController {
                     } else {
                         div().w(px(20.)).into_any_element()
                     })
-                    .child(
-                        Icon::new(AssetIconName::Folder)
-                            .xsmall()
-                            .text_color(if row.node.name.starts_with('_') {
-                                rgb(theme::TEXT_MUTED)
-                            } else {
-                                rgb(theme::ACCENT_BLUE_TEXT)
-                            }),
-                    )
+                    .child(Icon::new(AssetIconName::Folder).xsmall().text_color(
+                        if row.node.name.starts_with('_') {
+                            rgb(theme::TEXT_MUTED)
+                        } else {
+                            rgb(theme::ACCENT_BLUE_TEXT)
+                        },
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1029,17 +1040,14 @@ impl OpenFolderDialogController {
             }
         }
 
-        div()
-            .flex()
-            .gap_3()
-            .h(px(390.))
-            .child(rail)
-            .child(tree)
+        div().flex().gap_3().h(px(390.)).child(rail).child(tree)
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> DialogFooter {
         let selected = self.model.selected.clone();
-        let is_fav = selected.as_deref().is_some_and(|s| self.model.is_favorite(s));
+        let is_fav = selected
+            .as_deref()
+            .is_some_and(|s| self.model.is_favorite(s));
         let recursive = self.model.recursive;
         let selected_label = selected
             .as_deref()
@@ -1075,13 +1083,11 @@ impl OpenFolderDialogController {
                             .small()
                             .ghost()
                             .disabled(selected.is_none())
-                            .icon(
-                                Icon::new(AssetIconName::Star).text_color(if is_fav {
-                                    rgb(theme::ACCENT_AMBER_TEXT)
-                                } else {
-                                    rgb(theme::TEXT_MUTED)
-                                }),
-                            )
+                            .icon(Icon::new(AssetIconName::Star).text_color(if is_fav {
+                                rgb(theme::ACCENT_AMBER_TEXT)
+                            } else {
+                                rgb(theme::TEXT_MUTED)
+                            }))
                             .on_click(move |_, window, cx| {
                                 ctrl_fav.update(cx, |this, cx| {
                                     if let Some(sel) = this.model.selected.clone() {
@@ -1133,10 +1139,9 @@ impl OpenFolderDialogController {
                             .label("Open")
                             .on_click(move |_, window, cx| {
                                 let picked = ctrl_open.update(cx, |this, _| {
-                                    this.model
-                                        .selected
-                                        .clone()
-                                        .map(|s| (s, this.model.recursive, std::rc::Rc::clone(&this.sink)))
+                                    this.model.selected.clone().map(|s| {
+                                        (s, this.model.recursive, std::rc::Rc::clone(&this.sink))
+                                    })
                                 });
                                 if let Some((path, recursive, sink)) = picked {
                                     sink(

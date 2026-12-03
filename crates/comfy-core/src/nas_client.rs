@@ -115,7 +115,11 @@ pub fn load_config() -> NasConfig {
         .ok()
         .flatten()
         .unwrap_or_default();
-    let token = secrets.get_nas_token().ok().flatten().unwrap_or(legacy.token);
+    let token = secrets
+        .get_nas_token()
+        .ok()
+        .flatten()
+        .unwrap_or(legacy.token);
     NasConfig {
         url: legacy.url,
         token,
@@ -182,7 +186,9 @@ impl Server {
     }
 
     pub fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let r = self.client.request(method, format!("{}{}", self.base, path));
+        let r = self
+            .client
+            .request(method, format!("{}{}", self.base, path));
         if self.token.is_empty() {
             r
         } else {
@@ -204,9 +210,9 @@ impl Server {
             reqwest::StatusCode::UNAUTHORIZED => {
                 Err("The NAS server rejected the password (Settings → NAS Server)".into())
             }
-            reqwest::StatusCode::TOO_MANY_REQUESTS => {
-                Err("The NAS server rejected the password: too many wrong tries, wait a minute".into())
-            }
+            reqwest::StatusCode::TOO_MANY_REQUESTS => Err(
+                "The NAS server rejected the password: too many wrong tries, wait a minute".into(),
+            ),
             s => Err(format!("{}: {}", s, res.text().await.unwrap_or_default())),
         }
     }
@@ -420,10 +426,8 @@ where
             let db = Arc::clone(&db_state);
             async move {
                 let _ = tokio::task::spawn_blocking(move || {
-                    let _ = db.write(|conn| {
-                        conn.delete_image(&deleted_path)
-                            .map_err(|e| e.to_string())
-                    });
+                    let _ = db
+                        .write(|conn| conn.delete_image(&deleted_path).map_err(|e| e.to_string()));
                 })
                 .await;
             }
@@ -507,6 +511,9 @@ mod tests {
         assert_eq!(snap.nas.url, "https://nas.example:4882");
         assert_eq!(snap.nas.local_root, "Z:/pics");
         assert_eq!(snap.nas.remote_root, "/pics");
-        assert_eq!(secrets.get_nas_token().unwrap().as_deref(), Some("secret-tok"));
+        assert_eq!(
+            secrets.get_nas_token().unwrap().as_deref(),
+            Some("secret-tok")
+        );
     }
 }

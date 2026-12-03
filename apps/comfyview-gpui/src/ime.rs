@@ -20,9 +20,9 @@ use gpui_kit::{
     actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size, AnyElement, App,
     Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyBinding, KeyDownEvent,
-    KeystrokeEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, Subscription, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window,
+    KeystrokeEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, Render, ShapedLine, SharedString, Style, Subscription, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use unicode_segmentation::UnicodeSegmentation;
@@ -32,17 +32,7 @@ use crate::PocItemStatus;
 actions!(
     ime_text_input,
     [
-        Submit,
-        Cancel,
-        Backspace,
-        Delete,
-        MoveLeft,
-        MoveRight,
-        Home,
-        End,
-        SelectAll,
-        Copy,
-        Cut,
+        Submit, Cancel, Backspace, Delete, MoveLeft, MoveRight, Home, End, SelectAll, Copy, Cut,
         Paste,
     ]
 );
@@ -259,7 +249,10 @@ mod win32_ime {
         (false, false)
     }
 
-    fn read_imm_utf16_len(himc: HIMC, flag: windows::Win32::UI::Input::Ime::IME_COMPOSITION_STRING) -> Option<usize> {
+    fn read_imm_utf16_len(
+        himc: HIMC,
+        flag: windows::Win32::UI::Input::Ime::IME_COMPOSITION_STRING,
+    ) -> Option<usize> {
         let bytes_len = unsafe { ImmGetCompositionStringW(himc, flag, None, 0) };
         if bytes_len < 0 {
             return None;
@@ -270,12 +263,7 @@ mod win32_ime {
         }
         let mut buf = vec![0u16; (len_usize / 2) + 1];
         let copied = unsafe {
-            ImmGetCompositionStringW(
-                himc,
-                flag,
-                Some(buf.as_mut_ptr().cast()),
-                bytes_len as u32,
-            )
+            ImmGetCompositionStringW(himc, flag, Some(buf.as_mut_ptr().cast()), bytes_len as u32)
         };
         if copied < 0 {
             None
@@ -313,7 +301,9 @@ mod win32_ime {
                     if !himc.is_invalid() {
                         if (flags & GCS_RESULTSTR.0) != 0 {
                             if let Some(res_len) = read_imm_utf16_len(himc, GCS_RESULTSTR) {
-                                state.last_result_utf16_len.store(res_len, Ordering::Relaxed);
+                                state
+                                    .last_result_utf16_len
+                                    .store(res_len, Ordering::Relaxed);
                                 if res_len > 0 {
                                     state.result_commit_count.fetch_add(1, Ordering::Relaxed);
                                 }
@@ -375,9 +365,13 @@ mod win32_ime {
                             }
                         }
                         if vkey == VK_RETURN.0 {
-                            state.suppressed_return_count.fetch_add(1, Ordering::Relaxed);
+                            state
+                                .suppressed_return_count
+                                .fetch_add(1, Ordering::Relaxed);
                         } else {
-                            state.suppressed_escape_count.fetch_add(1, Ordering::Relaxed);
+                            state
+                                .suppressed_escape_count
+                                .fetch_add(1, Ordering::Relaxed);
                         }
                         return LRESULT(0);
                     }
@@ -557,7 +551,11 @@ impl ImeTextInputState {
         }
     }
 
-    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.placeholder = placeholder.into();
         cx.notify();
     }
@@ -1054,16 +1052,15 @@ impl EntityInputHandler for ImeTextInputState {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let effective_bounds = if element_bounds.size.width > px(0.)
-            && element_bounds.size.height > px(0.)
-        {
-            element_bounds
-        } else {
-            self.last_bounds.unwrap_or(Bounds::new(
-                element_bounds.origin,
-                size(px(240.0), window.line_height()),
-            ))
-        };
+        let effective_bounds =
+            if element_bounds.size.width > px(0.) && element_bounds.size.height > px(0.) {
+                element_bounds
+            } else {
+                self.last_bounds.unwrap_or(Bounds::new(
+                    element_bounds.origin,
+                    size(px(240.0), window.line_height()),
+                ))
+            };
 
         let line = match self.last_layout.as_ref() {
             Some(cached) if cached.text == self.content => cached.clone(),
@@ -1373,7 +1370,8 @@ impl ImeTextInput {
 
     pub fn with_placeholder(self, placeholder: impl Into<SharedString>, cx: &mut App) -> Self {
         let placeholder = placeholder.into();
-        self.state.update(cx, |s, cx| s.set_placeholder(placeholder, cx));
+        self.state
+            .update(cx, |s, cx| s.set_placeholder(placeholder, cx));
         self
     }
 
@@ -1405,30 +1403,32 @@ pub fn install_ime_keystroke_interceptor(
     state: Entity<ImeTextInputState>,
     cx: &mut App,
 ) -> Subscription {
-    cx.intercept_keystrokes(move |event: &KeystrokeEvent, window: &mut Window, cx: &mut App| {
-        let (focused, composing) = {
-            let s = state.read(cx);
-            (
-                s.focus_handle.is_focused(window),
-                s.should_suppress_action_for_ime(s.hwnd),
-            )
-        };
-        if !focused || !composing {
-            return;
-        }
-        let key = event.keystroke.key.as_str();
-        if key == "enter" || key == "return" {
-            state.update(cx, |s, cx| {
-                let _ = s.handle_enter(window, cx);
-            });
-            cx.stop_propagation();
-        } else if key == "escape" {
-            state.update(cx, |s, cx| {
-                let _ = s.handle_escape(window, cx);
-            });
-            cx.stop_propagation();
-        }
-    })
+    cx.intercept_keystrokes(
+        move |event: &KeystrokeEvent, window: &mut Window, cx: &mut App| {
+            let (focused, composing) = {
+                let s = state.read(cx);
+                (
+                    s.focus_handle.is_focused(window),
+                    s.should_suppress_action_for_ime(s.hwnd),
+                )
+            };
+            if !focused || !composing {
+                return;
+            }
+            let key = event.keystroke.key.as_str();
+            if key == "enter" || key == "return" {
+                state.update(cx, |s, cx| {
+                    let _ = s.handle_enter(window, cx);
+                });
+                cx.stop_propagation();
+            } else if key == "escape" {
+                state.update(cx, |s, cx| {
+                    let _ = s.handle_escape(window, cx);
+                });
+                cx.stop_propagation();
+            }
+        },
+    )
 }
 
 /// Exercises PoC Item 1 against a live GPUI `Window` and `App` (for `--poc-verify`).
@@ -1714,9 +1714,11 @@ mod tests {
         let mut vcx = VisualTestContext::from_window(window_handle.into(), cx);
 
         // Initial draw so layout & last_bounds exist
-        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
-            harness.clone().into_any_element()
-        });
+        vcx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(120.)),
+            |_w, _cx| harness.clone().into_any_element(),
+        );
 
         vcx.update(|window, cx| {
             input_entity.update(cx, |state, cx| {
@@ -1739,7 +1741,9 @@ mod tests {
                 assert_eq!(state.content.as_ref(), "한");
                 assert_eq!(state.marked_text_range(window, cx), Some(0..1));
                 assert_eq!(
-                    state.selected_text_range(false, window, cx).map(|s| s.range),
+                    state
+                        .selected_text_range(false, window, cx)
+                        .map(|s| s.range),
                     Some(1..1)
                 );
 
@@ -1757,9 +1761,11 @@ mod tests {
         });
 
         // Draw updated text and check bounds_for_range returns non-zero Bounds<Pixels>
-        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
-            harness.clone().into_any_element()
-        });
+        vcx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(120.)),
+            |_w, _cx| harness.clone().into_any_element(),
+        );
 
         vcx.update(|window, cx| {
             input_entity.update(cx, |state, cx| {
@@ -1798,9 +1804,11 @@ mod tests {
         let input_entity = cx.read(|app| harness.read(app).input.state.clone());
         let mut vcx = VisualTestContext::from_window(window_handle.into(), cx);
 
-        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
-            harness.clone().into_any_element()
-        });
+        vcx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(120.)),
+            |_w, _cx| harness.clone().into_any_element(),
+        );
 
         vcx.update(|window, cx| {
             input_entity.update(cx, |state, cx| {
@@ -1811,16 +1819,21 @@ mod tests {
         });
 
         // Re-draw so focus & key context ("ImeTextInput") are in the dispatch tree
-        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
-            harness.clone().into_any_element()
-        });
+        vcx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(120.)),
+            |_w, _cx| harness.clone().into_any_element(),
+        );
 
         // 1. Pressing Enter while composing must commit composition without submitting or leaking to parent
         vcx.simulate_keystrokes("enter");
         vcx.read(|app| {
             let s = input_entity.read(app);
             let h = harness.read(app);
-            assert_eq!(s.submit_count, 0, "Enter during composition must NOT submit");
+            assert_eq!(
+                s.submit_count, 0,
+                "Enter during composition must NOT submit"
+            );
             assert_eq!(s.composition_commit_count, 1);
             assert_eq!(s.marked_range, None);
             assert_eq!(s.content.as_ref(), "한");
@@ -1966,6 +1979,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    #[allow(clippy::reversed_empty_ranges)]
     fn reversed_utf16_text_for_range_and_set_selected_text_range_never_panic(
         cx: &mut TestAppContext,
     ) {
@@ -2090,9 +2104,11 @@ mod tests {
         let input_entity = cx.read(|app| harness.read(app).input.state.clone());
         let mut vcx = VisualTestContext::from_window(window_handle.into(), cx);
 
-        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
-            harness.clone().into_any_element()
-        });
+        vcx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(120.)),
+            |_w, _cx| harness.clone().into_any_element(),
+        );
 
         vcx.update(|window, cx| {
             input_entity.update(cx, |state, cx| {
@@ -2103,17 +2119,17 @@ mod tests {
             });
         });
 
-        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
-            harness.clone().into_any_element()
-        });
+        vcx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(120.)),
+            |_w, _cx| harness.clone().into_any_element(),
+        );
 
         // Copy via action keybinding
         vcx.simulate_keystrokes("ctrl-c");
         vcx.update(|_window, cx| {
-            let clip = crate::selectable_text::read_clipboard_text_with_retry(
-                Some("copy-cut 테스트"),
-                cx,
-            );
+            let clip =
+                crate::selectable_text::read_clipboard_text_with_retry(Some("copy-cut 테스트"), cx);
             assert_eq!(clip.as_deref(), Some("copy-cut 테스트"));
         });
 
@@ -2121,10 +2137,8 @@ mod tests {
         vcx.simulate_keystrokes("ctrl-x");
         vcx.update(|_window, cx| {
             assert_eq!(input_entity.read(cx).text(), "한글 ");
-            let clip = crate::selectable_text::read_clipboard_text_with_retry(
-                Some("copy-cut 테스트"),
-                cx,
-            );
+            let clip =
+                crate::selectable_text::read_clipboard_text_with_retry(Some("copy-cut 테스트"), cx);
             assert_eq!(clip.as_deref(), Some("copy-cut 테스트"));
         });
 
@@ -2145,6 +2159,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    #[allow(clippy::reversed_empty_ranges)]
     fn reversed_utf16_replace_mark_and_bounds_never_panic(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         cx.update(bind_ime_text_input_keys);
@@ -2162,9 +2177,11 @@ mod tests {
         let input_entity = cx.read(|app| harness.read(app).input.state.clone());
         let mut vcx = VisualTestContext::from_window(window_handle.into(), cx);
 
-        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
-            harness.clone().into_any_element()
-        });
+        vcx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(120.)),
+            |_w, _cx| harness.clone().into_any_element(),
+        );
 
         vcx.update(|window, cx| {
             input_entity.update(cx, |state, cx| {
@@ -2183,9 +2200,11 @@ mod tests {
             });
         });
 
-        vcx.draw(point(px(0.), px(0.)), size(px(400.), px(120.)), |_w, _cx| {
-            harness.clone().into_any_element()
-        });
+        vcx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(120.)),
+            |_w, _cx| harness.clone().into_any_element(),
+        );
 
         vcx.update(|window, cx| {
             input_entity.update(cx, |state, cx| {

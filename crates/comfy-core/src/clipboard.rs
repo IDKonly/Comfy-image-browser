@@ -51,7 +51,8 @@ mod tests {
         assert!(err.contains("Access denied"), "unexpected err: {err}");
 
         // Traversal via ..
-        let err = copy_image_to_clipboard(Some(&root), &root.join("../outside/secret.png")).unwrap_err();
+        let err =
+            copy_image_to_clipboard(Some(&root), &root.join("../outside/secret.png")).unwrap_err();
         assert!(err.contains("Access denied"), "unexpected err: {err}");
 
         // Missing file inside root
@@ -66,7 +67,8 @@ mod tests {
 
         // System directory file (without root restriction)
         #[cfg(windows)]
-        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("notepad.exe");
+        let system =
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("notepad.exe");
         #[cfg(not(windows))]
         let system = std::path::PathBuf::from("/etc/hosts");
         if system.exists() {

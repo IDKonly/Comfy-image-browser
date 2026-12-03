@@ -8,9 +8,7 @@ pub mod runner;
 #[cfg(test)]
 mod tests;
 
-pub use html::{
-    merge_into, plan_from_html, prompt_file, render_html, review, SCORER_TEMPLATE,
-};
+pub use html::{merge_into, plan_from_html, prompt_file, render_html, review, SCORER_TEMPLATE};
 pub use runner::{
     build, load_inputs, load_inputs_with_source, read_corpus, read_corpus_with_source,
     read_queue_prompts, read_queue_prompts_with_source,

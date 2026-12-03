@@ -1,6 +1,6 @@
 # ComfyView Coding Standards (Review Reference)
 
-Consult this document during code review or when modifying concurrency, SQLite, Win32, file operations, or GPUI rendering boundaries. Deterministic checks (compiler warnings, Git-tracked active doc links, Python AST, Rust stubs, runtime `tokio::net::TcpListener::bind` bans, and GPUI entity lease hazards) are enforced mechanically by `[workspace.lints.rust]` and `scripts/check_guardrails.py`.
+Consult this document during code review or when modifying concurrency, SQLite, Win32, file operations, or GPUI rendering boundaries. Deterministic checks (compiler warnings, `cargo fmt --check`, `cargo clippy --workspace --all-targets`, Git-tracked active doc links, Python AST, Rust stubs, runtime `tokio::net::TcpListener::bind` bans, and GPUI entity lease hazards) are enforced mechanically by `[workspace.lints.rust]`, `scripts/verify.ps1`, and `scripts/check_guardrails.py`.
 
 ## 1. Concurrency & Runtime Boundaries
 - **Non-Blocking GPUI Foreground (`smol`)**: Keep UI event handlers and `render()` free of blocking disk I/O, metadata parsing, HTTP requests, and ML RPC calls. Offload CPU-bound work via `Rayon` (`crates/comfy-core`, `crates/prompt-engine`) and async I/O or Axum servers via `AppTokioRuntime` (`apps/comfyview-gpui/src/tokio_bridge.rs`).

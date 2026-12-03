@@ -59,7 +59,6 @@ pub fn compute_batch_map_from_items(items: &[ImageItemDto]) -> HashMap<usize, (u
 }
 
 /// Query `comfy_core::db::DB::get_batch_keys` for `paths` and return the contiguous batch map.
-#[allow(dead_code)]
 pub fn compute_batch_map_from_db(
     db: &DbState,
     paths: &[String],
@@ -92,8 +91,11 @@ pub fn resolve_batch_targets(lib: &LibraryViewModel) -> Vec<String> {
     let mut view_lib = lib.clone();
     view_lib.view_mode = ViewMode::Batch;
     if view_lib.batch_range.is_none() {
-        view_lib.batch_range =
-            batch_range_for_index(&view_lib.batch_map, view_lib.current_index, view_lib.images.len());
+        view_lib.batch_range = batch_range_for_index(
+            &view_lib.batch_map,
+            view_lib.current_index,
+            view_lib.images.len(),
+        );
     }
     view_lib
         .resolve_action_targets()
@@ -109,7 +111,7 @@ pub fn batch_grid_cols(count: usize) -> usize {
 }
 
 /// Render the center `batch_key` grouped tile grid stage (`ceil(sqrt(N))` columns).
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn render_batch_stage(
     lib: &LibraryViewModel,
     folder_path: Option<&str>,
@@ -142,7 +144,12 @@ pub fn render_batch_stage(
             if lo == hi {
                 format!("Single Item #{}", lo + 1)
             } else {
-                format!("Batch #{}-#{} ({} images)", lo + 1, hi + 1, batch_indices.len())
+                format!(
+                    "Batch #{}-#{} ({} images)",
+                    lo + 1,
+                    hi + 1,
+                    batch_indices.len()
+                )
             }
         }
         _ => "No Batch Selected".to_string(),
@@ -208,11 +215,7 @@ pub fn render_batch_stage(
                         .bg(rgb(TINT_SUCCESS))
                         .text_color(rgb(ACCENT_GREEN_TEXT))
                         .on_click(move |_, window, cx| {
-                            on_keep(
-                                ShellViewAction::KeepTargets(keep_paths.clone()),
-                                window,
-                                cx,
-                            );
+                            on_keep(ShellViewAction::KeepTargets(keep_paths.clone()), window, cx);
                         }),
                 )
                 .child(
@@ -379,20 +382,23 @@ pub fn render_batch_stage(
                     }
                     cx.stop_propagation();
                 })
-                .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
-                    on_tile_right(
-                        ShellViewAction::OpenContextMenu {
-                            target: ContextMenuTarget::GridTile {
-                                index: idx,
-                                path: right_path.clone(),
+                .on_mouse_down(
+                    MouseButton::Right,
+                    move |ev: &MouseDownEvent, window, cx| {
+                        on_tile_right(
+                            ShellViewAction::OpenContextMenu {
+                                target: ContextMenuTarget::GridTile {
+                                    index: idx,
+                                    path: right_path.clone(),
+                                },
+                                position: ev.position,
                             },
-                            position: ev.position,
-                        },
-                        window,
-                        cx,
-                    );
-                    cx.stop_propagation();
-                })
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    },
+                )
                 .child(tile_canvas)
                 .child(
                     div()
@@ -448,7 +454,7 @@ pub fn render_batch_stage(
 }
 
 /// Render the full `Batch` view: Resizable Left `Sidebar` + Center Batch Tile Grid + Right `Inspector`.
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn render_batch_view(
     lib: &LibraryViewModel,
     folder_path: Option<&str>,
@@ -498,8 +504,15 @@ pub fn render_batch_view(
         .into_any_element();
 
     sidebar.update(cx, |sb, cx| {
-        sb.render_with_main_content("batch-sidebar-split", lib, folder_path, main_area, window, cx)
-            .into_any_element()
+        sb.render_with_main_content(
+            "batch-sidebar-split",
+            lib,
+            folder_path,
+            main_area,
+            window,
+            cx,
+        )
+        .into_any_element()
     })
 }
 
@@ -522,22 +535,24 @@ mod tests {
         assert_eq!(batch_grid_cols(4), 2);
         assert_eq!(batch_grid_cols(5), 3);
 
-        let mut lib = LibraryViewModel::default();
-        lib.view_mode = ViewMode::Batch;
-        lib.images = (0..7)
-            .map(|i| ImageItemDto {
-                path: format!("C:/img/{i}.png"),
-                name: format!("{i}.png"),
-                mtime: i as u64,
-                size: 100,
-                width: 512,
-                height: 512,
-                batch_key: keys[i] as u64,
-            })
-            .collect();
-        lib.batch_map = map;
-        lib.current_index = 4;
-        lib.batch_range = Some((3, 5));
+        let mut lib = LibraryViewModel {
+            view_mode: ViewMode::Batch,
+            images: (0..7)
+                .map(|i| ImageItemDto {
+                    path: format!("C:/img/{i}.png"),
+                    name: format!("{i}.png"),
+                    mtime: i as u64,
+                    size: 100,
+                    width: 512,
+                    height: 512,
+                    batch_key: keys[i] as u64,
+                })
+                .collect(),
+            batch_map: map,
+            current_index: 4,
+            batch_range: Some((3, 5)),
+            ..Default::default()
+        };
 
         // Without checked indices, batch_range wins over current_index
         assert_eq!(

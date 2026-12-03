@@ -29,4 +29,4 @@
 - **Core Capabilities** — `Rayon` 멀티스레드 메타데이터 파싱, Spread Indexing & 50장 단위 실시간 청크 동기화, Filter Merging & Tag Refining, Undo(`Ctrl+Z`), Batch Crop.
 
 ### 🚧 Ongoing & Next Steps (Non-Blocking Hygiene)
-- [docs/deferred_todo.md](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/docs/deferred_todo.md)의 `TODO-DEF-01`–`TODO-DEF-07` `7/7`건 완료 및 `Prompt Studio` / `Image Tools` 비재진입(non-reentrant) GPUI entity lease 수정·실행 스크린샷 검증 완료. 후속 기능 개발과 CI 위생 가드레일(Git 추적 링크 검사, GPUI lease 정적 검사, worktree 공유 타깃 fallback)을 지속 유지합니다.
+- [docs/deferred_todo.md](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/docs/deferred_todo.md)의 `TODO-DEF-01`–`TODO-DEF-07` `7/7`건 완료, `Prompt Studio` / `Image Tools` 비재진입(non-reentrant) GPUI entity lease 수정·실행 스크린샷 검증 완료, 및 전체 워크스페이스 `cargo fmt --check` + `cargo clippy --workspace --all-targets` `0`경고 게이트([verify.ps1](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/scripts/verify.ps1) / CI) 적용 완료. 후속 기능 개발과 CI 위생 가드레일(Git 추적 링크 검사, GPUI lease 정적 검사, worktree 공유 타깃 fallback)을 지속 유지합니다.

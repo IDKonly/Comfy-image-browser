@@ -229,11 +229,19 @@ fn parse_batch_crop(args: &[String]) -> Result<CliAction, String> {
         } else if let Some(v) = arg.strip_prefix("--output-dir=") {
             output_dir = Some(PathBuf::from(v));
         } else if arg == "--x" {
-            x = Some(next_val(&mut i, "--x")?.parse::<i32>().map_err(|e| e.to_string())?);
+            x = Some(
+                next_val(&mut i, "--x")?
+                    .parse::<i32>()
+                    .map_err(|e| e.to_string())?,
+            );
         } else if let Some(v) = arg.strip_prefix("--x=") {
             x = Some(v.parse::<i32>().map_err(|e| e.to_string())?);
         } else if arg == "--y" {
-            y = Some(next_val(&mut i, "--y")?.parse::<i32>().map_err(|e| e.to_string())?);
+            y = Some(
+                next_val(&mut i, "--y")?
+                    .parse::<i32>()
+                    .map_err(|e| e.to_string())?,
+            );
         } else if let Some(v) = arg.strip_prefix("--y=") {
             y = Some(v.parse::<i32>().map_err(|e| e.to_string())?);
         } else if arg == "--width" {
@@ -308,10 +316,7 @@ fn parse_convert(args: &[String]) -> Result<CliAction, String> {
                 .map_err(|e| e.to_string())?
                 .clamp(1, 100);
         } else if let Some(v) = arg.strip_prefix("--quality=") {
-            quality = v
-                .parse::<u8>()
-                .map_err(|e| e.to_string())?
-                .clamp(1, 100);
+            quality = v.parse::<u8>().map_err(|e| e.to_string())?.clamp(1, 100);
         } else if arg == "--lossless" {
             lossless = true;
         } else if arg == "--delete-original" {
@@ -329,7 +334,9 @@ fn parse_convert(args: &[String]) -> Result<CliAction, String> {
     }
     let format = format.ok_or_else(|| "convert requires --format <webp|png>".to_string())?;
     if !matches!(format.as_str(), "webp" | "png") {
-        return Err(format!("Unsupported --format: {format} (expected webp or png)"));
+        return Err(format!(
+            "Unsupported --format: {format} (expected webp or png)"
+        ));
     }
     Ok(CliAction::Convert {
         inputs,
@@ -389,7 +396,9 @@ fn parse_shrink(args: &[String]) -> Result<CliAction, String> {
 
 fn parse_lexicon(args: &[String]) -> Result<CliAction, String> {
     if args.len() != 2 {
-        return Err("lexicon requires exactly 2 paths: --lexicon <tags.txt> <out.jsonl>".to_string());
+        return Err(
+            "lexicon requires exactly 2 paths: --lexicon <tags.txt> <out.jsonl>".to_string(),
+        );
     }
     Ok(CliAction::Lexicon {
         input: PathBuf::from(&args[0]),
@@ -713,10 +722,8 @@ fn exec_convert(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case(expected_from));
             if !ext_ok {
-                res.errors.push(format!(
-                    "Not a .{expected_from} file: {}",
-                    src.display()
-                ));
+                res.errors
+                    .push(format!("Not a .{expected_from} file: {}", src.display()));
                 continue;
             }
             if let Err(e) = check_picked_file(src) {
@@ -757,9 +764,13 @@ fn exec_convert(
         res
     } else {
         match format {
-            "webp" => {
-                convert::convert_to_webp_batch(None, &paths, quality, effective_lossless, delete_original)
-            }
+            "webp" => convert::convert_to_webp_batch(
+                None,
+                &paths,
+                quality,
+                effective_lossless,
+                delete_original,
+            ),
             "png" => convert::convert_to_png_batch(None, &paths, delete_original),
             _ => {
                 eprintln!("Unsupported format: {format}");
@@ -779,7 +790,12 @@ fn exec_convert(
     }
 }
 
-fn collect_pngs_recursive(dir: &Path, depth: usize, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+fn collect_pngs_recursive(
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1038,8 +1054,9 @@ mod tests {
         let mut out = Vec::new();
         let mut pos = 8usize;
         while pos + 12 <= bytes.len() {
-            let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-                as usize;
+            let len =
+                u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+                    as usize;
             let kind = &bytes[pos + 4..pos + 8];
             let data_start = pos + 8;
             let data_end = data_start + len;
@@ -1146,8 +1163,9 @@ mod tests {
         let a_webp = out_dir.join("a.webp");
         let webp_bytes = std::fs::read(&a_webp).unwrap();
         assert!(webp_bytes.windows(4).any(|w| w == b"VP8L"));
-        let exif = comfy_core::metadata::extract_webp_exif_bytes(&webp_bytes).expect("EXIF present");
-        let (_, _, restored_params) = convert::extract_exif_meta(&exif);
+        let exif =
+            comfy_core::metadata::extract_webp_exif_bytes(&webp_bytes).expect("EXIF present");
+        let (_, _, restored_params) = convert::extract_exif_meta(exif);
         assert_eq!(restored_params, params);
         assert_eq!(std::fs::read(&existing_b).unwrap(), b"do-not-overwrite");
 
@@ -1262,12 +1280,9 @@ mod tests {
         let dst = dir.path().join("out.jsonl");
         std::fs::write(&src, "1girl\nwhite dress\nstarry sky\n").unwrap();
 
-        let action = parse_cli_args_from([
-            "--lexicon",
-            src.to_str().unwrap(),
-            dst.to_str().unwrap(),
-        ])
-        .unwrap();
+        let action =
+            parse_cli_args_from(["--lexicon", src.to_str().unwrap(), dst.to_str().unwrap()])
+                .unwrap();
         assert_eq!(
             action,
             CliAction::Lexicon {

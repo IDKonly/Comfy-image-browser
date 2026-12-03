@@ -17,11 +17,36 @@ use crate::workshop::facets;
 ///
 /// Longest first at match time — `vertical-striped` must be tried before `striped`.
 pub const PATTERNS: &[&str] = &[
-    "vertical-striped", "horizontal-striped", "diagonal-striped", "striped",
-    "plaid", "tartan", "checkered", "gingham", "polka dot", "argyle", "houndstooth",
-    "camouflage", "paisley", "tie-dye", "floral print", "animal print", "leopard print",
-    "tiger print", "zebra print", "cow print", "star print", "heart print", "dragon print",
-    "pinstripe", "lace", "lace-trimmed", "frilled", "ribbed", "fur-trimmed", "print",
+    "vertical-striped",
+    "horizontal-striped",
+    "diagonal-striped",
+    "striped",
+    "plaid",
+    "tartan",
+    "checkered",
+    "gingham",
+    "polka dot",
+    "argyle",
+    "houndstooth",
+    "camouflage",
+    "paisley",
+    "tie-dye",
+    "floral print",
+    "animal print",
+    "leopard print",
+    "tiger print",
+    "zebra print",
+    "cow print",
+    "star print",
+    "heart print",
+    "dragon print",
+    "pinstripe",
+    "lace",
+    "lace-trimmed",
+    "frilled",
+    "ribbed",
+    "fur-trimmed",
+    "print",
 ];
 
 /// Materials, kept by default.
@@ -29,14 +54,39 @@ pub const PATTERNS: &[&str] = &[
 /// A material is part of what the garment *is*. Stripping `leather` from `leather jacket`
 /// does not free the model to choose — it deletes the garment the user picked.
 pub const MATERIALS: &[&str] = &[
-    "denim", "leather", "latex", "velvet", "silk", "satin", "knit", "wool", "mesh",
-    "fishnet", "sheer", "see-through", "metallic", "chiffon", "corduroy", "tweed",
+    "denim",
+    "leather",
+    "latex",
+    "velvet",
+    "silk",
+    "satin",
+    "knit",
+    "wool",
+    "mesh",
+    "fishnet",
+    "sheer",
+    "see-through",
+    "metallic",
+    "chiffon",
+    "corduroy",
+    "tweed",
 ];
 
 /// Head nouns that must be **deleted** rather than stripped back to the bare word.
 pub const BARE_FORBIDDEN: &[&str] = &[
-    "background", "theme", "eyes", "pupils", "hair", "skin", "wings", "horns", "feathers",
-    "lighting", "border", "aura", "nails",
+    "background",
+    "theme",
+    "eyes",
+    "pupils",
+    "hair",
+    "skin",
+    "wings",
+    "horns",
+    "feathers",
+    "lighting",
+    "border",
+    "aura",
+    "nails",
 ];
 
 /// What a garment does in an outfit. Decides which hue of a scheme it gets.

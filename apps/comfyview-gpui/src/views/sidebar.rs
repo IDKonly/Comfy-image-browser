@@ -14,8 +14,8 @@ use gpui_kit::{
     ParentElement, SharedString, Styled, Window,
 };
 
-use crate::masonry::{MasonryItem, MasonryState, TextureKey};
 use crate::elements::masonry_grid::{MasonryGrid, TileQuickAction};
+use crate::masonry::{MasonryItem, MasonryState, TextureKey};
 use crate::theme::{
     ACCENT_BLUE_TEXT, BORDER_DEFAULT, BORDER_SUBTLE, SOLID_BASE, SOLID_PANEL, TEXT_PRIMARY,
     TEXT_SECONDARY, TINT_INFO,
@@ -112,7 +112,6 @@ pub fn render_column_stepper(
 }
 
 /// Persistent entity state for the resizable left Sidebar + FilterPanel + Masonry strip.
-#[allow(dead_code)]
 pub struct SidebarPanel {
     pub filter_panel: Entity<FilterPanelState>,
     pub masonry_state: Rc<RefCell<MasonryState>>,
@@ -125,7 +124,6 @@ pub struct SidebarPanel {
     on_tile_miss: Option<TileMissCallback>,
 }
 
-#[allow(dead_code)]
 impl SidebarPanel {
     pub fn new(
         on_action: ActionSink,
@@ -243,9 +241,9 @@ impl SidebarPanel {
         let on_quick = self.on_action.clone();
         let on_cols = self.on_action.clone();
 
-        let filter_el = self
-            .filter_panel
-            .update(cx, |fp, cx| fp.render_panel(folder_path, lib.images.len(), window, cx));
+        let filter_el = self.filter_panel.update(cx, |fp, cx| {
+            fp.render_panel(folder_path, lib.images.len(), window, cx)
+        });
 
         let mut grid = MasonryGrid::new("sidebar-masonry-grid", Rc::clone(&self.masonry_state))
             .on_tile_click(move |idx, click_count, modifiers, window, cx| {
@@ -312,7 +310,12 @@ impl SidebarPanel {
                             .text_color(rgb(TEXT_SECONDARY))
                             .child("LIBRARY"),
                     )
-                    .child(render_column_stepper("sidebar", mode, self.columns, on_cols)),
+                    .child(render_column_stepper(
+                        "sidebar",
+                        mode,
+                        self.columns,
+                        on_cols,
+                    )),
             );
 
         if checked_count > 0 {

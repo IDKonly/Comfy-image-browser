@@ -62,7 +62,7 @@ fn crop_single_rgba(src: &RgbaImage, rect: CropRect, fill: [u8; 4]) -> Result<Rg
         .ok_or_else(|| "Crop allocation overflow".to_string())?;
     let mut raw = vec![0u8; total_bytes];
     if fill != [0, 0, 0, 0] {
-        for px in raw.chunks_exact_mut(4) {
+        for px in raw.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&fill);
         }
     }
@@ -94,7 +94,8 @@ fn crop_single_rgba(src: &RgbaImage, rect: CropRect, fill: [u8; 4]) -> Result<Rg
         }
     }
 
-    RgbaImage::from_raw(dst_w, dst_h, raw).ok_or_else(|| "Failed to construct cropped buffer".to_string())
+    RgbaImage::from_raw(dst_w, dst_h, raw)
+        .ok_or_else(|| "Failed to construct cropped buffer".to_string())
 }
 
 /// Crop `rects` out of `image_path` into `<parent>/cropped/` and return normalized output paths.
@@ -196,12 +197,42 @@ mod tests {
         let path_str = src.to_string_lossy().to_string();
 
         for bad in [
-            CropRect { x: 0, y: 0, width: -1, height: 10 },
-            CropRect { x: 0, y: 0, width: 10, height: -5 },
-            CropRect { x: 0, y: 0, width: 0, height: 10 },
-            CropRect { x: 0, y: 0, width: 10, height: 0 },
-            CropRect { x: 0, y: 0, width: 100_000, height: 10 },
-            CropRect { x: 0, y: 0, width: 20_000, height: 20_000 },
+            CropRect {
+                x: 0,
+                y: 0,
+                width: -1,
+                height: 10,
+            },
+            CropRect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: -5,
+            },
+            CropRect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 10,
+            },
+            CropRect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 0,
+            },
+            CropRect {
+                x: 0,
+                y: 0,
+                width: 100_000,
+                height: 10,
+            },
+            CropRect {
+                x: 0,
+                y: 0,
+                width: 20_000,
+                height: 20_000,
+            },
         ] {
             let err = batch_crop(Some(dir.path()), &path_str, &[bad], None).unwrap_err();
             assert!(!err.is_empty());
@@ -219,11 +250,26 @@ mod tests {
 
         let rects = vec![
             // Fully in-bounds
-            CropRect { x: 4, y: 3, width: 12, height: 10 },
+            CropRect {
+                x: 4,
+                y: 3,
+                width: 12,
+                height: 10,
+            },
             // Partially out-of-bounds on top-left and bottom-right
-            CropRect { x: -4, y: -2, width: 40, height: 30 },
+            CropRect {
+                x: -4,
+                y: -2,
+                width: 40,
+                height: 30,
+            },
             // Completely outside image bounds
-            CropRect { x: 50, y: 50, width: 8, height: 6 },
+            CropRect {
+                x: 50,
+                y: 50,
+                width: 8,
+                height: 6,
+            },
         ];
         let fill_rgb = [12, 34, 56];
 
@@ -263,7 +309,12 @@ mod tests {
         let err = batch_crop(
             Some(root.path()),
             &src.to_string_lossy(),
-            &[CropRect { x: 0, y: 0, width: 4, height: 4 }],
+            &[CropRect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            }],
             None,
         )
         .unwrap_err();

@@ -165,7 +165,10 @@ impl CoreServices {
     }
 
     /// Run 1-time idempotent migration of legacy frontend `localStorage` state into `settings.json`.
-    pub fn migrate_frontend_state(&self, payload: serde_json::Value) -> Result<AppSettings, String> {
+    pub fn migrate_frontend_state(
+        &self,
+        payload: serde_json::Value,
+    ) -> Result<AppSettings, String> {
         self.settings.migrate_frontend_state(payload)
     }
 
@@ -382,7 +385,12 @@ mod tests {
         assert!(recursive);
 
         let join = svc.spawn_initial_scan(&rt, folder, tx).unwrap();
-        let scan_res = rt.runtime_handle().unwrap().block_on(join).unwrap().unwrap();
+        let scan_res = rt
+            .runtime_handle()
+            .unwrap()
+            .block_on(join)
+            .unwrap()
+            .unwrap();
         assert_eq!(scan_res.images.len(), 2);
     }
 }

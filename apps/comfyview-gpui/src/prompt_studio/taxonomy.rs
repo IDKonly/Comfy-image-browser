@@ -17,7 +17,9 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _};
+use gpui_kit::component::{
+    Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgb, rgba, AnyElement, App, AppContext as _, AsyncWindowContext, ClickEvent, Context,
@@ -448,10 +450,10 @@ pub fn resolve_library_tag_visual(
         }
     };
 
-    let is_inc_var = !is_inc
-        && active_sub.is_some_and(|s| s.keywords.iter().any(|k| matches_broad(k)));
-    let is_exc_var = !is_exc
-        && active_sub.is_some_and(|s| s.exclude_keywords.iter().any(|k| matches_broad(k)));
+    let is_inc_var =
+        !is_inc && active_sub.is_some_and(|s| s.keywords.iter().any(|k| matches_broad(k)));
+    let is_exc_var =
+        !is_exc && active_sub.is_some_and(|s| s.exclude_keywords.iter().any(|k| matches_broad(k)));
 
     let tone = if is_inc {
         TagTone::Include
@@ -472,7 +474,9 @@ pub fn resolve_library_tag_visual(
         ))
     });
     let hint = if contains_var_placeholder(tag) {
-        Some(SharedString::from("Click 1: base | Click 2: full | Click 3: clear"))
+        Some(SharedString::from(
+            "Click 1: base | Click 2: full | Click 3: clear",
+        ))
     } else {
         None
     };
@@ -750,8 +754,7 @@ impl TaxonomyController {
             )
         });
 
-        let save_preset_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
+        let save_preset_input = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
         let single_line_textarea = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(6)
@@ -771,7 +774,11 @@ impl TaxonomyController {
         subs.push(cx.subscribe_in(
             &preset_select,
             window,
-            |this: &mut Self, _, ev: &SelectEvent<SearchableVec<PresetSelectOption>>, window, cx| {
+            |this: &mut Self,
+             _,
+             ev: &SelectEvent<SearchableVec<PresetSelectOption>>,
+             window,
+             cx| {
                 let SelectEvent::Confirm(val) = ev;
                 if let Some(name) = val.clone() {
                     this.request_load_preset(name, window, cx);
@@ -978,7 +985,9 @@ impl TaxonomyController {
         for sub in self.subsets.clone() {
             if let Some(existing) = self.subset_inputs.get(&sub.id) {
                 if existing.name.read(cx).value().as_str() != sub.name {
-                    existing.name.update(cx, |s, cx| s.set_value(sub.name.clone(), window, cx));
+                    existing
+                        .name
+                        .update(cx, |s, cx| s.set_value(sub.name.clone(), window, cx));
                 }
                 continue;
             }
@@ -1043,7 +1052,9 @@ impl TaxonomyController {
         for wg in self.word_groups.clone() {
             if let Some(existing) = self.var_inputs.get(&wg.id) {
                 if existing.name.read(cx).value().as_str() != wg.name {
-                    existing.name.update(cx, |s, cx| s.set_value(wg.name.clone(), window, cx));
+                    existing
+                        .name
+                        .update(cx, |s, cx| s.set_value(wg.name.clone(), window, cx));
                 }
                 continue;
             }
@@ -1095,7 +1106,9 @@ impl TaxonomyController {
         for reg in self.registers.clone() {
             if let Some(existing) = self.register_inputs.get(&reg.id) {
                 if existing.name.read(cx).value().as_str() != reg.name {
-                    existing.name.update(cx, |s, cx| s.set_value(reg.name.clone(), window, cx));
+                    existing
+                        .name
+                        .update(cx, |s, cx| s.set_value(reg.name.clone(), window, cx));
                 }
                 continue;
             }
@@ -1197,7 +1210,11 @@ impl TaxonomyController {
 
     fn sync_textareas_from_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.suppress_editor_sync = true;
-        let active = self.lines.get(self.current_index).cloned().unwrap_or_default();
+        let active = self
+            .lines
+            .get(self.current_index)
+            .cloned()
+            .unwrap_or_default();
         let bulk = self.lines.join("\n");
         self.single_line_textarea
             .update(cx, |s, cx| s.set_value(active, window, cx));
@@ -1242,7 +1259,11 @@ impl TaxonomyController {
             self.current_index.min(self.lines.len() - 1)
         };
         self.suppress_editor_sync = true;
-        let active = self.lines.get(self.current_index).cloned().unwrap_or_default();
+        let active = self
+            .lines
+            .get(self.current_index)
+            .cloned()
+            .unwrap_or_default();
         self.single_line_textarea
             .update(cx, |s, cx| s.set_value(active, window, cx));
         self.suppress_editor_sync = false;
@@ -1374,9 +1395,10 @@ impl TaxonomyController {
             let (prompt_res, reg_id) = async_cx
                 .background_executor()
                 .spawn(async move {
-                    let p = classify_prompts(&[line_bg.clone()], &tax_subsets, &tax_groups)
-                        .into_iter()
-                        .next();
+                    let p =
+                        classify_prompts(std::slice::from_ref(&line_bg), &tax_subsets, &tax_groups)
+                            .into_iter()
+                            .next();
                     let r = if tax_regs.is_empty() {
                         0
                     } else {
@@ -1407,12 +1429,7 @@ impl TaxonomyController {
         });
     }
 
-    fn request_load_preset(
-        &mut self,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn request_load_preset(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if name == self.active_preset {
             return;
         }
@@ -1472,7 +1489,12 @@ impl TaxonomyController {
                 self.sync_preset_select(window, cx);
                 self.sync_rule_card_entities(window, cx);
                 self.refresh_library_tags_and_preview(cx);
-                self.emit_toast(format!("Loaded preset: {name}"), ToastLevel::Info, window, cx);
+                self.emit_toast(
+                    format!("Loaded preset: {name}"),
+                    ToastLevel::Info,
+                    window,
+                    cx,
+                );
                 cx.notify();
             }
             Err(err) => {
@@ -1526,7 +1548,12 @@ impl TaxonomyController {
                 self.active_preset = name.clone();
                 self.is_dirty = false;
                 self.sync_preset_select(window, cx);
-                self.emit_toast(format!("Preset '{name}' saved"), ToastLevel::Success, window, cx);
+                self.emit_toast(
+                    format!("Preset '{name}' saved"),
+                    ToastLevel::Success,
+                    window,
+                    cx,
+                );
                 cx.notify();
             }
             Err(err) => {
@@ -1549,7 +1576,9 @@ impl TaxonomyController {
                 .centered()
                 .width(px(400.))
                 .title("Delete Preset")
-                .description(format!("Are you sure you want to delete preset '{target}'?"))
+                .description(format!(
+                    "Are you sure you want to delete preset '{target}'?"
+                ))
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")
@@ -1648,7 +1677,12 @@ impl TaxonomyController {
         let json = match preset_to_json(&preset) {
             Ok(s) => s,
             Err(err) => {
-                self.emit_toast(format!("Export failed: {err}"), ToastLevel::Error, window, cx);
+                self.emit_toast(
+                    format!("Export failed: {err}"),
+                    ToastLevel::Error,
+                    window,
+                    cx,
+                );
                 return;
             }
         };
@@ -1710,7 +1744,9 @@ impl TaxonomyController {
         let description = format!(
             "Replace the {filled} line{plural} in the editor with the prompts from {source_label}?"
         );
-        let cb: std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce(&mut Window, &mut App)>>>> =
+        type ConfirmOnceCell =
+            std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce(&mut Window, &mut App)>>>>;
+        let cb: ConfirmOnceCell =
             std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(on_confirmed))));
         window.open_alert_dialog(cx, move |alert, _, _| {
             let cb_ok = std::rc::Rc::clone(&cb);
@@ -1755,7 +1791,10 @@ impl TaxonomyController {
                     let res = cx
                         .background_executor()
                         .spawn(async move {
-                            db.read(|c| c.get_all_prompts(&folder_bg, recursive).map_err(|e| e.to_string()))
+                            db.read(|c| {
+                                c.get_all_prompts(&folder_bg, recursive)
+                                    .map_err(|e| e.to_string())
+                            })
                         })
                         .await;
                     let _ = cx.update(|window, cx| {
@@ -1880,12 +1919,7 @@ impl TaxonomyController {
         .detach();
     }
 
-    fn on_library_toggle_tag(
-        &mut self,
-        tag: &str,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_library_toggle_tag(&mut self, tag: &str, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(active_id) = self.dict_active_subset_id else {
             return;
         };
@@ -2015,12 +2049,20 @@ impl TaxonomyController {
                     .child("Tag Taxonomy"),
             )
             .child(div().w(px(1.)).h(px(14.)).bg(rgba(theme::BORDER_DEFAULT)))
-            .child(div().w(px(140.)).child(Select::new(&self.preset_select).xsmall()));
+            .child(
+                div()
+                    .w(px(140.))
+                    .child(Select::new(&self.preset_select).xsmall()),
+            );
 
         if let Some(naming) = &self.naming_preset {
             let can_save = !naming.trim().is_empty() && naming.trim() != "default";
             left = left
-                .child(div().w(px(130.)).child(Input::new(&self.save_preset_input).xsmall()))
+                .child(
+                    div()
+                        .w(px(130.))
+                        .child(Input::new(&self.save_preset_input).xsmall()),
+                )
                 .child(
                     Button::new("tax-preset-commit")
                         .xsmall()
@@ -2200,6 +2242,7 @@ impl TaxonomyController {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_tag_chip_editor(
         &self,
         id_prefix: String,
@@ -2208,15 +2251,29 @@ impl TaxonomyController {
         is_exclude: bool,
         is_var_words: bool,
         on_remove: impl Fn(&mut Self, String, &mut Context<Self>) + Clone + 'static,
-        on_pick_suggestion: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + Clone + 'static,
+        on_pick_suggestion: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>)
+            + Clone
+            + 'static,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let (chip_bg, chip_border, chip_fg) = if is_exclude {
-            (theme::TINT_DANGER, theme::ACCENT_RED, theme::ACCENT_RED_TEXT)
+            (
+                theme::TINT_DANGER,
+                theme::ACCENT_RED,
+                theme::ACCENT_RED_TEXT,
+            )
         } else if is_var_words {
-            (theme::TINT_SUCCESS, theme::ACCENT_EMERALD, theme::ACCENT_EMERALD_TEXT)
+            (
+                theme::TINT_SUCCESS,
+                theme::ACCENT_EMERALD,
+                theme::ACCENT_EMERALD_TEXT,
+            )
         } else {
-            (theme::TINT_INFO, theme::ACCENT_BLUE, theme::ACCENT_BLUE_TEXT)
+            (
+                theme::TINT_INFO,
+                theme::ACCENT_BLUE,
+                theme::ACCENT_BLUE_TEXT,
+            )
         };
 
         let mut chips = div().flex().flex_wrap().gap_1();
@@ -2268,7 +2325,9 @@ impl TaxonomyController {
             let suggestions: Vec<String> = if !typed.is_empty() {
                 self.unique_tags
                     .iter()
-                    .filter(|t| t.contains(&typed) && !tags.iter().any(|ex| ex.eq_ignore_ascii_case(t)))
+                    .filter(|t| {
+                        t.contains(&typed) && !tags.iter().any(|ex| ex.eq_ignore_ascii_case(t))
+                    })
                     .take(6)
                     .cloned()
                     .collect()
@@ -2367,12 +2426,10 @@ impl TaxonomyController {
                 }
 
                 if is_collapsed {
-                    header = header.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child(format!("{}/{}", sub.keywords.len(), sub.exclude_keywords.len())),
-                    );
+                    header =
+                        header.child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
+                            format!("{}/{}", sub.keywords.len(), sub.exclude_keywords.len()),
+                        ));
                 } else {
                     header = header
                         .child(
@@ -2516,17 +2573,13 @@ impl TaxonomyController {
                 let name_ent = inputs.map(|i| i.name.clone());
                 let words_ent = inputs.map(|i| i.words.clone());
 
-                let mut header = div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::ACCENT_AMBER_TEXT))
-                            .child("{"),
-                    );
+                let mut header = div().flex().items_center().gap_1().child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(theme::ACCENT_AMBER_TEXT))
+                        .child("{"),
+                );
                 if let Some(ne) = name_ent {
                     header = header.child(div().flex_1().min_w_0().child(Input::new(&ne).xsmall()));
                 }
@@ -2910,7 +2963,8 @@ impl TaxonomyController {
                                     }
                                     let idx = this.current_index.min(this.lines.len() - 1);
                                     this.lines.remove(idx);
-                                    this.current_index = idx.saturating_sub(1).min(this.lines.len() - 1);
+                                    this.current_index =
+                                        idx.saturating_sub(1).min(this.lines.len() - 1);
                                     this.sync_textareas_from_lines(window, cx);
                                     this.refresh_library_tags_and_preview(cx);
                                     cx.notify();
@@ -3017,7 +3071,11 @@ impl TaxonomyController {
                             .xsmall()
                             .primary()
                             .disabled(self.is_running || self.lines.is_empty())
-                            .label(if self.is_running { "Compiling…" } else { "Compile" })
+                            .label(if self.is_running {
+                                "Compiling…"
+                            } else {
+                                "Compile"
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.run_compile(window, cx);
                             })),
@@ -3272,9 +3330,11 @@ impl TaxonomyController {
             .child(action_toggle)
             .child(render_tag_picker_toolbar(&self.tag_picker_state, cx))
             .child(
-                div()
-                    .w(px(200.))
-                    .child(Input::new(&self.library_search_input).xsmall().cleanable(true)),
+                div().w(px(200.)).child(
+                    Input::new(&self.library_search_input)
+                        .xsmall()
+                        .cleanable(true),
+                ),
             );
 
         let active_sub = self
@@ -3636,9 +3696,13 @@ impl TaxonomyController {
                 Button::new("tax-output-more")
                     .xsmall()
                     .ghost()
-                    .label(format!("Show {} more", (total - cap).min(OUTPUT_RENDER_CAP)))
+                    .label(format!(
+                        "Show {} more",
+                        (total - cap).min(OUTPUT_RENDER_CAP)
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.output_render_cap = this.output_render_cap.saturating_add(OUTPUT_RENDER_CAP);
+                        this.output_render_cap =
+                            this.output_render_cap.saturating_add(OUTPUT_RENDER_CAP);
                         cx.notify();
                     })),
             );
@@ -3693,9 +3757,8 @@ mod tests {
     #[test]
     fn preset_save_load_delete_and_json_roundtrip() {
         let dir = tempdir().unwrap();
-        let secrets = SecretStore::with_backend(Arc::new(
-            comfy_core::secrets::MemoryKeyringBackend::new(),
-        ));
+        let secrets =
+            SecretStore::with_backend(Arc::new(comfy_core::secrets::MemoryKeyringBackend::new()));
         let store = SettingsStore::load_or_init(dir.path(), &[], &secrets).unwrap();
 
         let empty_default = load_preset_from_settings(&store.get().classifier, "default").unwrap();
@@ -3742,7 +3805,10 @@ mod tests {
             name: "color".to_string(),
             words: vec!["light blue".to_string(), "blue".to_string()],
         }];
-        assert_eq!(merge_word_groups("light blue dress", &groups), "{color} dress");
+        assert_eq!(
+            merge_word_groups("light blue dress", &groups),
+            "{color} dress"
+        );
         assert_eq!(merge_word_groups("bluebird", &groups), "bluebird");
 
         let subsets = vec![
@@ -3775,8 +3841,7 @@ mod tests {
         // Explicit include on active subset overrides dimming so user can see/edit it.
         let mut active_with_override = subsets[1].clone();
         active_with_override.keywords.push("1girl".to_string());
-        let active_vis =
-            resolve_library_tag_visual("1girl", Some(&active_with_override), &claimed);
+        let active_vis = resolve_library_tag_visual("1girl", Some(&active_with_override), &claimed);
         assert_eq!(active_vis.tone, TagTone::Include);
         assert!(!active_vis.dimmed);
     }
@@ -3832,7 +3897,10 @@ mod tests {
         let mut vcx = gpui_kit::VisualTestContext::from_window(wh.into(), cx);
         vcx.run_until_parked();
 
-        let tax = wh.root(&mut vcx).unwrap().read_with(&vcx, |h, _| h.tax.clone());
+        let tax = wh
+            .root(&mut vcx)
+            .unwrap()
+            .read_with(&vcx, |h, _| h.tax.clone());
         vcx.update(|_window, cx| {
             tax.update(cx, |ctrl, cx| {
                 ctrl.subsets = vec![

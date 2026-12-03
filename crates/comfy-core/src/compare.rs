@@ -338,6 +338,10 @@ fn by_score_then_position(
         .then(x.1.cmp(&y.1))
 }
 
+type Pass2Candidate = (usize, usize, f32, f32);
+type Pass2WorkerResult = (Vec<Pass2Candidate>, Option<usize>);
+pub type PromptPairingMatches = (Vec<(usize, usize, f32)>, Vec<usize>, Vec<usize>);
+
 #[allow(clippy::too_many_arguments)]
 fn collect_pass2_candidates(
     remaining_a: &[usize],
@@ -349,7 +353,7 @@ fn collect_pass2_candidates(
     prompts_b_len: usize,
     threshold: f32,
     same_image: &(impl Fn(usize, usize) -> bool + Sync),
-) -> (Vec<(usize, usize, f32, f32)>, Vec<usize>) {
+) -> (Vec<Pass2Candidate>, Vec<usize>) {
     let mut postings: Vec<Vec<usize>> = vec![Vec::new(); num_tags];
     for &j in remaining_b {
         for &tid in &ids_b[j] {
@@ -357,13 +361,12 @@ fn collect_pass2_candidates(
         }
     }
     let df: Vec<usize> = postings.iter().map(|p| p.len()).collect();
-    let per_image_cap = if remaining_a.len().saturating_mul(remaining_b.len())
-        <= LARGE_CORPUS_PAIR_LIMIT
-    {
-        usize::MAX
-    } else {
-        LARGE_CORPUS_CAP
-    };
+    let per_image_cap =
+        if remaining_a.len().saturating_mul(remaining_b.len()) <= LARGE_CORPUS_PAIR_LIMIT {
+            usize::MAX
+        } else {
+            LARGE_CORPUS_CAP
+        };
 
     let span_a = prompts_a_len.max(1) as f32;
     let span_b = prompts_b_len.max(1) as f32;
@@ -376,7 +379,7 @@ fn collect_pass2_candidates(
         sorted_tags: Vec<u32>,
     }
 
-    let results: Vec<(Vec<(usize, usize, f32, f32)>, Option<usize>)> = remaining_a
+    let results: Vec<Pass2WorkerResult> = remaining_a
         .par_iter()
         .map_init(
             || WorkerScratch {
@@ -517,7 +520,7 @@ pub fn pair_by_prompt(
     prompts_a: &[(String, BTreeSet<String>)],
     prompts_b: &[(String, BTreeSet<String>)],
     threshold: f32,
-) -> (Vec<(usize, usize, f32)>, Vec<usize>, Vec<usize>) {
+) -> PromptPairingMatches {
     let mut taken_b = vec![false; prompts_b.len()];
     let mut match_of_a: Vec<Option<(usize, f32)>> = vec![None; prompts_a.len()];
     let same_image = |i: usize, j: usize| prompts_a[i].0.eq_ignore_ascii_case(&prompts_b[j].0);
@@ -632,7 +635,10 @@ pub fn folder_b_prefix(folder_b: Option<&str>) -> Option<String> {
         })
 }
 
-fn build_tagged(paths: &[String], map: &HashMap<String, String>) -> Vec<(String, BTreeSet<String>)> {
+fn build_tagged(
+    paths: &[String],
+    map: &HashMap<String, String>,
+) -> Vec<(String, BTreeSet<String>)> {
     paths
         .par_iter()
         .filter_map(|p| map.get(p).map(|prompt| (p.clone(), content_tags(prompt))))
@@ -715,15 +721,15 @@ pub fn pair_images_by_prompt(
     for (i, j, score) in &matches {
         by_a.insert(*i, (*j, *score));
     }
-    for i in 0..tagged_a.len() {
+    for (i, item_a) in tagged_a.iter().enumerate() {
         match by_a.get(&i) {
             Some((j, score)) => pairs.push(PromptPair {
-                a: tagged_a[i].0.clone(),
+                a: item_a.0.clone(),
                 b: Some(tagged_b[*j].0.clone()),
                 score: *score,
             }),
             None => pairs.push(PromptPair {
-                a: tagged_a[i].0.clone(),
+                a: item_a.0.clone(),
                 b: None,
                 score: 0.0,
             }),
@@ -766,7 +772,10 @@ mod tests {
 
         let tipo = nodes.iter().find(|n| n.class_type == "TIPO").unwrap();
         assert_eq!(tipo.title, "TIPO");
-        assert_eq!(tipo.values.get("temperature").map(String::as_str), Some("0.5"));
+        assert_eq!(
+            tipo.values.get("temperature").map(String::as_str),
+            Some("0.5")
+        );
         assert_eq!(
             tipo.values.get("ban_tags").map(String::as_str),
             Some("censored")
@@ -782,7 +791,10 @@ mod tests {
         ]}"#;
         let nodes = summarize_graph(raw).unwrap();
         let lora = nodes.iter().find(|n| n.class_type == "LoraLoader").unwrap();
-        assert_eq!(lora.values.get("(mode)").map(String::as_str), Some("bypassed"));
+        assert_eq!(
+            lora.values.get("(mode)").map(String::as_str),
+            Some("bypassed")
+        );
         assert_eq!(
             lora.values.get("widget_0").map(String::as_str),
             Some("style.safetensors")
@@ -872,10 +884,7 @@ mod tests {
 
     #[test]
     fn leaves_an_unrelated_image_unmatched() {
-        let a = tagged(&[
-            ("a/1.png", "1girl, halo"),
-            ("a/2.png", "spaceship, nebula"),
-        ]);
+        let a = tagged(&[("a/1.png", "1girl, halo"), ("a/2.png", "spaceship, nebula")]);
         let b = tagged(&[("b/1.png", "1girl, halo")]);
 
         let (matches, unmatched_a, unmatched_b) = pair_by_prompt(&a, &b, 0.6);
@@ -894,10 +903,7 @@ mod tests {
             .iter()
             .map(|(i, j, _)| (a[*i].0.as_str(), b[*j].0.as_str()))
             .collect();
-        assert_eq!(
-            paired,
-            vec![("a/1.png", "b/1.png"), ("a/2.png", "b/2.png")]
-        );
+        assert_eq!(paired, vec![("a/1.png", "b/1.png"), ("a/2.png", "b/2.png")]);
         assert!(unmatched_b.is_empty());
     }
 
@@ -936,10 +942,7 @@ mod tests {
             .iter()
             .map(|(i, j, _)| (side[*i].0.as_str(), side[*j].0.as_str()))
             .collect();
-        assert_eq!(
-            paired,
-            vec![("a/1.png", "a/2.png"), ("a/2.png", "a/1.png")]
-        );
+        assert_eq!(paired, vec![("a/1.png", "a/2.png"), ("a/2.png", "a/1.png")]);
         assert_eq!(unmatched_a, vec![2]);
     }
 
@@ -1180,7 +1183,9 @@ mod tests {
             } else {
                 b10.push((
                     format!("b/{i}.png"),
-                    content_tags(&format!("c1, c2, c3, c4, c5, b_extra1_{i}, b_extra2_{i}, b_extra3_{i}")),
+                    content_tags(&format!(
+                        "c1, c2, c3, c4, c5, b_extra1_{i}, b_extra2_{i}, b_extra3_{i}"
+                    )),
                 ));
             }
         }

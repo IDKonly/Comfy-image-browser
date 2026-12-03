@@ -165,15 +165,18 @@ impl ConverterPanel {
                 .step(1.0)
                 .default_value(SliderValue::Single(f32::from(quality)))
         });
-        let sub = cx.subscribe(&quality_slider, |this: &mut Self, _, ev: &SliderEvent, cx| {
-            if let SliderEvent::Change(val) = ev {
-                let q = (val.start().round() as i32).clamp(1, 100) as u8;
-                if this.quality != q {
-                    this.quality = q;
-                    cx.notify();
+        let sub = cx.subscribe(
+            &quality_slider,
+            |this: &mut Self, _, ev: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = ev {
+                    let q = (val.start().round() as i32).clamp(1, 100) as u8;
+                    if this.quality != q {
+                        this.quality = q;
+                        cx.notify();
+                    }
                 }
-            }
-        });
+            },
+        );
 
         Self {
             core,
@@ -355,9 +358,13 @@ impl ConverterPanel {
 
         let bg = cx.background_executor().spawn(async move {
             match direction {
-                ConvertDirection::ToWebp => {
-                    convert::convert_to_webp_batch(Some(&db), &paths, quality, lossless, delete_original)
-                }
+                ConvertDirection::ToWebp => convert::convert_to_webp_batch(
+                    Some(&db),
+                    &paths,
+                    quality,
+                    lossless,
+                    delete_original,
+                ),
                 ConvertDirection::ToPng => {
                     convert::convert_to_png_batch(Some(&db), &paths, delete_original)
                 }
@@ -460,12 +467,9 @@ impl Render for ConverterPanel {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child("Switching direction clears the queue — the two modes take different source types."),
-            );
+            .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
+                "Switching direction clears the queue — the two modes take different source types.",
+            ));
 
         if self.direction == ConvertDirection::ToWebp {
             config_top = config_top
@@ -938,7 +942,8 @@ mod tests {
         cx.update(gpui_kit::init);
         let app_dir = tempfile::tempdir().unwrap();
         let work_dir = tempfile::tempdir().unwrap();
-        let core = Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
+        let core =
+            Arc::new(CoreServices::init_in_dir(app_dir.path().to_path_buf(), false).unwrap());
         let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
         let toasts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let t_clone = Arc::clone(&toasts);

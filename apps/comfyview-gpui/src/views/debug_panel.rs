@@ -6,14 +6,16 @@ use std::path::Path;
 
 use comfy_core::db::{DbState, DbStatus};
 use comfy_core::logging;
-use mobile_core::MobileServerStatus;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _};
+use gpui_kit::component::{
+    Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgb, rgba, App, InteractiveElement, ParentElement, StatefulInteractiveElement as _,
     Styled, Window,
 };
+use mobile_core::MobileServerStatus;
 
 use crate::theme::{ComfyTheme, ACCENT_AMBER_TEXT, ACCENT_GREEN_TEXT, ACCENT_RED_TEXT};
 use crate::views::{bidi_ltr_path, ActionSink, ShellViewAction};
@@ -482,7 +484,9 @@ pub fn render_debug_panel(state: &DebugPanelState, sink: ActionSink) -> gpui_kit
 mod tests {
     use super::*;
     use comfy_core::types::{ImageInfo, ImageMetadata};
-    use gpui_kit::{size, Context as GpuiContext, IntoElement, Render, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        size, Context as GpuiContext, IntoElement, Render, TestAppContext, VisualTestContext,
+    };
     use std::io::Write;
     use std::rc::Rc;
     use tempfile::tempdir;
@@ -552,7 +556,10 @@ mod tests {
         assert_eq!(status.total_images, 2);
         assert_eq!(status.folder_images, 1);
         assert!(status.db_path.is_some());
-        assert_eq!(panel.mobile_status.url.as_deref(), Some("http://192.168.1.10:4882"));
+        assert_eq!(
+            panel.mobile_status.url.as_deref(),
+            Some("http://192.168.1.10:4882")
+        );
 
         panel
             .clear_and_refresh(app_dir.path(), &db, Some(&folder_a), mobile_status)

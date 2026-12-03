@@ -9,9 +9,7 @@ use comfy_core::settings::{AppSettings, SETTINGS_FILE_NAME};
 use serde::{Deserialize, Serialize};
 
 use crate::nsfw::NsfwMatcher;
-use crate::taxonomy::{
-    classify_prompts, classify_registers, TaxonomyPreset, TaxonomySubset,
-};
+use crate::taxonomy::{classify_prompts, classify_registers, TaxonomyPreset, TaxonomySubset};
 use crate::traits::{MetadataSource, ProgressSink};
 use crate::workshop::ops::{atomic_write_text, dedup_lines, generate_wildcards, text_file_target};
 use crate::workshop::types::WildcardFilter;
@@ -129,9 +127,7 @@ fn resolve_preset(
                 }
             }
         }
-        if !preset_name.is_empty()
-            && !preset_name.contains(['/', '\\', ':', '.'])
-        {
+        if !preset_name.is_empty() && !preset_name.contains(['/', '\\', ':', '.']) {
             let legacy_path = dir
                 .join("classifier_presets")
                 .join(format!("{preset_name}.json"));
@@ -215,7 +211,8 @@ pub fn run_workshop_batch(
     let raw_lines = if let Some(prompts) = &request.prompts {
         prompts.clone()
     } else {
-        let db = db.ok_or_else(|| "Database is required when prompts are not provided".to_string())?;
+        let db =
+            db.ok_or_else(|| "Database is required when prompts are not provided".to_string())?;
         db.read(|conn| {
             conn.get_all_prompts(&request.source_folder, request.recursive)
                 .map_err(|e| e.to_string())

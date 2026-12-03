@@ -134,6 +134,8 @@ fn paths_for_folder(images: &[ImageItemDto], folder: &str) -> Vec<String> {
 }
 
 /// Controller entity for the flattened top-level `Compare` view.
+pub type CompareToastCallback = std::rc::Rc<dyn Fn(String, ToastLevel, &mut App)>;
+
 pub struct CompareViewController {
     pub compare_state: Entity<CompareState>,
     follow_scope_select: Entity<SelectState<SearchableVec<FolderSelectItem>>>,
@@ -143,8 +145,9 @@ pub struct CompareViewController {
     compare_cache: Option<Arc<CompareCache>>,
     thumbs: Option<Arc<ThumbScheduler>>,
     tokio_rt: Option<Arc<crate::tokio_bridge::AppTokioRuntime>>,
+    /// Callback for displaying transient toast notifications from [`CompareView`].
     action_sink: Option<ActionSink>,
-    on_toast: Option<std::rc::Rc<dyn Fn(String, ToastLevel, &mut App)>>,
+    on_toast: Option<CompareToastCallback>,
     images: Vec<ImageItemDto>,
     mtime_by_path: HashMap<String, u64>,
     recursive: bool,
@@ -507,10 +510,7 @@ impl CompareViewController {
                     Ok(res) => {
                         let first = res.pairs.into_iter().next();
                         let matched_b = first.as_ref().and_then(|p| p.b.clone());
-                        let score = first
-                            .as_ref()
-                            .filter(|p| p.b.is_some())
-                            .map(|p| p.score);
+                        let score = first.as_ref().filter(|p| p.b.is_some()).map(|p| p.score);
                         let mtime = matched_b
                             .as_deref()
                             .and_then(|p| {
@@ -567,11 +567,7 @@ impl CompareViewController {
         let label = if normalize_compare_path_key(&left) == normalize_compare_path_key(&right) {
             format!("{} (self)", folder_base_name(&left))
         } else {
-            format!(
-                "{} ↔ {}",
-                folder_base_name(&left),
-                folder_base_name(&right)
-            )
+            format!("{} ↔ {}", folder_base_name(&left), folder_base_name(&right))
         };
         let origin = ComparePairingOrigin::Groups { left, right };
 
@@ -718,7 +714,9 @@ impl CompareViewController {
                 }
                 if skipped > 0 {
                     self.push_toast_only(
-                        format!("{skipped} image(s) are still being indexed — re-pair to include them."),
+                        format!(
+                            "{skipped} image(s) are still being indexed — re-pair to include them."
+                        ),
                         ToastLevel::Info,
                         cx,
                     );
@@ -891,7 +889,12 @@ impl CompareViewController {
                             let p = path_owned.clone();
                             async move {
                                 let thumb = thumbs
-                                    .request_rgba(&p, COMPARE_PREVIEW_SIZE, ThumbPriority::Main, None)
+                                    .request_rgba(
+                                        &p,
+                                        COMPARE_PREVIEW_SIZE,
+                                        ThumbPriority::Main,
+                                        None,
+                                    )
                                     .ok()?;
                                 let w = thumb.width;
                                 let h = thumb.height;
@@ -1001,17 +1004,13 @@ impl CompareViewController {
         };
         let active_label = COMPARE_SLOT_LABELS.get(active_slot).copied().unwrap_or("A");
 
-        let mut left = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(ComfyTheme::text_secondary())
-                    .child("COMPARE"),
-            );
+        let mut left = div().flex().items_center().gap_2().child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(ComfyTheme::text_secondary())
+                .child("COMPARE"),
+        );
 
         let mut up_group = div()
             .flex()
@@ -1404,12 +1403,10 @@ impl CompareViewController {
                         );
 
                     if folder_groups.len() == 1 {
-                        left = left.child(
-                            div()
-                                .text_xs()
-                                .text_color(ComfyTheme::text_muted())
-                                .child("One folder listed — pairs near-duplicate prompts inside it"),
-                        );
+                        left =
+                            left.child(div().text_xs().text_color(ComfyTheme::text_muted()).child(
+                                "One folder listed — pairs near-duplicate prompts inside it",
+                            ));
                     }
                 }
             }
@@ -1569,32 +1566,29 @@ impl CompareViewController {
         let body = if path_opt.is_some() {
             let sink_ctx = self.action_sink.clone();
             let view_for_orig = view_ent.clone();
-            let pane_el = ComparePaneElement::new(
-                ("cmp-pane-stage", slot),
-                slot,
-                self.compare_state.clone(),
-            )
-            .on_request_original(move |slot_ix, img_path, _window, cx| {
-                let p = img_path.to_string();
-                let _ = view_for_orig.update(cx, |this, cx| {
-                    this.request_slot_original(slot_ix, &p, cx);
-                });
-            })
-            .on_context_menu(move |slot_ix, img_path, pos, window, cx| {
-                if let Some(sink) = sink_ctx.as_ref() {
-                    sink(
-                        ShellViewAction::OpenContextMenu {
-                            target: ContextMenuTarget::ComparePane {
-                                slot: slot_ix,
-                                path: img_path.to_string(),
-                            },
-                            position: pos,
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            });
+            let pane_el =
+                ComparePaneElement::new(("cmp-pane-stage", slot), slot, self.compare_state.clone())
+                    .on_request_original(move |slot_ix, img_path, _window, cx| {
+                        let p = img_path.to_string();
+                        view_for_orig.update(cx, |this, cx| {
+                            this.request_slot_original(slot_ix, &p, cx);
+                        });
+                    })
+                    .on_context_menu(move |slot_ix, img_path, pos, window, cx| {
+                        if let Some(sink) = sink_ctx.as_ref() {
+                            sink(
+                                ShellViewAction::OpenContextMenu {
+                                    target: ContextMenuTarget::ComparePane {
+                                        slot: slot_ix,
+                                        path: img_path.to_string(),
+                                    },
+                                    position: pos,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    });
             div().flex_1().min_h_0().child(pane_el).into_any_element()
         } else {
             div()
@@ -1657,9 +1651,7 @@ impl Render for CompareViewController {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (slot_count, show_diff, filled_count) = {
             let s = self.compare_state.read(cx);
-            let filled = (0..s.slot_count)
-                .filter(|&i| s.slots[i].is_some())
-                .count();
+            let filled = (0..s.slot_count).filter(|&i| s.slots[i].is_some()).count();
             (s.slot_count, s.show_diff, filled)
         };
 
@@ -1752,8 +1744,10 @@ mod tests {
 
     #[test]
     fn compare_view_hides_inspector_and_groups_folders_largest_first() {
-        let mut lib = LibraryViewModel::default();
-        lib.view_mode = ViewMode::Compare;
+        let lib = LibraryViewModel {
+            view_mode: ViewMode::Compare,
+            ..Default::default()
+        };
         assert!(!lib.show_inspector());
 
         let images = vec![
@@ -1801,9 +1795,12 @@ mod tests {
         let app_dir = tempdir().unwrap();
         let db = DbState::open(app_dir.path()).unwrap();
         let dir = tempdir().unwrap();
-        let left_a = comfy_core::paths::normalize_path(&dir.path().join("left/a.png").to_string_lossy());
-        let right_b = comfy_core::paths::normalize_path(&dir.path().join("right/b.png").to_string_lossy());
-        let right_c = comfy_core::paths::normalize_path(&dir.path().join("right/c.png").to_string_lossy());
+        let left_a =
+            comfy_core::paths::normalize_path(&dir.path().join("left/a.png").to_string_lossy());
+        let right_b =
+            comfy_core::paths::normalize_path(&dir.path().join("right/b.png").to_string_lossy());
+        let right_c =
+            comfy_core::paths::normalize_path(&dir.path().join("right/c.png").to_string_lossy());
 
         {
             let mut g = db.0.lock().unwrap();
@@ -1919,7 +1916,8 @@ mod tests {
                 cx,
             );
             s.set_follow_enabled(true, cx);
-            let candidates = s.follow_candidates(&[left_a.clone(), right_b.clone(), right_c.clone()]);
+            let candidates =
+                s.follow_candidates(&[left_a.clone(), right_b.clone(), right_c.clone()]);
             assert_eq!(candidates, vec![left_a.clone(), right_c.clone()]);
         });
 

@@ -17,10 +17,7 @@ pub fn recursive_merge(
         return String::new();
     }
 
-    let mut all_tags: Vec<String> = tag_sets
-        .iter()
-        .flat_map(|s| s.iter().cloned())
-        .collect();
+    let mut all_tags: Vec<String> = tag_sets.iter().flat_map(|s| s.iter().cloned()).collect();
     all_tags.sort();
     all_tags.dedup();
 
@@ -46,6 +43,7 @@ pub fn recursive_merge(
 
 /// Core recursive merge logic using tag IDs (`u32`) and multiplicity weights so identical
 /// prompt sets do not cause O(count^2) expansion or blowups.
+#[allow(clippy::only_used_in_recursion)]
 fn recursive_merge_id(
     tag_sets: &[(HashSet<u32>, u32)],
     threshold: f32,
@@ -154,8 +152,8 @@ fn recursive_merge_id(
         .into_iter()
         .filter(|(_, (distinct_cnt, _))| *distinct_cnt >= 2)
         .map(|(id, (_, weighted_cnt))| {
-            let val = (weighted_cnt.saturating_sub(1) as usize)
-                * (id_to_tag.get(&id).unwrap().len() + 2);
+            let val =
+                (weighted_cnt.saturating_sub(1) as usize) * (id_to_tag.get(&id).unwrap().len() + 2);
             (id, val)
         })
         .collect();
@@ -317,20 +315,12 @@ pub fn merge_tag_groups(
     let mut final_results: Vec<(usize, String)> = Vec::new();
     if !major_sets.is_empty() {
         final_results.extend(process_merge_logic_id(
-            major_sets,
-            threshold,
-            max_depth,
-            &tag_to_id,
-            &id_to_tag,
+            major_sets, threshold, max_depth, &tag_to_id, &id_to_tag,
         ));
     }
     if !minor_sets.is_empty() {
         final_results.extend(process_merge_logic_id(
-            minor_sets,
-            threshold,
-            max_depth,
-            &tag_to_id,
-            &id_to_tag,
+            minor_sets, threshold, max_depth, &tag_to_id, &id_to_tag,
         ));
     }
 
@@ -362,8 +352,10 @@ fn process_merge_logic_id(
         })
         .collect();
 
-    let id_sets_hash: Vec<HashSet<u32>> =
-        id_sets.iter().map(|v| v.iter().cloned().collect()).collect();
+    let id_sets_hash: Vec<HashSet<u32>> = id_sets
+        .iter()
+        .map(|v| v.iter().cloned().collect())
+        .collect();
 
     let mut inverted_index: HashMap<u32, Vec<usize>> = HashMap::new();
     for (i, set) in id_sets.iter().enumerate() {
@@ -507,7 +499,7 @@ mod order_tests {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            assert!(input_sets.iter().any(|input| *input == ex_tags));
+            assert!(input_sets.contains(&ex_tags));
         }
     }
 }

@@ -13,7 +13,6 @@ log = "0.4"
 chrono = "0.4"
 rayon = "1"
 regex = "1"
-indexmap = { version = "2", features = ["serde"] }
 rand = "0.8"
 walkdir = "2"
 rusqlite = { version = "0.38", features = ["bundled"] }

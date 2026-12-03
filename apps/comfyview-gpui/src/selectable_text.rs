@@ -3,11 +3,11 @@
 use crate::PocItemStatus;
 use gpui_kit::{
     actions, div, fill, point, px, rgba, size, App, AppContext, AsyncWindowContext, Bounds,
-    ClipboardItem, Context, CursorStyle, DispatchPhase, Element, ElementId, FocusHandle,
-    Focusable, Font, Global, GlobalElementId, Hitbox, Hsla, InspectorElementId,
-    InteractiveElement, Interactivity, IntoElement, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Size,
-    StyleRefinement, Styled, TextAlign, TextRun, Window, WrappedLine,
+    ClipboardItem, Context, CursorStyle, DispatchPhase, Element, ElementId, FocusHandle, Focusable,
+    Font, Global, GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement,
+    Interactivity, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, SharedString, Size, StyleRefinement, Styled, TextAlign,
+    TextRun, Window, WrappedLine,
 };
 use smallvec::SmallVec;
 use std::cell::RefCell;
@@ -230,8 +230,14 @@ impl ShapedTextLayout {
             let para_bottom = para.y_offset + para.height;
             if rel_point.y < para_bottom {
                 let max_y = (para.height - px(0.001)).max(px(0.0));
-                let local_pos = point(rel_point.x, (rel_point.y - para.y_offset).clamp(px(0.0), max_y));
-                let local_ix = match para.line.closest_index_for_position(local_pos, self.line_height) {
+                let local_pos = point(
+                    rel_point.x,
+                    (rel_point.y - para.y_offset).clamp(px(0.0), max_y),
+                );
+                let local_ix = match para
+                    .line
+                    .closest_index_for_position(local_pos, self.line_height)
+                {
                     Ok(ix) | Err(ix) => ix,
                 }
                 .min(para.line.len());
@@ -292,7 +298,8 @@ impl ShapedTextLayout {
             let row_count = para.row_ranges.len();
 
             for (row_ix, row_range) in para.row_ranges.iter().enumerate() {
-                let row_y = self.bounds.origin.y + para.y_offset + (row_ix as f32) * self.line_height;
+                let row_y =
+                    self.bounds.origin.y + para.y_offset + (row_ix as f32) * self.line_height;
                 let row_start_x = para.line.unwrapped_layout.x_for_index(row_range.start);
                 let row_end_x = para.line.unwrapped_layout.x_for_index(row_range.end) - row_start_x;
                 let is_last_row = row_ix + 1 == row_count;
@@ -503,13 +510,8 @@ impl SelectableTextState {
         wrap_width: Option<Pixels>,
         window: &mut Window,
     ) {
-        let shaped = ShapedTextLayout::shape(
-            self.text.clone(),
-            &self.style,
-            wrap_width,
-            bounds,
-            window,
-        );
+        let shaped =
+            ShapedTextLayout::shape(self.text.clone(), &self.style, wrap_width, bounds, window);
         *self.layout.borrow_mut() = Some(shaped);
     }
 
@@ -734,33 +736,36 @@ impl Element for SelectableTextElement {
                 let text = text.clone();
                 let text_style = text_style.clone();
                 let layout_rc = layout_rc.clone();
-                window.request_measured_layout(style, move |known_dimensions, available_space, window, _cx| {
-                    let wrap_width = if text_style.soft_wrap {
-                        known_dimensions.width.or(match available_space.width {
-                            gpui_kit::AvailableSpace::Definite(w) => Some(w.max(px(1.0))),
-                            _ => None,
-                        })
-                    } else {
-                        None
-                    };
+                window.request_measured_layout(
+                    style,
+                    move |known_dimensions, available_space, window, _cx| {
+                        let wrap_width = if text_style.soft_wrap {
+                            known_dimensions.width.or(match available_space.width {
+                                gpui_kit::AvailableSpace::Definite(w) => Some(w.max(px(1.0))),
+                                _ => None,
+                            })
+                        } else {
+                            None
+                        };
 
-                    if let Some(existing) = layout_rc.borrow().as_ref() {
-                        if existing.matches_style(&text, &text_style, wrap_width) {
-                            return existing.measured_size;
+                        if let Some(existing) = layout_rc.borrow().as_ref() {
+                            if existing.matches_style(&text, &text_style, wrap_width) {
+                                return existing.measured_size;
+                            }
                         }
-                    }
 
-                    let shaped = ShapedTextLayout::shape(
-                        text.clone(),
-                        &text_style,
-                        wrap_width,
-                        Bounds::default(),
-                        window,
-                    );
-                    let measured = shaped.measured_size;
-                    *layout_rc.borrow_mut() = Some(shaped);
-                    measured
-                })
+                        let shaped = ShapedTextLayout::shape(
+                            text.clone(),
+                            &text_style,
+                            wrap_width,
+                            Bounds::default(),
+                            window,
+                        );
+                        let measured = shaped.measured_size;
+                        *layout_rc.borrow_mut() = Some(shaped);
+                        measured
+                    },
+                )
             },
         );
         (layout_id, ())
@@ -866,8 +871,9 @@ impl Element for SelectableTextElement {
         {
             let state_down = state.clone();
             let focus_down = focus_handle.clone();
-            self.interactivity
-                .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
+            self.interactivity.on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
                     window.focus(&focus_down, cx);
                     state_down.update(cx, |s, cx| {
                         s.begin_selection_at(
@@ -878,7 +884,8 @@ impl Element for SelectableTextElement {
                         );
                     });
                     window.refresh();
-                });
+                },
+            );
 
             let state_copy = state.clone();
             self.interactivity.on_action::<Copy>(move |_, _window, cx| {
@@ -948,7 +955,10 @@ impl Element for SelectableTextElement {
                 // 2. Paint shaped WrappedLines on top.
                 let line_height = layout.line_height;
                 for para in &layout.paragraphs {
-                    let origin = point(layout.bounds.origin.x, layout.bounds.origin.y + para.y_offset);
+                    let origin = point(
+                        layout.bounds.origin.x,
+                        layout.bounds.origin.y + para.y_offset,
+                    );
                     let _ = para.line.paint(
                         origin,
                         line_height,
@@ -1462,7 +1472,10 @@ pub(crate) async fn write_clipboard_with_retry_async(
     (false, last_read)
 }
 
-pub(crate) fn read_clipboard_text_with_retry(expected: Option<&str>, cx: &mut App) -> Option<String> {
+pub(crate) fn read_clipboard_text_with_retry(
+    expected: Option<&str>,
+    cx: &mut App,
+) -> Option<String> {
     let mut last = cx.read_from_clipboard().and_then(|item| item.text());
     let satisfied = |val: &Option<String>| match (val.as_deref(), expected) {
         (Some(actual), Some(exp)) => clipboard_matches(exp, Some(actual)),
@@ -1505,6 +1518,7 @@ struct LiveSelectableSetup {
     forward_text: String,
 }
 
+#[allow(clippy::result_large_err)]
 fn prepare_live_selectable_text_check(
     window: &mut Window,
     cx: &mut App,
@@ -1515,7 +1529,9 @@ fn prepare_live_selectable_text_check(
     let state = cx.new(|cx| SelectableTextState::new(sample_prompt, cx));
     let bounds = Bounds::new(point(px(16.0), px(16.0)), size(px(320.0), px(200.0)));
 
-    state.read(cx).shape_for_bounds(bounds, Some(bounds.size.width), window);
+    state
+        .read(cx)
+        .shape_for_bounds(bounds, Some(bounds.size.width), window);
 
     let (line_count, visual_rows, pt_start, pt_end) = {
         let s = state.read(cx);
@@ -1548,7 +1564,11 @@ fn prepare_live_selectable_text_check(
         s.begin_selection_at(pt_end, 1, false, cx);
         s.update_selection_at(pt_start, cx);
         s.end_selection(cx);
-        (s.selected_text(), s.raw_selection(), s.selection_rects().len())
+        (
+            s.selected_text(),
+            s.raw_selection(),
+            s.selection_rects().len(),
+        )
     });
 
     let Some(forward_text) = forward_slice else {
@@ -1780,7 +1800,11 @@ mod tests {
         text: &'static str,
         window_size: Size<Pixels>,
         cx: &mut TestAppContext,
-    ) -> (VisualTestContext, gpui_kit::Entity<SelectableText>, gpui_kit::Entity<SelectableTextState>) {
+    ) -> (
+        VisualTestContext,
+        gpui_kit::Entity<SelectableText>,
+        gpui_kit::Entity<SelectableTextState>,
+    ) {
         cx.update(gpui_kit::init);
         let handle = cx.open_window(window_size, |_, cx| SelectableText::from_text(text, cx));
         let view = handle.root(cx).expect("root SelectableText view");
@@ -1852,9 +1876,7 @@ mod tests {
         vcx.run_until_parked();
         vcx.simulate_keystrokes("ctrl-c");
 
-        let clipboard = vcx
-            .read_from_clipboard()
-            .and_then(|item| item.text());
+        let clipboard = vcx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(
             clipboard.as_deref(),
             Some("1girl, blue_eyes\n한국어 프롬프트")
@@ -1884,9 +1906,17 @@ mod tests {
 
         // Dragging outside top-left bounds should extend to index 0 and release cleanly outside
         vcx.simulate_mouse_down(p_top, MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_move(point(px(-20.), px(-20.)), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(
+            point(px(-20.), px(-20.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         assert!(state.read_with(&vcx, |s, _| s.is_dragging()));
-        vcx.simulate_mouse_up(point(px(-20.), px(-20.)), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(
+            point(px(-20.), px(-20.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
 
         assert!(!state.read_with(&vcx, |s, _| s.is_dragging()));
         assert_eq!(
@@ -1963,7 +1993,8 @@ mod tests {
     fn test_soft_wrap_and_empty_and_single_char_utf8_boundaries(cx: &mut TestAppContext) {
         // 1. Soft-wrapped line selection produces multiple visual row rects
         let long_prompt = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk";
-        let (mut vcx, _view, state) = mount_selectable_text(long_prompt, size(px(140.), px(200.)), cx);
+        let (mut vcx, _view, state) =
+            mount_selectable_text(long_prompt, size(px(140.), px(200.)), cx);
         let visual_rows = state.read_with(&vcx, |s, _| s.visual_row_count());
         assert!(
             visual_rows >= 2,
@@ -1982,8 +2013,13 @@ mod tests {
             mount_selectable_text("", size(px(200.), px(100.)), cx);
         vcx_empty.simulate_click(point(px(10.), px(10.)), Modifiers::none());
         vcx_empty.simulate_keystrokes("ctrl-a ctrl-c");
-        assert_eq!(state_empty.read_with(&vcx_empty, |s, _| s.selected_text()), None);
-        assert!(state_empty.read_with(&vcx_empty, |s, _| s.selection_rects()).is_empty());
+        assert_eq!(
+            state_empty.read_with(&vcx_empty, |s, _| s.selected_text()),
+            None
+        );
+        assert!(state_empty
+            .read_with(&vcx_empty, |s, _| s.selection_rects())
+            .is_empty());
 
         // 3. Single multi-byte UTF-8 char ("한", 3 bytes) + mid-char byte clamping
         let (mut vcx_single, _view_single, state_single) =
@@ -1992,16 +2028,24 @@ mod tests {
             // Byte indices 1 and 2 are inside the 3-byte UTF-8 sequence for '한'
             s.select_range(1..2, cx);
         });
-        assert_eq!(state_single.read_with(&vcx_single, |s, _| s.selected_text()), None);
+        assert_eq!(
+            state_single.read_with(&vcx_single, |s, _| s.selected_text()),
+            None
+        );
         state_single.update(&mut vcx_single, |s, cx| s.select_range(0..99, cx));
         assert_eq!(
-            state_single.read_with(&vcx_single, |s, _| s.selected_text()).as_deref(),
+            state_single
+                .read_with(&vcx_single, |s, _| s.selected_text())
+                .as_deref(),
             Some("한")
         );
         vcx_single.run_until_parked();
         vcx_single.simulate_keystrokes("ctrl-c");
         assert_eq!(
-            vcx_single.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            vcx_single
+                .read_from_clipboard()
+                .and_then(|c| c.text())
+                .as_deref(),
             Some("한")
         );
     }
@@ -2051,7 +2095,10 @@ mod tests {
         assert_eq!(line_range_at(crlf_prompt, 5), 0..5);
         assert_eq!(line_range_at(crlf_prompt, 6), 0..5);
         let line2_cr = crlf_prompt.find("\r\nomega").expect("line2 end");
-        assert_eq!(&crlf_prompt[line_range_at(crlf_prompt, line2_cr)], "한글 테스트");
+        assert_eq!(
+            &crlf_prompt[line_range_at(crlf_prompt, line2_cr)],
+            "한글 테스트"
+        );
 
         let p_line1 = point_for_substr_start(&state, &vcx, "alpha");
         let p_line2 = point_for_substr_start(&state, &vcx, "한글");
@@ -2062,7 +2109,10 @@ mod tests {
             let hit_line1 = state
                 .read_with(&vcx, |s, _| s.hit_test_point(point(probe_x, p_line1.y)))
                 .expect("hit line 1");
-            assert!(hit_line1 <= 5, "line 1 hit {hit_line1} exceeded line 1 byte_end 5");
+            assert!(
+                hit_line1 <= 5,
+                "line 1 hit {hit_line1} exceeded line 1 byte_end 5"
+            );
 
             let hit_line2 = state
                 .read_with(&vcx, |s, _| s.hit_test_point(point(probe_x, p_line2.y)))
@@ -2136,7 +2186,10 @@ mod tests {
         let dragged = state
             .read_with(&vcx, |s, _| s.selected_text())
             .expect("dragged selection");
-        assert!(!dragged.ends_with('\r'), "dragged selection has orphan CR: {dragged:?}");
+        assert!(
+            !dragged.ends_with('\r'),
+            "dragged selection has orphan CR: {dragged:?}"
+        );
         assert_eq!(dragged, "\r\n한글 테스트");
     }
 
@@ -2200,7 +2253,10 @@ mod tests {
         );
         assert!(ok);
         assert_eq!(read_back.as_deref(), Some("한국어 clip"));
-        assert_eq!(write_calls, 1, "write must not be re-called once sequence advanced");
+        assert_eq!(
+            write_calls, 1,
+            "write must not be re-called once sequence advanced"
+        );
         assert_eq!(read_calls, 4);
         assert_eq!(slept, vec![5, 10, 15]);
 
@@ -2255,8 +2311,14 @@ mod tests {
         );
         assert!(!ok3);
         assert_eq!(read_back3, None);
-        assert_eq!(write_calls3, 13, "expected 1 initial + 12 retry writes = 13");
-        assert_eq!(read_calls3, 25, "expected 1 initial + 12*(pre-check + post-write) = 25 reads");
+        assert_eq!(
+            write_calls3, 13,
+            "expected 1 initial + 12 retry writes = 13"
+        );
+        assert_eq!(
+            read_calls3, 25,
+            "expected 1 initial + 12*(pre-check + post-write) = 25 reads"
+        );
         assert_eq!(slept3.len(), CLIPBOARD_MAX_RETRIES);
 
         // Case 4: Third-party clipboard overwrite (`seq` 1 -> 2 with `"other"`) must NOT trap loop in RetryReadOnly;
@@ -2329,7 +2391,8 @@ mod tests {
             clipboard_seq_after: Some(22),
             session_locked: Some(true),
         };
-        let combined_summary = format_clipboard_failure_summary(false, false, &locked_with_owner_diag);
+        let combined_summary =
+            format_clipboard_failure_summary(false, false, &locked_with_owner_diag);
         assert!(combined_summary.contains("last_error=5(ERROR_ACCESS_DENIED)"));
         assert!(combined_summary.contains("open_clipboard_window=0x5678"));
         assert!(combined_summary.contains("clipboard_seq=21->22"));
@@ -2349,18 +2412,10 @@ mod tests {
 
         // Verify failure finalizer includes all Win32 diagnostic keys when roundtrip is false.
         let setup = vcx
-            .update(|window, cx| prepare_live_selectable_text_check(window, cx))
+            .update(prepare_live_selectable_text_check)
             .expect("setup ok");
         let fail_status = finalize_live_selectable_text_check(
-            &setup,
-            false,
-            None,
-            false,
-            false,
-            None,
-            false,
-            10,
-            10,
+            &setup, false, None, false, false, None, false, 10, 10,
         );
         assert!(!fail_status.passed);
         assert!(fail_status.details.get("last_error").is_some());
@@ -2372,7 +2427,7 @@ mod tests {
 
         // Verify sync and async live checks pass under TestAppContext mock clipboard
         // and omit failure-only diagnostic keys on pass.
-        let sync_status = vcx.update(|window, cx| run_live_selectable_text_check(window, cx));
+        let sync_status = vcx.update(run_live_selectable_text_check);
         assert!(sync_status.passed, "sync status failed: {sync_status:?}");
         assert!(sync_status.details.get("last_error").is_none());
 

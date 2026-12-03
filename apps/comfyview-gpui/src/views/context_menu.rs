@@ -10,9 +10,7 @@ use gpui_kit::{
     ParentElement, Pixels, Point, Subscription, Window,
 };
 
-use crate::app_state::{
-    ActiveOverlay, FolderActionConfirm, ImageItemDto, MoveToNasPlan,
-};
+use crate::app_state::{ActiveOverlay, FolderActionConfirm, ImageItemDto, MoveToNasPlan};
 use crate::elements::compare_pane::normalize_compare_path_key;
 use crate::views::{ActionSink, ContextMenuTarget, ShellViewAction};
 
@@ -373,9 +371,7 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut GpuiContext<Self>,
             ) -> impl IntoElement {
-                gpui_kit::div()
-                    .size_full()
-                    .children(self.menu.render())
+                gpui_kit::div().size_full().children(self.menu.render())
             }
         }
 
