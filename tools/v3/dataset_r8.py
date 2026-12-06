@@ -58,11 +58,12 @@ def make_usable_fn():
     from tag_policy import is_anomaly, is_defect, is_disliked
     kind, _ = danbooru_dict()
     count = {}
-    csv_path = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "tags", "danbooru.csv")
-    with open(csv_path, encoding="utf-8", errors="replace") as f:
-        for r in csv.reader(f):
-            if len(r) > 2 and r[2].strip().isdigit():
-                count[r[0].strip().replace("_", " ")] = int(r[2])
+    csv_path = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "com.kill9.comfyview", "tags", "danbooru.csv")
+    if os.path.isfile(csv_path):
+        with open(csv_path, encoding="utf-8", errors="replace") as f:
+            for r in csv.reader(f):
+                if len(r) > 2 and r[2].strip().isdigit():
+                    count[r[0].strip().replace("_", " ")] = int(r[2])
 
     def usable(t):
         return not (

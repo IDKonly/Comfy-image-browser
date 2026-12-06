@@ -18,7 +18,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast"))]
-DATA = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "v3")
+_APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~")
+DATA = os.path.join(_APPDATA, "com.kill9.comfyview", "preference-lab", "v3")
 POOL = os.path.join(DATA, "danbooru_pool.jsonl")
 # one girl alone, and a girl with a boy; score keeps to pictures people rated (a quality floor, cheap)
 SLICES = {"solo": "solo score:>=20", "pair": "1boy score:>=20"}
@@ -110,10 +111,17 @@ def select(args):
     lib_counts = collections.Counter(t for L in data["corpus"] if not L.get("extra") for t in set(L["tags"]))
     vocab = {t for t, c in lib_counts.items() if c >= 2} if lib_counts else set(data["vocab"])
     count = {}
-    for r in csv.reader(open(os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "tags", "danbooru.csv"),
-                             encoding="utf-8", errors="replace")):
-        if len(r) > 2 and r[2].strip().isdigit():
-            count[r[0].strip().replace("_", " ")] = int(r[2])
+    _csv_path = os.path.join(
+        os.environ.get("APPDATA") or os.path.expanduser("~"),
+        "com.kill9.comfyview",
+        "tags",
+        "danbooru.csv",
+    )
+    if os.path.isfile(_csv_path):
+        with open(_csv_path, encoding="utf-8", errors="replace") as _f:
+            for r in csv.reader(_f):
+                if len(r) > 2 and r[2].strip().isdigit():
+                    count[r[0].strip().replace("_", " ")] = int(r[2])
     from genders import danbooru_dict
     kind, _ = danbooru_dict()
 

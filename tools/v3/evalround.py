@@ -63,7 +63,7 @@ def folder(rnd):
 
 def app_prompts(n, seed):
     """n prompts from the app's recombiner with the week1 run's settings (its `app settings` mode)."""
-    week1 = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "autoloop", "week1")
+    week1 = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "com.kill9.comfyview", "preference-lab", "autoloop", "week1")
     meta = json.load(open(os.path.join(week1, "meta.json"), encoding="utf-8"))
     s = meta["settings"]
     import autoloop_real as R

@@ -19,9 +19,10 @@ TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast"))]
 from genders import DOWNLOADER, dan_name, danbooru_dict  # noqa: E402
 
-DATA = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "v3")
+_APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~")
+DATA = os.path.join(_APPDATA, "com.kill9.comfyview", "preference-lab", "v3")
 OUT = os.path.join(DATA, "characters_danbooru.json")
-REQUESTS = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "solo", "requests.jsonl")
+REQUESTS = os.path.join(_APPDATA, "com.kill9.comfyview", "preference-lab", "solo", "requests.jsonl")
 PREMADE = r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\custom_nodes\comfyui-impact-pack\wildcards\premadeCharicter.txt"
 
 

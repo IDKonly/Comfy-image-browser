@@ -13,7 +13,7 @@ import json
 import os
 import re
 
-W = os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "autoloop", "week1")
+W = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "com.kill9.comfyview", "preference-lab", "autoloop", "week1")
 
 TWO = re.compile(r"^(hands\b|arms (up|behind|crossed|raised|around|over)|both hands|double v|double peace|heart hands|"
                  r"own hands together|spreading own|spread (pussy|ass|anus)|arms? hug|w arms|hands on|carrying|"

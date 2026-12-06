@@ -1,10 +1,12 @@
 //! Local folder tree browsing: drives and subfolders with image counts.
 
 use std::path::Path;
+#[cfg(any(windows, test))]
 use std::time::{Duration, Instant};
 
 pub use crate::types::FolderNode;
 
+#[cfg(windows)]
 const SLOW_DRIVE_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
 
 fn is_image(p: &Path) -> bool {
@@ -61,6 +63,7 @@ pub fn local_subfolders(dir: &Path) -> Vec<FolderNode> {
 
 /// Run detached parallel probes with a bounded wall-clock deadline so offline network/optical
 /// drives never hang callers.
+#[cfg(any(windows, test))]
 fn probe_parallel_bounded<T, F>(items: Vec<(u8, T)>, timeout: Duration, probe: F) -> Vec<(u8, T)>
 where
     T: Send + 'static,

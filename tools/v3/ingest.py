@@ -13,7 +13,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from v3.store import add_render, batch, connect, set_label  # noqa: E402
 
-APPDATA = os.environ["APPDATA"]
+APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~")
 WEEK1 = os.path.join(APPDATA, "com.kill9.comfyview", "preference-lab", "autoloop", "week1")
 OUT = r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output"
 LOOP_DIR = os.path.join(OUT, "auto screening", "autoloop", "week1")

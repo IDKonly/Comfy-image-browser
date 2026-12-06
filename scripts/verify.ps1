@@ -51,8 +51,10 @@ try {
     if (-not $env:CARGO_BUILD_JOBS) {
         $env:CARGO_BUILD_JOBS = "4"
     }
-    if (-not (Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER) -and -not (Get-Command sccache -ErrorAction SilentlyContinue)) {
-        $env:CARGO_BUILD_RUSTC_WRAPPER = ""
+    $CargoWrapperArgs = @()
+    $hasExplicitWrapper = (Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER) -and (-not [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_RUSTC_WRAPPER))
+    if ((-not $hasExplicitWrapper) -and (-not (Get-Command sccache -ErrorAction SilentlyContinue))) {
+        $CargoWrapperArgs = @("--config", 'build.rustc-wrapper=\"\"')
     }
 
     Write-Host "[verify] RepoRoot=$RepoRoot"
@@ -67,23 +69,23 @@ try {
     }
 
     Invoke-Step "Cargo Clippy (--workspace --locked --all-targets)" {
-        cargo clippy --workspace --locked --all-targets -j $env:CARGO_BUILD_JOBS
+        cargo clippy @CargoWrapperArgs --workspace --locked --all-targets -j $env:CARGO_BUILD_JOBS
     }
 
     Invoke-Step "Rust Unit Tests (comfy-core, mobile-core, prompt-engine)" {
-        cargo test -p comfy-core -p mobile-core -p prompt-engine --locked --lib -j $env:CARGO_BUILD_JOBS
+        cargo test @CargoWrapperArgs -p comfy-core -p mobile-core -p prompt-engine --locked --lib -j $env:CARGO_BUILD_JOBS
     }
 
     Invoke-Step "Rust Unit Tests (comfyview-gpui --lib)" {
-        cargo test -p comfyview-gpui --locked --lib -j $env:CARGO_BUILD_JOBS
+        cargo test @CargoWrapperArgs -p comfyview-gpui --locked --lib -j $env:CARGO_BUILD_JOBS
     }
 
     Invoke-Step "Rust Binary Tests (comfyview-gpui --bin)" {
-        cargo test -p comfyview-gpui --locked --bin comfyview-gpui -j $env:CARGO_BUILD_JOBS
+        cargo test @CargoWrapperArgs -p comfyview-gpui --locked --bin comfyview-gpui -j $env:CARGO_BUILD_JOBS
     }
 
     Invoke-Step "Rust Standalone Tests (nas-feed)" {
-        cargo test -p nas-feed --locked -j $env:CARGO_BUILD_JOBS
+        cargo test @CargoWrapperArgs -p nas-feed --locked -j $env:CARGO_BUILD_JOBS
     }
 
     Invoke-Step "Python ML Worker Unit Tests (tools/v3)" {
@@ -101,7 +103,7 @@ try {
 
     if ($Full) {
         Invoke-Step "Release Build (comfyview-gpui + nas-feed)" {
-            cargo build --release -p comfyview-gpui -p nas-feed --locked -j $env:CARGO_BUILD_JOBS
+            cargo build @CargoWrapperArgs --release -p comfyview-gpui -p nas-feed --locked -j $env:CARGO_BUILD_JOBS
         }
 
         Invoke-Step "GPUI Live PoC Gate (--poc-verify)" {
