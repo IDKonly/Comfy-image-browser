@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>루프 사람 분류</title>
+<style>
+:root { --bg: #f6f6f4; --card: #fff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e2e2dd; --trash: #d33a3a; --ok: #2e8b57; --accent: #2f6fde; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #151514; --card: #1f1f1d; --ink: #ececea; --muted: #9a9a94; --line: #34342f; --trash: #ff5c5c; --ok: #4fbf82; --accent: #5b8ff0; }
+}
+:root[data-theme="dark"] { --bg: #151514; --card: #1f1f1d; --ink: #ececea; --muted: #9a9a94; --line: #34342f; --trash: #ff5c5c; --ok: #4fbf82; --accent: #5b8ff0; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; }
+header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 10px 16px 8px; }
+.top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+h1 { font-size: 17px; margin: 0; }
+.muted { color: var(--muted); font-size: 13px; }
+select, button { font: inherit; }
+select { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+.done { margin-left: auto; border: 0; border-radius: 9px; padding: 7px 14px; background: var(--ok); color: #fff; font-weight: 650; }
+.help { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+main { padding: 10px 12px 60px; max-width: 900px; margin: 0 auto; }
+.grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+@media (min-width: 700px) { .grid { grid-template-columns: repeat(3, 1fr); } }
+.cell { position: relative; border-radius: 10px; overflow: hidden; background: var(--card); border: 3px solid transparent; }
+.cell img { display: block; width: 100%; height: auto; aspect-ratio: 1152 / 896; object-fit: cover; }
+.cell.trash { border-color: var(--trash); }
+.cell.trash img { opacity: .45; }
+.tag { position: absolute; left: 6px; top: 6px; background: var(--trash); color: #fff; font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 999px; display: none; }
+.cell.trash .tag { display: block; }
+.zoom { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.55); color: #fff; border: 0; border-radius: 8px; padding: 3px 8px; font-size: 12px; }
+.empty { text-align: center; color: var(--muted); padding: 40px 0; }
+.viewer { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 10; }
+.viewer.on { display: flex; }
+.viewer img { max-width: 100%; max-height: 100%; }
+.toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; }
+.toast.show { opacity: .92; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>루프 사람 분류</h1>
+    <select id="batch"></select>
+    <span class="muted" id="count"></span>
+    <button class="done" id="done">완료</button>
+  </div>
+  <div class="help">잘못 그려진 그림(팔다리 이상, 몸이 녹음·섞임, 인원 틀림)을 탭하면 휴지통으로 갑니다. 다시 탭하면 되돌립니다. "크게"로 원본을 볼 수 있습니다. 다 보면 "완료"를 눌러 주세요.</div>
+</header>
+<main><div class="grid" id="grid"></div></main>
+<div class="viewer" id="viewer"><img id="big" alt=""></div>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (s) => document.querySelector(s);
+let k = null, items = [];
+function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 1300); }
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+function count() { $("#count").textContent = `${items.length}장 · 휴지통 ${items.filter((x) => x.trash).length}`; }
+function render() {
+  const g = $("#grid"); g.innerHTML = "";
+  if (!items.length) { g.innerHTML = '<div class="empty">그림이 없습니다.</div>'; return; }
+  for (const it of items) {
+    const c = document.createElement("div");
+    c.className = "cell" + (it.trash ? " trash" : "");
+    c.innerHTML = `<img loading="lazy" src="/img?k=${k}&n=${it.n}&w=480" alt=""><span class="tag">휴지통</span><button class="zoom">크게</button>`;
+    c.querySelector("img").addEventListener("click", async () => {
+      const on = !it.trash;
+      try { await post("/trash", { k, n: it.n, on }); it.trash = on; c.classList.toggle("trash", on); count(); }
+      catch (e) { toast("저장 실패: " + e.message); }
+    });
+    c.querySelector(".zoom").addEventListener("click", () => { $("#big").src = `/img?k=${k}&n=${it.n}&w=1400`; $("#viewer").classList.add("on"); });
+    g.appendChild(c);
+  }
+  count();
+}
+async function load(kk) { k = kk; items = await (await fetch(`/list?k=${k}`)).json(); render(); window.scrollTo(0, 0); }
+async function batches() {
+  const b = await (await fetch("/batches")).json();
+  const s = $("#batch"); s.innerHTML = "";
+  if (!b.length) { s.innerHTML = "<option>분류할 묶음 없음</option>"; $("#grid").innerHTML = '<div class="empty">지금 분류할 묶음이 없습니다.</div>'; $("#done").disabled = true; return; }
+  for (const x of b) { const o = document.createElement("option"); o.value = x.k; o.textContent = `${x.k}번 묶음 (${x.pictures}장)`; s.appendChild(o); }
+  $("#done").disabled = false;
+  load(b[0].k);
+}
+$("#batch").addEventListener("change", (e) => load(+e.target.value));
+$("#viewer").addEventListener("click", () => $("#viewer").classList.remove("on"));
+$("#done").addEventListener("click", async () => {
+  if (!confirm(`${k}번 묶음 분류를 마칠까요? (휴지통 ${items.filter((x) => x.trash).length}장)`)) return;
+  try { await post("/done", { k }); toast(`${k}번 묶음 완료`); batches(); } catch (e) { toast("실패: " + e.message); }
+});
+batches();
+</script>
+</body>
+</html>

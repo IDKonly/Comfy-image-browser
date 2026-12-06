@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/comfy-core",
+    "crates/prompt-engine",
+    "crates/mobile-core",
+    "nas-feed",
+    "apps/comfyview-gpui",
+]
+exclude = [
+    "experiments/preference-lab",
+]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[workspace.lints.rust]
+warnings = "deny"

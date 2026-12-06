@@ -1,0 +1,38 @@
+[package]
+name = "comfy-core"
+version = "0.6.0"
+edition = "2021"
+description = "Shared domain core for ComfyView (settings, secrets, DB, scanner, metadata, thumbnails, image ops)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.38.0", features = ["bundled"] }
+keyring = "2"
+log = "0.4"
+fern = "0.7"
+chrono = "0.4.43"
+image = "0.25.9"
+fast_image_resize = { version = "6.2", features = ["image"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+img-parts = "0.3.0"
+webp = { version = "0.3.1", default-features = false }
+kamadak-exif = "0.5.5"
+flate2 = "1.0"
+rayon = "1.11.0"
+regex = "1.11.1"
+walkdir = "2.5.0"
+notify = "8.2.0"
+arboard = "3.6.1"
+reqwest = { version = "0.12", features = ["json"] }
+tokio = { version = "1", features = ["full"] }
+percent-encoding = "2.3.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3.25.0"
+
+[lints]
+workspace = true

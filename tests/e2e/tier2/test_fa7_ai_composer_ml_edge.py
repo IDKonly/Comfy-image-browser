@@ -1,0 +1,578 @@
+"""Tier 2 E2E boundary & negative tests for FA7: AI Composer, ComfyUI HTTP & Resident ML Worker."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+from tests.e2e.lib.oracles import JsonRpcClient, JsonRpcError
+from tests.e2e.lib.process_utils import IS_WINDOWS, ProcessTracker, Win32JobObject, wait_for_exit
+from tests.e2e.lib.targets import TargetRegistry
+from tests.e2e.lib.workspace import TempWorkspace, alloc_port, e2e_test
+from tests.e2e.tier1.test_fa7_ai_composer_ml import _seed_synthetic_suite, _v3_data_dir, _v3_env
+
+
+def _start_node_error_comfyui(
+    port: int,
+) -> tuple[http.server.ThreadingHTTPServer, list[dict[str, Any]]]:
+    recorded: list[dict[str, Any]] = []
+    lock = threading.Lock()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/queue":
+                body = json.dumps({"queue_running": [], "queue_pending": []}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            if self.path == "/prompt":
+                payload = json.loads(raw.decode("utf-8"))
+                with lock:
+                    recorded.append(payload)
+                resp = json.dumps(
+                    {
+                        "node_errors": {
+                            "6": {"errors": [{"message": "invalid prompt node"}]}
+                        }
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, recorded
+
+
+@e2e_test(tier=2, area="FA7")
+class TestFa7AiComposerMlEdge(unittest.TestCase):
+    """Boundary, negative, and resilience E2E coverage for FA7."""
+
+    def test_t2_fa7_01_ml_worker_idle_vram_unload_and_reload_same_pid(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        worker_info = reg.require("ml-worker")
+        assert py_info.path is not None and worker_info.path is not None
+
+        with TempWorkspace() as ws:
+            suite_dir = _v3_data_dir(ws) / "lm_lora_suite"
+            critic_path = ws.app_data_dir / "isolated_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, critic_path)
+
+            env = _v3_env(
+                ws,
+                reg,
+                {
+                    "COMFYVIEW_FAILURE_ML_PATH": str(critic_path),
+                    "COMFYVIEW_IDLE_UNLOAD_SECS": "1",
+                },
+            )
+            with JsonRpcClient(
+                [py_info.path, "-X", "utf8", "-u", worker_info.path, "--idle-unload-secs", "1"],
+                cwd=ws.repo_root,
+                env=env,
+                tracker=ws.tracker,
+            ) as client:
+                p_init = client.call("ping", timeout=30.0)
+                pid1 = int(p_init["pid"])
+
+                st_init = client.call("status", timeout=15.0)
+                self.assertEqual(st_init.get("loaded"), [])
+                self.assertAlmostEqual(float(st_init.get("idle_unload_secs", 0.0)), 1.0, places=3)
+
+                produce_common = {
+                    "suite_dir": str(suite_dir),
+                    "critic_path": str(critic_path),
+                    "device": "cpu",
+                    "no_qwen_reranker": True,
+                    "no_ledger": True,
+                }
+                res1 = client.call(
+                    "produce",
+                    {"count": 10, "pair_share": 0.5, "seed": 11, **produce_common},
+                    timeout=60.0,
+                )
+                self.assertEqual(len(res1.get("prompts", res1)), 10)
+
+                st_loaded = client.call("status", timeout=15.0)
+                self.assertTrue(
+                    st_loaded.get("loaded"),
+                    f"Expected non-empty loaded list after produce, got {st_loaded!r}",
+                )
+
+                # Wait past idle timeout so worker unloads model/VRAM
+                unloaded = False
+                st_idle: dict[str, Any] = {}
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline:
+                    time.sleep(0.5)
+                    st_idle = client.call("status", timeout=15.0)
+                    if st_idle.get("ok") and st_idle.get("loaded") == []:
+                        unloaded = True
+                        break
+                self.assertTrue(
+                    unloaded,
+                    f"Expected worker to auto-unload after 1s idle timeout; status={st_idle!r}",
+                )
+                p_idle = client.call("ping", timeout=15.0)
+                self.assertEqual(int(p_idle["pid"]), pid1)
+
+                # Subsequent call transparently reloads on the exact same resident PID
+                res2 = client.call(
+                    "produce",
+                    {"count": 10, "pair_share": 0.5, "seed": 22, **produce_common},
+                    timeout=60.0,
+                )
+                self.assertEqual(len(res2.get("prompts", res2)), 10)
+                st_after = client.call("status", timeout=15.0)
+                self.assertTrue(st_after.get("loaded"))
+                p_after = client.call("ping", timeout=15.0)
+                self.assertEqual(int(p_after["pid"]), pid1)
+
+    def test_t2_fa7_02_win32_job_object_instant_cancel_zero_zombies(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        worker_info = reg.require("ml-worker")
+        assert py_info.path is not None and worker_info.path is not None
+
+        with TempWorkspace(use_job_object=False, verify_no_zombies=False) as ws:
+            suite_dir = _v3_data_dir(ws) / "lm_lora_suite"
+            critic_path = ws.app_data_dir / "isolated_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, critic_path)
+
+            env = _v3_env(ws, reg, {"COMFYVIEW_FAILURE_ML_PATH": str(critic_path)})
+            tracker = ProcessTracker(use_job_object=IS_WINDOWS)
+            job = Win32JobObject(kill_on_close=True) if IS_WINDOWS else None
+            try:
+                proc = tracker.spawn(
+                    [py_info.path, "-X", "utf8", "-u", worker_info.path],
+                    cwd=ws.repo_root,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0,
+                    text=False,
+                )
+                if job is not None:
+                    job.assign_process(proc)
+
+                assert proc.stdin is not None and proc.stdout is not None
+                # Query ping to ensure worker is initialized and alive
+                req_ping = (json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}) + "\n").encode("utf-8")
+                proc.stdin.write(req_ping)
+                proc.stdin.flush()
+                raw_resp = proc.stdout.readline()
+                self.assertTrue(raw_resp, "Worker exited before ping response")
+                resp = json.loads(raw_resp.decode("utf-8", errors="replace"))
+                worker_pid = int(resp["result"]["pid"])
+                tracker.track_pid(worker_pid)
+
+                # Start a large produce job and cancel immediately by closing the Win32 Job Object
+                req_big = (
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "method": "produce",
+                            "params": {
+                                "count": 2000,
+                                "pair_share": 0.5,
+                                "seed": 999,
+                                "suite_dir": str(suite_dir),
+                                "critic_path": str(critic_path),
+                                "device": "cpu",
+                                "no_qwen_reranker": True,
+                                "no_ledger": True,
+                            },
+                        }
+                    )
+                    + "\n"
+                ).encode("utf-8")
+                proc.stdin.write(req_big)
+                proc.stdin.flush()
+                time.sleep(0.05)
+
+                if job is not None:
+                    job.close()
+                    job = None
+                else:
+                    tracker.terminate_all(timeout=2.0)
+
+                self.assertTrue(
+                    wait_for_exit(worker_pid, timeout=3.0),
+                    f"Worker PID {worker_pid} survived KILL_ON_JOB_CLOSE",
+                )
+                tracker.assert_no_zombies(extra_pids=(worker_pid,), timeout=2.0)
+            finally:
+                if job is not None:
+                    job.close()
+                for pipe in (proc.stdin, proc.stdout, proc.stderr) if "proc" in locals() else ():
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
+                tracker.terminate_all(timeout=2.0)
+
+    def test_t2_fa7_03_non_utf8_stderr_lossy_and_invalid_jsonrpc(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        worker_info = reg.require("ml-worker")
+        assert py_info.path is not None and worker_info.path is not None
+
+        with TempWorkspace() as ws:
+            # 1) Invoke the real ml_worker with raw non-UTF8 stdin bytes + malformed JSON and
+            #    verify it survives without crashing while ping/status continue responding on same PID
+            suite_dir = _v3_data_dir(ws) / "lm_lora_suite"
+            critic_path = ws.app_data_dir / "isolated_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, critic_path)
+            env = _v3_env(ws, reg, {"COMFYVIEW_FAILURE_ML_PATH": str(critic_path)})
+            with JsonRpcClient(
+                [py_info.path, "-X", "utf8", "-u", worker_info.path],
+                cwd=ws.repo_root,
+                env=env,
+                tracker=ws.tracker,
+            ) as client:
+                p1 = client.call("ping", timeout=30.0)
+                pid1 = int(p1["pid"])
+                self.assertGreater(pid1, 0)
+
+                malformed_produce = (
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "method": "produce",
+                            "params": {
+                                "must": ["__RAW_BAD___bad"],
+                                "count": 1,
+                                "suite_dir": str(suite_dir),
+                                "critic_path": str(critic_path),
+                                "device": "cpu",
+                                "no_qwen_reranker": True,
+                                "no_ledger": True,
+                            },
+                        },
+                        ensure_ascii=False,
+                    )
+                    .encode("utf-8")
+                    .replace(b"__RAW_BAD__", b"\xff\xfe")
+                    + b"\n"
+                )
+                assert client.proc.stdin is not None
+                with client._write_lock:
+                    client.proc.stdin.write(b"\xff\xfe{not_valid_utf8_or_json}\n")
+                    client.proc.stdin.write(malformed_produce)
+                    client.proc.stdin.flush()
+
+                # Worker must remain alive and continue serving valid ping/status & JSON-RPC error paths
+                p_mid = client.call("ping", timeout=15.0)
+                self.assertEqual(int(p_mid["pid"]), pid1)
+                st_mid = client.call("status", timeout=15.0)
+                self.assertTrue(st_mid.get("ok"))
+
+                # 2) Verify ml_worker handles unknown method and invalid params without crashing
+                with self.assertRaises(JsonRpcError) as ctx_m:
+                    client.call("nonexistent_method_xyz", timeout=15.0)
+                self.assertEqual(ctx_m.exception.code, -32601)
+
+                with self.assertRaises(JsonRpcError) as ctx_p:
+                    client.call("produce", {"count": "not_an_int"}, timeout=15.0)
+                self.assertEqual(ctx_p.exception.code, -32602)
+
+                with self.assertRaises(JsonRpcError) as ctx_d:
+                    client.call(
+                        "produce",
+                        {
+                            "device": "invalid_dev",
+                            "suite_dir": str(suite_dir),
+                            "critic_path": str(critic_path),
+                            "no_qwen_reranker": True,
+                            "no_ledger": True,
+                        },
+                        timeout=15.0,
+                    )
+                self.assertEqual(ctx_d.exception.code, -32602)
+
+                p2 = client.call("ping", timeout=15.0)
+                self.assertEqual(int(p2["pid"]), pid1)
+
+            # 3) Also verify lossy UTF-8 stderr handling on raw 0xFF 0xFE bytes without crashing
+            probe_code = (
+                "import json, sys\n"
+                "for line in sys.stdin:\n"
+                "    req = json.loads(line)\n"
+                "    sys.stderr.buffer.write(b'binary_err:\\xff\\xfe:tail\\n')\n"
+                "    sys.stderr.buffer.flush()\n"
+                "    sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'ok':True}}) + '\\n')\n"
+                "    sys.stdout.flush()\n"
+            )
+            with JsonRpcClient(
+                [py_info.path, "-X", "utf8", "-u", "-c", probe_code],
+                cwd=ws.repo_root,
+                env=_v3_env(ws, reg),
+                tracker=ws.tracker,
+            ) as raw_client:
+                res = raw_client.call("ping", timeout=10.0)
+                self.assertEqual(res, {"ok": True})
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and "binary_err:" not in raw_client.stderr_text():
+                    time.sleep(0.05)
+                stderr_txt = raw_client.stderr_text()
+                self.assertIn("binary_err:", stderr_txt)
+                self.assertIn("\ufffd", stderr_txt, "Invalid 0xFF 0xFE bytes must be lossily replaced")
+
+    def test_t2_fa7_04_comfyui_unreachable_node_errors_and_jobs_failed_state(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        reg.require("v3-comfy-send")
+        assert py_info.path is not None
+
+        with TempWorkspace() as ws:
+            env = _v3_env(ws, reg)
+            closed_port = alloc_port()
+            closed_url = f"http://127.0.0.1:{closed_port}"
+
+            # (a) Closed ephemeral port -> reachable=False, send exits non-zero
+            st = subprocess.run(
+                [str(py_info.path), "-X", "utf8", "-m", "v3.comfy_send", "status", "--url", closed_url, "--json"],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(st.returncode, 0, st.stderr)
+            self.assertFalse(json.loads(st.stdout)["reachable"])
+
+            prompts_file = ws.temp_dir / "prompts.txt"
+            prompts_file.write_text("1girl, solo, silver hair\n", encoding="utf-8")
+            tpl_file = ws.temp_dir / "tpl.json"
+            tpl_file.write_text(
+                json.dumps(
+                    {
+                        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}},
+                        "3": {"class_type": "KSampler", "inputs": {"seed": 1, "positive": ["6", 0]}},
+                        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "out", "images": ["3", 0]}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            send_fail = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "v3.comfy_send",
+                    "send",
+                    "--prompts-file",
+                    str(prompts_file),
+                    "--url",
+                    closed_url,
+                    "--template",
+                    str(tpl_file),
+                    "--json",
+                ],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+            self.assertNotEqual(send_fail.returncode, 0)
+
+            # (b) + (c) Node errors + traversal subfolder sanitization
+            err_port = alloc_port()
+            server, recorded = _start_node_error_comfyui(err_port)
+            try:
+                sd_err = subprocess.run(
+                    [
+                        str(py_info.path),
+                        "-X",
+                        "utf8",
+                        "-m",
+                        "v3.comfy_send",
+                        "send",
+                        "--prompts-file",
+                        str(prompts_file),
+                        "--url",
+                        f"http://127.0.0.1:{err_port}",
+                        "--template",
+                        str(tpl_file),
+                        "--subfolder",
+                        "auto screening/../../escape/{date}",
+                        "--json",
+                    ],
+                    cwd=str(ws.repo_root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(sd_err.returncode, 0, sd_err.stderr)
+                res = json.loads(sd_err.stdout)
+                self.assertEqual(res["queued"], 0)
+                self.assertEqual(res["failed"], 1)
+                self.assertTrue(res["errors"])
+                prefix = recorded[0]["prompt"]["9"]["inputs"]["filename_prefix"]
+                self.assertNotIn("..", prefix)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+            # (d) v3.jobs 'failed' state transition after MAX_ATTEMPTS failures
+            jobs_probe = (
+                "import json; "
+                "from v3 import jobs, store; "
+                "con = store.connect(); "
+                "jid = jobs.enqueue(con, 'tag', 'k1', {'render': 'k1', 'file': 'missing.png'}); "
+                "statuses = []; "
+                "\nfor _ in range(jobs.MAX_ATTEMPTS):\n"
+                "    claimed = jobs.claim(con, 'tag', 1)\n"
+                "    assert len(claimed) == 1, f'expected claim, got {claimed}'\n"
+                "    jobs.finish(con, jid, {'error': 'boom'}, ok=False)\n"
+                "    row = con.execute('SELECT status, attempts FROM job WHERE id=?', (jid,)).fetchone()\n"
+                "    statuses.append({'status': row[0], 'attempts': row[1]})\n"
+                "after_claim = jobs.claim(con, 'tag', 1)\n"
+                "print(json.dumps({'statuses': statuses, 'after_claim': after_claim}))"
+            )
+            jp = subprocess.run(
+                [str(py_info.path), "-X", "utf8", "-c", jobs_probe],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(jp.returncode, 0, jp.stderr)
+            jdata = json.loads(jp.stdout)
+            self.assertEqual(jdata["after_claim"], [])
+            final = jdata["statuses"][-1]
+            self.assertEqual(
+                final["status"],
+                "failed",
+                f"Expected job status='failed' after MAX_ATTEMPTS, got {jdata['statuses']!r}",
+            )
+
+    def test_t2_fa7_05_rollback_traversal_rejected_and_safety_gate_blocks_regression(self) -> None:
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        reg.require("v3-lora-retrain")
+        assert py_info.path is not None
+
+        with TempWorkspace() as ws:
+            v3_dir = _v3_data_dir(ws)
+            suite_dir = v3_dir / "lm_lora_suite"
+            staged_dir = v3_dir / "lm_lora_suite_next"
+            cur_critic = ws.app_data_dir / "cur_critic.pt"
+            stg_critic = ws.app_data_dir / "stg_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, cur_critic)
+            _seed_synthetic_suite(ws, staged_dir, stg_critic)
+
+            # Seed an outside sentinel directory that traversal must not touch
+            outside_escape = v3_dir / "escape"
+            outside_escape.mkdir(parents=True, exist_ok=True)
+            (outside_escape / "best.pt").write_bytes(b"SENTINEL_OUTSIDE")
+            (outside_escape / "corpus.json").write_text("{}", encoding="utf-8")
+
+            env = _v3_env(ws, reg)
+
+            for bad_snap in ("../escape", "..\\escape", "prev_missing_999999", "not_prev_prefix"):
+                with self.subTest(snapshot=bad_snap):
+                    rb = subprocess.run(
+                        [
+                            str(py_info.path),
+                            "-X",
+                            "utf8",
+                            "-m",
+                            "v3.lora_retrain",
+                            "rollback",
+                            "--snapshot",
+                            bad_snap,
+                            "--json",
+                        ],
+                        cwd=str(ws.repo_root),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=90,
+                        check=False,
+                    )
+                    self.assertNotEqual(rb.returncode, 0, f"Invalid snapshot {bad_snap!r} unexpectedly succeeded")
+
+            # Verify offline safety gate blocks regression metrics
+            gate_code = (
+                "import json, sys; "
+                "from v3.lora_retrain import verify_staged; "
+                "ok, reasons, sim = verify_staged("
+                "sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], "
+                "{'keep_nll': {'old': 2.00, 'new': 2.15}, 'dpo': {'skipped': False, 'pref_acc': 0.45}, "
+                "'critic': {'old_trash_auc': 0.80, 'new_trash_auc': 0.72, 'old_keep_auc': 0.80, 'new_keep_auc': 0.74}}, "
+                "device='cpu', sim_n=4, seed=20261129); "
+                "print(json.dumps({'ok': ok, 'reasons': reasons}))"
+            )
+            gp = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-X",
+                    "utf8",
+                    "-c",
+                    gate_code,
+                    str(suite_dir),
+                    str(staged_dir),
+                    str(cur_critic),
+                    str(stg_critic),
+                ],
+                cwd=str(ws.repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(gp.returncode, 0, gp.stderr)
+            gjson = json.loads(gp.stdout)
+            self.assertFalse(gjson["ok"])
+            joined = " | ".join(gjson["reasons"])
+            self.assertIn("keep_val_nll degraded", joined)
+            self.assertIn("dpo_pref_acc below threshold", joined)
+            self.assertIn("critic_trash_auc dropped", joined)
+            self.assertIn("critic_keep_auc dropped", joined)

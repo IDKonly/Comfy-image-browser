@@ -1,18 +1,19 @@
-# Build from the repository root (the server borrows modules from src-tauri/src):
+# Build from the repository root (workspace layout):
 #   docker build -f nas-feed/Dockerfile -t comfy-feed .
 FROM rust:1-bookworm AS build
 WORKDIR /src
-COPY src-tauri/src/mobile_server.rs src-tauri/src/mobile_index.html src-tauri/src/metadata.rs \
-     src-tauri/src/nsfw.rs src-tauri/src/thumbnails.rs src-tauri/src/
-COPY nas-feed/Cargo.toml nas-feed/Cargo.lock nas-feed/build.rs nas-feed/
-COPY nas-feed/src nas-feed/src
-RUN cd nas-feed && cargo build --release --locked
+COPY Cargo.toml Cargo.lock ./
+COPY crates/comfy-core crates/comfy-core
+COPY crates/mobile-core crates/mobile-core
+COPY nas-feed nas-feed
+RUN sed -i '/"crates\/prompt-engine"/d; /"apps\/comfyview-gpui"/d; /"src-tauri"/d' Cargo.toml \
+    && cargo build --release -p nas-feed
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data /cache && chmod 777 /data /cache
-COPY --from=build /src/nas-feed/target/release/nas-feed /usr/local/bin/nas-feed
+COPY --from=build /src/target/release/nas-feed /usr/local/bin/nas-feed
 ENV FEED_ROOTS=/images \
     FEED_PORT=4882 \
     FEED_DATA=/data \

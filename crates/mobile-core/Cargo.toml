@@ -1,0 +1,31 @@
+[package]
+name = "mobile-core"
+version = "0.6.0"
+edition = "2021"
+description = "Shared Axum mobile feed server and auth for ComfyView desktop and nas-feed"
+
+[dependencies]
+comfy-core = { path = "../comfy-core" }
+axum = { version = "0.7", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+notify = "8.2.0"
+image = "0.25.9"
+rayon = "1.11.0"
+percent-encoding = "2.3.2"
+hmac = "0.12"
+sha2 = "0.10"
+rand = "0.8.5"
+log = "0.4"
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["json"] }
+tempfile = "3.25.0"
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

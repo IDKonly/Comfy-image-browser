@@ -1,0 +1,2139 @@
+"""Isolated unit & integration tests for v3 prompt AI upgrades (Phases 1-2).
+Never mutates live %APPDATA% models, SQLite DBs, or KB checkpoints.
+"""
+import collections
+import contextlib
+import json
+import math
+import os
+import random
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+import torch
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.dirname(HERE)
+os.environ.setdefault("COMFYVIEW_READONLY_CACHE", "1")
+sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
+
+from v3 import comfy_send, failure_ml, jobs, lora_lm, lora_retrain, ml_worker, pixai_eval, qwen_reranker, store  # noqa: E402
+from v3.gen import Gen  # noqa: E402
+from v3.lm import GIVEN, SPECIAL  # noqa: E402
+from v3.lora_lm import CTX, MultiLoRAGPT, SUITE_DIR, train_lora_dpo  # noqa: E402
+from v3.lora_produce import MultiLoRAArmProducer, default_policy, production  # noqa: E402
+from v3.qwen_reranker import QwenRerankerNet  # noqa: E402
+from v3.r10_round import Near  # noqa: E402
+from v3.store import batch, clean_raw_prompt, connect, connection, record_generated_prompts, sha1, tags_of, vocab_hash_of  # noqa: E402
+
+
+class TestStoreAndNormalization(unittest.TestCase):
+    def test_clean_raw_prompt_and_vocab_hash_invariance(self):
+        raw_comfy = (
+            "masterpiece, best quality, <lora:my_style:0.8>, "
+            "(smile:1.2), reze \\(chainsaw man\\), ((aqua_hair)), "
+            "marsha \\(reverse:1999\\)\nBREAK\noutdoors, smile"
+        )
+        cleaned = clean_raw_prompt(raw_comfy)
+        self.assertIn("reze (chainsaw man)", cleaned)
+        self.assertIn("marsha (reverse:1999)", cleaned)
+        self.assertIn("smile", cleaned)
+        self.assertIn("aqua hair", cleaned)
+        self.assertIn("outdoors", cleaned)
+        # Deduplication & lora stripping
+        self.assertEqual(cleaned.count("smile"), 1)
+        self.assertFalse(any("lora:" in t for t in cleaned))
+
+        vocab_set = {"smile", "aqua hair", "outdoors", "reze (chainsaw man)", "dress"}
+        h1 = vocab_hash_of("solo", ["1girl", "solo", "reze (chainsaw man)", "outdoors", "smile", "aqua hair"], vocab_set)
+        h2 = vocab_hash_of("solo", cleaned + ["masterpiece", "unknown_artist"], vocab_set)
+        self.assertEqual(h1, h2)
+
+    def test_ledger_write_isolated_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "test.sqlite")
+            con = connect(db_path)
+            n = record_generated_prompts(con, [{
+                "text": "1girl, solo, smile, outdoors",
+                "cast": "solo",
+                "vocab_hash": "abc123",
+                "arm": "explore_ts",
+                "w_ts": 0.7,
+                "w_keep": 0.3,
+                "w_fail": 0.6,
+                "novel_bonus": 1.8,
+                "character_lock": "hatsune miku",
+            }])
+            self.assertEqual(n, 1)
+            row = con.execute("SELECT arm, character_lock FROM generated_prompt").fetchone()
+            self.assertEqual(row, ("explore_ts", "hatsune miku"))
+            con.close()
+
+
+@unittest.skipUnless(os.path.exists(os.path.join(SUITE_DIR, "best.pt")), "live Multi-LoRA suite missing")
+class TestLiveReadOnlyProducer(unittest.TestCase):
+    def test_character_lock_preserves_custom_trigger_blocks_her_conflicts_and_varies_scenes(self):
+        prod = production(random.Random(100), device="cpu", state_path=None)
+        try:
+            char_req = ["hatsune miku", "aqua hair", "my_custom_trigger_xyz"]
+            allowed_eye_expr = {"closed eyes", "half-closed eyes", "open eyes"}
+            prompts = []
+            for idx in range(3):
+                prod.rng = random.Random(200 + idx)
+                T = prod.one("solo", character=char_req, n_cand=4, explore=0.0, anti_near=True)
+                prompts.append(T)
+                s = set(T)
+                self.assertIn("hatsune miku", s)
+                self.assertIn("aqua hair", s)
+                self.assertIn("my_custom_trigger_xyz", s)
+                # No her_mask tags (e.g. conflicting hair/eye colors) outside character_lock
+                for t in T:
+                    if t in {"1girl", "solo"} or t in set(char_req) or t in allowed_eye_expr:
+                        continue
+                    if t in prod.ix:
+                        self.assertFalse(prod.her_mask[prod.ix[t]], f"unexpected her_mask tag generated: {t}")
+
+            scenes = [frozenset(T) - set(char_req) - {"1girl", "solo"} for T in prompts]
+            self.assertGreater(len(set(scenes)), 1, "expected non-character scene tags to vary across draws")
+        finally:
+            prod.close()
+
+    def test_explore_exploit_arm_switching_and_batch_diversity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = os.path.join(tmp, "state.json")
+            prod = production(random.Random(321), device="cpu", state_path=state_path)
+            try:
+                arms = set()
+                for idx in range(6):
+                    prod.rng = random.Random(500 + idx)
+                    prod.one("solo", n_cand=2, explore=0.5, anti_near=True)
+                    arms.add(prod.last_meta["arm"])
+                prod.save()
+                self.assertTrue(os.path.exists(state_path))
+                self.assertGreaterEqual(len(arms), 2, f"expected explore+exploit arms, saw {arms}")
+            finally:
+                prod.close()
+
+
+class TestDPOAndGateAndRollback(unittest.TestCase):
+    def test_train_lora_dpo_updates_keep_only_with_finite_loss(self):
+        base_tags = [
+            "blue hair", "long hair", "smile", "blush", "dress", "ribbon",
+            "outdoors", "indoors", "classroom", "standing", "sitting", "looking at viewer",
+        ]
+        vocab = SPECIAL + GIVEN + base_tags
+        ix = {t: i for i, t in enumerate(vocab)}
+        V = len(vocab)
+        comp_meta = {
+            "n_heads": 4,
+            "n_mods": 4,
+            "n_facets": 4,
+            "head_ids": [i % 4 for i in range(V)],
+            "mod1_ids": [0] * V,
+            "mod2_ids": [0] * V,
+            "facet_ids": [i % 4 for i in range(V)],
+        }
+        torch.manual_seed(7)
+        net = MultiLoRAGPT(V, comp_meta, dim=24, layers=2, heads=2, r=4)
+        base_tok_before = net.tok.weight.detach().clone()
+        keep_before = {k: v.detach().clone() for k, v in net.loras["keep"].state_dict().items()}
+
+        def mk(tags):
+            return {"cast": "solo", "rating": "sfw", "stage": None, "tags": tags, "steps": [0, 0, 2, 4, 5, 7]}
+
+        pairs = [(mk(["blue hair", "long hair", "outdoors", "dress", "smile", "ribbon"]),
+                  mk(["blue hair", "long hair", "indoors", "standing", "blush", "classroom"])) for _ in range(12)]
+        sd, m = train_lora_dpo(net, pairs, ix, ix["<pad>"], "cpu", random.Random(1), max_ep=2, batch_size=4, min_pairs=4)
+        self.assertFalse(m.get("skipped"))
+        self.assertTrue(math.isfinite(m["val_nll"]))
+        self.assertTrue(torch.equal(net.tok.weight, base_tok_before), "base weights must stay frozen")
+        changed = any(not torch.equal(sd[k], keep_before[k]) for k in keep_before)
+        self.assertTrue(changed, "expected LoRA_keep weights to update during DPO")
+
+    def test_verify_staged_gate_and_rollback(self):
+        metrics_ok = {
+            "keep_nll": {"old": 3.30, "new": 3.25},
+            "dpo": {"skipped": False, "pref_acc": 0.62},
+            "critic": {"old_trash_auc": 0.84, "new_trash_auc": 0.85, "old_keep_auc": 0.72, "new_keep_auc": 0.73},
+        }
+        sim_good_base = {"unique_tag_ratio": 0.40, "near_copy_rate": 0.08, "mean_pred_trash": 0.02}
+        sim_good_new = {"unique_tag_ratio": 0.41, "near_copy_rate": 0.06, "mean_pred_trash": 0.018}
+        with mock.patch.object(lora_retrain, "_simulate_eval", side_effect=[sim_good_base, sim_good_new]):
+            passed, reasons, _ = lora_retrain.verify_staged("a", "b", "c", "d", metrics_ok)
+        self.assertTrue(passed, f"unexpected rejection: {reasons}")
+        self.assertEqual(reasons, [])
+
+        sim_bad_new = {"unique_tag_ratio": 0.25, "near_copy_rate": 0.30, "mean_pred_trash": 0.06}
+        metrics_bad = {
+            "keep_nll": {"old": 3.20, "new": 3.35},
+            "dpo": {"skipped": False, "pref_acc": 0.45},
+            "critic": {"old_trash_auc": 0.85, "new_trash_auc": 0.78, "old_keep_auc": 0.72, "new_keep_auc": 0.72},
+        }
+        with mock.patch.object(lora_retrain, "_simulate_eval", side_effect=[sim_good_base, sim_bad_new]):
+            passed, reasons, _ = lora_retrain.verify_staged("a", "b", "c", "d", metrics_bad)
+        self.assertFalse(passed)
+        self.assertGreaterEqual(len(reasons), 5)
+
+        # Rollback & path-traversal safety inside isolated tempdir (including qwen_reranker.pt)
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = os.path.join(tmp, "suite")
+            snap_dir = os.path.join(suite_dir, "prev_20261129_180000")
+            kb_dir = os.path.join(tmp, "kb")
+            critic_path = os.path.join(kb_dir, "failure_ml.pt")
+            reranker_path = os.path.join(kb_dir, "qwen_reranker.pt")
+            os.makedirs(snap_dir)
+            os.makedirs(kb_dir)
+            for p, content in (
+                (os.path.join(suite_dir, "best.pt"), "new_model"),
+                (os.path.join(suite_dir, "corpus.json"), "{}"),
+                (critic_path, "new_critic"),
+                (reranker_path, "new_reranker"),
+                (os.path.join(snap_dir, "best.pt"), "old_model"),
+                (os.path.join(snap_dir, "corpus.json"), '{"v":1}'),
+                (os.path.join(snap_dir, "failure_ml.pt"), "old_critic"),
+                (os.path.join(snap_dir, "qwen_reranker.pt"), "old_reranker"),
+            ):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(content)
+
+            with self.assertRaises(ValueError):
+                lora_retrain.rollback_snapshot("../escape", suite_dir=suite_dir, critic_path=critic_path,
+                                               reranker_path=reranker_path)
+
+            with connection(os.path.join(tmp, "db.sqlite")) as con:
+                res = lora_retrain.rollback_snapshot("prev_20261129_180000", suite_dir=suite_dir, critic_path=critic_path,
+                                                     reranker_path=reranker_path, con=con)
+            self.assertEqual(res["status"], "rolled_back")
+            with open(os.path.join(suite_dir, "best.pt"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "old_model")
+            with open(critic_path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "old_critic")
+            with open(reranker_path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "old_reranker")
+            self.assertTrue(os.path.isdir(os.path.join(suite_dir, res["backup"])))
+
+    def test_qwen_reranker_net_and_gate_check(self):
+        net = QwenRerankerNet()
+        out = net(torch.randn(3, 1024), torch.randn(3, 8))
+        self.assertEqual(tuple(out.shape), (3, 3))
+        self.assertTrue(torch.isfinite(out).all())
+
+        sim_ok = {"unique_tag_ratio": 0.40, "near_copy_rate": 0.05, "mean_pred_trash": 0.01}
+        bad_q = {"qwen_reranker": {"old_keep_auc": 0.89, "new_keep_auc": 0.85}}
+        with mock.patch.object(lora_retrain, "_simulate_eval", side_effect=[sim_ok, sim_ok]):
+            passed, reasons, _ = lora_retrain.verify_staged("a", "b", "c", "d", bad_q)
+        self.assertFalse(passed)
+        self.assertTrue(any("qwen_keep_auc" in r for r in reasons))
+
+    def test_fit_critic_staged_excludes_old_trained_rounds_from_holdout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = os.path.join(tmp, "old_critic.pt")
+            new_path = os.path.join(tmp, "new_critic.pt")
+            vocab = ["<pad>", "smile", "outdoors", "dress", "blush", "indoors"]
+            comp = {"n_heads": 4, "n_mods": 2, "n_facets": 4, "head_ids": [i % 4 for i in range(6)],
+                    "mod1_ids": [0] * 6, "mod2_ids": [0] * 6, "facet_ids": [i % 4 for i in range(6)]}
+            old_rows = [
+                {"round": "r1", "slot": i, "cast": "solo",
+                 "tags": ["smile", "outdoors"] if i % 2 == 0 else ["blush", "indoors"],
+                 "all": ["1girl", "solo", "smile", "outdoors"] if i % 2 == 0 else ["1girl", "solo", "blush", "indoors"],
+                 "fail": None, "trash": int(i % 5 == 0), "keep": int(i % 2 == 0)}
+                for i in range(80)
+            ]
+            unseen_rows = [
+                {"round": "r9", "slot": i, "cast": "solo",
+                 "tags": ["smile", "dress"] if i % 2 == 0 else ["blush", "indoors"],
+                 "all": ["1girl", "solo", "smile", "dress"] if i % 2 == 0 else ["1girl", "solo", "blush", "indoors"],
+                 "fail": None, "trash": int(i % 4 == 0), "keep": int(i % 2 == 0)}
+                for i in range(220)
+            ]
+            all_rows = old_rows + unseen_rows
+            failure_ml._save_critic_checkpoint(
+                failure_ml.InteractionCriticNet(len(vocab), comp), vocab, comp, {}, len(old_rows), old_path,
+                trained_rounds={"r1"}, oos_metrics={"trash_auc": 0.7, "keep_auc": 0.7}
+            )
+            with mock.patch.object(failure_ml, "load_all_datasets", return_value=all_rows):
+                m = failure_ml.fit_critic_staged(
+                    new_path, current_model_path=old_path, device="cpu", epochs=2
+                )
+            self.assertEqual(m["compare_mode"], "unseen_direct")
+            self.assertGreater(m["n_holdout"], 0)
+            self.assertLessEqual(m["n_holdout"], 80)
+
+
+class TestFastGenerationEquivalence(unittest.TestCase):
+    def test_kv_cache_matches_full_forward(self):
+        vocab = SPECIAL + GIVEN + [f"tag_{i}" for i in range(20)]
+        V = len(vocab)
+        comp = {
+            "n_heads": 4,
+            "n_mods": 3,
+            "n_facets": 4,
+            "head_ids": [i % 4 for i in range(V)],
+            "mod1_ids": [i % 3 for i in range(V)],
+            "mod2_ids": [0] * V,
+            "facet_ids": [i % 4 for i in range(V)],
+        }
+        torch.manual_seed(11)
+        net = MultiLoRAGPT(V, comp, dim=24, layers=2, heads=4, dropout=0.0, r=4)
+        for name in ("ts", "keep", "fail"):
+            for p in net.loras[name].parameters():
+                with torch.no_grad():
+                    p.normal_(0.0, 0.05)
+        net.set_lora_weights(ts=0.5, keep=0.5, fail=0.6)
+        net.freeze_for_generation()
+        net.eval()
+
+        seqs = [[1, 3, 5, 18, 20], [1, 4, 6, 19, 21, 23, 25]]
+        P = max(len(s) for s in seqs)
+        pad_id = vocab.index("<pad>")
+        x0 = torch.full((2, P), pad_id, dtype=torch.long)
+        pos0 = torch.zeros((2, P), dtype=torch.long)
+        valid_mask = torch.zeros((2, CTX), dtype=torch.bool)
+        cur_len = []
+        for i, seq in enumerate(seqs):
+            L = len(seq)
+            cur_len.append(L)
+            pad_n = P - L
+            x0[i, pad_n:] = torch.tensor(seq, dtype=torch.long)
+            pos0[i, pad_n:] = torch.arange(L, dtype=torch.long)
+            valid_mask[i, pad_n:P] = True
+
+        with torch.no_grad():
+            kv_logits, kv_state = net.prefill_kv(x0, pos0, valid_mask)
+            for b, seq in enumerate(seqs):
+                ref = net(torch.tensor([seq], dtype=torch.long))[0, -1]
+                self.assertLess(float((kv_logits[b] - ref).abs().max()), 1e-4)
+
+            next_tokens = [[26, 27], [28, 29], [30, 31]]
+            for toks in next_tokens:
+                seqs = [seqs[0] + [toks[0]], seqs[1] + [toks[1]]]
+                valid_mask[:, kv_state[2]] = True
+                nxt = torch.tensor(toks, dtype=torch.long).unsqueeze(1)
+                pos = torch.tensor(cur_len, dtype=torch.long).unsqueeze(1)
+                kv_logits, kv_state = net.step_kv(nxt, pos, valid_mask, kv_state)
+                cur_len = [c + 1 for c in cur_len]
+                for b, seq in enumerate(seqs):
+                    ref = net(torch.tensor([seq], dtype=torch.long))[0, -1]
+                    self.assertLess(float((kv_logits[b] - ref).abs().max()), 1e-4)
+
+    def test_critic_score_batch_and_step_tables_match_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vocab = ["<pad>", "smile", "blush", "dress", "outdoors", "classroom"]
+            comp = {
+                "n_heads": 4,
+                "n_mods": 2,
+                "n_facets": 4,
+                "head_ids": [i % 4 for i in range(len(vocab))],
+                "mod1_ids": [0] * len(vocab),
+                "mod2_ids": [0] * len(vocab),
+                "facet_ids": [i % 4 for i in range(len(vocab))],
+            }
+            torch.manual_seed(17)
+            net = failure_ml.InteractionCriticNet(len(vocab), comp)
+            for p in net.parameters():
+                with torch.no_grad():
+                    p.add_(torch.randn_like(p) * 0.05)
+            path = os.path.join(tmp, "critic.pt")
+            toxic = {("blush", "dress"): 3.0, ("classroom", "outdoors"): 2.0}
+            failure_ml._save_critic_checkpoint(net, vocab, comp, toxic, 100, path)
+
+            critic = failure_ml.FailurePreferenceCritic(path)
+            prompts = [
+                ["1girl", "solo", "smile", "dress", "blush"],
+                ["1girl", "1boy", "hetero", "classroom", "outdoors"],
+                ["1girl", "solo"],
+                ["1girl", "1boy", "hetero", "unseen_tag", "smile"],
+            ]
+            batch_res = critic.score_batch(prompts)
+            self.assertEqual(len(batch_res), len(prompts))
+            for T, got in zip(prompts, batch_res):
+                tags = [t.replace("_", " ").strip() for t in T if t not in failure_ml.CAST_TAGS]
+                ids = [critic.ix[t] for t in dict.fromkeys(tags) if t in critic.ix and critic.ix[t] > 0]
+                sf = failure_ml.scene_features(T)
+                with torch.no_grad():
+                    ref_lg = critic.net(
+                        torch.tensor([ids if ids else [0]], dtype=torch.long),
+                        torch.tensor([sf], dtype=torch.float32),
+                    )[0].numpy()
+                c_set = set(ids)
+                tox_cnt = sum(
+                    1 for cid in c_set for sib, _ in critic.toxic_adj.get(cid, ()) if sib in c_set and cid < sib
+                )
+                ref_lg[1] += 0.25 * tox_cnt
+                self.assertAlmostEqual(got["logit_trash"], float(ref_lg[1]), places=4)
+                self.assertAlmostEqual(got["logit_keep"], float(ref_lg[2]), places=4)
+                self.assertEqual(got["toxic_pairs"], tox_cnt)
+
+            target_vocab = ["<pad>", "<bos>", "dress", "smile", "blush", "unknown", "outdoors", "classroom"]
+            target_map = critic.map_to_target_vocab(target_vocab)
+            tbl = critic.build_step_tables(target_vocab, device="cpu")
+            for chosen_tags in ([], ["blush"], ["blush", "dress"], ["classroom", "smile"]):
+                for is_pair in (False, True):
+                    ref_tr, ref_kp = critic.marginal_step_delta(chosen_tags, target_map, is_pair=is_pair)
+                    cidx = 1 if is_pair else 0
+                    sum_v_tr = torch.zeros(tbl["dim"])
+                    sum_v_kp = torch.zeros(tbl["dim"])
+                    tox_b = torch.zeros(len(target_vocab))
+                    cnt = 0
+                    for t in chosen_tags:
+                        k = target_vocab.index(t)
+                        if tbl["has_cid"][k]:
+                            sum_v_tr += tbl["v_mat_tr"][k]
+                            sum_v_kp += tbl["v_mat_kp"][k]
+                            cnt += 1
+                            for sib_ti, val in tbl["toxic_adj_target"].get(k, ()):
+                                tox_b[sib_ti] += val
+                    d_tr = tbl["w_tr"][cidx] + tox_b
+                    d_kp = tbl["w_kp"][cidx].clone()
+                    if cnt > 0:
+                        mv_tr = sum_v_tr / cnt
+                        mv_kp = sum_v_kp / cnt
+                        d_tr = d_tr + mv_tr @ (tbl["v_tr_pair_T"] if is_pair else tbl["v_tr_solo_T"])
+                        d_kp = d_kp + mv_kp @ (tbl["v_kp_pair_T"] if is_pair else tbl["v_kp_solo_T"])
+                    self.assertLess(float(np.abs(d_tr.numpy() - ref_tr).max()), 1e-5)
+                    self.assertLess(float(np.abs(d_kp.numpy() - ref_kp).max()), 1e-5)
+
+    def test_sparse_near_matches_exact_jaccard(self):
+        lines = [
+            ("solo", ["smile", "outdoors", "dress", "ribbon"]),
+            ("solo", ["blush", "indoors", "sitting"]),
+            ("pair", ["kiss", "classroom", "looking at viewer", "hug"]),
+        ]
+        near = Near(lines)
+        queries_solo = [
+            frozenset(["smile", "outdoors", "dress"]),
+            frozenset(["unseen_tag", "another_unseen"]),
+            frozenset(),
+            frozenset(["kiss", "classroom", "hug"]),
+        ]
+        batch_vals = near.max_jaccard_batch("solo", queries_solo)
+        for q, got in zip(queries_solo, batch_vals):
+            brute = 0.0
+            for c, ref_s in near.ref:
+                if c == "solo" and (q | ref_s):
+                    brute = max(brute, len(q & ref_s) / len(q | ref_s))
+            brute = round(brute, 3)
+            self.assertEqual(got, brute)
+            self.assertEqual(near("solo", q), brute)
+
+    @unittest.skipUnless(
+        torch.cuda.is_available()
+        and os.path.exists(qwen_reranker.QWEN_WEIGHTS)
+        and os.path.exists(qwen_reranker.EMB_CACHE_PATH),
+        "live Qwen3 weights or cached embeddings missing",
+    )
+    def test_fast_qwen3_matches_cached_embeddings(self):
+        from v3.store import DB
+
+        z = np.load(qwen_reranker.EMB_CACHE_PATH, allow_pickle=True)
+        cache = {str(pid): vec.astype(np.float32) for pid, vec in zip(z["pids"], z["emb"])}
+        samples = []
+        with contextlib.closing(sqlite3.connect(f"file:{DB}?mode=ro", uri=True)) as con:
+            for (raw_txt,) in con.execute("SELECT text FROM prompt LIMIT 200"):
+                T = [t.replace("_", " ").strip() for t in tags_of(raw_txt) if t.strip()]
+                txt = ", ".join(T)
+                pid = sha1(txt)
+                if pid in cache:
+                    samples.append((txt, cache[pid]))
+                    if len(samples) >= 4:
+                        break
+        self.assertGreaterEqual(len(samples), 1, "no matching prompt found in qwen3 cache")
+
+        model, tok = qwen_reranker.load_qwen3_encoder("cuda")
+        try:
+            got = qwen_reranker._encode_prompts(
+                model, tok, [s[0] for s in samples], batch_size=len(samples), device="cuda"
+            ).astype(np.float32)
+        finally:
+            del model
+            torch.cuda.empty_cache()
+
+        for (_, ref), g in zip(samples, got):
+            cos = float(np.dot(ref, g) / (np.linalg.norm(ref) * np.linalg.norm(g) + 1e-8))
+            self.assertGreaterEqual(cos, 0.999, f"cosine similarity too low: {cos}")
+
+
+class TestComfySend(unittest.TestCase):
+    def test_comfy_send_build_graph_and_escaping(self):
+        self.assertEqual(
+            comfy_send.escape_prompt("1girl, yuuka (blue archive), \\(already\\)"),
+            "1girl, yuuka \\(blue archive\\), \\(already\\)",
+        )
+        sub = comfy_send.sanitize_subfolder("auto screening/../../v3auto/{date}/")
+        self.assertTrue(sub.startswith("auto screening/v3auto/"))
+        self.assertNotIn("..", sub)
+
+        # Graph 1: CLIPTextEncode + SaveImage fallback + TextQueueLine + RuleBasedPromptModifier bypass
+        tpl_clip = {
+            "1": {"class_type": "TextQueueLine", "inputs": {"text": "old"}},
+            "10": {"class_type": "DF_Text", "inputs": {"Text": "kept input"}},
+            "2": {
+                "class_type": "RuleBasedPromptModifier",
+                "inputs": {"original_prompt": ["10", 0], "rules": "x", "trigger_prompt": ""},
+            },
+            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": ["2", 0], "clip": ["9", 0]}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "raw positive", "clip": ["9", 0]}},
+            "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "height": 512, "batch_size": 1}},
+            "6": {"class_type": "KSampler", "inputs": {"positive": ["4", 0], "seed": 1}},
+            "7": {"class_type": "SaveImage", "inputs": {"filename_prefix": "old", "images": ["8", 0]}},
+        }
+        g = comfy_send.build_prompt_graph(
+            tpl_clip, None, "1girl, solo, marsha (reverse:1999), smile", 123456, "v3auto/test", "img_001", 896, 1152
+        )
+        self.assertNotIn("1", g)
+        self.assertNotIn("2", g)
+        self.assertEqual(g["3"]["inputs"]["text"], ["10", 0])
+        self.assertEqual(g["4"]["inputs"]["text"], "1girl, solo, marsha \\(reverse:1999\\), smile")
+        self.assertEqual(g["5"]["inputs"]["width"], 896)
+        self.assertEqual(g["5"]["inputs"]["height"], 1152)
+        self.assertEqual(g["6"]["inputs"]["seed"], 123456)
+        self.assertEqual(g["7"]["inputs"]["filename_prefix"], "v3auto/test/img_001")
+
+        # Graph 2: Live week1 template (if available) preserves dimensions when width/height omitted
+        api_file = os.path.join(comfy_send.DEFAULT_TEMPLATE_DIR, "template_api.json")
+        if os.path.exists(api_file):
+            tpl_api, tpl_ui = comfy_send.load_template(None)
+            g2 = comfy_send.build_prompt_graph(
+                tpl_api, tpl_ui, "1girl, solo, smile, outdoors", 999888, "auto screening/v3auto/2026-11-29", "shot_1"
+            )
+            saver = next(n for n in g2.values() if n["class_type"] in ("Image Saver Simple", "Image Saver"))
+            self.assertEqual(saver["inputs"]["path"], "auto screening/v3auto/2026-11-29")
+            self.assertEqual(saver["inputs"]["filename"], "shot_1")
+
+    def test_comfy_send_http_roundtrip(self):
+        received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                if self.path == "/queue":
+                    body = json.dumps({"queue_running": [], "queue_pending": [["x", "p0"]]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                if self.path == "/prompt":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    received.append(payload)
+                    body = json.dumps({"prompt_id": f"pid-{len(received)}", "node_errors": {}}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        tpl_json = {
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}},
+            "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 896, "height": 1152}},
+            "6": {"class_type": "KSampler", "inputs": {"positive": ["4", 0], "seed": 1}},
+            "7": {"class_type": "SaveImage", "inputs": {"filename_prefix": "init"}},
+        }
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tpl_path = os.path.join(tmp, "tpl.json")
+                with open(tpl_path, "w", encoding="utf-8") as f:
+                    json.dump(tpl_json, f)
+                url = f"http://127.0.0.1:{port}"
+                st = comfy_send.check_status(url)
+                self.assertTrue(st["reachable"])
+                self.assertEqual(st["pending"], 1)
+
+                res = comfy_send.send_prompts(
+                    [
+                        "1girl, solo, smile",
+                        "1girl, solo, yuuka (blue archive), blush",
+                        "1girl, 1boy, hetero, classroom",
+                    ],
+                    url=url,
+                    template_path=tpl_path,
+                    subfolder="auto screening/v3auto/2026-11-29",
+                    seed_base=77,
+                )
+                self.assertEqual(res["queued"], 3)
+                self.assertEqual(res["failed"], 0)
+                self.assertEqual(len(received), 3)
+                self.assertEqual(
+                    received[1]["prompt"]["4"]["inputs"]["text"],
+                    "1girl, solo, yuuka \\(blue archive\\), blush",
+                )
+                seeds = {r["prompt"]["6"]["inputs"]["seed"] for r in received}
+                self.assertEqual(len(seeds), 3)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class TestJobsLifecycle(unittest.TestCase):
+    def test_exhausted_retries_and_stale_sweep_transition_to_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "jobs.sqlite")
+            with connection(db_path) as con:
+                with batch(con):
+                    jid1 = jobs.enqueue(con, "render", "k1", {"x": 1})
+                    jid2 = jobs.enqueue(con, "render", "k2", {"x": 2})
+
+                # Exhaust MAX_ATTEMPTS via claim + finish(..., ok=False)
+                for attempt in range(jobs.MAX_ATTEMPTS):
+                    claimed = jobs.claim(con, "render", 10)
+                    self.assertTrue(any(j == jid1 for j, _ in claimed))
+                    with batch(con):
+                        jobs.finish(con, jid1, {"err": f"fail_{attempt}"}, ok=False)
+                        if attempt == 0:
+                            # Put jid2 into stale running state on attempt == MAX_ATTEMPTS
+                            con.execute(
+                                "UPDATE job SET status = 'running', attempts = ?, beat = ? WHERE id = ?",
+                                (jobs.MAX_ATTEMPTS, time.time() - jobs.STALE - 10, jid2),
+                            )
+                        elif attempt < jobs.MAX_ATTEMPTS - 1:
+                            pass
+
+                row1 = con.execute("SELECT status, attempts FROM job WHERE id = ?", (jid1,)).fetchone()
+                row2 = con.execute("SELECT status, attempts FROM job WHERE id = ?", (jid2,)).fetchone()
+                self.assertEqual(row1, ("failed", jobs.MAX_ATTEMPTS))
+                self.assertEqual(row2, ("failed", jobs.MAX_ATTEMPTS))
+                self.assertEqual(jobs.claim(con, "render", 10), [])
+                # beat([]) is a safe no-op
+                jobs.beat(con, [])
+
+    def test_work_tag_unreadable_marks_failed_and_heartbeat_updates_beat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "tag_jobs.sqlite")
+            bad_png = os.path.join(tmp, "corrupt.png")
+            with open(bad_png, "wb") as f:
+                f.write(b"not-a-png")
+
+            class FakeTagger:
+                device = "CPU"
+
+                def read(self, paths):
+                    time.sleep(0.18)
+                    return [None for _ in paths]
+
+            with connection(db_path) as con:
+                with batch(con):
+                    rid = store.add_render(con, "1girl, solo, smile", 1, "wf", "src", file=bad_png)
+                    jid = jobs.enqueue(con, "tag", rid, {"render": rid, "file": bad_png})
+
+                beats_seen = []
+                orig_beat = jobs.beat
+
+                def spy_beat(bcon, ids):
+                    orig_beat(bcon, ids)
+                    beats_seen.append(list(ids))
+
+                with mock.patch("v3.tagger.Tagger", return_value=FakeTagger()), \
+                     mock.patch.object(jobs, "beat", side_effect=spy_beat):
+                    jobs.work_tag(con, size=4, heartbeat_secs=0.04)
+
+                status, attempts, res_json = con.execute(
+                    "SELECT status, attempts, result FROM job WHERE id = ?", (jid,)
+                ).fetchone()
+                self.assertEqual(status, "failed")
+                self.assertEqual(attempts, jobs.MAX_ATTEMPTS)
+                self.assertEqual(json.loads(res_json), {"error": "unreadable", "file": bad_png})
+                self.assertGreaterEqual(len(beats_seen), 1, "expected heartbeat thread to call beat()")
+
+
+class TestStorePooling(unittest.TestCase):
+    def test_thread_local_reuse_cross_thread_isolation_savepoints_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "pooled.sqlite")
+            c1 = connect(db_path)
+            c2 = connect(db_path)
+            self.assertIs(c1, c2)
+
+            other_ids = []
+
+            def _worker():
+                oc = connect(db_path)
+                other_ids.append(id(oc))
+                oc.close()
+
+            th = threading.Thread(target=_worker)
+            th.start()
+            th.join()
+            self.assertEqual(len(other_ids), 1)
+            self.assertNotEqual(other_ids[0], id(c1))
+
+            # Nested batch savepoint: inner error rolls back inner only
+            with batch(c1):
+                store.add_prompt(c1, "1girl, solo, smile")
+                try:
+                    with batch(c1):
+                        store.add_prompt(c1, "1girl, solo, frown")
+                        raise RuntimeError("boom")
+                except RuntimeError:
+                    pass
+                with batch(c1):
+                    store.add_prompt(c1, "1girl, solo, blush")
+
+            texts = {r[0] for r in c1.execute("SELECT text FROM prompt").fetchall()}
+            self.assertIn("1girl, solo, smile", texts)
+            self.assertIn("1girl, solo, blush", texts)
+            self.assertNotIn("1girl, solo, frown", texts)
+
+            c1.close()
+            c3 = connect(db_path)
+            self.assertIsNot(c1, c3)
+            c3.close()
+        # Bare relative filename without directory component must not crash os.makedirs
+        with connection(":memory:") as mem:
+            with batch(mem):
+                store.add_prompt(mem, "1girl, solo")
+            self.assertEqual(mem.execute("SELECT count(*) FROM prompt").fetchone()[0], 1)
+
+
+class TestLoraProduceMasking(unittest.TestCase):
+    def test_char_lock_must_does_not_unmask_never_ban_cum_or_solo_other(self):
+        vocab = SPECIAL + GIVEN + [
+            "hatsune miku", "aqua hair", "blue eyes", "smile",
+            "bad anatomy", "cum in pussy", "poking another's breast", "glasses", "outdoors",
+        ]
+        ix = {t: i for i, t in enumerate(vocab)}
+        V = len(vocab)
+        comp = {
+            "n_heads": 4, "n_mods": 2, "n_facets": 4,
+            "head_ids": [i % 4 for i in range(V)],
+            "mod1_ids": [0] * V,
+            "mod2_ids": [0] * V,
+            "facet_ids": [i % 4 for i in range(V)],
+        }
+        torch.manual_seed(3)
+        prod = MultiLoRAArmProducer.__new__(MultiLoRAArmProducer)
+        prod.rng = random.Random(5)
+        prod.dev = "cpu"
+        prod.vocab = vocab
+        prod.vocab_set = set(vocab)
+        prod.ix = ix
+        prod._eos_id = ix["<eos>"]
+        prod._pad_id = ix["<pad>"]
+        prod.w_ts, prod.w_keep, prod.w_fail, prod.w_ml_step, prod.novel_bonus = 0.3, 0.7, 0.6, 0.0, 0.0
+        prod.net = MultiLoRAGPT(V, comp, dim=24, layers=2, heads=2, r=4)
+        prod.net.set_lora_weights(ts=0.3, keep=0.7, fail=0.6)
+        prod.net.freeze_for_generation()
+        prod.net.eval()
+
+        never = np.array([t.startswith("<") or t == "bad anatomy" for t in vocab], dtype=bool)
+        never[prod._eos_id] = False
+        her_m = np.array([t in ("aqua hair", "blue eyes", "bad anatomy", "glasses") for t in vocab], dtype=bool)
+        outside = np.array([t == "poking another's breast" for t in vocab], dtype=bool)
+        outside_other = outside.copy()
+        cum = np.array([t == "cum in pussy" for t in vocab], dtype=bool)
+        prod.never_mask = never
+        prod.her_mask = her_m
+        prod.outside_mask = outside
+        prod.outside_other = outside_other
+        prod.cum_mask = cum
+        prod._never_t = torch.from_numpy(never)
+        prod._her_t = torch.from_numpy(her_m)
+        prod._outside_t = torch.from_numpy(outside)
+        prod._outside_f = prod._outside_t.float()
+        prod._outside_other_t = torch.from_numpy(outside_other)
+        prod._cum_t = torch.from_numpy(cum)
+        prod.step_tables = {
+            "has_cid": np.zeros(V, dtype=bool),
+            "toxic_adj_target": {},
+            "dim": 4,
+            "w_tr": torch.zeros((2, V)),
+            "w_kp": torch.zeros((2, V)),
+        }
+        prod.by_cast = {
+            "solo": [{"cast": "solo", "rating": "nsfw", "stage": 1, "tags": ["aqua hair", "smile", "outdoors"], "steps": [0, 2, 5]}],
+            "pair": [],
+        }
+        prod._pool_cache = {}
+
+        captured_masks = []
+        orig_prefill = prod.net.prefill_kv
+
+        def spy_prefill(x0, pos0, valid_mask):
+            return orig_prefill(x0, pos0, valid_mask)
+
+        # Spy on masked_fill via torch.Tensor.masked_fill or inspect _step by capturing first step mask
+        orig_topk = torch.topk
+
+        def spy_topk(tensor, k, dim=-1):
+            if tensor.shape[-1] == V and not captured_masks:
+                captured_masks.append(torch.isinf(tensor[0]).clone())
+            return orig_topk(tensor, k, dim=dim)
+
+        must_ids = [ix["bad anatomy"], ix["cum in pussy"], ix["poking another's breast"], ix["glasses"], ix["blue eyes"]]
+        ban_ids = [ix["glasses"]]
+        spec = ("solo", ["glasses"], {"glasses"}, ban_ids, must_ids, ["hatsune miku"])
+        with mock.patch.object(torch, "topk", side_effect=spy_topk):
+            prod._generate_drafts_batch([spec], n_cand=1)
+
+        self.assertTrue(captured_masks, "expected step decoding to invoke topk")
+        m = captured_masks[0]
+        # Hard masks must NEVER be unmasked by must_ids when character lock is active
+        self.assertTrue(bool(m[ix["bad anatomy"]]), "_never_t was unmasked")
+        self.assertTrue(bool(m[ix["cum in pussy"]]), "_cum_t (stage < 2) was unmasked")
+        self.assertTrue(bool(m[ix["poking another's breast"]]), "_outside_other_t (solo) was unmasked")
+        self.assertTrue(bool(m[ix["glasses"]]), "ban_ids was unmasked")
+        self.assertTrue(bool(m[ix["hatsune miku"]]), "chosen_ids was unmasked")
+        # Meanwhile blue eyes (only in _her_t, not in never/ban/cum/solo_other/chosen) IS unmasked
+        self.assertFalse(bool(m[ix["blue eyes"]]), "pure _her_t tag in must should be unmasked")
+
+    def _build_synthetic_producer(self):
+        vocab = SPECIAL + GIVEN + [
+            "hatsune miku", "aqua hair", "blue eyes", "smile",
+            "bad anatomy", "cum in pussy", "poking another's breast", "glasses", "outdoors",
+        ]
+        ix = {t: i for i, t in enumerate(vocab)}
+        V = len(vocab)
+        comp = {
+            "n_heads": 4, "n_mods": 2, "n_facets": 4,
+            "head_ids": [i % 4 for i in range(V)],
+            "mod1_ids": [0] * V,
+            "mod2_ids": [0] * V,
+            "facet_ids": [i % 4 for i in range(V)],
+        }
+        torch.manual_seed(9)
+        prod = MultiLoRAArmProducer.__new__(MultiLoRAArmProducer)
+        prod.rng = random.Random(11)
+        prod.dev = "cpu"
+        prod.vocab = vocab
+        prod.vocab_set = set(vocab)
+        prod.ix = ix
+        prod._eos_id = ix["<eos>"]
+        prod._pad_id = ix["<pad>"]
+        prod.w_ts, prod.w_keep, prod.w_fail, prod.w_ml_step, prod.novel_bonus = 0.3, 0.7, 0.6, 0.0, 0.0
+        prod.policy = default_policy()
+        prod.policy["exploit"]["w_ml_step"] = 0.0
+        prod.policy["exploit"]["novel_bonus"] = 0.0
+        prod.use_ml_selector = False
+        prod.qwen_reranker = None
+        prod.leg_risk = SimpleNamespace(score=lambda T: {"fail": 0.0, "trash": 0.0})
+        prod.leg_pair_risk = prod.leg_risk
+        prod.near = Near([])
+        prod.recent_her = collections.deque(maxlen=25)
+        prod.recent_scenes = collections.deque(maxlen=40)
+        prod._frozen_cache = {}
+        prod.short = []
+        prod.last_meta = {}
+        prod.net = MultiLoRAGPT(V, comp, dim=24, layers=2, heads=2, r=4)
+        prod.net.set_lora_weights(ts=0.3, keep=0.7, fail=0.6)
+        prod.net.freeze_for_generation()
+        prod.net.eval()
+
+        never = np.array([t.startswith("<") or t == "bad anatomy" for t in vocab], dtype=bool)
+        never[prod._eos_id] = False
+        her_m = np.array([t in ("aqua hair", "blue eyes", "bad anatomy", "glasses") for t in vocab], dtype=bool)
+        outside = np.array([t == "poking another's breast" for t in vocab], dtype=bool)
+        outside_other = outside.copy()
+        cum = np.array([t == "cum in pussy" for t in vocab], dtype=bool)
+        prod.never_mask = never
+        prod.her_mask = her_m
+        prod.outside_mask = outside
+        prod.outside_other = outside_other
+        prod.cum_mask = cum
+        prod._never_t = torch.from_numpy(never)
+        prod._her_t = torch.from_numpy(her_m)
+        prod._outside_t = torch.from_numpy(outside)
+        prod._outside_f = prod._outside_t.float()
+        prod._outside_other_t = torch.from_numpy(outside_other)
+        prod._cum_t = torch.from_numpy(cum)
+        prod.step_tables = {
+            "has_cid": np.zeros(V, dtype=bool),
+            "toxic_adj_target": {},
+            "dim": 4,
+            "w_tr": torch.zeros((2, V)),
+            "w_kp": torch.zeros((2, V)),
+        }
+        prod.by_cast = {
+            "solo": [{"cast": "solo", "rating": "nsfw", "stage": 1, "tags": ["aqua hair", "smile", "outdoors"], "steps": [0, 2, 5]}],
+            "pair": [],
+        }
+        prod._pool_cache = {}
+        return prod
+
+    def test_produce_batch_must_respects_ban_never_cum_and_solo_other(self):
+        prod = self._build_synthetic_producer()
+        must = [
+            "blue eyes",
+            "glasses",
+            "bad anatomy",
+            "cum in pussy",
+            "poking another's breast",
+            "my_custom_tag",
+            "my_banned_unknown",
+        ]
+        ban = ["glasses", "my_banned_unknown"]
+        res = list(prod.produce_batch(
+            ["solo"],
+            must=must,
+            ban=ban,
+            character=["hatsune miku"],
+            n_cand=1,
+            anti_near=False,
+        ))
+        self.assertEqual(len(res), 1)
+        T, _, short = res[0]
+        s = set(T)
+        self.assertIn("hatsune miku", s)
+        self.assertIn("blue eyes", s)
+        self.assertIn("my_custom_tag", s)
+        for blocked in ("glasses", "my_banned_unknown", "bad anatomy", "cum in pussy", "poking another's breast"):
+            self.assertNotIn(blocked, s, f"{blocked!r} leaked into produce_batch output: {T}")
+            self.assertIn(blocked, short)
+
+        # Template step-0 her_tags must also respect ban_set when character lock is absent
+        res2 = list(prod.produce_batch(["solo"], ban=["aqua hair"], n_cand=1, anti_near=False))
+        T2, _, _ = res2[0]
+        self.assertNotIn("aqua hair", set(T2))
+
+    def test_gen_write_must_respects_ban_never_cum_and_solo_other(self):
+        vocab = SPECIAL + GIVEN + [
+            "hatsune miku", "aqua hair", "blue eyes", "smile",
+            "bad anatomy", "cum in pussy", "poking another's breast", "glasses", "outdoors",
+        ]
+        ix = {t: i for i, t in enumerate(vocab)}
+        g = Gen.__new__(Gen)
+        g.torch = torch
+        g.rng = random.Random(7)
+        g.temp = 1.0
+        g.top_p = 0.95
+        g.novel = 0.0
+        g.novel_max = 2
+        g.algo = "base"
+        g.recent_tags = collections.deque(maxlen=24)
+        g.dev = "cpu"
+        g.vocab = vocab
+        g.ix = ix
+        g.named = np.array([t == "hatsune miku" for t in vocab], dtype=bool)
+        g.never = np.array([t.startswith("<") or t in ("hatsune miku", "bad anatomy") for t in vocab], dtype=bool)
+        g.never[ix["<eos>"]] = False
+        g.cum = np.array([t == "cum in pussy" for t in vocab], dtype=bool)
+        g.outside = np.array([t == "poking another's breast" for t in vocab], dtype=bool)
+        g.outside_other = g.outside.copy()
+        g.disliked = lambda t: False
+        g._is_defect = lambda t: t == "bad anatomy"
+        g.cards = None
+        g.step = {("nsfw", t): (0 if t == "hatsune miku" else 2) for t in vocab}
+
+        class TinyNet:
+            def __call__(self, x):
+                lg = torch.full((1, x.shape[1], len(vocab)), -5.0)
+                lg[0, -1, ix["<eos>"]] = 10.0
+                return lg
+
+        g.net = TinyNet()
+        plan = {"cast": "solo", "rating": "nsfw", "stage": 1, "length": 8, "her": ["aqua hair"], "card": None}
+        out = g.write(
+            plan,
+            must=["hatsune miku", "blue eyes", "glasses", "bad anatomy", "cum in pussy", "poking another's breast", "my_custom_tag", "my_banned_unknown"],
+            ban=["aqua hair", "glasses", "my_banned_unknown"],
+        )
+        s = set(out)
+        self.assertIn("hatsune miku", s)
+        self.assertIn("blue eyes", s)
+        self.assertIn("my_custom_tag", s)
+        for blocked in ("aqua hair", "glasses", "my_banned_unknown", "bad anatomy", "cum in pussy", "poking another's breast"):
+            self.assertNotIn(blocked, s, f"{blocked!r} leaked into Gen.write output: {out}")
+            if blocked != "aqua hair":
+                self.assertIn(blocked, g.last["missing"])
+
+
+class TestLoraRetrainRollbackAndFD1(unittest.TestCase):
+    def test_rollback_deletes_newer_only_files_and_recovers_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = os.path.join(tmp, "suite")
+            snap_dir = os.path.join(suite_dir, "prev_20261104_0958")
+            kb_dir = os.path.join(tmp, "kb")
+            critic_path = os.path.join(kb_dir, "failure_ml.pt")
+            reranker_path = os.path.join(kb_dir, "qwen_reranker.pt")
+            os.makedirs(snap_dir)
+            os.makedirs(kb_dir)
+
+            # Active suite has newer artifacts absent from old snapshot
+            for fname, val in (
+                ("best.pt", "new_best"),
+                ("corpus.json", '{"v":2}'),
+                ("lora_ts.pt", "new_ts"),
+                ("lora_keep.pt", "new_keep"),
+                ("lora_fail.pt", "new_fail"),
+                ("policy.json", '{"exploit":{"w_ts":0.4}}'),
+            ):
+                with open(os.path.join(suite_dir, fname), "w", encoding="utf-8") as f:
+                    f.write(val)
+            with open(critic_path, "w", encoding="utf-8") as f:
+                f.write("new_critic")
+            with open(reranker_path, "w", encoding="utf-8") as f:
+                f.write("new_reranker")
+
+            for fname, val in (
+                ("best.pt", "old_best"),
+                ("corpus.json", '{"v":1}'),
+                ("lora_ts.pt", "old_ts"),
+                ("lora_keep.pt", "old_keep"),
+            ):
+                with open(os.path.join(snap_dir, fname), "w", encoding="utf-8") as f:
+                    f.write(val)
+
+            # Simulate mid-swap failure and verify full recovery from backup_dir
+            real_replace = os.replace
+            calls = [0]
+
+            def failing_replace(src, dst):
+                calls[0] += 1
+                if calls[0] == 2:
+                    raise OSError("simulated disk error")
+                return real_replace(src, dst)
+
+            with mock.patch("v3.lora_retrain.os.replace", side_effect=failing_replace):
+                with self.assertRaises(OSError):
+                    lora_retrain.rollback_snapshot(
+                        "prev_20261104_0958",
+                        suite_dir=suite_dir,
+                        critic_path=critic_path,
+                        reranker_path=reranker_path,
+                    )
+            with open(os.path.join(suite_dir, "best.pt"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "new_best")
+
+            # Clean rollback deletes newer-only files absent from snap_dir
+            res = lora_retrain.rollback_snapshot(
+                "prev_20261104_0958",
+                suite_dir=suite_dir,
+                critic_path=critic_path,
+                reranker_path=reranker_path,
+            )
+            self.assertEqual(res["status"], "rolled_back")
+            with open(os.path.join(suite_dir, "best.pt"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "old_best")
+            self.assertFalse(os.path.exists(os.path.join(suite_dir, "policy.json")))
+            self.assertFalse(os.path.exists(os.path.join(suite_dir, "lora_fail.pt")))
+            self.assertFalse(os.path.exists(critic_path))
+            self.assertFalse(os.path.exists(reranker_path))
+
+        # lab() raises FileNotFoundError when no preference-lab.exe exists
+        with mock.patch.object(lora_retrain, "LABS", [r"Z:\nonexistent\preference-lab.exe"]):
+            with self.assertRaises(FileNotFoundError):
+                lora_retrain.lab()
+
+    def test_fd1_isolation_keeps_stdout_json_clean(self):
+        tools_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script = (
+            "import json, os, subprocess, sys\n"
+            "from v3.lora_retrain import isolate_stdout_for_json\n"
+            "with isolate_stdout_for_json(True) as out:\n"
+            "    print('PY_NOISE_ON_STDOUT')\n"
+            "    os.write(1, b'NATIVE_FD1_NOISE\\n')\n"
+            "    subprocess.run([sys.executable, '-c', \"print('CHILD_STDOUT_NOISE')\"], check=True)\n"
+            "    out.write(json.dumps({'clean': True}) + '\\n')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-X", "utf8", "-c", script],
+            cwd=tools_dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, f"expected exactly 1 JSON line on stdout, got: {proc.stdout!r}")
+        self.assertEqual(json.loads(lines[0]), {"clean": True})
+        self.assertIn("PY_NOISE_ON_STDOUT", proc.stderr)
+        self.assertIn("NATIVE_FD1_NOISE", proc.stderr)
+        self.assertIn("CHILD_STDOUT_NOISE", proc.stderr)
+
+
+class TestMlWorkerJsonRpc(unittest.TestCase):
+    def test_subprocess_jsonrpc_and_fd1_isolation(self):
+        tools_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        # Run ml_worker via inline launcher that injects C-level FD 1 noise before serving stdio
+        launcher = (
+            "import os, sys; "
+            "from v3 import ml_worker; "
+            "proto = ml_worker.ProtoIO.from_isolated_stdio(); "
+            "print('PYTHON_PRINT_NOISE'); "
+            "os.write(1, b'C_FD1_NOISE\\n'); "
+            "srv = ml_worker.MLWorkerServer(proto, idle_unload_secs=0.5); "
+            "srv.serve(sys.stdin); "
+            "proto.close()"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-X", "utf8", "-u", "-W", "ignore", "-c", launcher],
+            cwd=tools_dir,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        try:
+            reqs = [
+                "{bad json",
+                json.dumps({"jsonrpc": "1.0", "id": 1, "method": "ping"}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "status"}),
+                json.dumps({"jsonrpc": "2.0", "id": 4, "method": "no_such_method"}),
+                json.dumps({"jsonrpc": "2.0", "id": 5, "method": "lora_produce", "params": "not-a-dict"}),
+                json.dumps({"jsonrpc": "2.0", "id": 6, "method": "unload_vram"}),
+                json.dumps({"jsonrpc": "2.0", "id": 7, "method": "shutdown"}),
+            ]
+            out, err = proc.communicate("\n".join(reqs) + "\n", timeout=90)
+            self.assertEqual(proc.returncode, 0, f"stderr={err}")
+            parsed = [json.loads(ln) for ln in out.splitlines() if ln.strip()]
+            self.assertEqual(len(parsed), len(reqs), f"stdout={out!r}")
+            self.assertEqual(parsed[0]["error"]["code"], ml_worker.JSONRPC_PARSE_ERROR)
+            self.assertEqual(parsed[1]["error"]["code"], ml_worker.JSONRPC_INVALID_REQUEST)
+            self.assertTrue(parsed[2]["result"]["ok"])
+            self.assertIsInstance(parsed[2]["result"]["pid"], int)
+            self.assertGreater(parsed[2]["result"]["pid"], 0)
+            self.assertTrue(parsed[3]["result"]["ok"])
+            self.assertFalse(parsed[3]["result"]["busy"])
+            self.assertIn("cuda", parsed[3]["result"])
+            self.assertEqual(parsed[4]["error"]["code"], ml_worker.JSONRPC_METHOD_NOT_FOUND)
+            self.assertEqual(parsed[5]["error"]["code"], ml_worker.JSONRPC_INVALID_PARAMS)
+            self.assertTrue(parsed[6]["result"]["unloaded"])
+            self.assertTrue(parsed[7]["result"]["shutdown"])
+            self.assertIn("PYTHON_PRINT_NOISE", err)
+            self.assertIn("C_FD1_NOISE", err)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    def test_idle_unload_secs_watchdog_unloads_cached_models(self):
+        class DummyModel:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        mgr = ml_worker.ModelManager(idle_unload_secs=0.2)
+        dummy = DummyModel()
+        mgr._lora_producer = dummy
+        mgr._lora_label = "DummyProducer(cpu)"
+        mgr._refresh_labels_locked()
+        mgr._last_activity = time.monotonic()
+        mgr.start_watchdog()
+        try:
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline and not dummy.closed:
+                time.sleep(0.05)
+            self.assertTrue(dummy.closed, "expected idle watchdog to call close() on cached model")
+            self.assertEqual(mgr.status()["loaded"], [])
+        finally:
+            mgr.stop_watchdog()
+
+
+class TestAuditRegressionFixes(unittest.TestCase):
+    def test_isolated_kb_paths_and_train_run_never_target_repo_kb(self):
+        repo_kb = os.path.normcase(os.path.abspath(os.path.join(HERE, "kb")))
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = os.path.join(tmp, "v3_data")
+            os.makedirs(data_dir, exist_ok=True)
+            with mock.patch.dict(os.environ, {"COMFYVIEW_V3_DATA": data_dir}, clear=False):
+                for k in ("COMFYVIEW_V3_KB", "COMFYVIEW_FAILURE_ML_PATH", "COMFYVIEW_RERANKER_PATH"):
+                    os.environ.pop(k, None)
+                c_p, r_p = lora_retrain._default_kb_paths()
+                self.assertEqual(os.path.normcase(os.path.abspath(c_p)),
+                                 os.path.normcase(os.path.abspath(os.path.join(data_dir, "kb", "failure_ml.pt"))))
+                self.assertEqual(os.path.normcase(os.path.abspath(r_p)),
+                                 os.path.normcase(os.path.abspath(os.path.join(data_dir, "kb", "qwen_reranker.pt"))))
+
+                # Independent resolution when only COMFYVIEW_FAILURE_ML_PATH is set
+                custom_c = os.path.join(tmp, "custom_c.pt")
+                with mock.patch.dict(os.environ, {"COMFYVIEW_FAILURE_ML_PATH": custom_c}, clear=False):
+                    c2, r2 = lora_retrain._default_kb_paths()
+                    self.assertEqual(os.path.normcase(os.path.abspath(c2)), os.path.normcase(os.path.abspath(custom_c)))
+                    self.assertEqual(os.path.normcase(os.path.abspath(r2)),
+                                     os.path.normcase(os.path.abspath(os.path.join(data_dir, "kb", "qwen_reranker.pt"))))
+
+                # rollback_snapshot without explicit paths uses _default_kb_paths()
+                suite_dir = os.path.join(tmp, "suite")
+                snap_dir = os.path.join(suite_dir, "prev_20261129_190000")
+                os.makedirs(snap_dir, exist_ok=True)
+                for fn, txt in (("best.pt", "old_b"), ("corpus.json", "{}"), ("failure_ml.pt", "old_c"), ("qwen_reranker.pt", "old_r")):
+                    with open(os.path.join(snap_dir, fn), "w", encoding="utf-8") as f:
+                        f.write(txt)
+                lora_retrain.rollback_snapshot("prev_20261129_190000", suite_dir=suite_dir)
+                self.assertTrue(os.path.exists(c_p))
+                self.assertTrue(os.path.exists(r_p))
+
+                # failure_ml.fit_all without out_path writes to isolated <DATA>/kb/failure_ml.pt
+                fake_rows = [
+                    {"round": "r1", "slot": i, "cast": "solo", "tags": ["smile", "dress", "outdoors"],
+                     "all": ["1girl", "solo", "smile", "dress", "outdoors"], "fail": 0, "trash": i % 2, "keep": 1 - (i % 2)}
+                    for i in range(6)
+                ]
+                fake_net = failure_ml.InteractionCriticNet(
+                    4,
+                    {"n_heads": 2, "n_mods": 1, "n_facets": 2, "head_ids": [0, 1, 0, 1],
+                     "mod1_ids": [0] * 4, "mod2_ids": [0] * 4, "facet_ids": [0, 1, 0, 1]},
+                )
+                saved_targets = []
+                with mock.patch.object(failure_ml, "load_all_datasets", return_value=fake_rows), \
+                     mock.patch.object(failure_ml, "train_critic", return_value=(fake_net, {"n_heads": 2, "n_mods": 1, "n_facets": 2, "head_ids": [0, 1, 0, 1], "mod1_ids": [0] * 4, "mod2_ids": [0] * 4, "facet_ids": [0, 1, 0, 1]})), \
+                     mock.patch.object(failure_ml, "_save_critic_checkpoint", side_effect=lambda *a, **kw: saved_targets.append(a[5])):
+                    failure_ml.fit_all()
+                self.assertEqual(len(saved_targets), 1)
+                self.assertEqual(os.path.normcase(os.path.abspath(saved_targets[0])), os.path.normcase(os.path.abspath(c_p)))
+                self.assertNotEqual(os.path.normcase(os.path.dirname(os.path.abspath(saved_targets[0]))), repo_kb)
+
+        # Subprocess verification of lora_retrain.train_run() with overridden APPDATA (never repo kb)
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = os.path.join(tmp, "roaming")
+            v3_data = os.path.join(appdata, "com.kill9.comfyview", "preference-lab", "v3")
+            suite_dir = os.path.join(v3_data, "lm_lora_suite")
+            qwen_dir = os.path.join(tmp, "qwen_tok")
+            qwen_wt = os.path.join(tmp, "qwen.safetensors")
+            os.makedirs(suite_dir, exist_ok=True)
+            os.makedirs(qwen_dir, exist_ok=True)
+            with open(qwen_wt, "wb") as f:
+                f.write(b"fake")
+
+            vocab = SPECIAL + GIVEN + ["smile", "outdoors", "dress", "blush"]
+            comp = {"n_heads": 4, "n_mods": 1, "n_facets": 4, "head_ids": [i % 4 for i in range(len(vocab))],
+                    "mod1_ids": [0] * len(vocab), "mod2_ids": [0] * len(vocab), "facet_ids": [i % 4 for i in range(len(vocab))]}
+            corpus_line = {"split": "keep", "cast": "solo", "rating": "sfw", "stage": None,
+                           "tags": ["smile", "outdoors", "dress", "blush"], "steps": [2, 5, 4, 2], "origin": "test"}
+            with open(os.path.join(suite_dir, "corpus.json"), "w", encoding="utf-8") as f:
+                json.dump({"vocab": vocab, "comp_meta": comp, "corpus": [corpus_line] * 4}, f)
+            net = MultiLoRAGPT(len(vocab), comp)
+            torch.save({"model": net.state_dict()}, os.path.join(suite_dir, "best.pt"))
+
+            env = os.environ.copy()
+            env["APPDATA"] = appdata
+            for k in ("COMFYVIEW_V3_DATA", "COMFYVIEW_V3_DB", "COMFYVIEW_V3_KB", "COMFYVIEW_FAILURE_ML_PATH", "COMFYVIEW_RERANKER_PATH"):
+                env.pop(k, None)
+            env["COMFYVIEW_QWEN3_TOKENIZER"] = qwen_dir
+            env["COMFYVIEW_QWEN3_WEIGHTS"] = qwen_wt
+
+            probe = (
+                "import json, os, torch\n"
+                "from unittest import mock\n"
+                "from v3 import failure_ml, lora_retrain, qwen_reranker\n"
+                "captured = {}\n"
+                "def fake_critic(staged, extra_rows=None, current_model_path=None, device='cpu'):\n"
+                "    captured['critic_staged'] = staged\n"
+                "    captured['critic_current'] = current_model_path\n"
+                "    torch.save({'ok': True}, staged)\n"
+                "    return {'old_trash_auc': 0.8, 'new_trash_auc': 0.85, 'old_keep_auc': 0.7, 'new_keep_auc': 0.75}\n"
+                "def fake_qwen(staged, extra_rows=None, current_path=None, device='cuda'):\n"
+                "    captured['qwen_staged'] = staged\n"
+                "    captured['qwen_current'] = current_path\n"
+                "    torch.save({'ok': True}, staged)\n"
+                "    return {'old_keep_auc': 0.8, 'new_keep_auc': 0.85, 'new_encoded': 0}\n"
+                "with mock.patch.object(lora_retrain, 'resolve_device', return_value=('cuda', {'reachable': False})), \\\n"
+                "     mock.patch.object(lora_retrain, 'latest_export', return_value=[]), \\\n"
+                "     mock.patch.object(lora_retrain, 'discover_folders', return_value=[]), \\\n"
+                "     mock.patch.object(lora_retrain, 'read_comfyview_prompts', return_value={}), \\\n"
+                "     mock.patch.object(lora_retrain, '_scan_folder_verdicts', return_value=[]), \\\n"
+                "     mock.patch.object(lora_retrain, 'build', return_value=([], {}, {}, [])), \\\n"
+                "     mock.patch.object(lora_retrain, 'report', return_value={}), \\\n"
+                "     mock.patch.object(lora_retrain, 'train_lora', side_effect=lambda net, *a, **kw: ({k: v.clone() for k, v in net.loras[a[0]].state_dict().items()}, 1.0)), \\\n"
+                "     mock.patch.object(lora_retrain, 'train_lora_dpo', return_value=({}, {'skipped': True})), \\\n"
+                "     mock.patch.object(lora_retrain, 'verify_staged', return_value=(True, [], {'base_sim': {}, 'staged_sim': {}})), \\\n"
+                "     mock.patch.object(failure_ml, 'fit_critic_staged', side_effect=fake_critic), \\\n"
+                "     mock.patch.object(qwen_reranker, 'fit_qwen_reranker_staged', side_effect=fake_qwen):\n"
+                "    res = lora_retrain.train_run(device='cuda', only='keep', skip_dpo=True, fresh=True)\n"
+                "print(json.dumps({'captured': captured, 'status': res['status']}))\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-X", "utf8", "-c", probe],
+                cwd=TOOLS,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            out = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(out["status"], "promoted")
+            expected_c = os.path.normcase(os.path.abspath(os.path.join(v3_data, "kb", "failure_ml.pt")))
+            expected_r = os.path.normcase(os.path.abspath(os.path.join(v3_data, "kb", "qwen_reranker.pt")))
+            self.assertEqual(os.path.normcase(os.path.abspath(out["captured"]["critic_current"])), expected_c)
+            self.assertEqual(os.path.normcase(os.path.abspath(out["captured"]["qwen_current"])), expected_r)
+            self.assertTrue(os.path.exists(expected_c))
+            self.assertTrue(os.path.exists(expected_r))
+
+    def test_same_second_rollback_backup_disambiguation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = os.path.join(tmp, "suite")
+            snap_dir = os.path.join(suite_dir, "prev_20261129_120000")
+            kb_dir = os.path.join(tmp, "kb")
+            critic_path = os.path.join(kb_dir, "failure_ml.pt")
+            reranker_path = os.path.join(kb_dir, "qwen_reranker.pt")
+            os.makedirs(snap_dir, exist_ok=True)
+            os.makedirs(kb_dir, exist_ok=True)
+            for fn in ("best.pt", "corpus.json"):
+                with open(os.path.join(snap_dir, fn), "w", encoding="utf-8") as f:
+                    f.write("old")
+                with open(os.path.join(suite_dir, fn), "w", encoding="utf-8") as f:
+                    f.write("new")
+            with open(os.path.join(suite_dir, "policy.json"), "w", encoding="utf-8") as f:
+                f.write("{}")
+
+            fixed_now = lora_retrain.datetime.datetime(2026, 11, 29, 12, 34, 56, 789000)
+
+            class FixedDateTime(lora_retrain.datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fixed_now
+
+            with mock.patch.object(lora_retrain.datetime, "datetime", FixedDateTime):
+                r1 = lora_retrain.rollback_snapshot("prev_20261129_120000", suite_dir=suite_dir,
+                                                    critic_path=critic_path, reranker_path=reranker_path)
+                r2 = lora_retrain.rollback_snapshot("prev_20261129_120000", suite_dir=suite_dir,
+                                                    critic_path=critic_path, reranker_path=reranker_path)
+
+            self.assertNotEqual(r1["backup"], r2["backup"])
+            self.assertTrue(os.path.exists(os.path.join(suite_dir, r1["backup"], "policy.json")))
+            self.assertFalse(os.path.exists(os.path.join(suite_dir, r2["backup"], "policy.json")))
+
+    def test_qwen2_fast_tokenizer_builds_without_transformers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tok_dir = os.path.join(tmp, "tok")
+            os.makedirs(tok_dir, exist_ok=True)
+            vocab = {"<|endoftext|>": 0, "a": 1, "b": 2, "ab": 3}
+            with open(os.path.join(tok_dir, "vocab.json"), "w", encoding="utf-8") as f:
+                json.dump(vocab, f)
+            with open(os.path.join(tok_dir, "merges.txt"), "w", encoding="utf-8") as f:
+                f.write("#version: 0.2\na b\n")
+            with open(os.path.join(tok_dir, "tokenizer_config.json"), "w", encoding="utf-8") as f:
+                json.dump({"added_tokens_decoder": {"0": {"content": "<|endoftext|>", "special": True}}}, f)
+
+            out_json = os.path.join(tmp, "nested", "qwen25_tokenizer.json")
+            probe = (
+                "import sys\n"
+                "from unittest import mock\n"
+                "from v3 import qwen_reranker\n"
+                f"tok_dir = {tok_dir!r}\n"
+                f"out_json = {out_json!r}\n"
+                "with mock.patch.object(qwen_reranker, 'QWEN_TOKENIZER', tok_dir), \\\n"
+                "     mock.patch.object(qwen_reranker, 'FAST_TOKENIZER_PATH', out_json):\n"
+                "    w = qwen_reranker._load_fast_tokenizer()\n"
+                "    enc = w(['ab', 'a'], max_length=8)\n"
+                "assert 'transformers' not in sys.modules, 'transformers must not be imported'\n"
+                "assert enc['input_ids'].shape[0] == 2\n"
+                "assert enc['input_ids'].tolist()[0][0] == 3\n"
+            )
+            subprocess.run([sys.executable, "-X", "utf8", "-c", probe], cwd=TOOLS, check=True)
+            self.assertTrue(os.path.exists(out_json))
+
+        if os.path.isdir(qwen_reranker.QWEN_TOKENIZER):
+            with tempfile.TemporaryDirectory() as tmp:
+                out_real = os.path.join(tmp, "qwen25_tokenizer.json")
+                probe_real = (
+                    "import sys\n"
+                    "from unittest import mock\n"
+                    "from v3 import qwen_reranker\n"
+                    f"out_real = {out_real!r}\n"
+                    "with mock.patch.object(qwen_reranker, 'FAST_TOKENIZER_PATH', out_real):\n"
+                    "    w = qwen_reranker._load_fast_tokenizer()\n"
+                    "    enc = w(['1girl, solo, smile', '1boy, 1girl, hetero, <lora:x:1>'], max_length=16)\n"
+                    "assert 'transformers' not in sys.modules\n"
+                    "assert enc['input_ids'].shape[0] == 2\n"
+                    "assert w._tok.token_to_id('<|endoftext|>') == 151643\n"
+                )
+                subprocess.run([sys.executable, "-X", "utf8", "-c", probe_real], cwd=TOOLS, check=True)
+                self.assertTrue(os.path.exists(out_real))
+
+    def test_ml_worker_invalid_params_return_minus_32602(self):
+        lines = []
+
+        class CaptureIO:
+            def send_result(self, req_id, result):
+                lines.append({"id": req_id, "result": result})
+
+            def send_error(self, req_id, code, message, data=None):
+                lines.append({"id": req_id, "error": {"code": code, "message": message}})
+
+            def send_progress(self, req_id, pct, stage):
+                pass
+
+        srv = ml_worker.MLWorkerServer(CaptureIO(), idle_unload_secs=0.0)
+        try:
+            bad_calls = [
+                ("lora_produce", {"explore": "abc"}),
+                ("lora_produce", {"explore": float("nan")}),
+                ("lora_produce", {"seed": "bad"}),
+                ("lora_produce", {"seed": True}),
+                ("lora_produce", {"n": 0}),
+                ("lora_produce", {"n": True}),
+                ("lora_produce", {"chunk_size": 0}),
+                ("lora_produce", {"boost": {"smile": "bad"}}),
+                ("lora_produce", {"gen": "base", "temp": "bad"}),
+                ("lora_produce", {"gen": "base", "temp": 0}),
+                ("lora_retrain", {"action": "train", "only": "bad_split"}),
+                ("lora_retrain", {"action": "train", "device": "tpu"}),
+                ("lora_retrain", {"action": "rollback", "snapshot": "../escape"}),
+                ("qwen_reranker", {"action": "score", "prompts": ["a"], "batch_size": 0}),
+                ("qwen_reranker", {"action": "fit", "epochs": 0}),
+                ("qwen_reranker", {"action": "fit", "epochs": True}),
+                ("gen", {"n": 0}),
+                ("gen", {"seed": "abc"}),
+            ]
+            for idx, (meth, prm) in enumerate(bad_calls, 1):
+                srv.handle_line(json.dumps({"jsonrpc": "2.0", "id": idx, "method": meth, "params": prm}))
+            srv._wait_in_flight()
+            self.assertEqual(len(lines), len(bad_calls))
+            for item, (meth, prm) in zip(lines, bad_calls):
+                self.assertIn("error", item, f"expected -32602 for {meth}({prm}), got {item}")
+                self.assertEqual(item["error"]["code"], ml_worker.JSONRPC_INVALID_PARAMS, f"bad code for {meth}({prm}): {item}")
+        finally:
+            srv.executor.shutdown(wait=True)
+
+    def test_loop_import_without_appdata_and_env_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env.pop("APPDATA", None)
+            env["COMFYVIEW_COMFY_OUTPUT"] = tmp
+            probe = (
+                "import json\n"
+                "from v3 import loop, pixai_eval\n"
+                "print(json.dumps({'folders': loop.FOLDERS, 'shared': [s[0] for s in loop.SHARED], 'req': loop.REQUESTS}))\n"
+            )
+            proc = subprocess.run([sys.executable, "-X", "utf8", "-c", probe], cwd=TOOLS, env=env,
+                                  capture_output=True, text=True, check=True)
+            data = json.loads(proc.stdout.strip())
+            self.assertTrue(all(os.path.abspath(p).startswith(os.path.abspath(tmp)) for p in data["folders"]))
+            self.assertTrue(all(os.path.abspath(p).startswith(os.path.abspath(tmp)) for p in data["shared"]))
+            self.assertTrue(bool(data["req"]))
+
+    def test_runtime_kb_env_overrides_after_module_import(self):
+        repo_kb = os.path.normcase(os.path.abspath(os.path.join(HERE, "kb")))
+        with tempfile.TemporaryDirectory() as tmp:
+            custom_c = os.path.join(tmp, "runtime_custom_failure_ml.pt")
+            custom_r = os.path.join(tmp, "runtime_custom_qwen_reranker.pt")
+            custom_kb = os.path.join(tmp, "runtime_kb_dir")
+            os.makedirs(custom_kb, exist_ok=True)
+
+            fake_rows = [
+                {"round": "r9", "slot": i, "cast": "solo", "tags": ["smile", "dress", "outdoors"],
+                 "all": ["1girl", "solo", "smile", "dress", "outdoors"], "fail": 0, "trash": i % 2, "keep": 1 - (i % 2)}
+                for i in range(6)
+            ]
+            fake_comp = {
+                "n_heads": 2, "n_mods": 1, "n_facets": 2,
+                "head_ids": [0, 1, 0, 1], "mod1_ids": [0] * 4, "mod2_ids": [0] * 4, "facet_ids": [0, 1, 0, 1],
+            }
+            fake_net = failure_ml.InteractionCriticNet(4, fake_comp)
+            fake_cache = {
+                sha1(", ".join(r["all"])): np.zeros(1024, dtype=np.float16)
+                for r in fake_rows
+            }
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                for k in ("COMFYVIEW_V3_KB", "COMFYVIEW_FAILURE_ML_PATH", "COMFYVIEW_RERANKER_PATH"):
+                    os.environ.pop(k, None)
+
+                # Set explicit file overrides AFTER v3.failure_ml / v3.qwen_reranker were already imported
+                os.environ["COMFYVIEW_FAILURE_ML_PATH"] = custom_c
+                os.environ["COMFYVIEW_RERANKER_PATH"] = custom_r
+
+                c_def, r_def = store.default_kb_paths()
+                self.assertEqual(os.path.normcase(os.path.abspath(c_def)), os.path.normcase(os.path.abspath(custom_c)))
+                self.assertEqual(os.path.normcase(os.path.abspath(r_def)), os.path.normcase(os.path.abspath(custom_r)))
+                self.assertEqual(
+                    os.path.normcase(os.path.abspath(store.resolve_kb_read_path("failure_ml.pt", fallback_path=failure_ml.MODEL_PATH))),
+                    os.path.normcase(os.path.abspath(custom_c)),
+                )
+                self.assertEqual(
+                    os.path.normcase(os.path.abspath(store.resolve_kb_read_path("qwen_reranker.pt", fallback_path=qwen_reranker.RERANKER_PATH))),
+                    os.path.normcase(os.path.abspath(custom_r)),
+                )
+
+                saved_targets = []
+                with mock.patch.object(failure_ml, "load_all_datasets", return_value=fake_rows), \
+                     mock.patch.object(failure_ml, "mine_toxic_pairs", return_value={}), \
+                     mock.patch.object(failure_ml, "train_critic", return_value=(fake_net, fake_comp)), \
+                     mock.patch.object(failure_ml, "_save_critic_checkpoint", side_effect=lambda *a, **kw: saved_targets.append(a[5])):
+                    failure_ml.fit_all()
+                self.assertEqual(len(saved_targets), 1)
+                self.assertEqual(os.path.normcase(os.path.abspath(saved_targets[0])), os.path.normcase(os.path.abspath(custom_c)))
+                self.assertNotEqual(os.path.normcase(os.path.dirname(os.path.abspath(saved_targets[0]))), repo_kb)
+
+                with mock.patch.object(qwen_reranker, "load_all_datasets", return_value=fake_rows), \
+                     mock.patch.object(qwen_reranker, "_update_embedding_cache", return_value=(fake_cache, 0)), \
+                     mock.patch.object(qwen_reranker, "_train_head", side_effect=lambda *a, **kw: QwenRerankerNet()):
+                    qwen_reranker.fit_qwen_reranker_staged(device="cpu", epochs=1)
+                self.assertTrue(os.path.exists(custom_r))
+
+                # Also verify COMFYVIEW_V3_KB set after import (without explicit file vars)
+                os.environ.pop("COMFYVIEW_FAILURE_ML_PATH", None)
+                os.environ.pop("COMFYVIEW_RERANKER_PATH", None)
+                os.environ["COMFYVIEW_V3_KB"] = custom_kb
+                c_kb, r_kb = store.default_kb_paths()
+                self.assertEqual(os.path.normcase(os.path.abspath(c_kb)),
+                                 os.path.normcase(os.path.abspath(os.path.join(custom_kb, "failure_ml.pt"))))
+                self.assertEqual(os.path.normcase(os.path.abspath(r_kb)),
+                                 os.path.normcase(os.path.abspath(os.path.join(custom_kb, "qwen_reranker.pt"))))
+                self.assertEqual(
+                    os.path.normcase(os.path.abspath(store.resolve_kb_read_path("failure_ml.pt", fallback_path=failure_ml.MODEL_PATH))),
+                    os.path.normcase(os.path.abspath(os.path.join(custom_kb, "failure_ml.pt"))),
+                )
+                saved_kb_targets = []
+                with mock.patch.object(failure_ml, "load_all_datasets", return_value=fake_rows), \
+                     mock.patch.object(failure_ml, "mine_toxic_pairs", return_value={}), \
+                     mock.patch.object(failure_ml, "train_critic", return_value=(fake_net, fake_comp)), \
+                     mock.patch.object(failure_ml, "_save_critic_checkpoint", side_effect=lambda *a, **kw: saved_kb_targets.append(a[5])):
+                    failure_ml.fit_all()
+                self.assertEqual(os.path.normcase(os.path.abspath(saved_kb_targets[0])),
+                                 os.path.normcase(os.path.abspath(os.path.join(custom_kb, "failure_ml.pt"))))
+
+    def test_drop_lora_producer_locked_clears_state_before_close(self):
+        mgr = ml_worker.ModelManager(idle_unload_secs=0.0)
+        observed = []
+
+        class InspectingProducer:
+            def __init__(self, should_raise=False):
+                self.should_raise = should_raise
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+                observed.append((mgr._lora_producer, mgr._lora_key, mgr._lora_label, list(mgr._loaded_labels)))
+                if self.should_raise:
+                    raise RuntimeError("close failed")
+
+        p1 = InspectingProducer(should_raise=False)
+        mgr._lora_producer = p1
+        mgr._lora_key = ("k",)
+        mgr._lora_label = "DummyLoRA"
+        mgr._refresh_labels_locked()
+        with mgr._lock:
+            mgr._drop_lora_producer_locked()
+        self.assertTrue(p1.closed)
+        self.assertEqual(observed[0], (None, None, None, []))
+
+        p2 = InspectingProducer(should_raise=True)
+        mgr._lora_producer = p2
+        mgr._lora_key = ("k2",)
+        mgr._lora_label = "DummyLoRA2"
+        mgr._refresh_labels_locked()
+        with mgr._lock:
+            mgr._drop_lora_producer_locked()
+        self.assertTrue(p2.closed)
+        self.assertIsNone(mgr._lora_producer)
+        self.assertIsNone(mgr._lora_key)
+        self.assertIsNone(mgr._lora_label)
+        self.assertEqual(mgr._loaded_labels, [])
+
+
+class TestJobsWorkRender(unittest.TestCase):
+    def _setup_autoloop_env(self, tmp):
+        out_dir = os.path.join(tmp, "output")
+        runs_dir = os.path.join(tmp, "runs")
+        week1 = os.path.join(runs_dir, "week1")
+        os.makedirs(out_dir, exist_ok=True)
+        os.makedirs(week1, exist_ok=True)
+        with open(os.path.join(week1, "template_api.json"), "w", encoding="utf-8") as f:
+            json.dump({"1": {"class_type": "KSampler", "inputs": {"seed": 1, "steps": 20}}}, f)
+        with open(os.path.join(week1, "template_ui.json"), "w", encoding="utf-8") as f:
+            json.dump({}, f)
+        return out_dir, runs_dir
+
+    def test_work_render_success_dup_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir, runs_dir = self._setup_autoloop_env(tmp)
+            db_path = os.path.join(tmp, "render_ok.sqlite")
+
+            # 1) Pre-existing image in _Keep
+            keep_folder = os.path.join(out_dir, "r_ok")
+            os.makedirs(os.path.join(keep_folder, "_Keep"), exist_ok=True)
+            existing_png = os.path.join(keep_folder, "_Keep", "pre_exist.png")
+            with open(existing_png, "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\nOK")
+
+            # 2) dup_of source image while target folder does NOT exist yet
+            dup_src_dir = os.path.join(out_dir, "dup_src")
+            os.makedirs(dup_src_dir, exist_ok=True)
+            with open(os.path.join(dup_src_dir, "orig.png"), "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\nDUP")
+            dup_dst_dir = os.path.join(out_dir, "dup_dst_missing")
+
+            # 3) Full ComfyUI HTTP render
+            http_folder = os.path.join(out_dir, "r_http")
+            os.makedirs(http_folder, exist_ok=True)
+
+            class Handler(BaseHTTPRequestHandler):
+                polls = 0
+
+                def log_message(self, fmt, *args):
+                    return
+
+                def do_POST(self):
+                    if self.path == "/prompt":
+                        _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                        body = json.dumps({"prompt_id": "pid-ok-1"}).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+                def do_GET(self):
+                    if self.path == "/queue":
+                        Handler.polls += 1
+                        body = json.dumps({
+                            "queue_running": [["x", "pid-ok-1"]] if Handler.polls == 1 else [],
+                            "queue_pending": [],
+                        }).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    elif self.path == "/history/pid-ok-1":
+                        if Handler.polls <= 1:
+                            body = json.dumps({}).encode()
+                        else:
+                            out_png = os.path.join(http_folder, "drawn_1.png")
+                            with open(out_png, "wb") as f:
+                                f.write(b"\x89PNG\r\n\x1a\nHTTP")
+                            body = json.dumps({
+                                "pid-ok-1": {
+                                    "status": {"status_str": "success", "completed": True},
+                                    "outputs": {"9": {"images": [{"type": "output", "subfolder": "r_http", "filename": "drawn_1.png"}]}},
+                                }
+                            }).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+            server = HTTPServer(("127.0.0.1", 0), Handler)
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            try:
+                import autoloop_real
+                import auto_screen
+                with connection(db_path) as con:
+                    with batch(con):
+                        j_pre = jobs.enqueue(con, "render", "k_pre", {
+                            "folder": keep_folder, "name": "pre_exist", "text": "1girl, solo, smile",
+                            "seed": 1, "cast": "solo", "round": "r1", "arm": "base",
+                        })
+                        j_dup = jobs.enqueue(con, "render", "k_dup", {
+                            "folder": dup_dst_dir, "name": "copied", "dup_of": "orig", "dup_folder": dup_src_dir,
+                            "text": "1girl, solo, blush", "seed": 2, "cast": "solo", "round": "r1", "arm": "base",
+                        })
+                        j_http = jobs.enqueue(con, "render", "k_http", {
+                            "folder": http_folder, "name": "drawn_1", "text": "1girl, solo, outdoors",
+                            "seed": 3, "cast": "solo", "round": "r1", "arm": "base",
+                        })
+
+                    with mock.patch.dict(os.environ, {"COMFYVIEW_COMFY_OUTPUT": out_dir, "COMFYVIEW_COMFY_URL": url}, clear=False), \
+                         mock.patch.object(autoloop_real, "OUTPUT", out_dir), \
+                         mock.patch.object(autoloop_real, "RUNS", runs_dir), \
+                         mock.patch.object(autoloop_real, "URL", url), \
+                         mock.patch.object(auto_screen, "build", side_effect=lambda tpl, ui, txt, w, h, s, rel, fn: {"1": {"inputs": {"seed": s}}}), \
+                         mock.patch.object(jobs.time, "sleep", return_value=None):
+                        jobs.work_render(con, flying_max=4)
+
+                    for jid in (j_pre, j_dup, j_http):
+                        st = con.execute("SELECT status FROM job WHERE id = ?", (jid,)).fetchone()[0]
+                        self.assertEqual(st, "done")
+                    self.assertTrue(os.path.exists(os.path.join(dup_dst_dir, "copied.png")))
+                    self.assertEqual(con.execute("SELECT count(*) FROM render").fetchone()[0], 3)
+                    self.assertEqual(con.execute("SELECT count(*) FROM job WHERE kind = 'tag'").fetchone()[0], 3)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_work_render_exhausts_retries_to_failed_and_handles_missing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir, runs_dir = self._setup_autoloop_env(tmp)
+            db_path = os.path.join(tmp, "render_fail.sqlite")
+            f_dir = os.path.join(out_dir, "r_fail")
+            os.makedirs(f_dir, exist_ok=True)
+            counter = [0]
+
+            class Handler(BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    return
+
+                def do_POST(self):
+                    _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                    counter[0] += 1
+                    idx = counter[0]
+                    if idx % 3 == 0:
+                        self.send_response(500)
+                        self.end_headers()
+                        return
+                    body = json.dumps({"prompt_id": f"pid-f-{idx}"}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_GET(self):
+                    if self.path == "/queue":
+                        body = json.dumps({"queue_running": [], "queue_pending": []}).encode()
+                    elif self.path.startswith("/history/"):
+                        pid = self.path.split("/")[-1]
+                        num = int(pid.split("-")[-1])
+                        if num % 3 == 1:
+                            body = json.dumps({pid: {"status": {"status_str": "error", "completed": True}, "outputs": {}}}).encode()
+                        else:
+                            # Reports completed: True with missing output PNG on disk
+                            body = json.dumps({
+                                pid: {
+                                    "status": {"status_str": "success", "completed": True},
+                                    "outputs": {"9": {"images": [{"type": "output", "subfolder": "r_fail", "filename": "missing.png"}]}},
+                                }
+                            }).encode()
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            server = HTTPServer(("127.0.0.1", 0), Handler)
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            try:
+                import autoloop_real
+                import auto_screen
+                with connection(db_path) as con:
+                    with batch(con):
+                        j_err = jobs.enqueue(con, "render", "k_err", {
+                            "folder": f_dir, "name": "err", "text": "1girl, solo, smile",
+                            "seed": 1, "cast": "solo", "round": "r1", "arm": "base",
+                        })
+                        j_miss = jobs.enqueue(con, "render", "k_miss", {
+                            "folder": f_dir, "name": "miss", "text": "1girl, solo, blush",
+                            "seed": 2, "cast": "solo", "round": "r1", "arm": "base",
+                        })
+                        j_500 = jobs.enqueue(con, "render", "k_500", {
+                            "folder": f_dir, "name": "http500", "text": "1girl, solo, dress",
+                            "seed": 3, "cast": "solo", "round": "r1", "arm": "base",
+                        })
+
+                    with mock.patch.dict(os.environ, {"COMFYVIEW_COMFY_OUTPUT": out_dir, "COMFYVIEW_COMFY_URL": url}, clear=False), \
+                         mock.patch.object(autoloop_real, "OUTPUT", out_dir), \
+                         mock.patch.object(autoloop_real, "RUNS", runs_dir), \
+                         mock.patch.object(autoloop_real, "URL", url), \
+                         mock.patch.object(auto_screen, "build", side_effect=lambda tpl, ui, txt, w, h, s, rel, fn: {"1": {"inputs": {"seed": s}}}), \
+                         mock.patch.object(jobs.time, "sleep", return_value=None):
+                        jobs.work_render(con, flying_max=4)
+
+                    for jid in (j_err, j_miss, j_500):
+                        st, att = con.execute("SELECT status, attempts FROM job WHERE id = ?", (jid,)).fetchone()
+                        self.assertEqual((st, att), ("failed", jobs.MAX_ATTEMPTS))
+                    self.assertEqual(con.execute("SELECT count(*) FROM job WHERE status = 'running'").fetchone()[0], 0)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_work_render_survives_transient_poll_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir, runs_dir = self._setup_autoloop_env(tmp)
+            db_path = os.path.join(tmp, "render_poll.sqlite")
+            f_dir = os.path.join(out_dir, "r_poll")
+            os.makedirs(f_dir, exist_ok=True)
+            q_calls = [0]
+            h_calls = [0]
+
+            class Handler(BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    return
+
+                def do_POST(self):
+                    _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                    body = json.dumps({"prompt_id": "pid-poll-1"}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_GET(self):
+                    if self.path == "/queue":
+                        q_calls[0] += 1
+                        if q_calls[0] == 1:
+                            self.send_response(503)
+                            self.end_headers()
+                            return
+                        body = json.dumps({"queue_running": [], "queue_pending": []}).encode()
+                    elif self.path == "/history/pid-poll-1":
+                        h_calls[0] += 1
+                        if h_calls[0] == 1:
+                            self.send_response(503)
+                            self.end_headers()
+                            return
+                        with open(os.path.join(f_dir, "ok.png"), "wb") as f:
+                            f.write(b"\x89PNG\r\n\x1a\nPOLLOK")
+                        body = json.dumps({
+                            "pid-poll-1": {
+                                "status": {"status_str": "success", "completed": True},
+                                "outputs": {"9": {"images": [{"type": "output", "subfolder": "r_poll", "filename": "ok.png"}]}},
+                            }
+                        }).encode()
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            server = HTTPServer(("127.0.0.1", 0), Handler)
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            try:
+                import autoloop_real
+                import auto_screen
+                with connection(db_path) as con:
+                    with batch(con):
+                        jid = jobs.enqueue(con, "render", "k_poll", {
+                            "folder": f_dir, "name": "ok", "text": "1girl, solo, smile",
+                            "seed": 5, "cast": "solo", "round": "r1", "arm": "base",
+                        })
+                    with mock.patch.dict(os.environ, {"COMFYVIEW_COMFY_OUTPUT": out_dir, "COMFYVIEW_COMFY_URL": url}, clear=False), \
+                         mock.patch.object(autoloop_real, "OUTPUT", out_dir), \
+                         mock.patch.object(autoloop_real, "RUNS", runs_dir), \
+                         mock.patch.object(autoloop_real, "URL", url), \
+                         mock.patch.object(auto_screen, "build", side_effect=lambda tpl, ui, txt, w, h, s, rel, fn: {"1": {"inputs": {"seed": s}}}), \
+                         mock.patch.object(jobs.time, "sleep", return_value=None):
+                        jobs.work_render(con, flying_max=4)
+
+                    st, att = con.execute("SELECT status, attempts FROM job WHERE id = ?", (jid,)).fetchone()
+                    self.assertEqual((st, att), ("done", 1))
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+class TestPixaiEvalCleanup(unittest.TestCase):
+    def _seed_eval_db(self, db_path, files):
+        with connection(db_path) as con:
+            with batch(con):
+                for idx, fp in enumerate(files):
+                    rid = store.add_render(con, f"1girl, solo, tag_{idx}", 1, "week1", "eval:r1:base:solo",
+                                           None, "solo", fp)
+                    store.set_tagger(con, rid, pixai_eval.EVA_NAME, {"smile": 0.9})
+                    store.set_label(con, rid, "judge", "pass")
+
+    def test_run_pixai_tagging_persists_valid_skips_corrupt_and_cleans_handles(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "pixai.sqlite")
+            good_png = os.path.join(tmp, "good.png")
+            bad_png = os.path.join(tmp, "corrupt.png")
+            Image.new("RGB", (32, 32), (10, 20, 30)).save(good_png)
+            with open(bad_png, "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\nbad")
+            self._seed_eval_db(db_path, [good_png, bad_png])
+
+            class FakeProc:
+                size = 64
+
+            class FakeModel:
+                config = SimpleNamespace(tags=["smile", "outdoors", "rare_tag"])
+
+                def to(self, dev):
+                    return self
+
+                def eval(self):
+                    return self
+
+                def __call__(self, t_in):
+                    return torch.tensor([[3.0, -5.0, 0.0]], dtype=torch.float32)
+
+            fake_tf = SimpleNamespace(
+                AutoImageProcessor=SimpleNamespace(from_pretrained=lambda *a, **kw: FakeProc()),
+                AutoModel=SimpleNamespace(from_pretrained=lambda *a, **kw: FakeModel()),
+            )
+            with mock.patch.dict(sys.modules, {"transformers": fake_tf}), \
+                 mock.patch.object(pixai_eval, "connection", lambda: connection(db_path)), \
+                 mock.patch.object(pixai_eval, "where", side_effect=lambda p: "trash" if os.path.basename(p) == "good.png" else "pass"), \
+                 mock.patch.object(torch.cuda, "is_available", return_value=False):
+                pixai_eval.run_pixai_tagging()
+
+            with connection(db_path) as con:
+                rows = con.execute("SELECT tags FROM tagger WHERE tagger = ?", (pixai_eval.PIXAI_NAME,)).fetchall()
+            self.assertEqual(len(rows), 1)
+            tags_saved = json.loads(rows[0][0])
+            self.assertIn("smile", tags_saved)
+            self.assertIn("rare_tag", tags_saved)
+            self.assertNotIn("outdoors", tags_saved)
+
+    def test_run_pixai_tagging_oom_still_releases_vram(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "pixai_oom.sqlite")
+            good_png = os.path.join(tmp, "good.png")
+            Image.new("RGB", (32, 32), (10, 20, 30)).save(good_png)
+            self._seed_eval_db(db_path, [good_png])
+
+            class FakeProc:
+                size = 64
+
+            class OOMModel:
+                config = SimpleNamespace(tags=["smile"])
+
+                def to(self, dev):
+                    return self
+
+                def eval(self):
+                    return self
+
+                def __call__(self, t_in):
+                    raise RuntimeError("CUDA out of memory")
+
+            fake_tf = SimpleNamespace(
+                AutoImageProcessor=SimpleNamespace(from_pretrained=lambda *a, **kw: FakeProc()),
+                AutoModel=SimpleNamespace(from_pretrained=lambda *a, **kw: OOMModel()),
+            )
+            with mock.patch.dict(sys.modules, {"transformers": fake_tf}), \
+                 mock.patch.object(pixai_eval, "connection", lambda: connection(db_path)), \
+                 mock.patch.object(pixai_eval, "where", return_value="trash"), \
+                 mock.patch.object(torch.cuda, "is_available", return_value=True), \
+                 mock.patch.object(torch.cuda, "empty_cache") as m_empty, \
+                 mock.patch.object(torch.cuda, "ipc_collect") as m_ipc:
+                with self.assertRaises(RuntimeError):
+                    pixai_eval.run_pixai_tagging()
+            self.assertGreaterEqual(m_empty.call_count, 1)
+            self.assertGreaterEqual(m_ipc.call_count, 1)
+
+    def test_ml_worker_pixai_eval_unloads_vram_before_and_after(self):
+        mgr = ml_worker.ModelManager(idle_unload_secs=0.0)
+        with mock.patch.object(mgr, "unload_vram", wraps=mgr.unload_vram) as m_unl, \
+             mock.patch.object(pixai_eval, "run_pixai_tagging") as m_tag, \
+             mock.patch.object(pixai_eval, "evaluate_comparison") as m_eval:
+            self.assertEqual(mgr.run_pixai_eval({"action": "tag"}), {"ok": True, "action": "tag"})
+            self.assertEqual(m_tag.call_count, 1)
+            self.assertEqual(m_unl.call_count, 2)
+
+            m_eval.side_effect = RuntimeError("eval boom")
+            with self.assertRaises(RuntimeError):
+                mgr.run_pixai_eval({"action": "eval"})
+            self.assertEqual(m_unl.call_count, 4)
+            self.assertFalse(mgr.status()["busy"])
+            with self.assertRaises(ml_worker.InvalidParamsError):
+                mgr.run_pixai_eval({"action": "bad"})
+
+
+class TestMlWorkerTrainingRpcsAndIsolation(unittest.TestCase):
+    def test_training_rpcs_unload_vram_forward_progress_and_validate_params(self):
+        events = []
+
+        class CaptureIO:
+            def send_result(self, req_id, result):
+                events.append(("result", req_id, result))
+
+            def send_error(self, req_id, code, message, data=None):
+                events.append(("error", req_id, code, message))
+
+            def send_progress(self, req_id, pct, stage):
+                events.append(("progress", req_id, pct, stage))
+
+        srv = ml_worker.MLWorkerServer(CaptureIO(), idle_unload_secs=0.0)
+        try:
+            def fake_train_run(**kw):
+                cb = kw.get("progress_cb")
+                if cb:
+                    cb(50.0, "Training LoRA_keep")
+                return {"status": "promoted", "reasons": [], "snapshot_dir": "prev_1", "metrics": {}}
+
+            with mock.patch.object(srv.manager, "unload_vram", wraps=srv.manager.unload_vram) as m_unl, \
+                 mock.patch.object(lora_retrain, "train_run", side_effect=fake_train_run), \
+                 mock.patch.object(lora_lm, "build_suite") as m_build, \
+                 mock.patch.object(lora_lm, "train_all", side_effect=RuntimeError("lm boom")), \
+                 mock.patch.object(lora_lm, "evaluate_suite"), \
+                 mock.patch.object(failure_ml, "fit_all") as m_f_fit, \
+                 mock.patch.object(failure_ml, "evaluate_offline") as m_f_eval, \
+                 mock.patch.object(qwen_reranker, "fit_qwen_reranker_staged", return_value={"n_rows": 4}) as m_q_fit:
+                srv.handle_line(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "lora_retrain", "params": {"action": "train", "only": "keep"}}))
+                srv.handle_line(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "lora_lm", "params": {"action": "build"}}))
+                srv.handle_line(json.dumps({"jsonrpc": "2.0", "id": 3, "method": "lora_lm", "params": {"action": "train-all"}}))
+                srv.handle_line(json.dumps({"jsonrpc": "2.0", "id": 4, "method": "failure_ml", "params": {"action": "fit"}}))
+                srv.handle_line(json.dumps({"jsonrpc": "2.0", "id": 5, "method": "failure_ml", "params": {"action": "eval"}}))
+                srv.handle_line(json.dumps({"jsonrpc": "2.0", "id": 6, "method": "qwen_reranker", "params": {"action": "fit", "epochs": 2}}))
+                srv._wait_in_flight()
+
+            self.assertEqual(m_build.call_count, 1)
+            self.assertEqual(m_f_fit.call_count, 1)
+            self.assertEqual(m_f_eval.call_count, 1)
+            self.assertEqual(m_q_fit.call_count, 1)
+            # train (2) + train-all exception (2) + failure_ml fit (2) + eval (2) + qwen fit (2) = 10
+            self.assertEqual(m_unl.call_count, 10)
+            self.assertIn(("progress", 1, 50.0, "Training LoRA_keep"), events)
+            self.assertTrue(any(e[0] == "error" and e[1] == 3 and e[2] == ml_worker.JSONRPC_INTERNAL_ERROR for e in events))
+            self.assertFalse(srv.manager.status()["busy"])
+
+            # Cache reset before re-init: if QwenReranker(...) raises after closing old, _qwen must stay None
+            old_qw = mock.MagicMock()
+            srv.manager._qwen = old_qw
+            srv.manager._qwen_key = ("cpu", "old.pt", 1.0)
+            srv.manager._qwen_label = "QwenReranker(cpu)"
+            srv.manager._refresh_labels_locked()
+            with mock.patch.object(qwen_reranker, "QwenReranker", side_effect=RuntimeError("load fail")):
+                with self.assertRaises(RuntimeError):
+                    srv.manager.run_qwen_reranker({"action": "score", "prompts": ["smile"], "device": "cpu", "path": "new.pt"})
+            old_qw.close.assert_called_once()
+            self.assertIsNone(srv.manager._qwen)
+            self.assertIsNone(srv.manager._qwen_key)
+            self.assertEqual(srv.manager.status()["loaded"], [])
+        finally:
+            srv.executor.shutdown(wait=True)
+
+    def test_isolated_env_never_targets_repo_kb_and_keeps_fd1_clean(self):
+        repo_kb = os.path.normcase(os.path.abspath(os.path.join(HERE, "kb")))
+        for mode in ("v3_data", "appdata"):
+            with tempfile.TemporaryDirectory() as tmp:
+                env = os.environ.copy()
+                for k in ("COMFYVIEW_V3_DATA", "COMFYVIEW_V3_DB", "COMFYVIEW_V3_KB", "COMFYVIEW_FAILURE_ML_PATH", "COMFYVIEW_RERANKER_PATH"):
+                    env.pop(k, None)
+                if mode == "v3_data":
+                    iso_data = os.path.join(tmp, "v3_iso")
+                    env["COMFYVIEW_V3_DATA"] = iso_data
+                else:
+                    appdata = os.path.join(tmp, "roaming")
+                    env["APPDATA"] = appdata
+                    iso_data = os.path.join(appdata, "com.kill9.comfyview", "preference-lab", "v3")
+
+                launcher = (
+                    "import os, sys\n"
+                    "from unittest import mock\n"
+                    "from v3 import failure_ml, lora_retrain, ml_worker, qwen_reranker\n"
+                    "recorded = {}\n"
+                    "def fake_fit_all(_args=None, out_path=None):\n"
+                    "    print('PY_NOISE_FML')\n"
+                    "    os.write(1, b'FD1_NOISE_FML\\n')\n"
+                    "    if not out_path or os.path.normcase(os.path.dirname(os.path.abspath(out_path))) == os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(failure_ml.__file__), 'kb'))):\n"
+                    "        raise AssertionError(f'unsafe failure_ml out_path: {out_path!r}')\n"
+                    "    recorded['failure_ml_out'] = out_path\n"
+                    "def fake_qwen_fit(out_path, **kw):\n"
+                    "    print('PY_NOISE_QWEN')\n"
+                    "    os.write(1, b'FD1_NOISE_QWEN\\n')\n"
+                    "    recorded['qwen_out'] = out_path\n"
+                    "    recorded['qwen_cur'] = kw.get('current_path')\n"
+                    "    return {'ok': True, 'out': out_path}\n"
+                    "def fake_train_run(**kw):\n"
+                    "    print('PY_NOISE_RETRAIN')\n"
+                    "    os.write(1, b'FD1_NOISE_RETRAIN\\n')\n"
+                    "    c, r = lora_retrain._default_kb_paths()\n"
+                    "    recorded['retrain_kb'] = [c, r]\n"
+                    "    return {'status': 'promoted', 'kb': [c, r]}\n"
+                    "proto = ml_worker.ProtoIO.from_isolated_stdio()\n"
+                    "srv = ml_worker.MLWorkerServer(proto, idle_unload_secs=0.0)\n"
+                    "with mock.patch.object(failure_ml, 'fit_all', side_effect=fake_fit_all), \\\n"
+                    "     mock.patch.object(qwen_reranker, 'fit_qwen_reranker_staged', side_effect=fake_qwen_fit), \\\n"
+                    "     mock.patch.object(lora_retrain, 'train_run', side_effect=fake_train_run):\n"
+                    "    srv.serve(sys.stdin)\n"
+                    "proto.close()\n"
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-X", "utf8", "-u", "-W", "ignore", "-c", launcher],
+                    cwd=TOOLS,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                )
+                try:
+                    reqs = [
+                        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "failure_ml", "params": {"action": "fit"}}),
+                        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "qwen_reranker", "params": {"action": "fit"}}),
+                        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "lora_retrain", "params": {"action": "train"}}),
+                        json.dumps({"jsonrpc": "2.0", "id": 4, "method": "shutdown"}),
+                    ]
+                    out, err = proc.communicate("\n".join(reqs) + "\n", timeout=60)
+                    self.assertEqual(proc.returncode, 0, f"stderr={err}")
+                    frames = [json.loads(ln) for ln in out.splitlines() if ln.strip()]
+                    by_id = {f["id"]: f["result"] for f in frames if "id" in f}
+                    self.assertTrue(by_id[1]["ok"])
+                    q_out = os.path.normcase(os.path.abspath(by_id[2]["out"]))
+                    self.assertTrue(q_out.startswith(os.path.normcase(os.path.abspath(iso_data))))
+                    self.assertFalse(q_out.startswith(repo_kb))
+                    for p in by_id[3]["kb"]:
+                        np_p = os.path.normcase(os.path.abspath(p))
+                        self.assertTrue(np_p.startswith(os.path.normcase(os.path.abspath(iso_data))))
+                        self.assertFalse(np_p.startswith(repo_kb))
+                    self.assertIn("FD1_NOISE_FML", err)
+                    self.assertIn("FD1_NOISE_QWEN", err)
+                    self.assertIn("FD1_NOISE_RETRAIN", err)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+
+    def test_qwen_reranker_fit_staged_synthetic_cpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "qr.sqlite")
+            cache_path = os.path.join(tmp, "emb_cache.npz")
+            prior_path = os.path.join(tmp, "prior_qr.pt")
+            out_path = os.path.join(tmp, "out_qr.pt")
+
+            rows = []
+            rng = np.random.default_rng(123)
+            pids = []
+            embs = []
+            for i in range(40):
+                is_keep = 1 if i % 2 == 0 else 0
+                is_trash = 1 if i % 5 == 0 else 0
+                tags = ["smile", "outdoors"] if is_keep else ["frown", "indoors"]
+                all_t = ["1girl", "solo"] + tags
+                rows.append({
+                    "round": "r9", "slot": i // 2, "cast": "solo",
+                    "tags": tags, "all": all_t, "fail": 0, "trash": is_trash, "keep": is_keep,
+                })
+                txt = ", ".join(all_t)
+                pid = sha1(txt)
+                if pid not in pids:
+                    pids.append(pid)
+                    base = np.ones(1024, dtype=np.float16) * (0.2 if is_keep else -0.2)
+                    embs.append((base + rng.normal(0, 0.05, 1024).astype(np.float16)).astype(np.float16))
+
+            with open(cache_path, "wb") as f:
+                np.savez_compressed(f, pids=np.array(pids, dtype=object), emb=np.stack(embs))
+            prior_net = QwenRerankerNet()
+            torch.save({"state_dict": prior_net.state_dict(), "trained_rounds": ["r8"], "oos_metrics": {"keep_auc": 0.7}}, prior_path)
+
+            with mock.patch.object(qwen_reranker, "load_all_datasets", return_value=rows):
+                res = qwen_reranker.fit_qwen_reranker_staged(
+                    out_path, current_path=prior_path, device="cpu", epochs=2, db_path=db_path, cache_path=cache_path
+                )
+
+            self.assertEqual(res["n_rows"], 40)
+            self.assertEqual(res["new_encoded"], 0)
+            self.assertTrue(os.path.exists(out_path))
+            self.assertFalse(os.path.exists(out_path + ".tmp"))
+            ckpt = torch.load(out_path, map_location="cpu", weights_only=False)
+            self.assertIn("oos_metrics", ckpt)
+            self.assertEqual(ckpt["trained_rounds"], ["r9"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

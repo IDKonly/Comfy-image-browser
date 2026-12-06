@@ -1,0 +1,169 @@
+dark skin                        ( 873 lines) you girl      -> same                   | girl 0.946  male 0.932  act 0.941  depiction 0.942  emotion 0.945  scene 0.931 | noise 0.008 ceiling 0.989
+unworn clothes                   ( 396 lines) you depiction -> no difference          | girl 0.575  male 0.531  act 0.584  depiction 0.564  emotion 0.571  scene 0.529 | noise 0.017 ceiling 0.998
+unworn panties                   ( 383 lines) you depiction -> no difference          | girl 0.592  male 0.563  act 0.599  depiction 0.590  emotion 0.588  scene 0.592 | noise 0.017 ceiling 0.997
+unworn bra                       ( 360 lines) you depiction -> no difference          | girl 0.567  male 0.554  act 0.613  depiction 0.571  emotion 0.577  scene 0.556 | noise 0.017 ceiling 0.998
+bouncing breasts                 ( 252 lines) you depiction -> no difference          | girl 0.915  male 0.921  act 0.923  depiction 0.911  emotion 0.919  scene 0.915 | noise 0.006 ceiling 0.973
+dashed eyes                      ( 177 lines) you depiction -> no difference          | girl 0.712  male 0.717  act 0.732  depiction 0.716  emotion 0.712  scene 0.696 | noise 0.016 ceiling 0.982
+doodle sensei (blue archive)     ( 149 lines) you male      -> better: scene          | girl 0.753  male 0.757  act 0.768  depiction 0.771  emotion 0.769  scene 0.791 | noise 0.010 ceiling 0.949
+glansjob                         ( 131 lines) you act       -> same                   | girl 0.749  male 0.768  act 0.785  depiction 0.751  emotion 0.780  scene 0.762 | noise 0.013 ceiling 0.931
+wet hair                         ( 112 lines) you depiction -> no difference          | girl 0.607  male 0.551  act 0.621  depiction 0.618  emotion 0.602  scene 0.533 | noise 0.020 ceiling 0.991
+pussyjob                         ( 102 lines) you act       -> same                   | girl 0.845  male 0.838  act 0.856  depiction 0.852  emotion 0.837  scene 0.829 | noise 0.011 ceiling 0.915
+sleep molestation                (  94 lines) you act       -> same                   | girl 0.787  male 0.779  act 0.802  depiction 0.786  emotion 0.786  scene 0.765 | noise 0.010 ceiling 0.924
+precum drip                      (  92 lines) you depiction -> no difference          | girl 0.540  male 0.546  act 0.567  depiction 0.542  emotion 0.565  scene 0.528 | noise 0.018 ceiling 0.99
+ovum                             (  76 lines) you depiction -> no difference          | girl 0.806  male 0.810  act 0.821  depiction 0.811  emotion 0.800  scene 0.796 | noise 0.011 ceiling 0.933
+fertilization                    (  76 lines) you depiction -> better: act            | girl 0.805  male 0.809  act 0.838  depiction 0.806  emotion 0.807  scene 0.797 | noise 0.011 ceiling 0.938
+impregnation                     (  75 lines) you depiction -> no difference          | girl 0.792  male 0.793  act 0.822  depiction 0.810  emotion 0.810  scene 0.791 | noise 0.010 ceiling 0.936
+asutora-chan                     (  73 lines) you girl      -> no difference          | girl 0.778  male 0.764  act 0.786  depiction 0.782  emotion 0.781  scene 0.763 | noise 0.013 ceiling 0.946
+netorare                         (  70 lines) you scene     -> no difference          | girl 0.841  male 0.830  act 0.850  depiction 0.837  emotion 0.837  scene 0.832 | noise 0.007 ceiling 0.888
+head pinned down                 (  61 lines) you act       -> same                   | girl 0.686  male 0.679  act 0.707  depiction 0.696  emotion 0.677  scene 0.668 | noise 0.008 ceiling 0.924
+rear naked choke                 (  61 lines) you act       -> same                   | girl 0.670  male 0.658  act 0.689  depiction 0.680  emotion 0.671  scene 0.662 | noise 0.006 ceiling 0.924
+femdom                           (  57 lines) you depiction -> no difference          | girl 0.818  male 0.806  act 0.835  depiction 0.810  emotion 0.811  scene 0.812 | noise 0.010 ceiling 0.895
+slap mark                        (  57 lines) you depiction -> no difference          | girl 0.729  male 0.726  act 0.740  depiction 0.733  emotion 0.734  scene 0.729 | noise 0.012 ceiling 0.915
+lactation                        (  56 lines) you depiction -> no difference          | girl 0.852  male 0.854  act 0.855  depiction 0.854  emotion 0.857  scene 0.845 | noise 0.007 ceiling 0.897
+teardrop                         (  56 lines) you emotion   -> no difference          | girl 0.552  male 0.567  act 0.590  depiction 0.561  emotion 0.551  scene 0.541 | noise 0.018 ceiling 0.973
+pinned                           (  54 lines) you depiction -> no difference          | girl 0.738  male 0.745  act 0.757  depiction 0.746  emotion 0.751  scene 0.742 | noise 0.009 ceiling 0.874
+asphyxiation                     (  53 lines) you depiction -> better: act            | girl 0.737  male 0.741  act 0.773  depiction 0.745  emotion 0.746  scene 0.736 | noise 0.006 ceiling 0.865
+very dark skin                   (  52 lines) you girl      -> no difference          | girl 0.776  male 0.765  act 0.777  depiction 0.768  emotion 0.780  scene 0.776 | noise 0.006 ceiling 0.903
+uncommon stimulation             (  50 lines) you act       -> same                   | girl 0.747  male 0.741  act 0.764  depiction 0.752  emotion 0.744  scene 0.735 | noise 0.006 ceiling 0.844
+reach-around                     (  47 lines) you act       -> no difference          | girl 0.658  male 0.651  act 0.682  depiction 0.686  emotion 0.668  scene 0.636 | noise 0.009 ceiling 0.868
+distorted halo                   (  47 lines) you girl      -> better: act            | girl 0.804  male 0.816  act 0.827  depiction 0.802  emotion 0.807  scene 0.797 | noise 0.005 ceiling 0.879
+incest                           (  47 lines) you scene     -> no difference          | girl 0.719  male 0.727  act 0.739  depiction 0.736  emotion 0.738  scene 0.718 | noise 0.009 ceiling 0.759
+womb massage                     (  46 lines) you girl      -> no difference          | girl 0.733  male 0.723  act 0.742  depiction 0.732  emotion 0.722  scene 0.714 | noise 0.006 ceiling 0.881
+siblings                         (  45 lines) you scene     -> better: act            | girl 0.724  male 0.716  act 0.749  depiction 0.733  emotion 0.714  scene 0.710 | noise 0.008 ceiling 0.802
+duct tape                        (  44 lines) you depiction -> better: act            | girl 0.196  male 0.190  act 0.256  depiction 0.214  emotion 0.217  scene 0.186 | noise 0.004 ceiling 0.967
+interlocked fingers              (  43 lines) you act       -> same                   | girl 0.836  male 0.823  act 0.840  depiction 0.832  emotion 0.831  scene 0.830 | noise 0.007 ceiling 0.829
+mixed-sex bathing                (  41 lines) you act       -> no difference          | girl 0.727  male 0.737  act 0.740  depiction 0.740  emotion 0.732  scene 0.715 | noise 0.015 ceiling 0.885
+shared bathing                   (  41 lines) you act       -> same                   | girl 0.732  male 0.736  act 0.744  depiction 0.725  emotion 0.727  scene 0.720 | noise 0.013 ceiling 0.867
+plantar flexion                  (  41 lines) you depiction -> better: act            | girl 0.633  male 0.624  act 0.650  depiction 0.634  emotion 0.637  scene 0.624 | noise 0.003 ceiling 0.917
+nipple rub                       (  40 lines) you act       -> same                   | girl 0.691  male 0.702  act 0.719  depiction 0.698  emotion 0.704  scene 0.684 | noise 0.006 ceiling 0.822
+dangling                         (  40 lines) you depiction -> no difference          | girl 0.531  male 0.501  act 0.611  depiction 0.563  emotion 0.553  scene 0.546 | noise 0.018 ceiling 0.871
+multitasking                     (  40 lines) you act       -> no difference          | girl 0.682  male 0.665  act 0.683  depiction 0.678  emotion 0.683  scene 0.654 | noise 0.010 ceiling 0.852
+buttjob                          (  40 lines) you act       -> same                   | girl 0.730  male 0.735  act 0.772  depiction 0.736  emotion 0.720  scene 0.718 | noise 0.015 ceiling 0.81
+manly                            (  39 lines) you male      -> no difference          | girl 0.778  male 0.770  act 0.802  depiction 0.774  emotion 0.766  scene 0.763 | noise 0.014 ceiling 0.924
+unaligned breasts                (  39 lines) you depiction -> no difference          | girl 0.819  male 0.826  act 0.825  depiction 0.824  emotion 0.828  scene 0.817 | noise 0.011 ceiling 0.847
+cow ears                         (  37 lines) you depiction -> no difference          | girl 0.705  male 0.684  act 0.703  depiction 0.699  emotion 0.704  scene 0.688 | noise 0.010 ceiling 0.9
+living fleshlight                (  35 lines) you act       -> same                   | girl 0.715  male 0.705  act 0.728  depiction 0.707  emotion 0.700  scene 0.692 | noise 0.010 ceiling 0.795
+spasm                            (  35 lines) you depiction -> no difference          | girl 0.830  male 0.824  act 0.828  depiction 0.829  emotion 0.834  scene 0.824 | noise 0.005 ceiling 0.777
+mob x character                  (  34 lines) you scene     -> no difference          | girl 0.778  male 0.788  act 0.805  depiction 0.795  emotion 0.799  scene 0.775 | noise 0.018 ceiling 0.814
+anime coloring                   (  34 lines) you depiction -> no difference          | girl 0.823  male 0.811  act 0.833  depiction 0.825  emotion 0.827  scene 0.805 | noise 0.007 ceiling 0.901
+breast                           (  34 lines) you girl      -> no difference          | girl 0.580  male 0.554  act 0.593  depiction 0.593  emotion 0.581  scene 0.555 | noise 0.010 ceiling 0.978
+lubrication                      (  33 lines) you depiction -> no difference          | girl 0.479  male 0.486  act 0.535  depiction 0.510  emotion 0.522  scene 0.492 | noise 0.016 ceiling 0.959
+afterglow                        (  33 lines) you depiction -> no difference          | girl 0.776  male 0.760  act 0.770  depiction 0.761  emotion 0.766  scene 0.754 | noise 0.007 ceiling 0.88
+sperm cell                       (  32 lines) you depiction -> no difference          | girl 0.761  male 0.762  act 0.775  depiction 0.771  emotion 0.764  scene 0.750 | noise 0.013 ceiling 0.868
+defeat                           (  32 lines) you depiction -> no difference          | girl 0.692  male 0.683  act 0.715  depiction 0.710  emotion 0.700  scene 0.683 | noise 0.008 ceiling 0.845
+brother and sister               (  32 lines) you scene     -> no difference          | girl 0.664  male 0.642  act 0.671  depiction 0.655  emotion 0.658  scene 0.636 | noise 0.013 ceiling 0.804
+cheek press                      (  32 lines) you act       -> same                   | girl 0.590  male 0.590  act 0.645  depiction 0.624  emotion 0.602  scene 0.582 | noise 0.009 ceiling 0.818
+groping motion                   (  31 lines) you act       -> same                   | girl 0.434  male 0.421  act 0.464  depiction 0.444  emotion 0.435  scene 0.423 | noise 0.019 ceiling 0.972
+bruise                           (  31 lines) you act       -> same                   | girl 0.656  male 0.651  act 0.674  depiction 0.669  emotion 0.665  scene 0.647 | noise 0.006 ceiling 0.838
+unworn bikini top                (  30 lines) you depiction -> same                   | girl 0.540  male 0.518  act 0.557  depiction 0.559  emotion 0.555  scene 0.498 | noise 0.012 ceiling 0.955
+paper on head                    (  29 lines) you depiction -> no difference          | girl 0.688  male 0.682  act 0.693  depiction 0.692  emotion 0.693  scene 0.683 | noise 0.011 ceiling 0.691
+ugly bastard                     (  28 lines) you scene     -> no difference          | girl 0.768  male 0.770  act 0.785  depiction 0.784  emotion 0.779  scene 0.771 | noise 0.009 ceiling 0.799
+gyaruo                           (  28 lines) you emotion   -> no difference          | girl 0.649  male 0.647  act 0.677  depiction 0.663  emotion 0.658  scene 0.641 | noise 0.010 ceiling 0.826
+zzz                              (  28 lines) you emotion   -> no difference          | girl 0.686  male 0.675  act 0.696  depiction 0.691  emotion 0.681  scene 0.667 | noise 0.008 ceiling 0.906
+cow horns                        (  28 lines) you girl      -> no difference          | girl 0.678  male 0.675  act 0.682  depiction 0.684  emotion 0.689  scene 0.665 | noise 0.009 ceiling 0.885
+facing another                   (  26 lines) you depiction -> same                   | girl 0.510  male 0.530  act 0.531  depiction 0.545  emotion 0.533  scene 0.521 | noise 0.026 ceiling 0.911
+genderswap                       (  26 lines) you depiction -> no difference          | girl 0.733  male 0.723  act 0.749  depiction 0.742  emotion 0.732  scene 0.731 | noise 0.014 ceiling 0.898
+lipstick mark                    (  26 lines) you depiction -> no difference          | girl 0.772  male 0.763  act 0.782  depiction 0.771  emotion 0.765  scene 0.757 | noise 0.007 ceiling 0.781
+television                       (  25 lines) you depiction -> no difference          | girl 0.752  male 0.742  act 0.753  depiction 0.750  emotion 0.750  scene 0.748 | noise 0.008 ceiling 0.953
+behind another                   (  24 lines) you depiction -> no difference          | girl 0.628  male 0.617  act 0.644  depiction 0.635  emotion 0.628  scene 0.615 | noise 0.010 ceiling 0.935
+wince                            (  24 lines) you emotion   -> better: act            | girl 0.752  male 0.744  act 0.780  depiction 0.767  emotion 0.759  scene 0.753 | noise 0.005 ceiling 0.721
+green sleeves                    (  24 lines) you depiction -> no difference          | girl 0.512  male 0.472  act 0.540  depiction 0.525  emotion 0.502  scene 0.472 | noise 0.015 ceiling 0.913
+projectile lactation             (  23 lines) you depiction -> no difference          | girl 0.695  male 0.709  act 0.727  depiction 0.724  emotion 0.709  scene 0.707 | noise 0.008 ceiling 0.918
+in heat                          (  23 lines) you depiction -> no difference          | girl 0.771  male 0.765  act 0.781  depiction 0.779  emotion 0.762  scene 0.770 | noise 0.009 ceiling 0.906
+genderswap (mtf)                 (  23 lines) you depiction -> no difference          | girl 0.703  male 0.691  act 0.716  depiction 0.707  emotion 0.693  scene 0.695 | noise 0.008 ceiling 0.969
+??                               (  23 lines) you emotion   -> no difference          | girl 0.762  male 0.764  act 0.771  depiction 0.767  emotion 0.757  scene 0.754 | noise 0.024 ceiling 0.809
+runny makeup                     (  23 lines) you depiction -> no difference          | girl 0.627  male 0.623  act 0.637  depiction 0.629  emotion 0.633  scene 0.608 | noise 0.006 ceiling 0.829
+chain leash                      (  23 lines) you depiction -> no difference          | girl 0.591  male 0.585  act 0.609  depiction 0.605  emotion 0.613  scene 0.591 | noise 0.008 ceiling 0.812
+aqua one-piece swimsuit          (  22 lines) you depiction -> no difference          | girl 0.471  male 0.457  act 0.501  depiction 0.499  emotion 0.486  scene 0.456 | noise 0.011 ceiling 0.963
+defloration                      (  22 lines) you act       -> same                   | girl 0.748  male 0.738  act 0.767  depiction 0.742  emotion 0.754  scene 0.737 | noise 0.003 ceiling 0.876
+foot dangle                      (  22 lines) you depiction -> no difference          | girl 0.436  male 0.452  act 0.525  depiction 0.493  emotion 0.475  scene 0.446 | noise 0.014 ceiling 0.825
+headlock                         (  22 lines) you act       -> no difference          | girl 0.590  male 0.580  act 0.598  depiction 0.601  emotion 0.594  scene 0.576 | noise 0.008 ceiling 0.89
+crotch                           (  22 lines) you depiction -> same                   | girl 0.655  male 0.648  act 0.653  depiction 0.657  emotion 0.637  scene 0.646 | noise 0.006 ceiling 0.914
+thick tail                       (  22 lines) you depiction -> better: act            | girl 0.415  male 0.409  act 0.490  depiction 0.464  emotion 0.449  scene 0.402 | noise 0.006 ceiling 0.993
+breast sucking                   (  21 lines) you act       -> same                   | girl 0.771  male 0.775  act 0.781  depiction 0.776  emotion 0.779  scene 0.767 | noise 0.003 ceiling 0.774
+smelling                         (  21 lines) you act       -> same                   | girl 0.694  male 0.690  act 0.721  depiction 0.696  emotion 0.713  scene 0.671 | noise 0.007 ceiling 0.857
+ohogao                           (  20 lines) you emotion   -> no difference          | girl 0.628  male 0.621  act 0.663  depiction 0.637  emotion 0.642  scene 0.616 | noise 0.009 ceiling 0.876
+heart of string                  (  20 lines) you depiction -> better: act            | girl 0.558  male 0.562  act 0.609  depiction 0.564  emotion 0.574  scene 0.561 | noise 0.010 ceiling 0.963
+tally                            (  20 lines) you depiction -> no difference          | girl 0.726  male 0.732  act 0.736  depiction 0.731  emotion 0.726  scene 0.717 | noise 0.009 ceiling 0.892
+head-mounted display             (  19 lines) you depiction -> no difference          | girl 0.406  male 0.407  act 0.422  depiction 0.416  emotion 0.415  scene 0.384 | noise 0.009 ceiling 0.914
+lovestruck                       (  19 lines) you emotion   -> no difference          | girl 0.646  male 0.644  act 0.665  depiction 0.674  emotion 0.655  scene 0.654 | noise 0.007 ceiling 0.952
+lycoris uniform                  (  19 lines) you girl      -> no difference          | girl 0.715  male 0.694  act 0.728  depiction 0.722  emotion 0.703  scene 0.706 | noise 0.009 ceiling 0.812
+francoise (eurasia)              (  19 lines) you girl      -> no difference          | girl 0.625  male 0.614  act 0.657  depiction 0.634  emotion 0.630  scene 0.603 | noise 0.013 ceiling 0.634
+diamond necklace                 (  19 lines) you depiction -> same                   | girl 0.165  male 0.158  act 0.180  depiction 0.197  emotion 0.191  scene 0.141 | noise 0.016 ceiling 0.992
+facing up                        (  19 lines) you girl      -> better: act            | girl 0.589  male 0.582  act 0.638  depiction 0.595  emotion 0.587  scene 0.562 | noise 0.012 ceiling 0.861
+command spell                    (  19 lines) you depiction -> same                   | girl 0.695  male 0.688  act 0.703  depiction 0.705  emotion 0.702  scene 0.693 | noise 0.005 ceiling 0.695
+drugged                          (  18 lines) you depiction -> no difference          | girl 0.687  male 0.693  act 0.718  depiction 0.694  emotion 0.695  scene 0.686 | noise 0.010 ceiling 0.785
+han yoil                         (  18 lines) you girl      -> better: act            | girl 0.632  male 0.626  act 0.697  depiction 0.630  emotion 0.632  scene 0.622 | noise 0.013 ceiling 0.971
+saki (the atko)                  (  18 lines) you girl      -> no difference          | girl 0.641  male 0.645  act 0.656  depiction 0.648  emotion 0.649  scene 0.631 | noise 0.009 ceiling 0.568
+bukkake                          (  18 lines) you act       -> same                   | girl 0.721  male 0.718  act 0.726  depiction 0.720  emotion 0.710  scene 0.721 | noise 0.006 ceiling 0.769
+bad anatomy                      (  18 lines) you depiction -> no difference          | girl 0.812  male 0.810  act 0.817  depiction 0.809  emotion 0.802  scene 0.806 | noise 0.009 ceiling 0.752
+anal fluid                       (  18 lines) you depiction -> no difference          | girl 0.622  male 0.617  act 0.643  depiction 0.633  emotion 0.626  scene 0.625 | noise 0.010 ceiling 0.878
+captured                         (  18 lines) you depiction -> no difference          | girl 0.600  male 0.594  act 0.627  depiction 0.622  emotion 0.607  scene 0.605 | noise 0.008 ceiling 0.832
+crotchless panties               (  18 lines) you depiction -> better: act            | girl 0.694  male 0.678  act 0.722  depiction 0.698  emotion 0.696  scene 0.673 | noise 0.003 ceiling 0.904
+sepia                            (  17 lines) you scene     -> better: act            | girl 0.649  male 0.636  act 0.665  depiction 0.650  emotion 0.650  scene 0.628 | noise 0.011 ceiling 0.665
+toilet stall                     (  17 lines) you depiction -> no difference          | girl 0.762  male 0.753  act 0.777  depiction 0.760  emotion 0.766  scene 0.760 | noise 0.010 ceiling 0.825
+eimi (battlesuit) (blue archive) (  17 lines) you girl      -> better: act            | girl 0.356  male 0.372  act 0.417  depiction 0.369  emotion 0.363  scene 0.344 | noise 0.015 ceiling 0.987
+blue screen of death             (  17 lines) you depiction -> better: act            | girl 0.568  male 0.558  act 0.618  depiction 0.569  emotion 0.573  scene 0.545 | noise 0.008 ceiling 0.934
+molestation                      (  17 lines) you act       -> same                   | girl 0.683  male 0.703  act 0.714  depiction 0.691  emotion 0.694  scene 0.678 | noise 0.008 ceiling 0.784
+gilberta (arknights)             (  17 lines) you girl      -> no difference          | girl 0.535  male 0.526  act 0.564  depiction 0.560  emotion 0.542  scene 0.516 | noise 0.013 ceiling 0.925
+twitching womb                   (  16 lines) you depiction -> no difference          | girl 0.667  male 0.653  act 0.691  depiction 0.684  emotion 0.675  scene 0.665 | noise 0.005 ceiling 0.615
+headpat                          (  16 lines) you act       -> same                   | girl 0.680  male 0.695  act 0.705  depiction 0.705  emotion 0.690  scene 0.680 | noise 0.013 ceiling 0.614
+cheating (relationship)          (  16 lines) you act       -> same                   | girl 0.712  male 0.703  act 0.729  depiction 0.718  emotion 0.706  scene 0.699 | noise 0.006 ceiling 0.864
+seed (zenless zone zero)         (  16 lines) you girl      -> no difference          | girl 0.671  male 0.667  act 0.676  depiction 0.677  emotion 0.678  scene 0.671 | noise 0.008 ceiling 0.811
+tennis                           (  16 lines) you scene     -> better: depiction      | girl 0.487  male 0.484  act 0.489  depiction 0.496  emotion 0.491  scene 0.471 | noise 0.004 ceiling 0.949
+toilet                           (  16 lines) you scene     -> no difference          | girl 0.662  male 0.659  act 0.692  depiction 0.658  emotion 0.678  scene 0.659 | noise 0.011 ceiling 0.848
+sanpaku                          (  16 lines) you emotion   -> same                   | girl 0.606  male 0.608  act 0.610  depiction 0.610  emotion 0.612  scene 0.602 | noise 0.008 ceiling 0.795
+testicle sucking                 (  15 lines) you act       -> same                   | girl 0.701  male 0.690  act 0.723  depiction 0.713  emotion 0.701  scene 0.691 | noise 0.011 ceiling 0.774
+precum string                    (  15 lines) you depiction -> no difference          | girl 0.586  male 0.600  act 0.631  depiction 0.618  emotion 0.613  scene 0.596 | noise 0.017 ceiling 0.867
+anvil position                   (  14 lines) you act       -> same                   | girl 0.722  male 0.714  act 0.729  depiction 0.722  emotion 0.722  scene 0.713 | noise 0.013 ceiling 0.737
+waguri kaoruko                   (  14 lines) you girl      -> no difference          | girl 0.746  male 0.742  act 0.745  depiction 0.744  emotion 0.747  scene 0.737 | noise 0.009 ceiling 0.634
+finger sucking                   (  14 lines) you act       -> same                   | girl 0.723  male 0.713  act 0.732  depiction 0.727  emotion 0.722  scene 0.708 | noise 0.008 ceiling 0.846
+flaccid                          (  14 lines) you depiction -> better: act            | girl 0.673  male 0.664  act 0.683  depiction 0.658  emotion 0.666  scene 0.656 | noise 0.007 ceiling 0.694
+blurry halo                      (  14 lines) you girl      -> no difference          | girl 0.689  male 0.692  act 0.694  depiction 0.697  emotion 0.695  scene 0.685 | noise 0.012 ceiling 0.873
+hoshino ruby                     (  14 lines) you girl      -> no difference          | girl 0.553  male 0.542  act 0.554  depiction 0.554  emotion 0.548  scene 0.548 | noise 0.013 ceiling 0.901
+maomao (kusuriya no hitorigoto)  (  14 lines) you girl      -> no difference          | girl 0.707  male 0.716  act 0.714  depiction 0.716  emotion 0.723  scene 0.708 | noise 0.007 ceiling 0.832
+pornography production           (  14 lines) you act       -> no difference          | girl 0.636  male 0.633  act 0.631  depiction 0.639  emotion 0.634  scene 0.636 | noise 0.009 ceiling 0.87
+fallen angel                     (  13 lines) you girl      -> no difference          | girl 0.620  male 0.614  act 0.644  depiction 0.620  emotion 0.630  scene 0.614 | noise 0.009 ceiling 0.912
+parent and child                 (  13 lines) you scene     -> better: act            | girl 0.480  male 0.473  act 0.530  depiction 0.493  emotion 0.486  scene 0.474 | noise 0.012 ceiling 0.748
+alcohol carton                   (  13 lines) you scene     -> better: depiction      | girl 0.615  male 0.617  act 0.651  depiction 0.656  emotion 0.608  scene 0.615 | noise 0.010 ceiling 0.829
+fingering from behind            (  13 lines) you act       -> same                   | girl 0.554  male 0.550  act 0.570  depiction 0.560  emotion 0.559  scene 0.558 | noise 0.009 ceiling 0.608
+prostitution                     (  13 lines) you act       -> same                   | girl 0.673  male 0.680  act 0.699  depiction 0.692  emotion 0.696  scene 0.669 | noise 0.014 ceiling 0.71
+face-to-face                     (  13 lines) you emotion   -> no difference          | girl 0.636  male 0.635  act 0.640  depiction 0.646  emotion 0.631  scene 0.636 | noise 0.010 ceiling 0.777
+ranguage                         (  13 lines) you scene     -> no difference          | girl 0.544  male 0.534  act 0.574  depiction 0.564  emotion 0.551  scene 0.549 | noise 0.009 ceiling 0.882
+undressing another               (  13 lines) you act       -> no difference          | girl 0.514  male 0.538  act 0.537  depiction 0.545  emotion 0.529  scene 0.540 | noise 0.017 ceiling 0.876
+cow girl                         (  13 lines) you act       -> same                   | girl 0.663  male 0.662  act 0.682  depiction 0.668  emotion 0.664  scene 0.669 | noise 0.008 ceiling 0.685
+cheek squash                     (  13 lines) you emotion   -> better: act            | girl 0.481  male 0.482  act 0.535  depiction 0.490  emotion 0.478  scene 0.473 | noise 0.011 ceiling 0.776
+pussy press                      (  12 lines) you act       -> same                   | girl 0.717  male 0.719  act 0.734  depiction 0.715  emotion 0.713  scene 0.716 | noise 0.011 ceiling 0.518
+mother and son                   (  12 lines) you scene     -> no difference          | girl 0.529  male 0.516  act 0.531  depiction 0.531  emotion 0.542  scene 0.531 | noise 0.009 ceiling 0.836
+inflation                        (  12 lines) you depiction -> no difference          | girl 0.690  male 0.698  act 0.700  depiction 0.695  emotion 0.687  scene 0.679 | noise 0.010 ceiling 0.615
+gokkun                           (  12 lines) you act       -> same                   | girl 0.579  male 0.590  act 0.613  depiction 0.595  emotion 0.589  scene 0.585 | noise 0.008 ceiling 0.745
+procreate (software)             (  12 lines) you scene     -> no difference          | girl 0.705  male 0.705  act 0.707  depiction 0.708  emotion 0.711  scene 0.695 | noise 0.009 ceiling 0.69
+third eye                        (  12 lines) you girl      -> better: act            | girl 0.476  male 0.477  act 0.553  depiction 0.485  emotion 0.492  scene 0.460 | noise 0.012 ceiling 0.993
+sangvis ferri                    (  11 lines) you girl      -> no difference          | girl 0.655  male 0.638  act 0.659  depiction 0.655  emotion 0.652  scene 0.628 | noise 0.012 ceiling 0.561
+tsukumo matoi (null)             (  11 lines) you girl      -> no difference          | girl 0.516  male 0.514  act 0.532  depiction 0.526  emotion 0.528  scene 0.508 | noise 0.015 ceiling 0.924
+nipple clamps                    (  11 lines) you girl      -> no difference          | girl 0.564  male 0.571  act 0.588  depiction 0.563  emotion 0.564  scene 0.562 | noise 0.010 ceiling 0.7
+ovaries                          (  11 lines) you girl      -> no difference          | girl 0.692  male 0.690  act 0.704  depiction 0.703  emotion 0.691  scene 0.687 | noise 0.008 ceiling 0.779
+inseki                           (  11 lines) you scene     -> better: act            | girl 0.458  male 0.450  act 0.478  depiction 0.447  emotion 0.445  scene 0.439 | noise 0.010 ceiling 0.847
+blue wings                       (  11 lines) you girl      -> no difference          | girl 0.579  male 0.579  act 0.595  depiction 0.593  emotion 0.590  scene 0.582 | noise 0.005 ceiling 0.846
+mind break                       (  11 lines) you scene     -> no difference          | girl 0.656  male 0.666  act 0.669  depiction 0.674  emotion 0.665  scene 0.661 | noise 0.005 ceiling 0.746
+waitress                         (  11 lines) you girl      -> better: act            | girl 0.626  male 0.620  act 0.639  depiction 0.618  emotion 0.619  scene 0.620 | noise 0.003 ceiling 0.527
+assisted exposure                (  11 lines) you girl      -> better: act            | girl 0.536  male 0.544  act 0.575  depiction 0.551  emotion 0.541  scene 0.539 | noise 0.011 ceiling 0.827
+spreader bar                     (  11 lines) you depiction -> no difference          | girl 0.643  male 0.638  act 0.651  depiction 0.651  emotion 0.655  scene 0.639 | noise 0.008 ceiling 0.766
+strangulation mark               (  10 lines) you girl      -> no difference          | girl 0.477  male 0.469  act 0.482  depiction 0.476  emotion 0.484  scene 0.485 | noise 0.010 ceiling 0.93
+sound effects only               (  10 lines) you scene     -> no difference          | girl 0.560  male 0.569  act 0.569  depiction 0.569  emotion 0.570  scene 0.556 | noise 0.009 ceiling 0.844
+profanity                        (  10 lines) you girl      -> no difference          | girl 0.654  male 0.650  act 0.675  depiction 0.665  emotion 0.663  scene 0.656 | noise 0.009 ceiling 0.761
+pushing away                     (  10 lines) you girl      -> better: act            | girl 0.416  male 0.409  act 0.494  depiction 0.410  emotion 0.428  scene 0.402 | noise 0.014 ceiling 0.931
+pushing                          (  10 lines) you girl      -> better: act            | girl 0.420  male 0.414  act 0.488  depiction 0.420  emotion 0.413  scene 0.413 | noise 0.021 ceiling 0.894
+massage                          (  10 lines) you girl      -> no difference          | girl 0.672  male 0.667  act 0.684  depiction 0.687  emotion 0.666  scene 0.673 | noise 0.008 ceiling 0.476
+power bottom                     (  10 lines) you girl      -> no difference          | girl 0.642  male 0.663  act 0.673  depiction 0.643  emotion 0.664  scene 0.655 | noise 0.011 ceiling 0.853
+enveloped                        (  10 lines) you depiction -> better: act            | girl 0.617  male 0.629  act 0.654  depiction 0.614  emotion 0.618  scene 0.607 | noise 0.009 ceiling 0.913
+hitachi magic wand               (  10 lines) you girl      -> no difference          | girl 0.532  male 0.519  act 0.563  depiction 0.544  emotion 0.528  scene 0.533 | noise 0.015 ceiling 0.717
+raccoon girl                     (  10 lines) you girl      -> no difference          | girl 0.622  male 0.617  act 0.636  depiction 0.617  emotion 0.607  scene 0.615 | noise 0.010 ceiling 0.809
+bad end                          (  10 lines) you scene     -> better: act            | girl 0.419  male 0.412  act 0.487  depiction 0.417  emotion 0.435  scene 0.409 | noise 0.018 ceiling 0.865
+bruise on neck                   (  10 lines) you girl      -> no difference          | girl 0.476  male 0.490  act 0.500  depiction 0.507  emotion 0.506  scene 0.474 | noise 0.012 ceiling 0.808
+cervix punching                  (  10 lines) you act       -> same                   | girl 0.659  male 0.649  act 0.676  depiction 0.657  emotion 0.642  scene 0.658 | noise 0.009 ceiling 0.734
+dudou                            (  10 lines) you girl      -> better: act            | girl 0.461  male 0.461  act 0.507  depiction 0.464  emotion 0.464  scene 0.463 | noise 0.004 ceiling 0.974
+adoptive parent and adoptive child (  10 lines) you scene     -> better: act            | girl 0.456  male 0.449  act 0.473  depiction 0.466  emotion 0.441  scene 0.439 | noise 0.009 ceiling 0.869
+kanoko (pattern)                 (  10 lines) you girl      -> no difference          | girl 0.468  male 0.466  act 0.481  depiction 0.482  emotion 0.464  scene 0.461 | noise 0.007 ceiling 0.902
+forced exposure                  (  10 lines) you act       -> same                   | girl 0.510  male 0.496  act 0.544  depiction 0.503  emotion 0.497  scene 0.488 | noise 0.010 ceiling 0.905
+dark persona                     (  10 lines) you girl      -> no difference          | girl 0.626  male 0.613  act 0.645  depiction 0.629  emotion 0.627  scene 0.634 | noise 0.017 ceiling 0.754

@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>선호 실험실</title>
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e3e1dc;
+  --accent: #2f5fd0; --accent-ink: #ffffff; --bad: #b3261e; --good: #1f7a4d; --soft: #efeee9;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151517; --panel: #1f1f22; --ink: #ececef; --muted: #9a9aa2; --line: #333338;
+    --accent: #7ea2ff; --accent-ink: #0d1330; --bad: #ff8a80; --good: #6fd3a0; --soft: #2a2a2e;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.55 "Pretendard", "Malgun Gothic", system-ui, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 0 0 12px; }
+h3 { font-size: 14px; margin: 18px 0 8px; }
+.sub { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 18px; margin-top: 16px; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button { font: inherit; border: 1px solid var(--line); background: var(--soft); color: var(--ink);
+  padding: 7px 14px; border-radius: 7px; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: wait; }
+input[type=text], input[type=number] { font: inherit; padding: 7px 10px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-width: 0; }
+input.path { flex: 1 1 360px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+.card { background: var(--soft); border-radius: 8px; padding: 10px 12px; }
+.card b { display: block; font-size: 19px; }
+.card span { color: var(--muted); font-size: 12px; }
+.note { color: var(--muted); font-size: 13px; margin: 8px 0; }
+.error { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent);
+  border-radius: 7px; padding: 8px 12px; margin-top: 10px; white-space: pre-wrap; }
+.busy { color: var(--muted); margin-top: 10px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.neg { color: var(--bad); } .pos { color: var(--good); }
+.with { color: var(--muted); font-style: italic; font-size: 12px; }
+details { margin-top: 10px; } summary { cursor: pointer; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { background: var(--soft); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; }
+.round { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+.round:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
+code { background: var(--soft); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; overflow-wrap: anywhere; }
+.evidence { display: flex; gap: 8px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+
+/* top bar: always on screen, so a running render can be followed from anywhere on the page */
+.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(6px); border-bottom: 1px solid var(--line); }
+.top-inner { max-width: 1080px; margin: 0 auto; padding: 10px 16px; display: flex; flex-wrap: wrap;
+  gap: 8px 16px; align-items: center; }
+.top h1 { margin: 0; font-size: 18px; }
+.top nav { display: flex; flex-wrap: wrap; gap: 4px; }
+.top nav a { color: var(--muted); text-decoration: none; padding: 4px 10px; border-radius: 6px; font-size: 13px; }
+.top nav a:hover, .top nav a:focus-visible { background: var(--soft); color: var(--ink); }
+.top .live { margin-left: auto; }
+section { scroll-margin-top: 64px; }
+/* On a phone a pinned bar would hold a third of the screen: let it scroll away, one line high. */
+@media (max-width: 640px) {
+  .top { position: static; }
+  .top-inner { gap: 6px 10px; padding: 8px 16px; }
+  .top h1 { font-size: 16px; }
+  .top nav { flex-wrap: nowrap; overflow-x: auto; order: 3; width: 100%; }
+  .top nav a { padding: 4px 8px; white-space: nowrap; }
+  section { scroll-margin-top: 8px; }
+}
+.env { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 10px; }
+.env details { margin: 0; }
+.env .paths { margin-top: 6px; display: grid; gap: 4px; }
+
+/* state of a run */
+.pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 2px 10px;
+  font-size: 12.5px; background: var(--soft); color: var(--muted); white-space: nowrap; }
+.pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.pill.running { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.pill.done { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
+.pill.error { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.pill.paused { color: var(--ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .pill.running::before { animation: pulse 1.6s ease-in-out infinite; }
+}
+@keyframes pulse { 50% { opacity: .3; } }
+.badge { display: inline-block; border: 1px solid var(--line); border-radius: 6px; padding: 0 7px;
+  font-size: 12px; color: var(--ink); white-space: nowrap; }
+.bar { height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; margin-top: 8px; max-width: 520px; }
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.round-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; }
+.round-title { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+button.small { padding: 4px 10px; font-size: 12.5px; }
+details.fold { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-top: 10px; }
+details.fold > summary { color: var(--ink); font-weight: 600; }
+details.fold[open] > summary { margin-bottom: 6px; }
+details.older > summary { color: var(--ink); }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <h1>선호 실험실</h1>
+    <nav aria-label="단계">
+      <a href="#s-stage0">0 충돌 후보</a>
+      <a href="#s-library">1 라이브러리</a>
+      <a href="#s-make">2 새 라운드</a>
+      <a href="#s-rounds">3 라운드</a>
+    </nav>
+    <span class="live" id="live"></span>
+  </div>
+</header>
+<main>
+  <div class="env sub" id="where">불러오는 중…</div>
+
+  <section id="s-stage0">
+    <h2>0. 충돌 후보 찾기 — 이미 그린 그림으로</h2>
+    <div class="note">DB를 디스크와 맞추고, 라이브러리의 모든 그림을 태거로 읽은 뒤, 프롬프트가 요청한 것과 실제로 그려진 것을 비교합니다.
+      렌더는 하지 않습니다. 처음에는 9만 장 기준 1시간 반쯤 걸리고, 다음부터는 새로 생긴 그림만 태깅합니다.
+      창을 닫아도 계속 돌고, 멈췄다 다시 시작하면 이어서 합니다.
+      여기 나오는 것은 결론이 아니라 렌더로 확인할 후보입니다.</div>
+    <div class="row">
+      <button class="primary" id="s0start">시작</button>
+      <button id="s0stop">멈추기</button>
+      <label><input type="checkbox" id="s0samples"> "솔로 아님" 표본 폴더도 만들기 (가장 강한 태그 5개 × 40장)</label>
+    </div>
+    <div id="s0status"></div>
+    <div id="s0out"></div>
+  </section>
+
+  <section id="s-library">
+    <h2>1. 라이브러리 읽기</h2>
+    <div class="note" id="libnote"></div>
+    <div class="row">
+      <button class="primary" id="screen">분석하기</button>
+      <button id="reread">DB 다시 읽기</button>
+    </div>
+    <div class="note">DB 다시 읽기는 새로 뽑고 골라낸 이미지를 반영할 때 누르세요. 1분 정도 걸립니다.</div>
+    <div id="screenOut"></div>
+  </section>
+
+  <section id="s-make">
+    <h2>2. 새 라운드 만들기</h2>
+    <div class="row">
+      <label><input type="radio" name="mode" value="" checked> 직접 고르기</label>
+      <label><input type="radio" name="mode" value="auto"> 자동 — 캐릭터가 둘로 갈리는지 태거가 판정</label>
+      <label><input type="radio" name="mode" value="screen"> 1단계 — 0단계 후보를 렌더로 확인</label>
+    </div>
+    <div class="row">
+      <label>렌더 예산 <input type="number" id="budget" value="2400" min="40" step="16" style="width:100px"></label>
+      <span id="blocksBox" style="display:none">
+        <label>후보 쌍마다 장면 <input type="number" id="blocks" value="3" min="1" max="12" style="width:70px"></label>
+      </span>
+      <span id="sizeBox" style="display:none">
+        <label>가로 <input type="number" id="width" value="1152" min="256" step="64" style="width:80px"></label>
+        <label>세로 <input type="number" id="height" value="896" min="256" step="64" style="width:80px"></label>
+      </span>
+    </div>
+    <div class="row" id="templateBox" style="display:none">
+      <label style="flex:1">기준 워크플로 그림
+        <input type="text" id="template" class="path" placeholder="이 그림에 든 워크플로로 렌더합니다" style="width:100%"></label>
+      <button class="primary" id="make">라운드 만들기</button>
+    </div>
+    <div class="note">품질 블록과 작가 태그는 들어가지 않습니다. 워크플로가 자기 블록을 붙입니다.
+      자동 라운드는 여자 한 명만 있는 장면만 쓰고, 기준 그림의 워크플로에서 TextQueueLine을 비우고 바이패스한 뒤 main prompt에 직접 넣어 ComfyUI 큐에 올립니다. 렌더가 끝나면 태거(WD EVA02-Large v3)가 솔로인지 판정합니다. 가로로 넓을수록 캐릭터가 갈리기 쉬워서 기본값이 가로입니다.</div>
+    <div class="note" id="stage1Note" style="display:none">1단계는 0단계가 추린 후보 쌍마다 장면을 몇 개 고르고, 장면마다 네 장을 그립니다 —
+      둘 다 없음 / A만 / B만 / 둘 다. 네 장은 같은 시드를 쓰므로 그림의 차이는 그 태그뿐입니다.
+      태그를 넣을 때 같은 자리를 차지하던 기존 태그(눈 색에 눈 색, 자세에 자세)는 블록 전체에서 미리 빼므로,
+      누구나 아는 모순이 아니라 숨은 충돌만 남습니다. 렌더 예산은 쌍 수 × 장면 수 × 4로 나뉩니다.</div>
+    <div class="note" id="comfyNote"></div>
+    <div id="makeOut"></div>
+  </section>
+
+  <section id="s-rounds">
+    <h2>3. 라운드</h2>
+    <details><summary>사용법</summary>
+      <div class="note">직접 고르는 라운드: 뽑은 폴더에서 보존할 이미지만 <code>_Keep</code>으로 옮긴 뒤, 그 폴더 경로를 붙여넣고 읽으세요. 1번 라이브러리 읽기는 하지 않아도 됩니다.<br>
+        자동 라운드: 자동 검사 시작을 누르면 끝날 때까지 알아서 돌고, 끝나면 결과 읽기를 누르면 됩니다. 멈췄다 다시 시작하면 남은 것부터 이어서 합니다.<br>
+        스크립트로 만든 실험(솔로 실패·구도 스크리닝·보정 효과 측정): 여기서 렌더만 하고, 결과는 분석 스크립트로 읽습니다.</div>
+    </details>
+    <div id="rounds"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const pct = (x, d = 1) => (x == null || Number.isNaN(x)) ? '–' : (x * 100).toFixed(d);
+const signed = x => (x == null || Number.isNaN(x)) ? '–' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%p';
+const tone = e => e.high < 0 ? 'neg' : e.low > 0 ? 'pos' : '';
+const UNIT_LABEL = { rule: '규칙', pair: '태그 짝', factor: '태그', cross: '충돌', scan: '탐색' };
+const ARM_LABEL = { conflict: '충돌 그대로', resolved: '규칙 적용', neither: '둘 다 없음', onlya: 'A만', onlyb: 'B만', both: '둘 다' };
+// A factor's two cells are the same question asked of the same scene, so they read plainly.
+const FACTOR_ARM = { onlya: '붙였을 때', neither: '뺐을 때' };
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function busy(button, out, message, work) {
+  const buttons = [...document.querySelectorAll('button')];
+  buttons.forEach(b => b.disabled = true);
+  const note = document.createElement('div');
+  note.className = 'busy'; note.textContent = message;
+  out.prepend(note);
+  try { await work(); }
+  catch (e) {
+    const box = document.createElement('div');
+    box.className = 'error'; box.textContent = e.message;
+    out.prepend(box);
+  } finally {
+    note.remove();
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+
+function effectTable(list, limit) {
+  const rows = list.slice(0, limit).map(e => `
+    <tr>
+      <td>${esc(e.label)}${e.travelsWith?.length ? `<div class="with">함께 다니는 태그: ${esc(e.travelsWith.join(', '))}</div>` : ''}</td>
+      <td class="num ${tone(e)}">${signed(e.delta)}</td>
+      <td class="num">[${signed(e.low)}, ${signed(e.high)}]</td>
+      <td class="num">${e.q.toFixed(3)}</td>
+      <td class="num">${e.with[1]}/${e.with[0]} · ${e.without[1]}/${e.without[0]}</td>
+      <td class="num">${e.strata}</td>
+      <td class="num">${pct(e.prevalence)}%</td>
+    </tr>`).join('');
+  return `<div class="scroll"><table>
+    <tr><th>무엇</th><th>보존율 차이</th><th>95% 구간</th><th>q</th><th>보존 (있을 때 · 없을 때)</th><th>계층</th><th>라이브러리 비중</th></tr>
+    ${rows}</table></div>`;
+}
+
+function renderScreen(s) {
+  const m = s.summary;
+  const worst = s.tags.filter(e => e.delta < 0).sort((a, b) => a.delta - b.delta);
+  const best = s.tags.filter(e => e.delta > 0).sort((a, b) => b.delta - a.delta);
+  const rules = [...s.rules].sort((a, b) => a.delta - b.delta);
+  $('screenOut').innerHTML = `
+    <div class="cards">
+      <div class="card"><b>${m.prompts.toLocaleString()}</b><span>프롬프트 (생성 ${m.renders.toLocaleString()})</span></div>
+      <div class="card"><b>${pct(m.kept / m.prompts, 0)}%</b><span>보존작을 낸 프롬프트</span></div>
+      <div class="card"><b>${m.comparablePrompts.toLocaleString()}</b><span>비교 가능한 프롬프트 (계층 ${m.comparableStrata}/${m.strata})</span></div>
+      <div class="card"><b>${m.mixed} / ${m.repeated}</b><span>반복 프롬프트 중 엇갈림 (우연이면 ${m.expected.toFixed(0)})</span></div>
+    </div>
+    <div class="note">라이브러리 기준 시각: ${esc(m.savedAt || '알 수 없음')}. 아래는 모두 관찰값입니다 — 후보를 고르는 데 쓰고, 확정은 라운드로 합니다.</div>
+    <details class="fold" data-key="lib-rules"><summary>충돌 규칙 (${rules.length})</summary>
+    <div class="note">규칙이 발동할 프롬프트와 그렇지 않은 프롬프트의 보존율 차이.</div>
+    ${effectTable(rules, 100)}</details>
+    <details class="fold" data-key="lib-worst"><summary>보존율을 깎는 태그 (상위 ${Math.min(30, worst.length)})</summary>
+    ${effectTable(worst, 30)}</details>
+    <details class="fold" data-key="lib-best"><summary>보존율을 올리는 태그 (상위 ${Math.min(20, best.length)})</summary>${effectTable(best, 20)}</details>
+    <details class="fold" data-key="lib-boiler"><summary>판단에서 뺀 품질 블록 (${s.boilerplate.length}개, 작가 태그는 별도로 항상 제외)</summary>
+      <div class="chips">${s.boilerplate.map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div>
+    </details>
+    ${avoidedBlock(s.avoided)}`;
+}
+
+function avoidedBlock(a) {
+  if (!a || (!a.exact.length && !a.partial.length)) {
+    return '<div class="note">워크숍 필터를 읽지 못했거나, 캐릭터 제거용 이외의 태그가 없습니다.</div>';
+  }
+  return `<details class="fold" data-key="lib-avoid"><summary>라운드에서 빼는 태그 — 워크숍 필터에서 읽음 (태그 ${a.exact.length}개 · 부분일치 ${a.partial.length}개)</summary>
+    <div class="note">필터에 손으로 넣은 항목 중, 캐릭터·외형을 지우는 규칙(사전 분류·외형 그룹)으로는 설명되지 않는 일반 태그입니다. 이 태그가 든 장면은 라운드에 쓰지 않고, 이 태그를 질문으로 삼지도 않습니다. 땋은 머리·뿔처럼 캐릭터 고유 특징이라 넣으신 것도 섞여 있을 수 있습니다 — 어느 쪽이든 라운드에서 빠지는 것은 같습니다.</div>
+    <div class="chips">${a.partial.map(t => `<span class="chip">*${esc(t)}*</span>`).join('')}${a.exact.map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div>
+  </details>`;
+}
+
+function outcomeRows(list) {
+  return list.map(o => `
+    <tr>
+      <td>${esc(o.unit)}</td>
+      <td>${UNIT_LABEL[o.kind] || esc(o.kind)}</td>
+      <td class="num">${o.blocks}</td>
+      <td class="num ${o.high < 0 ? 'neg' : o.low > 0 ? 'pos' : ''}">${signed(o.delta)}</td>
+      <td class="num">[${signed(o.low)}, ${signed(o.high)}]</td>
+      <td class="num">${o.q == null ? '–' : o.q.toFixed(3)}</td>
+      <td>${o.arms.map(([arm, n, k]) => `${(o.kind === 'factor' ? FACTOR_ARM[arm] : null) || ARM_LABEL[arm] || arm} ${k}/${n}`).join(' · ')}</td>
+    </tr>`).join('');
+}
+
+function outcomeBlock(title, note, list) {
+  if (!list.length) return '';
+  return `<h3>${title}</h3><div class="scroll"><table>
+    <tr><th>비교</th><th>종류</th><th>블록</th><th>효과</th><th>95% 구간</th><th>q</th><th>보존 / 렌더</th></tr>
+    ${outcomeRows(list)}</table></div><div class="note">${note}</div>`;
+}
+
+function outcomeTable(list) {
+  const single = list.filter(o => o.kind === 'factor');
+  const paired = list.filter(o => o.kind === 'cross');
+  const scan = list.filter(o => o.kind === 'scan');
+  if (!single.length && !paired.length && !scan.length) {
+    return `<div class="scroll"><table>
+      <tr><th>비교</th><th>종류</th><th>블록</th><th>효과</th><th>95% 구간</th><th>q</th><th>보존 / 렌더</th></tr>
+      ${outcomeRows(list)}</table></div>
+      <div class="note">규칙은 "적용했을 때 보존율이 얼마나 오르나", 태그 짝은 "둘이 같이 있을 때 따로일 때보다 얼마나 더 깎이나"입니다.</div>`;
+  }
+  return outcomeBlock('이 태그를 아무 장면에나 붙였을 때', '라이브러리 장면에 이 태그를 붙였을 때와 안 붙였을 때의 차이입니다. <b>태그 자체가 싫은지를 잰 값이 아닙니다.</b> 장면에 원래 있던 태그와 부딪친 경우가 섞여 있습니다. 예를 들어 옷을 입은 장면에 no panties가 붙거나, 눈을 감은 장면에 heart-shaped pupils가 붙은 경우입니다. q는 한 라운드에서 여러 질문을 한꺼번에 볼 때의 거짓 발견율입니다.', single)
+    + outcomeBlock('둘이 같이 있을 때 더 깎이는가 (물어본 것)', '각자 깎는 몫을 빼고 남는 부분입니다. 음수여야 충돌입니다.', paired)
+    + outcomeBlock('묻지 않은 짝 — 숨은 충돌 찾기', '라운드를 짤 때 질문으로 삼지 않았지만 같은 렌더로 함께 읽은 짝입니다. 위 표와 따로 보정했습니다. <b>여기 나온 것은 결론이 아니라 다음 라운드에서 정식으로 물어볼 후보입니다.</b> 셀이 넷으로 갈리므로 구간이 두 배 넓고, 큰 충돌만 걸립니다.', scan);
+}
+
+const AUTO_STATE = { starting: '시작하는 중', running: '렌더하는 중', stopped: '멈춤', interrupted: '끊김', done: '끝남', error: '오류', 'dry-run': '시험' };
+
+function autoLine(r) {
+  const a = r.auto;
+  if (!a) return '<div class="note">아직 시작하지 않았습니다.</div>';
+  const parts = [`${AUTO_STATE[a.state] || esc(a.state)}`, `${a.done ?? 0} / ${a.total ?? r.prompts}장`];
+  if (a.failed) parts.push(`실패 ${a.failed}`);
+  if (a.device) parts.push(`태거 ${esc(a.device)}`);
+  if (a.eta) parts.push(`남은 시간 약 ${esc(a.eta)}`);
+  // The runner's own closing line says to press "read results", which a script-built round has
+  // no use for; its card says where its results come from instead.
+  const message = r.mode === 'ablation' && a.state === 'done' ? '' : a.message;
+  return `<div class="note">${parts.join(' · ')}${message ? ' — ' + esc(message) : ''}</div>`;
+}
+
+// What kind of round this is, for its badge. Script-built rounds say so in their design file.
+function roundKind(r) {
+  if (r.kind && r.kind.startsWith('solo-')) return `솔로 실패 ${r.kind.slice(5)}차`;
+  const SCREEN = { composition: '구도 스크리닝', framing: '구도 스크리닝', modifier: '보정 효과 측정', addsolo: 'solo 태그 확인', factors: '다인자 스크리닝', deform: '기형 원인 스크리닝', candidates: '후보 태그 확인', view: '뒤태 시점 × 배경' };
+  if (r.kind && SCREEN[r.kind]) return SCREEN[r.kind];
+  if (r.mode === 'ablation') return '스크립트 실험';
+  if (r.mode === 'screen') return '1단계 확인';
+  if (r.mode === 'auto') return '자동 (솔로 판정)';
+  return '직접 고르기';
+}
+
+// One state for the pill: where a run stands, in the words the runner uses.
+function runState(r) {
+  const a = r.auto;
+  if (!a) return { cls: '', text: '시작 전' };
+  const s = a.state;
+  const cls = s === 'running' || s === 'starting' ? 'running' : s === 'done' ? 'done' : s === 'error' || s === 'interrupted' ? 'error' : 'paused';
+  return { cls, text: AUTO_STATE[s] || s };
+}
+
+function progressBar(a, total) {
+  if (!a || !total) return '';
+  const done = Math.min(a.done || 0, total);
+  return `<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}"><i style="width:${(100 * done / total).toFixed(1)}%"></i></div>`;
+}
+
+function roundCard(r) {
+  const auto = r.mode === 'auto' || r.mode === 'screen' || r.mode === 'ablation';
+  const scripted = r.mode === 'ablation';
+  const running = auto && r.auto && (r.auto.state === 'running' || r.auto.state === 'starting');
+  const st = runState(r);
+  const controls = auto ? `
+    <div class="row" style="margin-top:8px">
+      ${running
+        ? `<button data-stop="${esc(r.id)}">멈추기</button>`
+        : r.auto && r.auto.state === 'done' ? '' : `<button class="primary" data-start="${esc(r.id)}">${r.auto && r.auto.done ? '이어서 검사' : '자동 검사 시작'}</button>`}
+      ${scripted ? '' : `<button class="${r.auto && r.auto.state === 'done' ? 'primary' : ''}" data-read="${esc(r.id)}">결과 읽기</button>`}
+    </div>
+    ${autoLine(r)}${progressBar(r.auto, (r.auto && r.auto.total) || r.prompts)}
+    ${scripted && r.auto && r.auto.state === 'done' ? '<div class="note">렌더가 끝났습니다. 결과는 분석 스크립트로 읽습니다.</div>' : ''}` : `
+    <div class="row" style="margin-top:8px">
+      <input type="text" class="path" placeholder="이 라운드를 뽑은 폴더 경로" value="${esc(r.folder || '')}">
+      <button class="primary" data-read="${esc(r.id)}">결과 읽기</button>
+    </div>`;
+  return `
+  <div class="round" data-id="${esc(r.id)}">
+    <div class="round-head">
+      <div class="round-title">
+        <b>${esc(r.createdAt)}</b>
+        <span class="badge">${esc(roundKind(r))}</span>
+        <span class="sub">${auto ? `${r.width}×${r.height} · ` : ''}프롬프트 ${r.prompts.toLocaleString()}개</span>
+      </div>
+      ${auto ? `<span class="pill ${st.cls}">${esc(st.text)}</span>` : ''}
+    </div>
+    ${controls}
+    <div class="out">
+      ${screenTable(r.screen)}
+      ${r.outcomes ? (auto ? '<div class="note"><b>자동 라운드의 "보존"은 태거가 여자 한 명으로 본 그림입니다.</b> 효과가 음수면 그 태그나 짝이 캐릭터를 둘로 가르기 쉽게 만든다는 뜻입니다.</div>' : '') + outcomeTable(r.outcomes) + evidence(r.outcomes) : ''}
+    </div>
+    <details data-key="ask-${esc(r.id)}"><summary>이 라운드가 무엇을 묻는지 · 프롬프트 파일 (고르기 전에는 열지 마세요)</summary>
+      <div class="chips">${r.units.slice(0, 120).map(u => `<span class="chip">${esc(u.unit)} · ${u.blocks}블록 · ${u.prompts}개</span>`).join('')}${r.units.length > 120 ? `<span class="chip">외 ${r.units.length - 120}개</span>` : ''}</div>
+      <div class="row" style="margin-top:8px">
+        <button class="small" data-copy="${esc(r.id)}">trial.txt 복사</button>
+        <a href="/api/rounds/${encodeURIComponent(r.id)}/trial.txt"><button class="small">다운로드</button></a>
+      </div>
+      <div class="sub" style="margin-top:6px">${esc(r.id)} · ${esc(r.dir)}</div>
+    </details>
+  </div>`;
+}
+
+// Keep what the reader opened open across the five-second refresh.
+function openKeys() {
+  return new Set([...document.querySelectorAll('details[data-key][open]')].map(d => d.dataset.key));
+}
+function reopen(keys) {
+  document.querySelectorAll('details[data-key]').forEach(d => { if (keys.has(d.dataset.key)) d.open = true; });
+}
+
+const RECENT = 3;
+
+function renderRounds(rounds) {
+  if (!rounds.length) { $('rounds').innerHTML = '<div class="note">아직 만든 라운드가 없습니다.</div>'; return; }
+  const keep = openKeys();
+  // The recent ones, and any that are running wherever they sit, stay in view.
+  const isRunning = r => r.auto && (r.auto.state === 'running' || r.auto.state === 'starting');
+  const shown = rounds.filter((r, i) => i < RECENT || isRunning(r));
+  const older = rounds.filter(r => !shown.includes(r));
+  $('rounds').innerHTML = shown.map(roundCard).join('')
+    + (older.length ? `<details class="older fold" data-key="older"><summary>이전 라운드 ${older.length}개</summary>${older.map(roundCard).join('')}</details>` : '');
+  reopen(keep);
+  updateLive(rounds);
+  // Keep polling while anything is rendering, so progress moves without reloading.
+  clearTimeout(window.pollTimer);
+  if (rounds.some(r => ['auto', 'screen', 'ablation'].includes(r.mode) && isRunning(r))) {
+    window.pollTimer = setTimeout(() => refresh().catch(() => {}), 5000);
+  }
+}
+
+// The top bar's pill: what is rendering right now, wherever the reader has scrolled to.
+let liveStage0 = null;
+function updateLive(rounds) {
+  const r = (rounds || window.lastRounds || []).find(x => x.auto && (x.auto.state === 'running' || x.auto.state === 'starting'));
+  if (rounds) window.lastRounds = rounds;
+  let html = '';
+  if (r) {
+    const total = r.auto.total || r.prompts;
+    html = `<a href="#s-rounds" style="text-decoration:none"><span class="pill running">${esc(roundKind(r))} · ${(r.auto.done || 0).toLocaleString()} / ${total.toLocaleString()}${r.auto.eta ? ` · 약 ${esc(r.auto.eta)}` : ''}</span></a>`;
+  } else if (liveStage0) {
+    html = `<a href="#s-stage0" style="text-decoration:none"><span class="pill running">0단계 · ${esc(liveStage0)}</span></a>`;
+  } else {
+    html = '<span class="pill">렌더 없음</span>';
+  }
+  $('live').innerHTML = html;
+}
+
+const KIND_LABEL = { cast: '인원 (0단계 쌍)', castTag: '인원 (단독 신호끼리)', suppression: '억제', leakage: '번짐', control: '대조군' };
+
+// A stage 1 round is read block by block: four pictures from one scene and one seed, so a
+// difference between two of them is the tags under test and nothing else.
+function screenTable(rows) {
+  if (!rows || !rows.length) return '';
+  const t = s => esc(String(s).replace(/_/g, ' '));
+  const body = rows.map(r => {
+    const lost = Math.max(r.bLost ?? (r.bAlone - r.bWithA), r.aLost ?? (r.aAlone - r.aWithB));
+    const swallowed = r.bAlone > r.bWithA ? `${t(r.b)}: ${r.bWithA}/${r.blocks} ← ${r.bAlone}/${r.blocks}` : '';
+    const other = r.aAlone > r.aWithB ? `${t(r.a)}: ${r.aWithB}/${r.blocks} ← ${r.aAlone}/${r.blocks}` : '';
+    return `<tr>
+      <td>${t(r.a)} × ${t(r.b)}<div class="with">${esc(KIND_LABEL[r.kind] || r.kind)}${r.note ? ' · ' + esc(r.note) : ''}</div></td>
+      <td class="num">${r.blocks}</td>
+      <td class="num ${lost > 0 ? 'neg' : ''}">${[swallowed, other].filter(Boolean).join('<br>') || '–'}</td>
+      <td class="num ${r.castOnlyTogether ? 'neg' : ''}">${r.cast.join(' · ')}${r.castOnlyTogether ? `<div class="with">둘 다일 때만 ${r.castOnlyTogether}</div>` : ''}</td>
+      <td class="num">${r.leak.join(' · ')}</td>
+    </tr>`;
+  }).join('');
+  return `<h3>1단계 — 후보를 렌더로 확인</h3>
+    <div class="scroll"><table>
+      <tr><th>짝</th><th>블록</th><th>안 그려진 태그 (둘 다일 때 ← 혼자일 때)</th><th>솔로 아님 (없음·A·B·둘)</th><th>색 번짐 (없음·A·B·둘)</th></tr>
+      ${body}</table></div>
+    <div class="note">블록은 네 장이 모두 돌아온 장면의 수입니다. 한 장면에서 네 장이 같은 시드로 그려지므로 두 장의 차이는 그 태그뿐입니다.
+      숫자가 작으니 결론이 아니라 <b>다음 배치에서 더 그릴 짝</b>을 고르는 데 쓰세요. 대조군이 예상대로 나왔는지 먼저 보시면 됩니다.</div>`;
+}
+
+function evidence(outcomes) {
+  const lines = outcomes.filter(o => o.evidence);
+  if (!lines.length) return '';
+  return `<h3>conflicts.rs에 붙일 근거</h3>` + lines.map(o => `
+    <div class="evidence"><code>${esc(o.unit)}</code> <code>${esc(o.evidence)}</code>
+      <button data-text="${esc(o.evidence)}">복사</button>
+      ${o.shipsOff ? '<span class="sub">규칙이 줄인 실패가 15%p 미만 — <code>shipped_off(…)</code>로 감싸 기본 꺼짐으로 두세요</span>' : ''}</div>`).join('');
+}
+
+const STEP_LABEL = { index: 'DB 최신화', export: '프롬프트 분해', tag: '태깅', analyse: '분석', samples: '표본 복사' };
+const REGION = { hair: '머리색', eyes: '눈색' };
+
+async function refreshStage0() {
+  const s = await api('/api/stage0');
+  const a = s.status;
+  const running = a && (a.state === 'running' || a.state === 'starting');
+  $('s0start').textContent = a && (a.state === 'stopped' || a.state === 'interrupted') ? '이어서 시작' : '시작';
+  $('s0start').style.display = running ? 'none' : '';
+  $('s0stop').style.display = running ? '' : 'none';
+  if (!a) {
+    $('s0status').innerHTML = `<div class="note">아직 돌린 적이 없습니다.${s.comfy ? ` 태거는 <code>${esc(s.comfy)}</code>의 것을 씁니다.` : ' ComfyUI 설치 폴더를 찾으려면 1번 라이브러리 읽기를 먼저 해 주세요.'}</div>`;
+  } else {
+    const steps = (a.steps || []).map(k => k === a.step && running ? `<b>${STEP_LABEL[k] || k}</b>` : (STEP_LABEL[k] || k)).join(' → ');
+    const parts = [AUTO_STATE[a.state] || esc(a.state)];
+    if (a.total) parts.push(`${(a.done || 0).toLocaleString()} / ${a.total.toLocaleString()}`);
+    if (a.eta) parts.push(`남은 시간 약 ${esc(a.eta)}`);
+    if (a.started) parts.push(`시작 ${esc(a.started)}`);
+    $('s0status').innerHTML = `<div class="note">${parts.join(' · ')}${a.message ? ' — ' + esc(a.message) : ''}</div>`
+      + (steps ? `<div class="sub">${steps}</div>` : '');
+  }
+  const keep = openKeys();
+  $('s0out').innerHTML = s.result ? stage0Result(s.result) : '';
+  reopen(keep);
+  liveStage0 = running ? [STEP_LABEL[a.step] || a.step, a.total ? `${(a.done || 0).toLocaleString()} / ${a.total.toLocaleString()}` : ''].filter(Boolean).join(' · ') : null;
+  updateLive();
+  clearTimeout(window.stage0Timer);
+  if (running) window.stage0Timer = setTimeout(() => refreshStage0().catch(() => {}), 5000);
+}
+
+function stage0Result(r) {
+  const m = r.summary || {}, c = r.counts || {};
+  const table = (head, rows) => rows.length ? `<div class="scroll"><table><tr>${head.map(x => `<th>${x}</th>`).join('')}</tr>${rows.join('')}</table></div>` : '<div class="note">없음</div>';
+  const t = x => esc(String(x).replace(/_/g, ' '));
+  const q = x => x == null ? '–' : x < 0.001 ? x.toExponential(1) : x.toFixed(3);
+  return `
+    <div class="cards">
+      <div class="card"><b>${(m.pictures || 0).toLocaleString()}</b><span>그림 (프롬프트 ${(m.prompts || 0).toLocaleString()} · 층 ${(m.strata || 0).toLocaleString()})</span></div>
+      <div class="card"><b>${pct(m.cast?.not_solo)}%</b><span>솔로 아님 (여자 한 명만 요청한 ${(m.cast?.pictures || 0).toLocaleString()}장)</span></div>
+      <div class="card"><b>${pct(m.leak_hair?.leaked)}% · ${pct(m.leak_eyes?.leaked)}%</b><span>요청 안 한 색 섞임 (머리 · 눈)</span></div>
+      <div class="card"><b>${(c.unrenderable || 0).toLocaleString()}</b><span>태거로 잴 수 없는 태그</span></div>
+    </div>
+    <div class="note">읽은 시각 ${esc(r.readAt || '')} · 태거 <code>${esc(m.tagger || '')}</code>, 그려졌다고 보는 기준 ${m.seen ?? '–'}.
+      체크포인트·LoRA 조합·캐릭터(50장 이상 반복되는 것만)·해상도가 같은 그림끼리 비교하고, 같은 프롬프트를 여러 번 그린 것은 한 번으로 셉니다.
+      <a href="/api/stage0/stage0.json" target="_blank">전체 결과 (JSON)</a></div>
+
+    <details class="fold" data-key="s0-cast"><summary>인원 붕괴 — 이 태그만 있어도 (상위 ${r.castTags.length} / ${c.castTags})</summary>
+    ${table(['태그', '프롬프트', '초과 붕괴', 'z'], r.castTags.map(x => `<tr><td>${t(x.tag)}</td><td class="num">${x.prompts}</td><td class="num">${x.excess}</td><td class="num">${x.z}</td></tr>`))}</details>
+    <details class="fold" data-key="s0-pairs"><summary>인원 붕괴 — 둘이 만나면 더 (${c.castPairs}쌍)</summary>
+    <div class="note">각 태그가 혼자 올리는 몫을 빼고 남는 부분입니다.</div>
+    ${table(['A', 'B', '프롬프트', '초과 붕괴', 'z', 'q'], r.castPairs.map(x => `<tr><td>${t(x.a)}</td><td>${t(x.b)}</td><td class="num">${x.prompts}</td><td class="num">${x.excess}</td><td class="num">${x.z}</td><td class="num">${q(x.q)}</td></tr>`))}</details>
+    <details class="fold" data-key="s0-supp"><summary>억제 — A가 있으면 B가 안 그려짐 (상위 ${r.suppression.length} / ${c.suppression.toLocaleString()})</summary>
+    <div class="note">B가 그려진 비율을, 같은 조건에서 기대되는 비율과 비교합니다. A가 무엇이든 가리는 폭넓은 효과(아래 표)는 뺐습니다.
+      장소 태그와 simple background처럼 원래 모순인 것, 태거가 관습상 붙이지 않는 것도 섞여 있습니다.</div>
+    ${table(['A', '→ B', '프롬프트', 'B 검출', '기대', 'z', 'q'], r.suppression.map(x => `<tr><td>${t(x.a)}</td><td>${t(x.b)}</td><td class="num">${x.prompts}</td><td class="num">${pct(x.seen, 0)}%</td><td class="num">${pct(x.expected, 0)}%</td><td class="num">${x.z_specific}</td><td class="num">${q(x.q)}</td></tr>`))}</details>
+    <details class="fold" data-key="s0-broad"><summary>무엇이든 가리는 태그 (장면을 복잡하게 만드는 것)</summary>
+      ${table(['태그', '못 그린 태그 수', 'z'], r.broad.map(x => `<tr><td>${t(x.tag)}</td><td class="num">${x.shortfall}</td><td class="num">${x.z}</td></tr>`))}</details>
+    <details class="fold" data-key="s0-leak"><summary>번짐 — 요청 안 한 색이 섞임 (${c.leakage})</summary>
+    ${table(['부위', '태그', '섞여 든 색', '프롬프트', 'z'], r.leakage.map(x => `<tr><td>${REGION[x.region] || x.region}</td><td>${t(x.tag)}</td><td>${x.into.map(t).join(', ')}</td><td class="num">${x.prompts}</td><td class="num">${x.z}</td></tr>`))}</details>
+    <details class="fold" data-key="s0-unrender"><summary>태거로 잴 수 없는 태그 — 요청해도 30% 미만으로만 검출 (많이 쓴 순 ${r.unrenderable.length}개)</summary>
+      <div class="note">모델이 못 그리거나 태거가 못 알아보는 태그입니다. 억제 분석에서 뺐습니다.</div>
+      <div class="chips">${r.unrenderable.map(u => `<span class="chip">${t(u.tag)} ${pct(u.rate, 0)}% · ${u.prompts}</span>`).join('')}</div></details>`;
+}
+
+$('s0start').onclick = e => busy(e.target, $('s0out'), '시작하는 중…', async () => {
+  await api('/api/stage0/start', { samples: $('s0samples').checked });
+  await refreshStage0();
+});
+$('s0stop').onclick = e => busy(e.target, $('s0out'), '멈추는 중…', async () => {
+  await api('/api/stage0/stop', {});
+  setTimeout(() => refreshStage0().catch(() => {}), 1500);
+});
+
+async function refresh() {
+  const s = await api('/api/status');
+  const ok = (found, label) => `<span class="pill ${found ? 'done' : 'error'}">${label} ${found ? '있음' : '없음'}</span>`;
+  $('where').innerHTML = `${ok(s.dbFound, 'DB')}${ok(s.dictFound, '태그 사전')}${s.comfy ? '<span class="pill done">ComfyUI 찾음</span>' : '<span class="pill error">ComfyUI 못 찾음</span>'}
+    <details><summary>경로</summary><div class="paths"><div>DB <code>${esc(s.db)}</code></div><div>작업 폴더 <code>${esc(s.workspace)}</code></div>${s.comfy ? `<div>ComfyUI <code>${esc(s.comfy)}</code></div>` : ''}</div></details>`;
+  $('libnote').textContent = s.library
+    ? `저장된 라이브러리: ${s.library.savedAt || '시각 모름'} · 프롬프트 ${s.library.prompts.toLocaleString()}개`
+    : '아직 읽은 라이브러리가 없습니다. 분석하기를 누르면 DB를 읽습니다.';
+  if (s.template && !$('template').value) $('template').value = s.template;
+  $('comfyNote').innerHTML = s.comfy
+    ? `자동 라운드는 이 ComfyUI로 렌더합니다: <code>${esc(s.comfy)}</code>`
+    : '자동 라운드에 쓸 ComfyUI 설치 폴더를 아직 찾지 못했습니다. 라이브러리를 먼저 읽어 주세요.';
+  if (s.screen) { const keep = openKeys(); renderScreen(s.screen); reopen(keep); }
+  renderRounds(s.rounds);
+}
+
+$('screen').onclick = e => busy(e.target, $('screenOut'), '분석하는 중…', async () => {
+  renderScreen(await api('/api/screen', { reread: false })); await refresh();
+});
+$('reread').onclick = e => busy(e.target, $('screenOut'), 'DB를 다시 읽는 중… (1분 정도)', async () => {
+  renderScreen(await api('/api/screen', { reread: true })); await refresh();
+});
+$('make').onclick = e => busy(e.target, $('makeOut'), '라운드를 만드는 중…', async () => {
+  const mode = document.querySelector('input[name=mode]:checked').value;
+  const r = await api('/api/rounds', {
+    budget: Number($('budget').value) || 2400, mode,
+    width: Number($('width').value) || 1152, height: Number($('height').value) || 896,
+    template: $('template').value, blocks: Number($('blocks').value) || 3,
+  });
+  $('makeOut').innerHTML = `<div class="note">만들었습니다: 프롬프트 ${r.prompts}개. 아래 3번에서 trial.txt를 복사하거나 내려받으세요.</div>`;
+  await refresh();
+});
+
+document.querySelectorAll('input[name=mode]').forEach(x => x.onchange = () => {
+  const mode = document.querySelector('input[name=mode]:checked').value;
+  const auto = mode === 'auto' || mode === 'screen';
+  $('sizeBox').style.display = auto ? '' : 'none';
+  $('templateBox').style.display = auto ? '' : 'none';
+  $('blocksBox').style.display = mode === 'screen' ? '' : 'none';
+  $('stage1Note').style.display = mode === 'screen' ? '' : 'none';
+});
+
+document.addEventListener('click', async e => {
+  const t = e.target;
+  if (t.dataset.start || t.dataset.stop) {
+    const id = t.dataset.start || t.dataset.stop;
+    const out = t.closest('.round').querySelector('.out');
+    await busy(t, out, t.dataset.start ? '시작하는 중…' : '멈추는 중… (큐에 들어간 몇 장은 끝까지 그립니다)', async () => {
+      await api(`/api/rounds/${encodeURIComponent(id)}/auto/${t.dataset.start ? 'start' : 'stop'}`, {});
+      await refresh();
+    });
+    return;
+  }
+  if (t.dataset.copy) {
+    const text = await (await fetch(`/api/rounds/${encodeURIComponent(t.dataset.copy)}/trial.txt`)).text();
+    await navigator.clipboard.writeText(text);
+    t.textContent = '복사했습니다'; setTimeout(() => t.textContent = 'trial.txt 복사', 1500);
+  } else if (t.dataset.text) {
+    await navigator.clipboard.writeText(t.dataset.text);
+    t.textContent = '복사됨'; setTimeout(() => t.textContent = '복사', 1500);
+  } else if (t.dataset.read) {
+    const box = t.closest('.round');
+    const out = box.querySelector('.out');
+    const input = box.querySelector('input.path');
+    const folder = input ? input.value : '';
+    await busy(t, out, '렌더를 읽는 중…', async () => {
+      await api(`/api/rounds/${encodeURIComponent(t.dataset.read)}/read`, { folder });
+      await refresh();
+    });
+  }
+});
+
+refresh().catch(e => { $('where').textContent = e.message; });
+refreshStage0().catch(e => { $('s0status').textContent = e.message; });
+</script>
+</body>
+</html>

@@ -1,11 +1,11 @@
-# The build context is the repository root; only these are needed.
+# The build context is the repository root; only these are needed for nas-feed.
 *
-!src-tauri/src/mobile_server.rs
-!src-tauri/src/mobile_index.html
-!src-tauri/src/metadata.rs
-!src-tauri/src/nsfw.rs
-!src-tauri/src/thumbnails.rs
-!nas-feed/Cargo.toml
-!nas-feed/Cargo.lock
-!nas-feed/build.rs
-!nas-feed/src
+!Cargo.toml
+!Cargo.lock
+!crates/comfy-core
+!crates/comfy-core/**
+!crates/mobile-core
+!crates/mobile-core/**
+!nas-feed
+!nas-feed/**
+nas-feed/target*

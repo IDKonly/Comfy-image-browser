@@ -1,0 +1,4274 @@
+//! Prompt Studio -> `AI Composer` (ex-`v3`) panel & `SharedAiComposerService` ML lifecycle.
+//!
+//! All `prompt_engine::AiComposerService` async operations execute strictly on
+//! [`AppTokioRuntime::spawn_on_tokio`] (`comfyview-tokio`), bridging progress and completion
+//! back to GPUI (`smol`) via `async_channel` + `cx.spawn`. Never invokes Tokio I/O or
+//! `MlWorkerClient` on GPUI's `smol` executor.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use comfy_core::settings::{AiComposerSettings, WorkshopFilter};
+use gpui_kit::assets::IconName as AssetIconName;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, px, rgb, rgba, uniform_list, AnyElement, App, AppContext as _, AsyncApp, ClipboardItem,
+    Context, Entity, Focusable as _, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window,
+};
+use prompt_engine::comfy_http::{ComfySendResult, ComfyStatus};
+use prompt_engine::composer::{
+    resolve_effective_bans, AiComposerService, ComfySendRequest, ComposerConfig,
+    ComposerMonitorSnapshot, ProduceRequest, ProduceResponse, RollbackResult,
+    SortedFolderMarkResult,
+};
+use prompt_engine::v3_monitor::{SupervisorLockStatus, TrainingState};
+use prompt_engine::v3_store::RetrainStatus;
+use prompt_engine::workshop::ops::save_to_file;
+use prompt_engine::ProgressSink;
+use tokio_util::sync::CancellationToken;
+
+use crate::app_state::ToastLevel;
+use crate::startup::CoreServices;
+use crate::theme;
+use crate::tokio_bridge::{spawn_gpui_event_pump, AppTokioRuntime};
+use crate::views::{ActionSink, ShellViewAction};
+use crate::win32_shell;
+
+const SETTINGS_PATCH_DEBOUNCE_MS: u64 = 300;
+const PROMPT_ROW_HEIGHT_PX: f32 = 34.0;
+
+// ---------------------------------------------------------------------------
+// Shared ML Service Holder (Keyed by `python_override`, Clean Tokio Shutdown)
+// ---------------------------------------------------------------------------
+
+/// Thread-safe holder around `(python_override, Arc<AiComposerService>)`.
+///
+/// Lazily constructs [`AiComposerService`] on first use (incurring zero Python startup on cold
+/// app open), transparently swaps instances when `python_override` changes (gracefully shutting
+/// down the previous worker on [`AppTokioRuntime`]), and exposes [`Self::shutdown`] for
+/// `AppTokioRuntime::register_shutdown_hook("ai-composer-ml", ...)`.
+pub struct SharedAiComposerService {
+    base_config: ComposerConfig,
+    inner: Mutex<Option<(String, Arc<AiComposerService>)>>,
+}
+
+impl SharedAiComposerService {
+    /// Construct a lazy service holder rooted at `app_data_dir` with canonical M1.2 defaults
+    /// (`idle_unload_secs = 120s`, `unload_ml_vram_before_comfy = true`, `query_gpu_in_monitor = true`).
+    pub fn new(app_data_dir: PathBuf) -> Self {
+        Self::from_base_config(ComposerConfig {
+            app_data_dir,
+            idle_unload_secs: Some(120.0),
+            unload_ml_vram_before_comfy: true,
+            query_gpu_in_monitor: true,
+            ..Default::default()
+        })
+    }
+
+    /// Construct a lazy service holder from an explicit base [`ComposerConfig`] (useful for tests).
+    pub fn from_base_config(mut base_config: ComposerConfig) -> Self {
+        if base_config.idle_unload_secs.is_none() {
+            base_config.idle_unload_secs = Some(120.0);
+        }
+        Self {
+            base_config,
+            inner: Mutex::new(None),
+        }
+    }
+
+    /// Pre-populate the holder with an existing [`AiComposerService`] (e.g. mock `MlWorkerClient` in tests).
+    pub fn with_service(
+        base_config: ComposerConfig,
+        python_key: impl Into<String>,
+        service: Arc<AiComposerService>,
+    ) -> Self {
+        let key = python_key.into().trim().to_string();
+        Self {
+            base_config,
+            inner: Mutex::new(Some((key, service))),
+        }
+    }
+
+    /// Return the active [`AiComposerService`] for `python_override`, lazily constructing one or
+    /// swapping out any stale instance (shutting down the old worker asynchronously on `tokio_rt`).
+    pub fn get_or_create(
+        &self,
+        python_override: &str,
+        tokio_rt: Option<&AppTokioRuntime>,
+    ) -> Arc<AiComposerService> {
+        let key = python_override.trim().to_string();
+        let (service, old_service) = {
+            let mut guard = self.inner.lock().unwrap();
+            if let Some((existing_key, existing_svc)) = guard.as_ref() {
+                if existing_key == &key {
+                    return Arc::clone(existing_svc);
+                }
+            }
+
+            let mut cfg = self.base_config.clone();
+            cfg.python_override = if key.is_empty() {
+                None
+            } else {
+                Some(key.clone())
+            };
+            let new_svc = Arc::new(AiComposerService::new(cfg));
+            let old = guard
+                .replace((key, Arc::clone(&new_svc)))
+                .map(|(_, svc)| svc);
+            (new_svc, old)
+        };
+
+        if let Some(old_svc) = old_service {
+            if let Some(rt) = tokio_rt {
+                let _ = rt.spawn_on_tokio(async move {
+                    let _ = old_svc.cancel_active_ml().await;
+                    let _ = old_svc.shutdown_ml().await;
+                });
+            }
+        }
+        service
+    }
+
+    /// Return the currently constructed service if any (without triggering lazy construction).
+    pub fn current(&self) -> Option<Arc<AiComposerService>> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|(_, svc)| Arc::clone(svc)))
+    }
+
+    /// Return the active `python_override` key if a service has been constructed.
+    pub fn current_python_key(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|(k, _)| k.clone()))
+    }
+
+    /// Gracefully shut down any active resident ML worker (`AppTokioRuntime` shutdown hook target).
+    pub async fn shutdown(&self) {
+        let active = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+            .map(|(_, svc)| svc);
+        if let Some(svc) = active {
+            let _ = svc.shutdown_ml().await;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Progress Channel Bridge (`prompt_engine::ProgressSink` -> `async_channel`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct ProgressUpdate {
+    pct: f64,
+    stage: String,
+}
+
+/// Non-blocking [`ProgressSink`] forwarding progress events from Tokio ML/HTTP tasks to GPUI.
+#[derive(Clone)]
+struct ChannelProgressSink {
+    tx: async_channel::Sender<ProgressUpdate>,
+}
+
+impl ChannelProgressSink {
+    fn new(tx: async_channel::Sender<ProgressUpdate>) -> Self {
+        Self { tx }
+    }
+}
+
+impl ProgressSink for ChannelProgressSink {
+    fn emit_progress(&self, _event: &str, pct: f64, stage: &str) {
+        let _ = self.tx.try_send(ProgressUpdate {
+            pct,
+            stage: stage.to_string(),
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure Helpers & View Models (Thoroughly Unit Tested)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RightTab {
+    #[default]
+    Prompts,
+    SelfImprove,
+}
+
+impl RightTab {
+    fn index(self) -> usize {
+        match self {
+            RightTab::Prompts => 0,
+            RightTab::SelfImprove => 1,
+        }
+    }
+
+    fn from_index(ix: usize) -> Self {
+        match ix {
+            1 => RightTab::SelfImprove,
+            _ => RightTab::Prompts,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StringSelectOption {
+    pub value: String,
+    pub label: SharedString,
+}
+
+impl SelectItem for StringSelectOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MlStatusSummary {
+    pub ok: bool,
+    pub running: bool,
+    pub busy: bool,
+    pub loaded: Vec<String>,
+    pub in_flight: usize,
+    pub device: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for MlStatusSummary {
+    fn default() -> Self {
+        Self {
+            ok: true,
+            running: false,
+            busy: false,
+            loaded: Vec::new(),
+            in_flight: 0,
+            device: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RetrainGateReport {
+    pub status: String,
+    pub reasons: Vec<String>,
+    pub snapshot_dir: Option<String>,
+    pub dpo_skipped: bool,
+    pub dpo_reason: Option<String>,
+    pub dpo_pref_acc: Option<f64>,
+    pub critic_old_trash_auc: Option<f64>,
+    pub critic_new_trash_auc: Option<f64>,
+    pub qwen_present: bool,
+    pub qwen_old_keep_auc: Option<f64>,
+    pub qwen_new_keep_auc: Option<f64>,
+    pub base_unique_tag_ratio: Option<f64>,
+    pub staged_unique_tag_ratio: Option<f64>,
+    pub base_near_copy_rate: Option<f64>,
+    pub staged_near_copy_rate: Option<f64>,
+}
+
+/// Parse `"WIDTHxHEIGHT"` (`"896x1152"`) into `(Some(width), Some(height))`; `"template"` or
+/// malformed values return `(None, None)`.
+pub fn parse_comfy_size(size: &str) -> (Option<u32>, Option<u32>) {
+    let trimmed = size.trim();
+    let Some((w_raw, h_raw)) = trimmed.split_once('x').or_else(|| trimmed.split_once('X')) else {
+        return (None, None);
+    };
+    match (w_raw.trim().parse::<u32>(), h_raw.trim().parse::<u32>()) {
+        (Ok(w), Ok(h)) if w > 0 && h > 0 => (Some(w), Some(h)),
+        _ => (None, None),
+    }
+}
+
+/// Format active inference device badge (`cuda+qwen3` -> `GPU + Qwen3`, `cuda` -> `GPU`).
+pub fn format_device_badge(device: &str) -> String {
+    match device.trim() {
+        "cuda+qwen3" => "GPU + Qwen3".to_string(),
+        "cuda" => "GPU".to_string(),
+        other => other.to_uppercase(),
+    }
+}
+
+/// Format Thompson Sampling arm statistics (`50.0% (5/10)` or `—`).
+pub fn format_arm_pct(k: u64, n: u64) -> String {
+    if n > 0 {
+        format!("{:.1}% ({k}/{n})", (k as f64 / n as f64) * 100.0)
+    } else {
+        "—".to_string()
+    }
+}
+
+/// Estimate GPU generation duration label matching `V3Panel.tsx`.
+pub fn estimate_generation_label(count: usize) -> String {
+    let est_sec = ((count as f64 * 0.09 + 6.0).round() as usize).max(5);
+    if est_sec < 60 {
+        format!("{est_sec}s")
+    } else {
+        format!("{:.1} min", est_sec as f64 / 60.0)
+    }
+}
+
+/// Resolve live effective ban list using `prompt-engine`'s SSOT (`resolve_effective_bans`),
+/// combining explicit per-run `ban` tags with `workshop.exact_match - workshop.exceptions` when
+/// `use_workshop_filter` is enabled.
+pub fn effective_ban_preview(
+    use_workshop_filter: bool,
+    workshop_filter: &WorkshopFilter,
+    explicit_ban: &str,
+) -> Vec<String> {
+    resolve_effective_bans(use_workshop_filter.then_some(workshop_filter), explicit_ban)
+}
+
+/// Parse resident ML worker `status` JSON into [`MlStatusSummary`].
+pub fn parse_ml_status_summary(val: &serde_json::Value) -> MlStatusSummary {
+    let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let running = val
+        .get("running")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let busy = val.get("busy").and_then(|v| v.as_bool()).unwrap_or(false);
+    let loaded = val
+        .get("loaded")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let in_flight = val
+        .get("in_flight")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(if busy { 1 } else { 0 }) as usize;
+    let device = val
+        .get("device")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let error = val
+        .get("error")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    MlStatusSummary {
+        ok,
+        running,
+        busy,
+        loaded,
+        in_flight,
+        device,
+        error,
+    }
+}
+
+/// Parse `lora_retrain` JSON response into [`RetrainGateReport`].
+pub fn extract_retrain_report(val: &serde_json::Value) -> Option<RetrainGateReport> {
+    let status = val.get("status").and_then(|v| v.as_str())?.to_string();
+    let reasons = val
+        .get("reasons")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let snapshot_dir = val
+        .get("snapshot_dir")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let metrics = val.get("metrics");
+    let dpo = metrics.and_then(|m| m.get("dpo"));
+    let critic = metrics.and_then(|m| m.get("critic"));
+    let qwen = metrics.and_then(|m| m.get("qwen_reranker"));
+    let gate = metrics.and_then(|m| m.get("gate"));
+    let base_sim = gate.and_then(|g| g.get("base_sim"));
+    let staged_sim = gate.and_then(|g| g.get("staged_sim"));
+
+    Some(RetrainGateReport {
+        status,
+        reasons,
+        snapshot_dir,
+        dpo_skipped: dpo
+            .and_then(|d| d.get("skipped"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        dpo_reason: dpo
+            .and_then(|d| d.get("reason"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        dpo_pref_acc: dpo.and_then(|d| d.get("pref_acc")).and_then(|v| v.as_f64()),
+        critic_old_trash_auc: critic
+            .and_then(|c| c.get("old_trash_auc"))
+            .and_then(|v| v.as_f64()),
+        critic_new_trash_auc: critic
+            .and_then(|c| c.get("new_trash_auc"))
+            .and_then(|v| v.as_f64()),
+        qwen_present: qwen.is_some_and(|q| !q.is_null()),
+        qwen_old_keep_auc: qwen
+            .and_then(|q| q.get("old_keep_auc"))
+            .and_then(|v| v.as_f64()),
+        qwen_new_keep_auc: qwen
+            .and_then(|q| q.get("new_keep_auc"))
+            .and_then(|v| v.as_f64()),
+        base_unique_tag_ratio: base_sim
+            .and_then(|s| s.get("unique_tag_ratio"))
+            .and_then(|v| v.as_f64()),
+        staged_unique_tag_ratio: staged_sim
+            .and_then(|s| s.get("unique_tag_ratio"))
+            .and_then(|v| v.as_f64()),
+        base_near_copy_rate: base_sim
+            .and_then(|s| s.get("near_copy_rate"))
+            .and_then(|v| v.as_f64()),
+        staged_near_copy_rate: staged_sim
+            .and_then(|s| s.get("near_copy_rate"))
+            .and_then(|v| v.as_f64()),
+    })
+}
+
+fn format_opt_metric(val: Option<f64>) -> String {
+    match val {
+        Some(v) => format!("{v:.3}"),
+        None => "—".to_string(),
+    }
+}
+
+pub fn format_training_state(state: TrainingState) -> &'static str {
+    match state {
+        TrainingState::Waiting => "Waiting",
+        TrainingState::RunningOrPaused => "Running / Paused",
+        TrainingState::WaitingToPromote => "Waiting to promote",
+        TrainingState::Completed => "Completed",
+        TrainingState::Promoted => "Promoted",
+    }
+}
+
+pub fn format_supervisor_lock(status: SupervisorLockStatus) -> &'static str {
+    match status {
+        SupervisorLockStatus::Missing => "Missing",
+        SupervisorLockStatus::Unlocked => "Unlocked",
+        SupervisorLockStatus::Locked => "Locked",
+        SupervisorLockStatus::Unknown => "Unknown",
+    }
+}
+
+fn comfy_size_options() -> Vec<StringSelectOption> {
+    vec![
+        StringSelectOption {
+            value: "template".to_string(),
+            label: "Template default".into(),
+        },
+        StringSelectOption {
+            value: "896x1152".to_string(),
+            label: "896×1152 (Portrait)".into(),
+        },
+        StringSelectOption {
+            value: "1152x896".to_string(),
+            label: "1152×896 (Landscape)".into(),
+        },
+        StringSelectOption {
+            value: "1024x1024".to_string(),
+            label: "1024×1024 (Square)".into(),
+        },
+    ]
+}
+
+fn retrain_device_options() -> Vec<StringSelectOption> {
+    vec![
+        StringSelectOption {
+            value: "auto".to_string(),
+            label: "auto (GPU when ComfyUI idle)".into(),
+        },
+        StringSelectOption {
+            value: "cpu".to_string(),
+            label: "cpu (safe alongside ComfyUI)".into(),
+        },
+        StringSelectOption {
+            value: "cuda".to_string(),
+            label: "cuda (requires idle GPU)".into(),
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// GPUI `AiComposerController`
+// ---------------------------------------------------------------------------
+
+pub struct AiComposerController {
+    core: Arc<CoreServices>,
+    tokio_rt: Arc<AppTokioRuntime>,
+    shared_service: Arc<SharedAiComposerService>,
+    sink: ActionSink,
+
+    cfg: AiComposerSettings,
+    workshop_filter: WorkshopFilter,
+
+    // Produce / ComfyUI state
+    running: bool,
+    produce_pct: f64,
+    produce_stage: String,
+    active_device: Option<String>,
+    lines: Vec<String>,
+    error: Option<String>,
+
+    sending: bool,
+    comfy_pct: f64,
+    comfy_stage: String,
+    comfy_status: Option<ComfyStatus>,
+    comfy_checking: bool,
+
+    // Resident ML worker state
+    ml_status: MlStatusSummary,
+    ml_checking: bool,
+    ml_unloading: bool,
+    cancelling: bool,
+
+    // Right column / Self-Improve state
+    right_tab: RightTab,
+    retrain_status: Option<RetrainStatus>,
+    monitor_snapshot: Option<ComposerMonitorSnapshot>,
+    status_loading: bool,
+    status_error: Option<String>,
+    retrain_device: String,
+    retraining: bool,
+    rolling_back: bool,
+    retrain_pct: f64,
+    retrain_stage: String,
+    retrain_report: Option<RetrainGateReport>,
+
+    // Monotonic request tokens + CancellationTokens
+    run_token: u64,
+    send_token: u64,
+    retrain_token: u64,
+    comfy_status_token: u64,
+    ml_status_token: u64,
+    monitor_token: u64,
+    produce_cancel: Option<CancellationToken>,
+    send_cancel: Option<CancellationToken>,
+    retrain_cancel: Option<CancellationToken>,
+
+    // Debounced settings persistence
+    settings_patch_seq: u64,
+    _settings_patch_task: Option<Task<()>>,
+
+    // GPUI child states (created ONCE in `new`)
+    count_slider: Entity<SliderState>,
+    pair_share_slider: Entity<SliderState>,
+    explore_slider: Entity<SliderState>,
+    character_input: Entity<InputState>,
+    must_input: Entity<InputState>,
+    ban_input: Entity<InputState>,
+    boost_input: Entity<InputState>,
+    comfy_url_input: Entity<InputState>,
+    comfy_template_input: Entity<InputState>,
+    comfy_subfolder_input: Entity<InputState>,
+    python_input: Entity<InputState>,
+    comfy_size_select: Entity<SelectState<SearchableVec<StringSelectOption>>>,
+    retrain_device_select: Entity<SelectState<SearchableVec<StringSelectOption>>>,
+    prompts_scroll_handle: UniformListScrollHandle,
+
+    _subscriptions: Vec<Subscription>,
+    _produce_progress_task: Option<Task<()>>,
+    _comfy_progress_task: Option<Task<()>>,
+    _retrain_progress_task: Option<Task<()>>,
+}
+
+impl AiComposerController {
+    pub fn new(
+        core: Arc<CoreServices>,
+        tokio_rt: Arc<AppTokioRuntime>,
+        shared_service: Arc<SharedAiComposerService>,
+        sink: ActionSink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = core.settings.get();
+        let mut cfg = settings.ai_composer.clone();
+        cfg.count = cfg.count.clamp(10, 2000);
+        cfg.pair_share = cfg.pair_share.clamp(0.0, 1.0);
+        cfg.explore = cfg.explore.clamp(0.0, 0.4);
+        let workshop_filter = settings.workshop.filter.clone();
+
+        let count_slider = cx.new(|_| {
+            SliderState::new()
+                .min(10.0)
+                .max(2000.0)
+                .step(10.0)
+                .default_value(SliderValue::Single(cfg.count as f32))
+        });
+        let pair_share_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(0.05)
+                .default_value(SliderValue::Single(cfg.pair_share))
+        });
+        let explore_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(0.4)
+                .step(0.05)
+                .default_value(SliderValue::Single(cfg.explore))
+        });
+
+        let character_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("hatsune miku, aqua hair, twintails")
+                .default_value(cfg.character.clone())
+        });
+        let must_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("classroom, school uniform")
+                .default_value(cfg.must.clone())
+        });
+        let ban_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("glasses")
+                .default_value(cfg.ban.clone())
+        });
+        let boost_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("smile, outdoors")
+                .default_value(cfg.boost.clone())
+        });
+        let comfy_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("http://127.0.0.1:8188")
+                .default_value(cfg.comfy_url.clone())
+        });
+        let comfy_template_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("default: week1 workflow")
+                .default_value(cfg.comfy_template.clone())
+        });
+        let comfy_subfolder_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("auto screening/v3auto/{date}")
+                .default_value(cfg.comfy_subfolder.clone())
+        });
+        let python_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("auto: .venv beside tools/, then python")
+                .default_value(cfg.python.clone())
+        });
+
+        let size_opts = comfy_size_options();
+        let initial_size_ix = size_opts
+            .iter()
+            .position(|o| o.value == cfg.comfy_size)
+            .unwrap_or(0);
+        let comfy_size_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(size_opts),
+                Some(IndexPath::new(initial_size_ix)),
+                window,
+                cx,
+            )
+        });
+
+        let retrain_device = "auto".to_string();
+        let retrain_device_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(retrain_device_options()),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+
+        let mut subs = Vec::new();
+        subs.push(
+            cx.subscribe(&count_slider, |this: &mut Self, _, ev: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = ev {
+                    let next = ((val.start() / 10.0).round() as usize * 10).clamp(10, 2000);
+                    if this.cfg.count != next {
+                        this.cfg.count = next;
+                        this.schedule_settings_patch(cx);
+                        cx.notify();
+                    }
+                }
+            }),
+        );
+        subs.push(cx.subscribe(
+            &pair_share_slider,
+            |this: &mut Self, _, ev: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = ev {
+                    let next = (val.start() * 20.0).round() / 20.0;
+                    let clamped = next.clamp(0.0, 1.0);
+                    if (this.cfg.pair_share - clamped).abs() > 1e-4 {
+                        this.cfg.pair_share = clamped;
+                        this.schedule_settings_patch(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &explore_slider,
+            |this: &mut Self, _, ev: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = ev {
+                    let next = (val.start() * 20.0).round() / 20.0;
+                    let clamped = next.clamp(0.0, 0.4);
+                    if (this.cfg.explore - clamped).abs() > 1e-4 {
+                        this.cfg.explore = clamped;
+                        this.schedule_settings_patch(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+
+        subs.push(cx.subscribe_in(
+            &character_input,
+            window,
+            |this: &mut Self, inp, ev: &InputEvent, _, cx| {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.character != val {
+                        this.cfg.character = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &must_input,
+            window,
+            |this: &mut Self, inp, ev: &InputEvent, _, cx| {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.must != val {
+                        this.cfg.must = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ban_input,
+            window,
+            |this: &mut Self, inp, ev: &InputEvent, _, cx| {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.ban != val {
+                        this.cfg.ban = val;
+                        this.schedule_settings_patch(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &boost_input,
+            window,
+            |this: &mut Self, inp, ev: &InputEvent, _, cx| {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.boost != val {
+                        this.cfg.boost = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &comfy_url_input,
+            window,
+            |this: &mut Self, inp, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.comfy_url != val {
+                        this.cfg.comfy_url = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.comfy_url != val {
+                        this.cfg.comfy_url = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                    this.refresh_comfy_status(cx);
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &comfy_template_input,
+            window,
+            |this: &mut Self, inp, ev: &InputEvent, _, cx| {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.comfy_template != val {
+                        this.cfg.comfy_template = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &comfy_subfolder_input,
+            window,
+            |this: &mut Self, inp, ev: &InputEvent, _, cx| {
+                if matches!(
+                    ev,
+                    InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+                ) {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.comfy_subfolder != val {
+                        this.cfg.comfy_subfolder = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &python_input,
+            window,
+            |this: &mut Self, inp, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let val = inp.read(cx).value().to_string();
+                    if this.cfg.python != val {
+                        this.cfg.python = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let val = inp.read(cx).value().to_string();
+                    let trimmed = val.trim().to_string();
+                    let changed = this
+                        .shared_service
+                        .current_python_key()
+                        .is_some_and(|prev| prev != trimmed);
+                    if this.cfg.python != val {
+                        this.cfg.python = val;
+                        this.schedule_settings_patch(cx);
+                    }
+                    if changed {
+                        if this.running || this.sending || this.retraining {
+                            this.cancel_active_run(window, cx);
+                        }
+                        let _ = this
+                            .shared_service
+                            .get_or_create(&this.cfg.python, Some(&this.tokio_rt));
+                        this.refresh_ml_status(cx);
+                    }
+                }
+                _ => {}
+            },
+        ));
+
+        subs.push(cx.subscribe(
+            &comfy_size_select,
+            |this: &mut Self, _, ev: &SelectEvent<SearchableVec<StringSelectOption>>, cx| {
+                let SelectEvent::Confirm(val) = ev;
+                if let Some(next) = val.clone() {
+                    if this.cfg.comfy_size != next {
+                        this.cfg.comfy_size = next;
+                        this.schedule_settings_patch(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &retrain_device_select,
+            |this: &mut Self, _, ev: &SelectEvent<SearchableVec<StringSelectOption>>, cx| {
+                let SelectEvent::Confirm(val) = ev;
+                if let Some(next) = val.clone() {
+                    this.retrain_device = next;
+                    cx.notify();
+                }
+            },
+        ));
+
+        let mut ctrl = Self {
+            core,
+            tokio_rt,
+            shared_service,
+            sink,
+            cfg,
+            workshop_filter,
+            running: false,
+            produce_pct: 0.0,
+            produce_stage: String::new(),
+            active_device: None,
+            lines: Vec::new(),
+            error: None,
+            sending: false,
+            comfy_pct: 0.0,
+            comfy_stage: String::new(),
+            comfy_status: None,
+            comfy_checking: false,
+            ml_status: MlStatusSummary::default(),
+            ml_checking: false,
+            ml_unloading: false,
+            cancelling: false,
+            right_tab: RightTab::Prompts,
+            retrain_status: None,
+            monitor_snapshot: None,
+            status_loading: false,
+            status_error: None,
+            retrain_device,
+            retraining: false,
+            rolling_back: false,
+            retrain_pct: 0.0,
+            retrain_stage: String::new(),
+            retrain_report: None,
+            run_token: 0,
+            send_token: 0,
+            retrain_token: 0,
+            comfy_status_token: 0,
+            ml_status_token: 0,
+            monitor_token: 0,
+            produce_cancel: None,
+            send_cancel: None,
+            retrain_cancel: None,
+            settings_patch_seq: 0,
+            _settings_patch_task: None,
+            count_slider,
+            pair_share_slider,
+            explore_slider,
+            character_input,
+            must_input,
+            ban_input,
+            boost_input,
+            comfy_url_input,
+            comfy_template_input,
+            comfy_subfolder_input,
+            python_input,
+            comfy_size_select,
+            retrain_device_select,
+            prompts_scroll_handle: UniformListScrollHandle::default(),
+            _subscriptions: subs,
+            _produce_progress_task: None,
+            _comfy_progress_task: None,
+            _retrain_progress_task: None,
+        };
+
+        ctrl.refresh_comfy_status(cx);
+        ctrl.refresh_ml_status(cx);
+        ctrl
+    }
+
+    /// Returns `(custom_ime_composing, any_input_focused)` so `ComfyShellApp::custom_input_focus_and_ime`
+    /// protects text inputs from viewer shortcuts.
+    pub fn has_focused_custom_input(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let any_focused = [
+            &self.character_input,
+            &self.must_input,
+            &self.ban_input,
+            &self.boost_input,
+            &self.comfy_url_input,
+            &self.comfy_template_input,
+            &self.comfy_subfolder_input,
+            &self.python_input,
+        ]
+        .iter()
+        .any(|inp| inp.read(cx).focus_handle(cx).is_focused(window));
+        (false, any_focused)
+    }
+
+    /// Handle Escape inside AI Composer before closing the outer `PromptStudio` overlay.
+    pub fn handle_escape(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        // Active alert dialogs (e.g. Rollback confirmation) are closed by GPUI at higher priority
+        // (`window.has_active_dialog(cx)`). No internal sub-modal state needs intercepting here.
+        false
+    }
+
+    /// Re-sync cached Workshop filter rules from [`CoreServices::settings`] when Workshop or
+    /// TagRefiner modifies exclusions.
+    pub fn sync_workshop_filter(&mut self, cx: &mut Context<Self>) {
+        self.workshop_filter = self.core.settings.get().workshop.filter;
+        cx.notify();
+    }
+
+    pub fn workshop_filter(&self) -> &WorkshopFilter {
+        &self.workshop_filter
+    }
+
+    pub fn is_gpu_busy(&self) -> bool {
+        self.running || self.sending || self.ml_unloading || self.retraining || self.cancelling
+    }
+
+    fn current_service(&self) -> Arc<AiComposerService> {
+        self.shared_service
+            .get_or_create(&self.cfg.python, Some(&self.tokio_rt))
+    }
+
+    fn emit_toast(
+        &self,
+        message: impl Into<String>,
+        level: ToastLevel,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        (self.sink)(
+            ShellViewAction::ShowToast {
+                message: message.into(),
+                level,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn schedule_settings_patch(&mut self, cx: &mut Context<Self>) {
+        self.settings_patch_seq = self.settings_patch_seq.wrapping_add(1);
+        let seq = self.settings_patch_seq;
+        let cfg_snapshot = self.cfg.clone();
+        let settings = Arc::clone(&self.core.settings);
+
+        self._settings_patch_task = Some(cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
+            async_cx
+                .background_executor()
+                .timer(Duration::from_millis(SETTINGS_PATCH_DEBOUNCE_MS))
+                .await;
+
+            let still_current = weak
+                .read_with(async_cx, |this, _| this.settings_patch_seq == seq)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+
+            let patch_val = serde_json::json!({ "aiComposer": cfg_snapshot });
+            let _ = async_cx
+                .background_executor()
+                .spawn(async move {
+                    if let Err(err) = settings.patch(patch_val) {
+                        log::warn!("[ai-composer] Failed to patch settings: {err}");
+                    }
+                })
+                .await;
+        }));
+    }
+
+    // -----------------------------------------------------------------------
+    // Async Tokio Operations (ALL `AiComposerService` calls run on `tokio_rt`)
+    // -----------------------------------------------------------------------
+
+    fn refresh_comfy_status(&mut self, cx: &mut Context<Self>) {
+        self.comfy_status_token = self.comfy_status_token.wrapping_add(1);
+        let token = self.comfy_status_token;
+        self.comfy_checking = true;
+        cx.notify();
+
+        let service = self.current_service();
+        let url = self.cfg.comfy_url.clone();
+        let Ok(rx) = self
+            .tokio_rt
+            .spawn_tokio_result(async move { service.comfy_status(&url).await })
+        else {
+            self.comfy_checking = false;
+            return;
+        };
+
+        cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
+            let Ok(res) = rx.recv().await else {
+                return;
+            };
+            let _ = weak.update(async_cx, |this, cx| {
+                if this.comfy_status_token != token {
+                    return;
+                }
+                this.comfy_checking = false;
+                match res {
+                    Ok(st) => this.comfy_status = Some(st),
+                    Err(err) => {
+                        this.comfy_status = Some(ComfyStatus {
+                            reachable: false,
+                            url: this.cfg.comfy_url.clone(),
+                            running: 0,
+                            pending: 0,
+                            default_template_ready: false,
+                            error: Some(err.to_string()),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_ml_status(&mut self, cx: &mut Context<Self>) {
+        self.ml_status_token = self.ml_status_token.wrapping_add(1);
+        let token = self.ml_status_token;
+        self.ml_checking = true;
+        cx.notify();
+
+        // Only query an existing service OR lazily construct without spawning Python:
+        // `AiComposerService::ml_status()` returns immediately if `existing_ml_client()` is `None`.
+        let service = self.current_service();
+        let Ok(rx) = self
+            .tokio_rt
+            .spawn_tokio_result(async move { service.ml_status().await })
+        else {
+            self.ml_checking = false;
+            return;
+        };
+
+        cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
+            let Ok(res) = rx.recv().await else {
+                return;
+            };
+            let _ = weak.update(async_cx, |this, cx| {
+                if this.ml_status_token != token {
+                    return;
+                }
+                this.ml_checking = false;
+                match res {
+                    Ok(val) => this.ml_status = parse_ml_status_summary(&val),
+                    Err(err) => {
+                        this.ml_status.ok = false;
+                        this.ml_status.error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn unload_vram_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_gpu_busy() {
+            return;
+        }
+        self.ml_unloading = true;
+        cx.notify();
+
+        let service = self.current_service();
+        let Ok(rx) = self
+            .tokio_rt
+            .spawn_tokio_result(async move { service.unload_vram().await })
+        else {
+            self.ml_unloading = false;
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            return;
+        };
+
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.ml_unloading = false;
+                    match res {
+                        Ok(Ok(_)) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: "Unloaded resident ML VRAM".to_string(),
+                                    level: ToastLevel::Success,
+                                },
+                                window,
+                                cx,
+                            );
+                            this.refresh_ml_status(cx);
+                        }
+                        Ok(Err(err)) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: format!("Unload VRAM failed: {err}"),
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(_) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: "Unload VRAM task closed".to_string(),
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn cancel_active_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancelling {
+            return;
+        }
+        if let Some(tok) = self.produce_cancel.take() {
+            tok.cancel();
+        }
+        if let Some(tok) = self.send_cancel.take() {
+            tok.cancel();
+        }
+        if let Some(tok) = self.retrain_cancel.take() {
+            tok.cancel();
+        }
+
+        self.run_token = self.run_token.wrapping_add(1);
+        self.send_token = self.send_token.wrapping_add(1);
+        self.retrain_token = self.retrain_token.wrapping_add(1);
+
+        self.running = false;
+        self.sending = false;
+        self.retraining = false;
+        self.produce_pct = 0.0;
+        self.produce_stage.clear();
+        self.comfy_pct = 0.0;
+        self.comfy_stage.clear();
+        self.retrain_pct = 0.0;
+        self.retrain_stage.clear();
+        self._produce_progress_task = None;
+        self._comfy_progress_task = None;
+        self._retrain_progress_task = None;
+
+        if let Some(svc) = self.shared_service.current() {
+            self.cancelling = true;
+            let Ok(rx) = self
+                .tokio_rt
+                .spawn_tokio_result(async move { svc.cancel_active_ml().await })
+            else {
+                self.cancelling = false;
+                self.emit_toast("Cancelled", ToastLevel::Info, window, cx);
+                cx.notify();
+                return;
+            };
+            cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
+                let _ = rx.recv().await;
+                let _ = weak.update(async_cx, |this, cx| {
+                    this.cancelling = false;
+                    this.refresh_ml_status(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        self.emit_toast("Cancelled", ToastLevel::Info, window, cx);
+        cx.notify();
+    }
+
+    fn run_produce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_gpu_busy() {
+            return;
+        }
+        self.sync_workshop_filter(cx);
+        self.run_token = self.run_token.wrapping_add(1);
+        let token = self.run_token;
+        let cancel = CancellationToken::new();
+        self.produce_cancel = Some(cancel.clone());
+        self.running = true;
+        self.produce_pct = 0.0;
+        self.produce_stage = "Initializing…".to_string();
+        self.active_device = None;
+        self.error = None;
+        cx.notify();
+
+        let (prog_tx, prog_rx) = self.tokio_rt.bridge_stream::<ProgressUpdate>(64);
+        let pump = spawn_gpui_event_pump(prog_rx, &cx.entity(), cx, move |upd, this, cx| {
+            if this.run_token == token && this.running {
+                this.produce_pct = upd.pct.clamp(0.0, 100.0);
+                if !upd.stage.trim().is_empty() {
+                    this.produce_stage = upd.stage;
+                }
+                cx.notify();
+            }
+        });
+        self._produce_progress_task = Some(pump);
+
+        let req = ProduceRequest {
+            count: self.cfg.count.clamp(10, 2000),
+            pair_share: self.cfg.pair_share as f64,
+            explore: self.cfg.explore as f64,
+            anti_near: self.cfg.anti_near,
+            character: self.cfg.character.clone(),
+            must: self.cfg.must.clone(),
+            ban: self.cfg.ban.clone(),
+            boost: self.cfg.boost.clone(),
+            workshop_filter: self
+                .cfg
+                .use_workshop_filter
+                .then(|| self.workshop_filter.clone()),
+            device: None,
+            seed: None,
+            no_ledger: None,
+        };
+
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            let sink = ChannelProgressSink::new(prog_tx);
+            service.produce(req, Some(&sink), cancel).await
+        }) else {
+            self.running = false;
+            self.produce_cancel = None;
+            self.error = Some("Tokio runtime unavailable".to_string());
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.run_token != token {
+                        return;
+                    }
+                    this.running = false;
+                    this.produce_cancel = None;
+                    this.produce_pct = 0.0;
+                    this.produce_stage.clear();
+
+                    match recv_res {
+                        Ok(Ok(ProduceResponse {
+                            prompts, device, ..
+                        })) => {
+                            let n = prompts.len();
+                            this.lines = prompts.clone();
+                            if !device.trim().is_empty() {
+                                this.active_device = Some(device);
+                            }
+                            this.right_tab = RightTab::Prompts;
+                            this.refresh_ml_status(cx);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: format!("Generated {n} prompt(s)"),
+                                    level: ToastLevel::Success,
+                                },
+                                window,
+                                cx,
+                            );
+                            if this.cfg.auto_send_comfy && !prompts.is_empty() {
+                                this.send_to_comfy(prompts, window, cx);
+                            }
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            let first_line = msg.lines().next().unwrap_or(&msg).to_string();
+                            this.error = Some(msg);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: first_line,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                            this.refresh_ml_status(cx);
+                        }
+                        Err(_) => {
+                            this.error = Some("Generation task aborted unexpectedly".to_string());
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: "Generation task aborted".to_string(),
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn send_to_comfy(
+        &mut self,
+        target_lines: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target_lines.is_empty() || self.is_gpu_busy() {
+            return;
+        }
+        self.send_token = self.send_token.wrapping_add(1);
+        let token = self.send_token;
+        let cancel = CancellationToken::new();
+        self.send_cancel = Some(cancel.clone());
+        self.sending = true;
+        self.comfy_pct = 1.0;
+        self.comfy_stage = "Connecting…".to_string();
+        self.error = None;
+        cx.notify();
+
+        let (prog_tx, prog_rx) = self.tokio_rt.bridge_stream::<ProgressUpdate>(64);
+        let pump = spawn_gpui_event_pump(prog_rx, &cx.entity(), cx, move |upd, this, cx| {
+            if this.send_token == token && this.sending {
+                this.comfy_pct = upd.pct.clamp(0.0, 100.0);
+                if !upd.stage.trim().is_empty() {
+                    this.comfy_stage = upd.stage;
+                }
+                cx.notify();
+            }
+        });
+        self._comfy_progress_task = Some(pump);
+
+        let (width, height) = parse_comfy_size(&self.cfg.comfy_size);
+        let template_trimmed = self.cfg.comfy_template.trim();
+        let template = (!template_trimmed.is_empty()).then(|| PathBuf::from(template_trimmed));
+        let url_trimmed = self.cfg.comfy_url.trim();
+        let url = (!url_trimmed.is_empty()).then(|| url_trimmed.to_string());
+        let sub_trimmed = self.cfg.comfy_subfolder.trim();
+        let subfolder = (!sub_trimmed.is_empty()).then(|| sub_trimmed.to_string());
+
+        let req = ComfySendRequest {
+            prompts: target_lines,
+            url,
+            template,
+            subfolder,
+            width,
+            height,
+            seed_base: None,
+            unload_ml_vram: None,
+        };
+
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            let sink = ChannelProgressSink::new(prog_tx);
+            service.comfy_send(req, Some(&sink), cancel).await
+        }) else {
+            self.sending = false;
+            self.send_cancel = None;
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.send_token != token {
+                        return;
+                    }
+                    this.sending = false;
+                    this.send_cancel = None;
+                    this.comfy_pct = 0.0;
+                    this.comfy_stage.clear();
+
+                    match recv_res {
+                        Ok(Ok(ComfySendResult {
+                            queued,
+                            failed,
+                            total,
+                            subfolder,
+                            errors,
+                            ..
+                        })) => {
+                            if failed > 0 {
+                                let first = errors.first().map(String::as_str).unwrap_or("");
+                                let msg =
+                                    format!("Queued {queued}/{total} in ComfyUI ({failed} failed: {first})");
+                                this.error = Some(msg.clone());
+                                sink(
+                                    ShellViewAction::ShowToast {
+                                        message: msg,
+                                        level: ToastLevel::Error,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                sink(
+                                    ShellViewAction::ShowToast {
+                                        message: format!(
+                                            "Queued {queued}/{total} image(s) in ComfyUI ({subfolder})"
+                                        ),
+                                        level: ToastLevel::Success,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                            this.refresh_comfy_status(cx);
+                            this.refresh_ml_status(cx);
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            let first_line = msg.lines().next().unwrap_or(&msg).to_string();
+                            this.error = Some(msg);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: first_line,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(_) => {
+                            let msg = "ComfyUI send task aborted unexpectedly".to_string();
+                            this.error = Some(msg.clone());
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: msg,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn pick_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fut = win32_shell::open_file_dialog_with_filter(
+            window,
+            "Select ComfyUI Template PNG or API JSON",
+            "ComfyUI PNG / API JSON",
+            &["png", "json"],
+        );
+        let weak = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, async_cx| {
+            let Some(path) = fut.await else {
+                return;
+            };
+            let norm = comfy_core::normalize_path(&path.to_string_lossy());
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.cfg.comfy_template = norm.clone();
+                    this.comfy_template_input
+                        .update(cx, |s, cx| s.set_value(norm, window, cx));
+                    this.schedule_settings_patch(cx);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn save_prompts_to_file(
+        &mut self,
+        content: String,
+        default_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if content.trim().is_empty() {
+            return;
+        }
+        let fut = win32_shell::save_file_dialog_with_filter(
+            window,
+            "Save Generated Prompts",
+            default_name,
+            "Text",
+            &["txt"],
+        );
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |_, async_cx| {
+            let Some(path) = fut.await else {
+                return;
+            };
+            let write_res = async_cx
+                .background_executor()
+                .spawn(async move { save_to_file(&path, &content).map(|()| path) })
+                .await;
+            let _ = async_cx.update(|window, cx| match write_res {
+                Ok(saved_path) => sink(
+                    ShellViewAction::ShowToast {
+                        message: format!("Saved to {}", saved_path.display()),
+                        level: ToastLevel::Success,
+                    },
+                    window,
+                    cx,
+                ),
+                Err(err) => sink(
+                    ShellViewAction::ShowToast {
+                        message: format!("Save failed: {err}"),
+                        level: ToastLevel::Error,
+                    },
+                    window,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_self_improve(&mut self, cx: &mut Context<Self>) {
+        self.monitor_token = self.monitor_token.wrapping_add(1);
+        let token = self.monitor_token;
+        self.status_loading = true;
+        self.status_error = None;
+        cx.notify();
+
+        let service_status = self.current_service();
+        let service_monitor = Arc::clone(&service_status);
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            let (st_res, mon_res) = tokio::join!(
+                service_status.retrain_status(),
+                service_monitor.monitor_snapshot()
+            );
+            (st_res, mon_res)
+        }) else {
+            self.status_loading = false;
+            self.status_error = Some("Tokio runtime unavailable".to_string());
+            cx.notify();
+            return;
+        };
+
+        cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
+            let Ok((st_res, mon_res)) = rx.recv().await else {
+                return;
+            };
+            let _ = weak.update(async_cx, |this, cx| {
+                if this.monitor_token != token {
+                    return;
+                }
+                this.status_loading = false;
+                match st_res {
+                    Ok(st) => this.retrain_status = Some(st),
+                    Err(err) => this.status_error = Some(err.to_string()),
+                }
+                match mon_res {
+                    Ok(mon) => this.monitor_snapshot = Some(mon),
+                    Err(err) => {
+                        if this.status_error.is_none() {
+                            this.status_error = Some(err.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_sorted_folder(
+        &mut self,
+        folder_path: String,
+        next_done: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let service = self.current_service();
+        let folder_req = folder_path.clone();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            service.mark_sorted_folder(&folder_req, next_done).await
+        }) else {
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            return;
+        };
+
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| match recv_res {
+                    Ok(Ok(SortedFolderMarkResult {
+                        path,
+                        done,
+                        n_keep,
+                        n_trash,
+                        n_root,
+                    })) => {
+                        if let Some(st) = &mut this.retrain_status {
+                            for f in &mut st.folders {
+                                if f.path.eq_ignore_ascii_case(&path)
+                                    || f.path.eq_ignore_ascii_case(&folder_path)
+                                {
+                                    f.done = done;
+                                    f.n_keep = n_keep;
+                                    f.n_trash = n_trash;
+                                    f.n_root = n_root;
+                                }
+                            }
+                        }
+                        cx.notify();
+                    }
+                    Ok(Err(err)) => {
+                        let msg = err.to_string();
+                        let first = msg.lines().next().unwrap_or(&msg).to_string();
+                        sink(
+                            ShellViewAction::ShowToast {
+                                message: first,
+                                level: ToastLevel::Error,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(_) => {}
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn run_retrain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_gpu_busy() || self.rolling_back {
+            return;
+        }
+        self.retrain_token = self.retrain_token.wrapping_add(1);
+        let token = self.retrain_token;
+        let cancel = CancellationToken::new();
+        self.retrain_cancel = Some(cancel.clone());
+        self.retraining = true;
+        self.retrain_pct = 1.0;
+        self.retrain_stage = "Starting…".to_string();
+        self.status_error = None;
+        cx.notify();
+
+        let (prog_tx, prog_rx) = self.tokio_rt.bridge_stream::<ProgressUpdate>(64);
+        let pump = spawn_gpui_event_pump(prog_rx, &cx.entity(), cx, move |upd, this, cx| {
+            if this.retrain_token == token && this.retraining {
+                this.retrain_pct = upd.pct.clamp(0.0, 100.0);
+                if !upd.stage.trim().is_empty() {
+                    this.retrain_stage = upd.stage;
+                }
+                cx.notify();
+            }
+        });
+        self._retrain_progress_task = Some(pump);
+
+        let device = self.retrain_device.clone();
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            let sink = ChannelProgressSink::new(prog_tx);
+            service.retrain_run(&device, Some(&sink), cancel).await
+        }) else {
+            self.retraining = false;
+            self.retrain_cancel = None;
+            self.status_error = Some("Tokio runtime unavailable".to_string());
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.retrain_token != token {
+                        return;
+                    }
+                    this.retraining = false;
+                    this.retrain_cancel = None;
+                    this.retrain_pct = 0.0;
+                    this.retrain_stage.clear();
+
+                    match recv_res {
+                        Ok(Ok(val)) => {
+                            let parsed = extract_retrain_report(&val);
+                            let promoted = parsed.as_ref().is_some_and(|r| r.status == "promoted");
+                            this.retrain_report = parsed;
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: if promoted {
+                                        "Retrain passed safety gate and promoted".to_string()
+                                    } else {
+                                        "Retrain rejected by safety gate".to_string()
+                                    },
+                                    level: if promoted {
+                                        ToastLevel::Success
+                                    } else {
+                                        ToastLevel::Error
+                                    },
+                                },
+                                window,
+                                cx,
+                            );
+                            this.refresh_self_improve(cx);
+                            this.refresh_ml_status(cx);
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            let first = msg.lines().next().unwrap_or(&msg).to_string();
+                            this.status_error = Some(msg);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: first,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                            this.refresh_ml_status(cx);
+                        }
+                        Err(_) => {
+                            let msg = "Retrain task aborted unexpectedly".to_string();
+                            this.status_error = Some(msg.clone());
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: msg,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_rollback(
+        &mut self,
+        snapshot_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_gpu_busy() || self.rolling_back {
+            return;
+        }
+        let ctrl = cx.entity().downgrade();
+        let snap_for_desc = snapshot_name.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let ctrl_ok = ctrl.clone();
+            let snap_ok = snapshot_name.clone();
+            alert
+                .confirm()
+                .centered()
+                .width(px(460.))
+                .title("Rollback model snapshot")
+                .description(format!(
+                    "Roll back active models to snapshot \"{snap_for_desc}\"? The current suite will be backed up first."
+                ))
+                .ok_text("Rollback")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .on_ok(move |_, window, cx| {
+                    let _ = ctrl_ok.update(cx, |this, cx| {
+                        this.execute_rollback(snap_ok.clone(), window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn execute_rollback(
+        &mut self,
+        snapshot_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_gpu_busy() || self.rolling_back {
+            return;
+        }
+        self.rolling_back = true;
+        self.status_error = None;
+        cx.notify();
+
+        let service = self.current_service();
+        let Ok(rx) = self
+            .tokio_rt
+            .spawn_tokio_result(async move { service.retrain_rollback(&snapshot_name).await })
+        else {
+            self.rolling_back = false;
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.rolling_back = false;
+                    match recv_res {
+                        Ok(Ok(RollbackResult { restored, .. })) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: format!("Rolled back to {restored}"),
+                                    level: ToastLevel::Success,
+                                },
+                                window,
+                                cx,
+                            );
+                            this.refresh_self_improve(cx);
+                            this.refresh_ml_status(cx);
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            let first = msg.lines().next().unwrap_or(&msg).to_string();
+                            this.status_error = Some(msg);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: first,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(_) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: "Rollback task aborted".to_string(),
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    // -----------------------------------------------------------------------
+    // Rendering
+    // -----------------------------------------------------------------------
+
+    fn render_group_label(text: &'static str) -> AnyElement {
+        div()
+            .pt_2()
+            .pb_0p5()
+            .text_xs()
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(theme::TEXT_MUTED))
+            .child(text)
+            .into_any_element()
+    }
+
+    fn render_left_column(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let est_label = estimate_generation_label(self.cfg.count);
+        let pair_pct = (self.cfg.pair_share * 100.0).round() as i32;
+        let explore_pct = (self.cfg.explore * 100.0).round() as i32;
+        let effective_bans = effective_ban_preview(
+            self.cfg.use_workshop_filter,
+            &self.workshop_filter,
+            &self.cfg.ban,
+        );
+        let show_ban_preview = self.cfg.use_workshop_filter || !self.cfg.ban.trim().is_empty();
+
+        let (comfy_badge_text, comfy_bg, comfy_fg) = match &self.comfy_status {
+            None => (
+                "ComfyUI: Checking…".to_string(),
+                theme::SOLID_BASE,
+                theme::TEXT_SECONDARY,
+            ),
+            Some(st) if st.reachable && (st.running > 0 || st.pending > 0) => (
+                format!("Busy ({} run, {} queue)", st.running, st.pending),
+                theme::TINT_WARN,
+                theme::ACCENT_AMBER_TEXT,
+            ),
+            Some(st) if st.reachable => (
+                "ComfyUI: Ready (idle)".to_string(),
+                theme::TINT_SUCCESS,
+                theme::ACCENT_EMERALD_TEXT,
+            ),
+            Some(_) => (
+                "ComfyUI: Offline".to_string(),
+                theme::SOLID_BASE,
+                theme::TEXT_SECONDARY,
+            ),
+        };
+        let comfy_err = self
+            .comfy_status
+            .as_ref()
+            .filter(|s| !s.reachable)
+            .and_then(|s| s.error.clone());
+
+        let (ml_badge_text, ml_bg, ml_fg) = if self.ml_checking {
+            (
+                "ML: Checking…".to_string(),
+                theme::SOLID_BASE,
+                theme::TEXT_SECONDARY,
+            )
+        } else if !self.ml_status.ok {
+            (
+                "ML: Error".to_string(),
+                theme::TINT_DANGER,
+                theme::ACCENT_RED_TEXT,
+            )
+        } else if !self.ml_status.running {
+            (
+                "ML: Idle (not started)".to_string(),
+                theme::SOLID_BASE,
+                theme::TEXT_SECONDARY,
+            )
+        } else if self.ml_status.busy || self.ml_status.in_flight > 0 {
+            (
+                format!("ML: Busy ({} active)", self.ml_status.in_flight.max(1)),
+                theme::TINT_WARN,
+                theme::ACCENT_AMBER_TEXT,
+            )
+        } else if self.ml_status.loaded.is_empty() {
+            (
+                "ML: Ready (VRAM unloaded)".to_string(),
+                theme::TINT_INFO,
+                theme::ACCENT_BLUE_TEXT,
+            )
+        } else {
+            (
+                format!("ML: Ready ({})", self.ml_status.loaded.join(", ")),
+                theme::TINT_SUCCESS,
+                theme::ACCENT_EMERALD_TEXT,
+            )
+        };
+
+        let active_pct = if self.sending {
+            self.comfy_pct
+        } else {
+            self.produce_pct
+        };
+        let active_stage = if self.sending {
+            self.comfy_stage.clone()
+        } else {
+            self.produce_stage.clone()
+        };
+        let busy = self.is_gpu_busy();
+        let left_job_active = self.running || self.sending;
+        let run_label = if self.cancelling {
+            "Cancelling…".to_string()
+        } else if self.running {
+            match &self.active_device {
+                Some(dev) => format!(
+                    "Generating ({})… {}%",
+                    format_device_badge(dev),
+                    self.produce_pct.round() as i32
+                ),
+                None => format!("Generating… {}%", self.produce_pct.round() as i32),
+            }
+        } else if self.cfg.auto_send_comfy {
+            format!("Generate & Send {}", self.cfg.count)
+        } else {
+            format!("Generate {} prompts", self.cfg.count)
+        };
+
+        let mut scroll_body = div()
+            .id("ai-composer-left-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            // Batch
+            .child(Self::render_group_label("BATCH"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Prompts"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(format!("{}", self.cfg.count)),
+                            ),
+                    )
+                    .child(Slider::new(&self.count_slider))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(format!(
+                                "About {est_label} on GPU (falls back to CPU while ComfyUI renders) — recorded to the prompt ledger."
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Girl + boy"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(format!("{pair_pct}%")),
+                            ),
+                    )
+                    .child(Slider::new(&self.pair_share_slider))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("The rest are one girl alone."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Explore"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(format!("{explore_pct}%")),
+                            ),
+                    )
+                    .child(Slider::new(&self.explore_slider))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Share drawn via Thompson Sampling across exploration arms (explore_ts, explore_novel)."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Avoid near-copies"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("Penalize drafts closely copying past lines (Jaccard ≥ 0.55)."),
+                            ),
+                    )
+                    .child(
+                        Switch::new("ai-composer-anti-near")
+                            .xsmall()
+                            .checked(self.cfg.anti_near)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.cfg.anti_near = *checked;
+                                this.schedule_settings_patch(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // Steer
+            .child(Self::render_group_label("STEER"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Character"),
+                    )
+                    .child(Input::new(&self.character_input).small().cleanable(true))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Fixed step-0 character/appearance (custom names & LoRA triggers preserved)."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Include"),
+                    )
+                    .child(Input::new(&self.must_input).small().cleanable(true))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("In every prompt, placed where the model writes it."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Exclude"),
+                    )
+                    .child(Input::new(&self.ban_input).small().cleanable(true))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Never chosen."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Use Workshop filter bans"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("Also ban Workshop exact matches (minus exceptions)."),
+                            ),
+                    )
+                    .child(
+                        Switch::new("ai-composer-workshop-filter")
+                            .xsmall()
+                            .checked(self.cfg.use_workshop_filter)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.cfg.use_workshop_filter = *checked;
+                                this.sync_workshop_filter(cx);
+                                this.schedule_settings_patch(cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        if show_ban_preview {
+            let preview_str = if effective_bans.is_empty() {
+                "none (rescued by exceptions)".to_string()
+            } else {
+                let shown: Vec<&str> = effective_bans.iter().take(12).map(String::as_str).collect();
+                if effective_bans.len() > 12 {
+                    format!("{}, +{} more", shown.join(", "), effective_bans.len() - 12)
+                } else {
+                    shown.join(", ")
+                }
+            };
+            scroll_body = scroll_body.child(
+                div()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(rgb(theme::SOLID_BASE))
+                    .border_1()
+                    .border_color(rgba(theme::BORDER_SUBTLE))
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!(
+                        "Effective bans ({}): {preview_str}",
+                        effective_bans.len()
+                    )),
+            );
+        }
+
+        scroll_body = scroll_body
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Favour"),
+                    )
+                    .child(Input::new(&self.boost_input).small().cleanable(true))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Made likelier, not forced."),
+                    ),
+            )
+            // ComfyUI
+            .child(Self::render_group_label("COMFYUI"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(comfy_bg))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(rgb(comfy_fg))
+                            .child(comfy_badge_text),
+                    )
+                    .child(
+                        Button::new("ai-composer-refresh-comfy")
+                            .xsmall()
+                            .ghost()
+                            .disabled(self.comfy_checking)
+                            .icon(Icon::new(AssetIconName::RefreshCw))
+                            .tooltip("Refresh ComfyUI status")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_comfy_status(cx);
+                            })),
+                    ),
+            )
+            .when_some(comfy_err, |this, err| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::ACCENT_RED_TEXT))
+                        .child(err),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("ComfyUI URL"),
+                    )
+                    .child(Input::new(&self.comfy_url_input).small()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Template PNG"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.comfy_template_input).small().cleanable(true)))
+                            .child(
+                                Button::new("ai-composer-pick-template")
+                                    .small()
+                                    .ghost()
+                                    .icon(Icon::new(AssetIconName::FolderOpen))
+                                    .tooltip("Browse ComfyUI PNG or API JSON")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pick_template(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Empty uses saved default workflow. Pick any ComfyUI PNG to reuse its workflow."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Output folder"),
+                    )
+                    .child(Input::new(&self.comfy_subfolder_input).small())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Subfolder under ComfyUI/output (supports {date})."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Image size"),
+                    )
+                    .child(Select::new(&self.comfy_size_select).small()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Auto-send after generate"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("Queue all generated prompts into ComfyUI when done."),
+                            ),
+                    )
+                    .child(
+                        Switch::new("ai-composer-auto-send")
+                            .xsmall()
+                            .checked(self.cfg.auto_send_comfy)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.cfg.auto_send_comfy = *checked;
+                                this.schedule_settings_patch(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // Setup & Resident ML Controls
+            .child(Self::render_group_label("SETUP & RESIDENT ML"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Python"),
+                    )
+                    .child(Input::new(&self.python_input).small().cleanable(true))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Interpreter or venv folder with torch & numpy (auto-discovered when empty)."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .pt_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(ml_bg))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(rgb(ml_fg))
+                            .truncate()
+                            .child(ml_badge_text),
+                    )
+                    .child(
+                        Button::new("ai-composer-refresh-ml")
+                            .xsmall()
+                            .ghost()
+                            .disabled(self.ml_checking || self.cancelling)
+                            .icon(Icon::new(AssetIconName::RefreshCw))
+                            .tooltip("Query resident ML worker status")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_ml_status(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ai-composer-unload-vram")
+                            .xsmall()
+                            .secondary()
+                            .disabled(busy)
+                            .icon(Icon::new(AssetIconName::Cpu))
+                            .label(if self.ml_unloading {
+                                "Unloading…"
+                            } else {
+                                "Unload VRAM"
+                            })
+                            .tooltip("Free GPU VRAM held by the resident ML worker")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.unload_vram_clicked(window, cx);
+                            })),
+                    ),
+            )
+            .when_some(self.ml_status.error.clone(), |this, err| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::ACCENT_RED_TEXT))
+                        .child(err),
+                )
+            })
+            .child(Self::render_group_label("HOW A PROMPT IS CHOSEN"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Pure Danbooru base + Multi-LoRA (LoRA_ts, LoRA_keep, LoRA_fail) generates eight drafts guided step-by-step by FailurePreferenceCritic. When ComfyUI is idle, Anima's Qwen3-0.6B reranker scores candidates for keep affinity."),
+            );
+
+        let footer = div()
+            .p_2p5()
+            .border_t_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .bg(rgb(theme::SOLID_PANEL))
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .when(left_job_active, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(Progress::new("ai-composer-progress").value(active_pct as f32))
+                        .when(!active_stage.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(active_stage.clone()),
+                            )
+                        }),
+                )
+            })
+            .when(!left_job_active && self.error.is_some(), |this| {
+                this.child(
+                    div()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(theme::TINT_DANGER))
+                        .border_1()
+                        .border_color(rgba(theme::BORDER_DEFAULT))
+                        .text_xs()
+                        .text_color(rgb(theme::ACCENT_RED_TEXT))
+                        .child(self.error.clone().unwrap_or_default()),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Button::new("ai-composer-generate")
+                                .small()
+                                .primary()
+                                .w_full()
+                                .disabled(busy)
+                                .icon(Icon::new(AssetIconName::WandSparkles))
+                                .label(run_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.run_produce(window, cx);
+                                })),
+                        ),
+                    )
+                    .when(left_job_active, |this| {
+                        this.child(
+                            Button::new("ai-composer-cancel")
+                                .small()
+                                .danger()
+                                .disabled(self.cancelling)
+                                .label("Cancel")
+                                .tooltip("Cancel immediately (terminates Win32 Job Object)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_active_run(window, cx);
+                                })),
+                        )
+                    }),
+            );
+
+        div()
+            .w(px(360.))
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
+            .border_r_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .bg(rgb(theme::SOLID_BASE))
+            .flex()
+            .flex_col()
+            .child(scroll_body)
+            .child(footer)
+            .into_any_element()
+    }
+
+    fn render_prompts_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.lines.is_empty() {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p_4()
+                .text_xs()
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child("No prompts yet — Generate makes a batch")
+                .into_any_element();
+        }
+
+        let count = self.lines.len();
+        let list = uniform_list(
+            "ai-composer-prompts-list",
+            count,
+            cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                let disabled_send = this.is_gpu_busy();
+                let mut rows = Vec::with_capacity(range.len());
+                for ix in range {
+                    let Some(prompt) = this.lines.get(ix).cloned() else {
+                        continue;
+                    };
+                    let prompt_send = prompt.clone();
+                    let prompt_copy = prompt.clone();
+                    let prompt_save = prompt.clone();
+                    rows.push(
+                        div()
+                            .id(("ai-prompt-row", ix))
+                            .w_full()
+                            .h(px(PROMPT_ROW_HEIGHT_PX))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded_sm()
+                            .hover(|s| s.bg(rgb(theme::SOLID_ELEMENT)))
+                            .child(
+                                div()
+                                    .w(px(36.))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!("#{}", ix + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .truncate()
+                                    .child(prompt),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new(("ai-prompt-send", ix))
+                                            .xsmall()
+                                            .ghost()
+                                            .disabled(disabled_send)
+                                            .icon(Icon::new(AssetIconName::Send))
+                                            .tooltip("Send this prompt to ComfyUI")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.send_to_comfy(
+                                                    vec![prompt_send.clone()],
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("ai-prompt-copy", ix))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(Icon::new(AssetIconName::Copy))
+                                            .tooltip("Copy prompt")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    prompt_copy.clone(),
+                                                ));
+                                                this.emit_toast(
+                                                    format!("Copied prompt #{}", ix + 1),
+                                                    ToastLevel::Success,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("ai-prompt-save", ix))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(Icon::new(AssetIconName::Save))
+                                            .tooltip("Save prompt to .txt")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.save_prompts_to_file(
+                                                    prompt_save.clone(),
+                                                    &format!("v3_prompt_{}.txt", ix + 1),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    );
+                }
+                rows
+            }),
+        )
+        .track_scroll(&self.prompts_scroll_handle)
+        .size_full();
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p_1p5()
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_self_improve_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut col = div()
+            .id("ai-composer-improve-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3();
+
+        if let Some(err) = &self.status_error {
+            col = col.child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(theme::TINT_DANGER))
+                    .border_1()
+                    .border_color(rgba(theme::BORDER_DEFAULT))
+                    .text_xs()
+                    .text_color(rgb(theme::ACCENT_RED_TEXT))
+                    .child(err.clone()),
+            );
+        }
+
+        // 1. Active Multi-LoRA Suite & Policy
+        let trained_at = self
+            .retrain_status
+            .as_ref()
+            .and_then(|s| s.active_model.at.clone())
+            .map(|at| format!("Trained {at}"))
+            .unwrap_or_else(|| "Not loaded".to_string());
+
+        let mut suite_card = div()
+            .p_2p5()
+            .rounded_md()
+            .bg(rgb(theme::SOLID_CARD))
+            .border_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("ACTIVE MULTI-LORA SUITE"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child(trained_at),
+                    ),
+            );
+
+        if let Some(st) = &self.retrain_status {
+            let ex = &st.policy.exploit;
+            let ex_stat = st.policy.arm_stats.get("exploit");
+            let mut arms_row = div().flex().flex_wrap().gap_1p5().child(
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(rgb(theme::SOLID_BASE))
+                    .border_1()
+                    .border_color(rgba(theme::BORDER_SUBTLE))
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(format!(
+                        "exploit (TS {:.2} / Keep {:.2}): {}",
+                        ex.w_ts,
+                        ex.w_keep,
+                        format_arm_pct(
+                            ex_stat.map(|a| a.k).unwrap_or(0),
+                            ex_stat.map(|a| a.n).unwrap_or(0)
+                        )
+                    )),
+            );
+
+            for (name, weights) in &st.policy.explore_arms {
+                let stat = st.policy.arm_stats.get(name);
+                arms_row = arms_row.child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(rgb(theme::SOLID_BASE))
+                        .border_1()
+                        .border_color(rgba(theme::BORDER_SUBTLE))
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(format!(
+                            "{name} (novel {:.1}): {}",
+                            weights.novel_bonus,
+                            format_arm_pct(
+                                stat.map(|a| a.k).unwrap_or(0),
+                                stat.map(|a| a.n).unwrap_or(0)
+                            )
+                        )),
+                );
+            }
+            suite_card = suite_card.child(arms_row);
+        }
+        col = col.child(suite_card);
+
+        // 2. Live Monitor (`monitor_snapshot()`)
+        let mut monitor_card = div()
+            .p_2p5()
+            .rounded_md()
+            .bg(rgb(theme::SOLID_CARD))
+            .border_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("LIVE MONITOR"),
+                    )
+                    .when_some(self.monitor_snapshot.as_ref(), |d, mon| {
+                        let lock_label = format_supervisor_lock(mon.supervisor_lock);
+                        let (lock_bg, lock_fg) = match mon.supervisor_lock {
+                            SupervisorLockStatus::Locked => {
+                                (theme::TINT_WARN, theme::ACCENT_AMBER_TEXT)
+                            }
+                            SupervisorLockStatus::Unlocked => {
+                                (theme::TINT_SUCCESS, theme::ACCENT_EMERALD_TEXT)
+                            }
+                            _ => (theme::SOLID_BASE, theme::TEXT_SECONDARY),
+                        };
+                        d.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(rgb(lock_bg))
+                                .text_xs()
+                                .text_color(rgb(lock_fg))
+                                .child(format!("Supervisor: {lock_label}")),
+                        )
+                    }),
+            );
+
+        if let Some(mon) = &self.monitor_snapshot {
+            monitor_card = monitor_card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!(
+                        "Jobs — pending: {} | running: {} | done: {} | failed: {} (total {})",
+                        mon.jobs.pending,
+                        mon.jobs.running,
+                        mon.jobs.done,
+                        mon.jobs.failed,
+                        mon.jobs.total
+                    ))
+                    .when_some(mon.gpu.as_ref(), |d, gpu| {
+                        d.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(rgb(theme::TINT_INFO))
+                                .text_color(rgb(theme::ACCENT_BLUE_TEXT))
+                                .child(format!(
+                                    "GPU: {} / {} MB ({}% util)",
+                                    gpu.memory_used_mb, gpu.memory_total_mb, gpu.utilization_pct
+                                )),
+                        )
+                    }),
+            );
+
+            if let Some(latest_log) = mon.logs.last() {
+                let log_detail = match &latest_log.latest {
+                    Some(ep) => format!(
+                        "{}: {} — epoch {}{} ({}) train {:.3} / held {:.3} (ppl {})",
+                        latest_log.file_name,
+                        format_training_state(latest_log.state),
+                        ep.epoch,
+                        if ep.pretraining { " pretrain" } else { "" },
+                        ep.device.as_deref().unwrap_or("?"),
+                        ep.train_loss,
+                        ep.held_out_loss,
+                        ep.perplexity
+                    ),
+                    None => format!(
+                        "{}: {}",
+                        latest_log.file_name,
+                        format_training_state(latest_log.state)
+                    ),
+                };
+                monitor_card = monitor_card.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(log_detail),
+                );
+            }
+        } else {
+            monitor_card =
+                monitor_card.child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
+                    if self.status_loading {
+                        "Collecting monitor snapshot…"
+                    } else {
+                        "No monitor snapshot yet."
+                    },
+                ));
+        }
+        col = col.child(monitor_card);
+
+        // 3. Sorted Folders Checklist
+        let mut folders_section = div().flex().flex_col().gap_1p5().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("SORTED FOLDERS (KEEP / PASS / TRASH)"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("Central _Keep & tag screening always auto-included"),
+                ),
+        );
+
+        let mut folders_list = div()
+            .id("ai-composer-sorted-folders")
+            .max_h(px(210.))
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col()
+            .gap_1();
+
+        match self.retrain_status.as_ref().map(|s| &s.folders) {
+            Some(folders) if !folders.is_empty() => {
+                for (ix, f) in folders.iter().enumerate() {
+                    let path = f.path.clone();
+                    let next_done = !f.done;
+                    folders_list = folders_list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(rgb(theme::SOLID_CARD))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Checkbox::new(("ai-folder-check", ix))
+                                        .xsmall()
+                                        .checked(f.done)
+                                        .label(f.label.clone())
+                                        .on_change(cx.listener(move |this, _, window, cx| {
+                                            this.toggle_sorted_folder(
+                                                path.clone(),
+                                                next_done,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!(
+                                        "K:{} | T:{} | Pass:{}",
+                                        f.n_keep, f.n_trash, f.n_root
+                                    )),
+                            ),
+                    );
+                }
+            }
+            _ => {
+                folders_list =
+                    folders_list.child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
+                        if self.status_loading {
+                            "Scanning output folders…"
+                        } else {
+                            "No sorted candidate folders found."
+                        },
+                    ));
+            }
+        }
+        folders_section = folders_section.child(folders_list);
+        col = col.child(folders_section);
+
+        // 4. Retrain & Verify + Live Progress
+        let retrain_btn_label = if self.retraining {
+            format!("Retraining {}%", self.retrain_pct.round() as i32)
+        } else {
+            "Retrain & Verify".to_string()
+        };
+        let retrain_card = div()
+            .p_2p5()
+            .rounded_md()
+            .bg(rgb(theme::SOLID_CARD))
+            .border_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Device"),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Select::new(&self.retrain_device_select)
+                                .small()
+                                .disabled(self.is_gpu_busy()),
+                        ),
+                    )
+                    .child(
+                        Button::new("ai-composer-retrain-run")
+                            .small()
+                            .primary()
+                            .disabled(self.is_gpu_busy() || self.rolling_back)
+                            .icon(Icon::new(AssetIconName::Sparkles))
+                            .label(retrain_btn_label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_retrain(window, cx);
+                            })),
+                    )
+                    .when(self.retraining, |this| {
+                        this.child(
+                            Button::new("ai-composer-retrain-cancel")
+                                .small()
+                                .danger()
+                                .disabled(self.cancelling)
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_active_run(window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .when(self.retraining, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            Progress::new("ai-composer-retrain-progress")
+                                .value(self.retrain_pct as f32),
+                        )
+                        .when(!self.retrain_stage.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(self.retrain_stage.clone()),
+                            )
+                        }),
+                )
+            });
+        col = col.child(retrain_card);
+
+        // 5. Offline Safety Gate Report
+        if let Some(rep) = &self.retrain_report {
+            let promoted = rep.status == "promoted";
+            let dpo_text = if rep.dpo_skipped {
+                format!(
+                    "DPO pref acc: skipped ({})",
+                    rep.dpo_reason.as_deref().unwrap_or("")
+                )
+            } else {
+                format!("DPO pref acc: {}", format_opt_metric(rep.dpo_pref_acc))
+            };
+            let mut report_card = div()
+                .p_2p5()
+                .rounded_md()
+                .bg(rgb(theme::SOLID_CARD))
+                .border_1()
+                .border_color(rgba(theme::BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child("OFFLINE SAFETY GATE"),
+                        )
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(rgb(if promoted {
+                                    theme::TINT_SUCCESS
+                                } else {
+                                    theme::TINT_DANGER
+                                }))
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(if promoted {
+                                    theme::ACCENT_EMERALD_TEXT
+                                } else {
+                                    theme::ACCENT_RED_TEXT
+                                }))
+                                .child(rep.status.to_uppercase()),
+                        ),
+                );
+
+            if !rep.reasons.is_empty() {
+                report_card = report_card.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::ACCENT_RED_TEXT))
+                        .child(format!("Blocked: {}", rep.reasons.join("; "))),
+                );
+            }
+
+            report_card = report_card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(dpo_text)
+                    .child(format!(
+                        "Critic Trash AUC: {} → {}",
+                        format_opt_metric(rep.critic_old_trash_auc),
+                        format_opt_metric(rep.critic_new_trash_auc)
+                    ))
+                    .child(format!(
+                        "Sim diversity: {} → {}",
+                        format_opt_metric(rep.base_unique_tag_ratio),
+                        format_opt_metric(rep.staged_unique_tag_ratio)
+                    ))
+                    .child(format!(
+                        "Near-copy rate: {} → {}",
+                        format_opt_metric(rep.base_near_copy_rate),
+                        format_opt_metric(rep.staged_near_copy_rate)
+                    ))
+                    .when(rep.qwen_present, |d| {
+                        d.child(format!(
+                            "Qwen3 Keep AUC: {} → {}",
+                            format_opt_metric(rep.qwen_old_keep_auc),
+                            format_opt_metric(rep.qwen_new_keep_auc)
+                        ))
+                    }),
+            );
+            col = col.child(report_card);
+        }
+
+        // 6. Snapshots & Rollback
+        let mut snaps_section = div().flex().flex_col().gap_1p5().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child("SNAPSHOTS & ROLLBACK"),
+        );
+
+        match self.retrain_status.as_ref().map(|s| &s.snapshots) {
+            Some(snaps) if !snaps.is_empty() => {
+                for (ix, s) in snaps.iter().enumerate() {
+                    let kind_label = if s.has_reranker {
+                        "(suite + critic + qwen3)"
+                    } else if s.has_critic {
+                        "(suite + critic)"
+                    } else {
+                        "(suite)"
+                    };
+                    let snap_name = s.name.clone();
+                    snaps_section = snaps_section.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(rgb(theme::SOLID_CARD))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child(format!("{} {kind_label}", s.name)),
+                            )
+                            .child(
+                                Button::new(("ai-composer-rollback", ix))
+                                    .xsmall()
+                                    .ghost()
+                                    .disabled(self.is_gpu_busy() || self.rolling_back)
+                                    .icon(Icon::new(AssetIconName::RotateCcw))
+                                    .label("Rollback")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.confirm_rollback(snap_name.clone(), window, cx);
+                                    })),
+                            ),
+                    );
+                }
+            }
+            _ => {
+                snaps_section = snaps_section.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("No backup snapshots yet."),
+                );
+            }
+        }
+        col = col.child(snaps_section);
+
+        col.into_any_element()
+    }
+}
+
+impl Render for AiComposerController {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let prompt_count = self.lines.len();
+        let right_tab = self.right_tab;
+        let busy = self.is_gpu_busy();
+
+        let tab_bar = TabBar::new("ai-composer-right-tabs")
+            .segmented()
+            .small()
+            .selected_index(right_tab.index())
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                let next = RightTab::from_index(*ix);
+                this.right_tab = next;
+                if next == RightTab::SelfImprove
+                    && this.retrain_status.is_none()
+                    && !this.status_loading
+                    && this.status_error.is_none()
+                {
+                    this.refresh_self_improve(cx);
+                }
+                cx.notify();
+            }))
+            .children([
+                Tab::new().label(format!("Prompts ({prompt_count})")),
+                Tab::new().label("Self-Improve"),
+            ]);
+
+        let mut right_header = div()
+            .h(px(36.))
+            .flex_shrink_0()
+            .px_2p5()
+            .border_b_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .bg(rgb(theme::SOLID_PANEL))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(tab_bar)
+            .child(div().flex_1());
+
+        if let Some(dev) = &self.active_device {
+            let cuda = dev.starts_with("cuda");
+            right_header = right_header.child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(rgb(if cuda {
+                        theme::TINT_SUCCESS
+                    } else {
+                        theme::SOLID_BASE
+                    }))
+                    .border_1()
+                    .border_color(rgba(theme::BORDER_SUBTLE))
+                    .text_xs()
+                    .text_color(rgb(if cuda {
+                        theme::ACCENT_EMERALD_TEXT
+                    } else {
+                        theme::TEXT_SECONDARY
+                    }))
+                    .child(format_device_badge(dev)),
+            );
+        }
+
+        right_header = match right_tab {
+            RightTab::Prompts => right_header
+                .child(
+                    Button::new("ai-composer-send-all")
+                        .xsmall()
+                        .primary()
+                        .disabled(self.lines.is_empty() || busy)
+                        .icon(Icon::new(AssetIconName::Send))
+                        .label(if self.sending {
+                            format!("Sending… {}%", self.comfy_pct.round() as i32)
+                        } else {
+                            "Send to ComfyUI".to_string()
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let all = this.lines.clone();
+                            this.send_to_comfy(all, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("ai-composer-copy-all")
+                        .xsmall()
+                        .ghost()
+                        .disabled(self.lines.is_empty())
+                        .icon(Icon::new(AssetIconName::Copy))
+                        .label("Copy")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let n = this.lines.len();
+                            cx.write_to_clipboard(ClipboardItem::new_string(this.lines.join("\n")));
+                            this.emit_toast(
+                                format!("Copied {n} prompt(s)"),
+                                ToastLevel::Success,
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    Button::new("ai-composer-save-all")
+                        .xsmall()
+                        .ghost()
+                        .disabled(self.lines.is_empty())
+                        .icon(Icon::new(AssetIconName::Download))
+                        .label("Save")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let content = this.lines.join("\n");
+                            this.save_prompts_to_file(content, "v3_prompts.txt", window, cx);
+                        })),
+                ),
+            RightTab::SelfImprove => right_header.child(
+                Button::new("ai-composer-refresh-improve")
+                    .xsmall()
+                    .ghost()
+                    .disabled(self.status_loading || self.is_gpu_busy())
+                    .icon(Icon::new(AssetIconName::RefreshCw))
+                    .label("Refresh")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_self_improve(cx);
+                    })),
+            ),
+        };
+
+        let right_body = match right_tab {
+            RightTab::Prompts => self.render_prompts_tab(cx),
+            RightTab::SelfImprove => self.render_self_improve_tab(cx),
+        };
+
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .bg(rgb(theme::SOLID_NESTED))
+            .child(self.render_left_column(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(right_header)
+                    .child(right_body),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tempfile::tempdir;
+
+    #[test]
+    fn ai_composer_ml_status_no_spawn_and_shutdown_hook_runs_on_tokio() {
+        let dir = tempdir().unwrap();
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            python_override: Some(
+                dir.path()
+                    .join("nonexistent_python_binary.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let mut rt = AppTokioRuntime::new().expect("create AppTokioRuntime");
+
+        // Register shutdown hook in the exact way Wave 2 `main.rs` wires `ai-composer-ml`.
+        let hook_ran = Arc::new(AtomicBool::new(false));
+        let hook_flag = Arc::clone(&hook_ran);
+        let shared_for_hook = Arc::clone(&shared);
+        rt.register_shutdown_hook(
+            "ai-composer-ml",
+            Box::new(move || {
+                Box::pin(async move {
+                    shared_for_hook.shutdown().await;
+                    hook_flag.store(true, Ordering::Release);
+                })
+            }),
+        );
+
+        let svc = shared.get_or_create(
+            &dir.path()
+                .join("nonexistent_python_binary.exe")
+                .to_string_lossy(),
+            Some(&rt),
+        );
+
+        // `ml_status()` before any `produce`/`retrain` MUST return `running: false` immediately
+        // without trying to spawn the nonexistent Python executable.
+        let rx = rt
+            .spawn_tokio_result(async move { svc.ml_status().await })
+            .expect("spawn ml_status");
+        let status_val = rx
+            .recv_blocking()
+            .expect("channel")
+            .expect("ml_status must succeed without spawning Python");
+        let summary = parse_ml_status_summary(&status_val);
+        assert!(summary.ok);
+        assert!(!summary.running);
+        assert!(!summary.busy);
+        assert_eq!(summary.in_flight, 0);
+
+        rt.shutdown(Duration::from_secs(2));
+        assert!(hook_ran.load(Ordering::Acquire));
+        assert!(shared.current().is_none());
+    }
+
+    #[test]
+    fn comfy_size_parsing_and_effective_ban_preview() {
+        assert_eq!(parse_comfy_size("template"), (None, None));
+        assert_eq!(parse_comfy_size(""), (None, None));
+        assert_eq!(parse_comfy_size("0x1024"), (None, None));
+        assert_eq!(parse_comfy_size("896x1152"), (Some(896), Some(1152)));
+        assert_eq!(parse_comfy_size("1152X896"), (Some(1152), Some(896)));
+        assert_eq!(parse_comfy_size(" 1024 x 1024 "), (Some(1024), Some(1024)));
+
+        let wf = WorkshopFilter {
+            exact_match: vec![
+                "glasses".to_string(),
+                "blue_eyes".to_string(),
+                "hatsune miku".to_string(),
+            ],
+            exceptions: vec!["blue eyes".to_string()],
+            ..Default::default()
+        };
+
+        // Workshop toggle OFF: only explicit bans apply.
+        let off = effective_ban_preview(false, &wf, "furry, glasses");
+        assert_eq!(off, vec!["furry".to_string(), "glasses".to_string()]);
+
+        // Workshop toggle ON: merges explicit bans + Workshop exact_match minus exceptions,
+        // deduplicating across underscore/space normalization.
+        let on = effective_ban_preview(true, &wf, "furry, glasses");
+        assert_eq!(
+            on,
+            vec![
+                "furry".to_string(),
+                "glasses".to_string(),
+                "hatsune miku".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn cancel_token_aborts_and_invalidates_stale_completion() {
+        let mut active_token: u64 = 1;
+        let cancel = CancellationToken::new();
+        let child_cancel = cancel.clone();
+
+        // Simulate starting a second/cancelled run:
+        cancel.cancel();
+        active_token += 1;
+
+        assert!(child_cancel.is_cancelled());
+        // Late completion carrying token 1 must be ignored when active_token == 2.
+        let stale_completion_token = 1u64;
+        assert_ne!(stale_completion_token, active_token);
+
+        // Also verify `AiComposerService::produce` rejects immediately on cancelled token
+        // without spawning Python.
+        let dir = tempdir().unwrap();
+        let svc = AiComposerService::new(ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            python_override: Some("nonexistent_python.exe".to_string()),
+            ..Default::default()
+        });
+        let rt = AppTokioRuntime::new().unwrap();
+        let rx = rt
+            .spawn_tokio_result(async move {
+                svc.produce(ProduceRequest::default(), None, child_cancel)
+                    .await
+            })
+            .unwrap();
+        let err = rx
+            .recv_blocking()
+            .unwrap()
+            .expect_err("cancelled produce must fail immediately");
+        assert!(err.to_string().to_lowercase().contains("cancel"));
+    }
+
+    #[test]
+    fn shared_ai_composer_service_recreates_on_python_override_change_and_shuts_down_old() {
+        let dir = tempdir().unwrap();
+        let shared = SharedAiComposerService::new(dir.path().to_path_buf());
+        let rt = AppTokioRuntime::new().unwrap();
+
+        assert!(shared.current().is_none());
+        let s1 = shared.get_or_create("", Some(&rt));
+        assert_eq!(shared.current_python_key().as_deref(), Some(""));
+        let s1_same = shared.get_or_create("   ", Some(&rt));
+        assert!(Arc::ptr_eq(&s1, &s1_same));
+
+        let s2 = shared.get_or_create("C:/venv/py", Some(&rt));
+        assert!(!Arc::ptr_eq(&s1, &s2));
+        assert_eq!(shared.current_python_key().as_deref(), Some("C:/venv/py"));
+        assert_eq!(s2.config().python_override.as_deref(), Some("C:/venv/py"));
+    }
+
+    #[test]
+    fn retrain_gate_report_and_device_formatting() {
+        assert_eq!(format_device_badge("cuda+qwen3"), "GPU + Qwen3");
+        assert_eq!(format_device_badge("cuda"), "GPU");
+        assert_eq!(format_device_badge("cpu"), "CPU");
+
+        assert_eq!(format_arm_pct(0, 0), "—");
+        assert_eq!(format_arm_pct(3, 4), "75.0% (3/4)");
+        assert_eq!(estimate_generation_label(200), "24s");
+        assert_eq!(estimate_generation_label(1000), "1.6 min");
+
+        let val = serde_json::json!({
+            "status": "rejected",
+            "reasons": ["near_copy_rate too high"],
+            "snapshot_dir": "prev_20261129",
+            "metrics": {
+                "dpo": { "skipped": false, "pref_acc": 0.812 },
+                "critic": { "old_trash_auc": 0.71, "new_trash_auc": 0.78 },
+                "qwen_reranker": { "old_keep_auc": 0.65, "new_keep_auc": 0.74 },
+                "gate": {
+                    "base_sim": { "unique_tag_ratio": 0.41, "near_copy_rate": 0.09 },
+                    "staged_sim": { "unique_tag_ratio": 0.44, "near_copy_rate": 0.19 }
+                }
+            }
+        });
+        let rep = extract_retrain_report(&val).unwrap();
+        assert_eq!(rep.status, "rejected");
+        assert_eq!(rep.reasons, vec!["near_copy_rate too high".to_string()]);
+        assert_eq!(rep.dpo_pref_acc, Some(0.812));
+        assert_eq!(rep.critic_new_trash_auc, Some(0.78));
+        assert!(rep.qwen_present);
+        assert_eq!(rep.qwen_new_keep_auc, Some(0.74));
+        assert_eq!(rep.staged_near_copy_rate, Some(0.19));
+    }
+
+    fn init_ai_composer_test_app(
+        app_dir: &std::path::Path,
+        shared_service: Arc<SharedAiComposerService>,
+        toast_log: Rc<std::cell::RefCell<Vec<(String, ToastLevel)>>>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (gpui_kit::VisualTestContext, Entity<AiComposerController>) {
+        struct Harness {
+            ctrl: Entity<AiComposerController>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.ctrl.clone())
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        cx.update(theme::init_theme);
+
+        let core = Arc::new(
+            CoreServices::init_in_dir_with_secrets(
+                app_dir.to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        core.settings
+            .patch(serde_json::json!({
+                "aiComposer": {
+                    "comfyUrl": "http://127.0.0.1:9"
+                }
+            }))
+            .unwrap();
+        let tokio_rt = Arc::new(AppTokioRuntime::new().unwrap());
+        let sink: ActionSink = Rc::new(move |act, _, _| {
+            if let ShellViewAction::ShowToast { message, level } = act {
+                toast_log.borrow_mut().push((message, level));
+            }
+        });
+
+        let (wh, ctrl) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    gpui_kit::WindowOptions {
+                        window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                            gpui_kit::Bounds::new(
+                                gpui_kit::point(px(0.), px(0.)),
+                                gpui_kit::size(px(1080.), px(760.)),
+                            ),
+                        )),
+                        ..Default::default()
+                    },
+                    cx,
+                    {
+                        let core = Arc::clone(&core);
+                        let tokio_rt = Arc::clone(&tokio_rt);
+                        let shared_service = Arc::clone(&shared_service);
+                        move |window, cx| {
+                            let ctrl = cx.new(|cx| {
+                                AiComposerController::new(
+                                    core,
+                                    tokio_rt,
+                                    shared_service,
+                                    sink,
+                                    window,
+                                    cx,
+                                )
+                            });
+                            cx.new(|_| Harness { ctrl })
+                        }
+                    },
+                )
+            })
+            .unwrap();
+        let ctrl = ctrl.read_with(cx, |h, _| h.ctrl.clone());
+        let vcx = gpui_kit::VisualTestContext::from_window(wh, cx);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        vcx.run_until_parked();
+        while std::time::Instant::now() < deadline
+            && ctrl.read_with(&vcx, |this, _| this.ml_checking)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        assert!(
+            !ctrl.read_with(&vcx, |this, _| this.ml_checking),
+            "initial refresh_ml_status did not settle within 10s"
+        );
+        (vcx, ctrl)
+    }
+
+    fn test_python_exe() -> String {
+        prompt_engine::ml_bridge::find_python(None, &prompt_engine::ml_bridge::tools_dir())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "python".to_string())
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_controller_busy_guard_symmetry_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            python_override: Some(
+                dir.path()
+                    .join("nonexistent_python.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        for flag_ix in 0..5 {
+            vcx.update(|window, cx| {
+                ctrl.update(cx, |this, cx| {
+                    this.running = flag_ix == 0;
+                    this.sending = flag_ix == 1;
+                    this.ml_unloading = flag_ix == 2;
+                    this.retraining = flag_ix == 3;
+                    this.cancelling = flag_ix == 4;
+                    assert!(this.is_gpu_busy());
+
+                    this.run_produce(window, cx);
+                    this.unload_vram_clicked(window, cx);
+                    this.send_to_comfy(vec!["1girl".to_string()], window, cx);
+                    this.run_retrain(window, cx);
+                    this.confirm_rollback("snap_1".to_string(), window, cx);
+
+                    assert_eq!(this.running, flag_ix == 0);
+                    assert_eq!(this.sending, flag_ix == 1);
+                    assert_eq!(this.ml_unloading, flag_ix == 2);
+                    assert_eq!(this.retraining, flag_ix == 3);
+                    assert_eq!(this.cancelling, flag_ix == 4);
+                    assert!(this.produce_cancel.is_none());
+                    assert!(this.send_cancel.is_none());
+                    assert!(this.retrain_cancel.is_none());
+                    assert!(!window.has_active_dialog(cx));
+                });
+            });
+            vcx.run_until_parked();
+        }
+
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.running = false;
+                this.sending = false;
+                this.ml_unloading = false;
+                this.retraining = false;
+                this.cancelling = false;
+                assert!(!this.is_gpu_busy());
+
+                // When `!is_running` (no ML worker spawned yet), `unload_vram_clicked` returns
+                // cleanly without panicking or spawning Python.
+                this.unload_vram_clicked(window, cx);
+                assert!(this.ml_unloading);
+            });
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline
+            && ctrl.read_with(&vcx, |this, _| this.ml_unloading || this.ml_checking)
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.ml_unloading);
+            assert!(!this.is_gpu_busy());
+        });
+        assert!(
+            toasts
+                .borrow()
+                .iter()
+                .any(|(m, _)| m == "Unloaded resident ML VRAM"),
+            "expected clean unload toast when !is_running: {:?}",
+            toasts.borrow()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_controller_produce_cancel_and_unload_vram_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let started_marker = dir.path().join("produce_started.txt");
+        let unload_marker = dir.path().join("unload_called.txt");
+        let worker_starts_marker = dir.path().join("worker_starts.txt");
+        let script = format!(
+            r#"
+import json, sys, time, pathlib, os
+started = pathlib.Path(r"{}")
+unloaded = pathlib.Path(r"{}")
+starts = pathlib.Path(r"{}")
+with starts.open("a", encoding="utf-8") as fh:
+    fh.write(f"{{os.getpid()}}\n")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "status":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "running": True, "busy": False, "loaded": ["lora_ts"], "in_flight": 0}}}}), flush=True)
+    elif m == "unload_vram":
+        unloaded.write_text("1", encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"unloaded": True}}}}), flush=True)
+    elif m == "lora_produce":
+        started.write_text("1", encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "method": "progress", "params": {{"request_id": rid, "pct": 25.0, "stage": "Generating"}}}}), flush=True)
+        time.sleep(60)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "shutdown": True}}}}), flush=True)
+        break
+"#,
+            started_marker.display(),
+            unload_marker.display(),
+            worker_starts_marker.display()
+        );
+
+        let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
+            prompt_engine::MlWorkerConfig {
+                python: Some(test_python_exe()),
+                tools_dir: None,
+                idle_unload: None,
+                request_timeout: Duration::from_secs(30),
+                custom_args: Some(vec![
+                    "-X".into(),
+                    "utf8".into(),
+                    "-u".into(),
+                    "-c".into(),
+                    script,
+                ]),
+            },
+        ));
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let svc = Arc::new(AiComposerService::with_ml_client(
+            base_cfg.clone(),
+            Arc::clone(&ml_client),
+        ));
+        let shared = Arc::new(SharedAiComposerService::with_service(base_cfg, "", svc));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.run_produce(window, cx);
+                assert!(this.running);
+                assert!(this.is_gpu_busy());
+                assert!(this.produce_cancel.is_some());
+                // Unload VRAM must be ignored while running
+                this.unload_vram_clicked(window, cx);
+                assert!(!this.ml_unloading);
+            });
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && (!started_marker.exists() || ml_client.in_flight_count() == 0)
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            started_marker.exists(),
+            "mock ML worker should start lora_produce"
+        );
+        assert_eq!(ml_client.in_flight_count(), 1);
+
+        // (a) & (c): `cancel_active_run` enters `cancelling` synchronously, and any immediate
+        // `unload_vram_clicked` / `run_produce` while `cancelling` is active is blocked by `is_gpu_busy()`.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.cancel_active_run(window, cx);
+                assert!(!this.running);
+                assert!(this.produce_cancel.is_none());
+                assert!(this.cancelling);
+                assert!(this.is_gpu_busy());
+
+                this.unload_vram_clicked(window, cx);
+                assert!(
+                    !this.ml_unloading,
+                    "unload_vram_clicked must be blocked while cancelling is active"
+                );
+                this.run_produce(window, cx);
+                assert!(
+                    !this.running,
+                    "run_produce must be blocked while cancelling is active"
+                );
+                assert!(this.produce_cancel.is_none());
+            });
+        });
+
+        // Wait for `cancel_active_ml().await` and the follow-up `refresh_ml_status(cx)` (which
+        // brings up a fresh idle worker and clears `cancelling`) to complete.
+        let cancel_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < cancel_deadline {
+            vcx.run_until_parked();
+            let ready = ml_client.in_flight_count() == 0
+                && ctrl.read_with(&vcx, |this, _| {
+                    !this.cancelling
+                        && !this.is_gpu_busy()
+                        && !this.ml_checking
+                        && this.ml_status.running
+                });
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        assert_eq!(
+            ml_client.in_flight_count(),
+            0,
+            "cancel_active_ml must fail/clear active ML request"
+        );
+        let starts_count = std::fs::read_to_string(&worker_starts_marker)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert!(
+            starts_count >= 2,
+            "expected fresh idle ML worker after cancel_active terminated the first worker (starts={starts_count})"
+        );
+        assert!(
+            toasts.borrow().iter().any(|(m, _)| m == "Cancelled"),
+            "expected Cancelled toast: {:?}",
+            toasts.borrow()
+        );
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.cancelling);
+            assert!(!this.is_gpu_busy());
+            assert!(!this.ml_checking);
+            assert!(this.ml_status.running);
+            assert!(this.error.is_none());
+        });
+
+        // (b) Once `cancelling` clears and an active/idle worker is ready, `unload_vram_clicked`
+        // genuinely dispatches `unload_vram` JSON-RPC and `is_gpu_busy()` blocks overlapping `run_produce`.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.unload_vram_clicked(window, cx);
+                assert!(this.ml_unloading);
+                assert!(this.is_gpu_busy());
+
+                this.run_produce(window, cx);
+                assert!(
+                    !this.running,
+                    "overlapping run_produce must be blocked while ml_unloading is active"
+                );
+                assert!(this.produce_cancel.is_none());
+            });
+        });
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline2 {
+            vcx.run_until_parked();
+            let done = ctrl.read_with(&vcx, |this, _| !this.ml_unloading && !this.is_gpu_busy());
+            if done && unload_marker.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            unload_marker.exists(),
+            "unload_vram RPC should execute after cancel"
+        );
+        assert!(
+            toasts
+                .borrow()
+                .iter()
+                .any(|(m, _)| m == "Unloaded resident ML VRAM"),
+            "expected unload toast: {:?}",
+            toasts.borrow()
+        );
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.ml_unloading);
+            assert!(!this.is_gpu_busy());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_controller_python_input_blur_cancels_active_run_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let started_marker = dir.path().join("blur_produce_started.txt");
+        let script = format!(
+            r#"
+import json, sys, time, pathlib
+started = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "status":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "running": True, "busy": False, "loaded": [], "in_flight": 0}}}}), flush=True)
+    elif m == "lora_produce":
+        started.write_text("1", encoding="utf-8")
+        time.sleep(60)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "shutdown": True}}}}), flush=True)
+        break
+"#,
+            started_marker.display()
+        );
+
+        let old_ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
+            prompt_engine::MlWorkerConfig {
+                python: Some(test_python_exe()),
+                tools_dir: None,
+                idle_unload: None,
+                request_timeout: Duration::from_secs(30),
+                custom_args: Some(vec![
+                    "-X".into(),
+                    "utf8".into(),
+                    "-u".into(),
+                    "-c".into(),
+                    script,
+                ]),
+            },
+        ));
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let old_svc = Arc::new(AiComposerService::with_ml_client(
+            base_cfg.clone(),
+            Arc::clone(&old_ml_client),
+        ));
+        let shared = Arc::new(SharedAiComposerService::with_service(
+            base_cfg,
+            "",
+            Arc::clone(&old_svc),
+        ));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) =
+            init_ai_composer_test_app(dir.path(), Arc::clone(&shared), Rc::clone(&toasts), cx);
+
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.run_produce(window, cx);
+                assert!(this.running);
+            });
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && (!started_marker.exists() || old_ml_client.in_flight_count() == 0)
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(started_marker.exists());
+        assert_eq!(old_ml_client.in_flight_count(), 1);
+
+        // Focus `python_input`, commit frame, edit value, then blur by focusing `character_input`
+        // (Note: `gpui_pre::TestPlatformWindow::is_active()` returns `false`, so headless
+        // `Window::draw` suppresses platform focus-lost events; emit `InputEvent::Blur` on
+        // `python_input` right after moving focus to exercise the real `InputEvent::Blur` subscriber.)
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.update(|window, cx| {
+            let py_in = ctrl.read(cx).python_input.clone();
+            py_in.read(cx).focus_handle(cx).focus(window, cx);
+            py_in.update(cx, |inp, cx| {
+                inp.set_value("C:/alt_venv/python.exe", window, cx);
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let py_in = ctrl.read(cx).python_input.clone();
+            assert!(
+                py_in.read(cx).focus_handle(cx).is_focused(window),
+                "python_input should be focused before blurring (focused_input={:?})",
+                gpui_kit::component::WindowExt::focused_input(window, cx).is_some()
+            );
+        });
+        vcx.update(|window, cx| {
+            let (py_in, char_in) = ctrl.read_with(cx, |this, _| {
+                (this.python_input.clone(), this.character_input.clone())
+            });
+            char_in.read(cx).focus_handle(cx).focus(window, cx);
+            py_in.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+        });
+        vcx.run_until_parked();
+
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline2
+            && (old_ml_client.in_flight_count() > 0
+                || ctrl.read_with(&vcx, |this, _| this.is_gpu_busy() || this.ml_checking))
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        vcx.run_until_parked();
+        assert_eq!(
+            shared.current_python_key().as_deref(),
+            Some("C:/alt_venv/python.exe")
+        );
+        assert_eq!(
+            old_ml_client.in_flight_count(),
+            0,
+            "changing python_input on blur must cancel the old service's active ML call immediately"
+        );
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.running);
+            assert!(this.produce_cancel.is_none());
+            assert!(!this.is_gpu_busy());
+        });
+    }
+}
