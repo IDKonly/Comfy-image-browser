@@ -786,8 +786,8 @@ impl CompareState {
             .copied()
             .filter(|&s| s < self.slot_count && self.slots[s].is_some())
             .collect();
-        for s in 0..self.slot_count {
-            if self.slots[s].is_some() && !active.contains(&s) {
+        for (s, slot) in self.slots.iter().enumerate().take(self.slot_count) {
+            if slot.is_some() && !active.contains(&s) {
                 active.insert(0, s);
             }
         }

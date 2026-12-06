@@ -1236,12 +1236,13 @@ class TestAuditRegressionFixes(unittest.TestCase):
                 "    captured['critic_current'] = current_model_path\n"
                 "    torch.save({'ok': True}, staged)\n"
                 "    return {'old_trash_auc': 0.8, 'new_trash_auc': 0.85, 'old_keep_auc': 0.7, 'new_keep_auc': 0.75}\n"
-                "def fake_qwen(staged, extra_rows=None, current_path=None, device='cuda'):\n"
+                "_dev = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
+                "def fake_qwen(staged, extra_rows=None, current_path=None, device=_dev):\n"
                 "    captured['qwen_staged'] = staged\n"
                 "    captured['qwen_current'] = current_path\n"
                 "    torch.save({'ok': True}, staged)\n"
                 "    return {'old_keep_auc': 0.8, 'new_keep_auc': 0.85, 'new_encoded': 0}\n"
-                "with mock.patch.object(lora_retrain, 'resolve_device', return_value=('cuda', {'reachable': False})), \\\n"
+                "with mock.patch.object(lora_retrain, 'resolve_device', return_value=(_dev, {'reachable': False})), \\\n"
                 "     mock.patch.object(lora_retrain, 'latest_export', return_value=[]), \\\n"
                 "     mock.patch.object(lora_retrain, 'discover_folders', return_value=[]), \\\n"
                 "     mock.patch.object(lora_retrain, 'read_comfyview_prompts', return_value={}), \\\n"
@@ -1253,7 +1254,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
                 "     mock.patch.object(lora_retrain, 'verify_staged', return_value=(True, [], {'base_sim': {}, 'staged_sim': {}})), \\\n"
                 "     mock.patch.object(failure_ml, 'fit_critic_staged', side_effect=fake_critic), \\\n"
                 "     mock.patch.object(qwen_reranker, 'fit_qwen_reranker_staged', side_effect=fake_qwen):\n"
-                "    res = lora_retrain.train_run(device='cuda', only='keep', skip_dpo=True, fresh=True)\n"
+                "    res = lora_retrain.train_run(device=_dev, only='keep', skip_dpo=True, fresh=True)\n"
                 "print(json.dumps({'captured': captured, 'status': res['status']}))\n"
             )
             proc = subprocess.run(
@@ -1913,10 +1914,11 @@ class TestPixaiEvalCleanup(unittest.TestCase):
                 AutoImageProcessor=SimpleNamespace(from_pretrained=lambda *a, **kw: FakeProc()),
                 AutoModel=SimpleNamespace(from_pretrained=lambda *a, **kw: OOMModel()),
             )
+            cuda_avail_mock = {"return_value": True} if torch.cuda.is_available() else {"side_effect": [False, True]}
             with mock.patch.dict(sys.modules, {"transformers": fake_tf}), \
                  mock.patch.object(pixai_eval, "connection", lambda: connection(db_path)), \
                  mock.patch.object(pixai_eval, "where", return_value="trash"), \
-                 mock.patch.object(torch.cuda, "is_available", return_value=True), \
+                 mock.patch.object(torch.cuda, "is_available", **cuda_avail_mock), \
                  mock.patch.object(torch.cuda, "empty_cache") as m_empty, \
                  mock.patch.object(torch.cuda, "ipc_collect") as m_ipc:
                 with self.assertRaises(RuntimeError):

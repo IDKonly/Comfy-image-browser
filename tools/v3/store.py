@@ -29,9 +29,11 @@ DB = os.environ.get("COMFYVIEW_V3_DB") or os.path.join(DATA, "v3.sqlite")
 def is_isolated_data_env():
     if os.environ.get("COMFYVIEW_V3_DATA"):
         return True
-    user_prof = os.environ.get("USERPROFILE")
     appdata = os.environ.get("APPDATA")
-    if user_prof and appdata:
+    if appdata:
+        user_prof = os.environ.get("USERPROFILE")
+        if not user_prof:
+            return True
         expected = os.path.normcase(os.path.abspath(os.path.join(user_prof, "AppData", "Roaming")))
         actual = os.path.normcase(os.path.abspath(appdata))
         if actual != expected:
