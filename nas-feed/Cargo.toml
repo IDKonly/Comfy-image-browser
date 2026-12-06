@@ -1,6 +1,6 @@
 [package]
 name = "nas-feed"
-version = "0.1.0"
+version = "0.6.0"
 description = "ComfyView's mobile feed as a standalone server (Synology NAS / any Linux box)"
 edition = "2021"
 

@@ -15,6 +15,12 @@ What differs from the desktop app's server:
 | Access | LAN / localhost | optional password (`FEED_PASSWORD`) |
 | Upload | — | `POST /api/upload` ("Move to NAS" in the desktop app) |
 
+## Prebuilt Linux binary
+
+Prebuilt Linux x86-64 binaries (`nas-feed-linux-x64.tar.gz`) are published automatically on
+[GitHub Releases](https://github.com/IDKonly/Comfy-image-browser/releases) for direct deployment
+on Linux hosts alongside the Synology Docker workflow below.
+
 ## Synology (DS224+, Container Manager)
 
 1. **Image**: load `comfy-feed.tar.gz` under Container Manager → Image → Import, or build it
@@ -34,8 +40,8 @@ What differs from the desktop app's server:
      1026:100 is the usual first account).
 4. **Phone**: open `http://<nas>:4882`, enter the password once (a session cookie keeps you signed in; it holds a key derived from the password, not the password).
 5. **Desktop app**: Settings → NAS Server, address `http://<nas>:4882` and the same password,
-   then **Test connection**. Right-click an image → **Move to NAS…** (acts on the checked
-   images when the clicked one is among them).
+   then **Test connection**. Use **Folder Actions → Move to NAS…** in the header or right-click
+   an image → **Move to NAS…** (acts on the checked images when the clicked one is among them).
 
 ## Configuration
 

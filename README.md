@@ -2,7 +2,7 @@
 
 **Rust + GPUI 기반 고성능 네이티브 AI 이미지 브라우저 & 프롬프트 스튜디오 — ComfyUI / A1111 사용자를 위한 데스크톱 도구**
 
-ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정리하고, 프롬프트 메타데이터를 분석해 나만의 **와일드카드**로 압축·재조합하도록 설계된 **Rust + GPUI 네이티브 데스크톱 앱**([apps/comfyview-gpui](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/apps/comfyview-gpui))입니다. PC에서 정리하다가 휴대폰으로 이어서 분류할 수 있는 **모바일 피드(Comfy Reels)** 와 독립 NAS 서버(`nas-feed`)도 내장되어 있습니다.
+ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정리하고, 프롬프트 메타데이터를 분석해 나만의 **와일드카드**로 압축·재조합하도록 설계된 **Rust + GPUI 네이티브 데스크톱 앱**([apps/comfyview-gpui](./apps/comfyview-gpui))입니다. PC에서 정리하다가 휴대폰으로 이어서 분류할 수 있는 **모바일 피드(Comfy Reels)** 와 독립 NAS 서버([nas-feed](./nas-feed))도 내장되어 있습니다.
 
 > ⚠️ **고지**
 > - 이 프로젝트의 코드는 AI 보조 워크플로와 제작자의 아키텍처 설계를 결합해 작성·검증되었습니다.
@@ -33,6 +33,11 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 
 ## 📦 설치 및 실행
 
+### 1) 릴리스 바이너리 다운로드 (권장)
+- **Windows 데스크톱 앱**: [GitHub Releases](https://github.com/IDKonly/Comfy-image-browser/releases)에서 `comfyview-gpui-windows-x64.zip`을 내려받아 압축을 푼 뒤 `comfyview-gpui.exe`를 실행합니다(`tools/v3` 및 `AI Composer` 보조 스크립트 포함).
+- **Linux / NAS 독립 피드 서버**: `nas-feed-linux-x64.tar.gz`를 내려받거나 Docker 이미지를 빌드해 실행합니다(상세 설정은 [nas-feed/README.md](./nas-feed/README.md) 참고).
+
+### 2) 소스에서 빌드 · 실행
 **사전 준비:** [Rust (`rustup`)](https://rustup.rs/) 가 설치되어 있어야 합니다. (순수 Rust + Python 네이티브 저장소로 Node.js는 필요하지 않습니다.)
 - **선택 사항 (AI Composer):** GPU 기반 프롬프트 생성/재학습(`AI Composer`)을 사용하려면 Python 3.10+ 및 PyTorch CUDA 환경(`tools/v3/ml_worker.py`)이 필요합니다.
 
@@ -42,6 +47,7 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 | GPUI 릴리스 빌드 | `build.bat` 실행 | `cargo build --release -p comfyview-gpui --locked` |
 
 `run.bat`과 `build.bat`은 GPUI 네이티브 바이너리(`comfyview-gpui.exe`)를 직접 실행·빌드합니다. 첫 실행 시 Rust 릴리스 컴파일로 수 분이 걸릴 수 있습니다.
+- **헤드리스 CLI & 검증**: `comfyview-gpui.exe [<folder_path>]`로 특정 폴더를 바로 열거나 `auto-classify`, `move-nsfw`, `batch-crop`, `convert`, `shrink`, `lexicon`(`--help` 참고) 헤드리스 서브커맨드를 실행할 수 있습니다. 통합 검증은 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`로 수행합니다.
 
 ---
 
@@ -124,9 +130,12 @@ ComfyView는 수만 장의 생성 이미지를 지연 없이 탐색·검색·정
 이미지를 우클릭하면:
 
 - **Open file location** — 파일 탐색기에서 해당 위치를 엽니다.
-- **Copy image** — 이미지를 OS 클립보드에 복사(다른 앱에 `Ctrl+V`로 붙여넣기).
-- **Copy file path** — 파일 경로를 복사.
-- **Add to Compare (Slot A/B/C/D)** — Compare 뷰 슬롯에 즉시 배치.
+- **Add to Compare** — Compare 뷰 슬롯(`A`·`B`·`C`·`D`)에 즉시 배치합니다.
+- **Copy image** — 이미지를 OS 클립보드에 복사합니다(다른 앱에 `Ctrl+V`로 붙여넣기).
+- **Move to NAS…** — 선택한 이미지(또는 우클릭한 이미지)를 연결된 `nas-feed` 서버로 업로드·이동합니다.
+- **Copy file path** — 파일 경로를 클립보드에 복사합니다.
+- **Keep / Trash (또는 Delete Permanently…)** — 즉시 `_Keep`·`_Trash`로 분류하거나 `_Trash` 내부에서 확인 후 영구 삭제합니다.
+- **Find Similar (5)** — 현재 이미지의 상위 5개 태그를 기준으로 유사 이미지를 즉시 검색합니다.
 
 ---
 

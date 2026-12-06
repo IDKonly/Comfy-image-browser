@@ -20,6 +20,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Python v3 test dependencies (CPU)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install numpy scipy scikit-learn Pillow safetensors tokenizers
+
       - name: Run repository guardrails
         run: python -X utf8 scripts/check_guardrails.py
 
@@ -42,6 +48,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Install Python v3 test dependencies (CPU)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install numpy scipy scikit-learn Pillow safetensors tokenizers
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable

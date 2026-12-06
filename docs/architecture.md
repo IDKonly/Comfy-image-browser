@@ -10,13 +10,13 @@ ComfyView는 수만 장 이상의 AI 생성 이미지 라이브러리에서 발�
 
 | 구성 요소 | 경로 | 역할 및 경계 |
 | :--- | :--- | :--- |
-| **GPUI 데스크톱 앱** | [apps/comfyview-gpui](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/apps/comfyview-gpui) | `gpui-kit 0.11.0` (`Direct3D 11.1`) 기반 단일 프로세스 네이티브 UI. `Single` / `Batch` / `Triage` / `Compare` 4대 평탄화 뷰, `Prompt Studio`, `Image Tools`, `Folder Actions` 확인 메뉴 및 Win32 IME/OLE/`rfd` HWND 통합 제공. |
+| **GPUI 데스크톱 앱** | [apps/comfyview-gpui](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/apps/comfyview-gpui) | `gpui-kit 0.11.0` (`Direct3D 11.1`) 기반 단일 프로세스 네이티브 UI. `shell/*`, `poc_runner.rs`, `prompt_studio/workshop/*`로 모듈화된 구조에서 `Single` / `Batch` / `Triage` / `Compare` 4대 평탄화 뷰, `Prompt Studio`, `Image Tools`, `Folder Actions` 확인 메뉴 및 Win32 IME/OLE/`rfd` HWND 통합 제공. |
 | **도메인 코어** | [crates/comfy-core](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/comfy-core) | 통합 설정/시크릿, SQLite `v3` + FTS5 인덱스, `Rayon` 스캐너/증분 워처, PNG/JPEG/WebP 메타데이터 파서, `ThumbScheduler`, `file_ops`, `crop`/`convert`/`shrink`/`compare`/`nsfw`, NAS 클라이언트/어시스트, `app.log` 로깅. |
 | **프롬프트·ML 엔진** | [crates/prompt-engine](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/prompt-engine) | 와일드카드 필터·재조합(`recombine`)·`Tag Taxonomy`·`Workshop` 배치·`compute_reach` 단일 Rust SSOT, `reqwest` 기반 ComfyUI HTTP 클라이언트, 상주 `ml_worker.py` JSON-RPC 2.0 브리지([ml_bridge.rs](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/prompt-engine/src/ml_bridge.rs)). |
-| **모바일 피드 코어** | [crates/mobile-core](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core) | `FeedHost` 트레이트 기반 Axum 모바일 피드 서버([server.rs](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core/src/server.rs)), 인증/레이트리밋([auth.rs](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core/src/auth.rs)), 모바일 SPA([mobile_index.html](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core/src/mobile_index.html)). |
+| **모바일 피드 코어** | [crates/mobile-core](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core) | `FeedHost` 트레이트 기반 Axum 모바일 피드 서버([server.rs](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core/src/server.rs) 및 `server/*` 서브모듈), 인증/레이트리밋([auth.rs](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core/src/auth.rs)), 모바일 SPA([mobile_index.html](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/mobile-core/src/mobile_index.html)). |
 | **독립 NAS 피드** | [nas-feed](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/nas-feed) | PC 종료 상태에서도 NAS/Docker에서 동작하는 standalone Axum 바이너리. `mobile-core`와 `comfy-core`를 직접 의존해 `#[path]` 인클루드 없이 동일 서버/보안 가드 공유. |
 | **상주 PyTorch ML 워커** | [tools/v3/ml_worker.py](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/tools/v3/ml_worker.py) | `AI Composer` 전용 CUDA 추론/재학습 상주 JSON-RPC 2.0 데몬(비-ML 스크리닝 및 ComfyUI HTTP는 `prompt-engine`으로 100% 이관). |
-| **실험 격리** | [experiments](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/experiments) | `preference-lab/`, `py/`(구 `src-tauri/src/*.py` 20개), `autoloop/`, `multicast/`. 워크스페이스 `exclude`로 프로덕션 빌드에서 격리. *(Phase 1 `src-tauri/` 및 레거시 React `src/`는 Git 이력 `8a733b4`로 완전 은퇴)* |
+| **실험 격리** | [experiments](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/experiments) | `preference-lab/`, `py/`(구 `src-tauri/src/*.py` 20개), `autoloop/`, `multicast/`. 워크스페이스 `exclude`로 프로덕션 빌드에서 격리. *(Phase 1 `src-tauri/`는 `8a733b4`에서 아카이브 후 `8ce514e`에서 레거시 React/Node와 함께 Git 이력으로 완전 은퇴)* |
 
 ---
 
@@ -58,5 +58,5 @@ ComfyView는 수만 장 이상의 AI 생성 이미지 라이브러리에서 발�
 
 - **인-프로세스 상태 및 입력 ([app_state.rs](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/apps/comfyview-gpui/src/app_state.rs), [ime.rs](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/apps/comfyview-gpui/src/ime.rs))**: `LibraryViewModel`과 `SessionViewModel`이 `Arc` 기반 DTO를 직접 공유하며 `scan_gen` 세대 카운터로 stale 스캔/워처 경합을 차단합니다. `EscapeLayerStack`과 `is_win32_imm_composing` 가드가 모달 중 배경 단축키 누수 및 한글 IME 조합 중 오동작을 방지합니다.
 - **비파괴 파일 연산 & Undo ([file_ops.rs](file:///E:/GEMINI%20workspace/Comfy%20image%20browser/crates/comfy-core/src/file_ops.rs))**: Keep/Trash/폴더 이동은 `_Trash`/`_Keep` 재귀 제외 및 `validate_path` 검증 후 `MoveBatchResult { moved, failed }`를 반환해 부분 실패 시에도 정확한 항목만 `UndoStack`(최대 50건)과 DB에 반영합니다. `Auto-Classify`, `Move NSFW`, `Move to NAS`는 확인 단계가 있는 `Folder Actions` 드롭다운으로 통합되었습니다.
-- **격리 경계**: `experiments/`(Preference Lab 및 구 `.py` 스크립트)는 워크스페이스 빌드 대상에서 제외되어 프로덕션 코드와 물리적·논리적으로 분리됩니다. Phase 1 Tauri/React/Node 레거시는 워킹트리에서 완전 제거되어 Git 이력(`8a733b4`)에만 보존됩니다.
+- **격리 경계**: `experiments/`(Preference Lab 및 구 `.py` 스크립트)는 워크스페이스 빌드 대상에서 제외되어 프로덕션 코드와 물리적·논리적으로 분리됩니다. Phase 1 Tauri/React/Node 레거시는 `8a733b4` 아카이브 후 `8ce514e`에서 워킹트리에서 완전 제거되어 Git 이력에만 보존됩니다.
 

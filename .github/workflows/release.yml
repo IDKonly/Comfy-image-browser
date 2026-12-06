@@ -36,16 +36,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Bump version in apps/comfyview-gpui/Cargo.toml and Cargo.lock
+      - name: Bump version in workspace Cargo.toml files and Cargo.lock
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.version_update != 'none'
         env:
           BUMP_KIND: ${{ github.event.inputs.version_update }}
         run: |
           python -X utf8 -c "
           import os, pathlib, re
-          p = pathlib.Path('apps/comfyview-gpui/Cargo.toml')
-          text = p.read_text(encoding='utf-8')
-          m = re.search(r'(?m)^version\s*=\s*\"(\d+)\.(\d+)\.(\d+)\"', text)
+          manifests = [
+              ('comfyview-gpui', pathlib.Path('apps/comfyview-gpui/Cargo.toml')),
+              ('comfy-core', pathlib.Path('crates/comfy-core/Cargo.toml')),
+              ('prompt-engine', pathlib.Path('crates/prompt-engine/Cargo.toml')),
+              ('mobile-core', pathlib.Path('crates/mobile-core/Cargo.toml')),
+              ('nas-feed', pathlib.Path('nas-feed/Cargo.toml')),
+          ]
+          ver_re = re.compile(r'(?m)^version\s*=\s*\"(\d+)\.(\d+)\.(\d+)\"')
+          gpui_text = manifests[0][1].read_text(encoding='utf-8')
+          m = ver_re.search(gpui_text)
           assert m, 'Could not find semver version in apps/comfyview-gpui/Cargo.toml'
           major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
           kind = os.environ['BUMP_KIND']
@@ -56,17 +63,22 @@ jobs:
           else:
               patch += 1
           new_ver = f'{major}.{minor}.{patch}'
-          updated = text[:m.start()] + f'version = \"{new_ver}\"' + text[m.end():]
-          p.write_text(updated, encoding='utf-8')
+
+          for _, p in manifests:
+              text = p.read_text(encoding='utf-8')
+              updated, count = ver_re.subn(f'version = \"{new_ver}\"', text, count=1)
+              assert count == 1, f'Could not update version in {p}'
+              p.write_text(updated, encoding='utf-8')
 
           lock_path = pathlib.Path('Cargo.lock')
           lock_text = lock_path.read_text(encoding='utf-8')
-          lock_pat = re.compile(
-              r'(\[\[package\]\]\r?\nname = \"comfyview-gpui\"\r?\nversion = \")([^\"]+)(\")'
-          )
-          lock_updated, count = lock_pat.subn(rf'\g<1>{new_ver}\g<3>', lock_text, count=1)
-          assert count == 1, 'Could not update comfyview-gpui version in Cargo.lock'
-          lock_path.write_text(lock_updated, encoding='utf-8')
+          for pkg_name, _ in manifests:
+              lock_pat = re.compile(
+                  rf'(\[\[package\]\]\r?\nname = \"{re.escape(pkg_name)}\"\r?\nversion = \")([^\"]+)(\")'
+              )
+              lock_text, count = lock_pat.subn(rf'\g<1>{new_ver}\g<3>', lock_text, count=1)
+              assert count == 1, f'Could not update {pkg_name} version in Cargo.lock'
+          lock_path.write_text(lock_text, encoding='utf-8')
 
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write(f'NEW_VERSION={new_ver}\n')
@@ -77,7 +89,7 @@ jobs:
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "chore: bump version to ${{ env.NEW_VERSION }}"
-          file_pattern: "apps/comfyview-gpui/Cargo.toml Cargo.lock"
+          file_pattern: "apps/comfyview-gpui/Cargo.toml crates/comfy-core/Cargo.toml crates/prompt-engine/Cargo.toml crates/mobile-core/Cargo.toml nas-feed/Cargo.toml Cargo.lock"
           tagging_message: "v${{ env.NEW_VERSION }}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -96,8 +108,6 @@ jobs:
     runs-on: windows-latest
     env:
       CARGO_BUILD_RUSTC_WRAPPER: ""
-    permissions:
-      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -118,34 +128,39 @@ jobs:
         shell: pwsh
         run: |
           $stage = "release-stage-gpui"
-          New-Item -ItemType Directory -Force -Path "$stage\tools" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage\tools", "$stage\experiments" | Out-Null
           Copy-Item "target\release\comfyview-gpui.exe" "$stage\comfyview-gpui.exe"
+          Copy-Item "README.md" "$stage\README.md"
           Copy-Item -Recurse "tools\v3" "$stage\tools\v3"
+          foreach ($sub in @("multicast", "autoloop", "py")) {
+            Copy-Item -Recurse "experiments\$sub" "$stage\experiments\$sub"
+          }
+          Get-ChildItem -Path $stage -Directory -Recurse -Filter "__pycache__" | Remove-Item -Recurse -Force
           Compress-Archive -Path "$stage\*" -DestinationPath "comfyview-gpui-windows-x64.zip" -Force
 
-      - name: Upload Windows GPUI release asset
-        uses: softprops/action-gh-release@v2
+      - name: Upload Windows GPUI artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ needs.prepare-release.outputs.release_tag }}
-          name: "ComfyView ${{ needs.prepare-release.outputs.release_tag }}"
-          draft: true
-          files: comfyview-gpui-windows-x64.zip
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: comfyview-gpui-windows-x64
+          path: comfyview-gpui-windows-x64.zip
+          if-no-files-found: error
 
   build-linux-nas-feed:
     needs: prepare-release
     runs-on: ubuntu-22.04
     env:
       CARGO_BUILD_RUSTC_WRAPPER: ""
-    permissions:
-      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-release.outputs.release_tag }}
           fetch-depth: 0
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -159,12 +174,44 @@ jobs:
       - name: Package Linux nas-feed archive
         run: tar -czf nas-feed-linux-x64.tar.gz -C target/release nas-feed
 
-      - name: Upload Linux nas-feed release asset
+      - name: Upload Linux nas-feed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nas-feed-linux-x64
+          path: nas-feed-linux-x64.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    needs:
+      - prepare-release
+      - build-windows-gpui
+      - build-linux-nas-feed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify packaged release assets
+        run: |
+          ls -lh release-assets
+          test -s release-assets/comfyview-gpui-windows-x64.zip
+          test -s release-assets/nas-feed-linux-x64.tar.gz
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare-release.outputs.release_tag }}
           name: "ComfyView ${{ needs.prepare-release.outputs.release_tag }}"
-          draft: true
-          files: nas-feed-linux-x64.tar.gz
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            release-assets/comfyview-gpui-windows-x64.zip
+            release-assets/nas-feed-linux-x64.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -166,20 +166,41 @@ DANBOORU_CSV = os.path.join(APPDATA, "tags", "danbooru.csv")
 # separately kept prompt list, not the Danbooru-tag library; the user (2026-10-07) had them left out.
 # Three or more tags that are neither a Danbooru tag nor an alias of one marks such a prompt.
 DESCRIPTIVE_AT = 3
+_DEFAULT_DANBOORU_CSV = DANBOORU_CSV
 _DANBOORU = None
+_DANBOORU_KEY = None
+
+
+def _danbooru_csv_path():
+    if DANBOORU_CSV != _DEFAULT_DANBOORU_CSV:
+        return DANBOORU_CSV
+    appdata = os.environ.get("APPDATA", "")
+    if not appdata:
+        return ""
+    return os.path.join(appdata, "com.kill9.comfyview", "tags", "danbooru.csv")
 
 
 def danbooru_names():
-    global _DANBOORU
-    if _DANBOORU is None:
+    global _DANBOORU, _DANBOORU_KEY
+    csv_path = _danbooru_csv_path()
+    if not csv_path or not os.path.isfile(csv_path):
+        return set()
+    try:
+        mtime = os.path.getmtime(csv_path)
+    except OSError:
+        return set()
+    key = (csv_path, mtime)
+    if _DANBOORU is None or _DANBOORU_KEY != key:
         import csv
         names = set()
-        for row in csv.reader(open(DANBOORU_CSV, encoding="utf-8", errors="replace")):
-            if row:
-                names.add(row[0].strip().lower().replace("_", " "))
-                if len(row) > 3:
-                    names.update(a.strip().lower().replace("_", " ") for a in row[3].split(",") if a.strip())
+        with open(csv_path, encoding="utf-8", errors="replace") as f:
+            for row in csv.reader(f):
+                if row:
+                    names.add(row[0].strip().lower().replace("_", " "))
+                    if len(row) > 3:
+                        names.update(a.strip().lower().replace("_", " ") for a in row[3].split(",") if a.strip())
         _DANBOORU = names
+        _DANBOORU_KEY = key
     return _DANBOORU
 
 

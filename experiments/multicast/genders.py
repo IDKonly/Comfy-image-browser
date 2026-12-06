@@ -17,23 +17,44 @@ DANBOORU_CSV = os.path.join(APPDATA, "tags", "danbooru.csv")
 DOWNLOADER = r"E:\GEMINI workspace\lora dataset downloader"
 DAN_CACHE = os.path.join(APPDATA, "tags", "danbooru_cache")
 
+_DEFAULT_DANBOORU_CSV = DANBOORU_CSV
 _DICT = None
+_DICT_KEY = None
+
+
+def _danbooru_csv_path():
+    if DANBOORU_CSV != _DEFAULT_DANBOORU_CSV:
+        return DANBOORU_CSV
+    appdata = os.environ.get("APPDATA", "")
+    if not appdata:
+        return ""
+    return os.path.join(appdata, "com.kill9.comfyview", "tags", "danbooru.csv")
 
 
 def danbooru_dict():
     """({name: category}, {alias: name}), names with spaces."""
-    global _DICT
-    if _DICT is None:
+    global _DICT, _DICT_KEY
+    csv_path = _danbooru_csv_path()
+    if not csv_path or not os.path.isfile(csv_path):
+        return {}, {}
+    try:
+        mtime = os.path.getmtime(csv_path)
+    except OSError:
+        return {}, {}
+    key = (csv_path, mtime)
+    if _DICT is None or _DICT_KEY != key:
         cat, alias = {}, {}
-        for r in csv.reader(open(DANBOORU_CSV, encoding="utf-8", errors="replace")):
-            if len(r) > 1 and r[1].strip().isdigit():
-                n = r[0].strip().lower().replace("_", " ")
-                cat[n] = int(r[1])
-                if len(r) > 3:
-                    for a in r[3].split(","):
-                        if a.strip():
-                            alias.setdefault(a.strip().lower().replace("_", " "), n)
+        with open(csv_path, encoding="utf-8", errors="replace") as f:
+            for r in csv.reader(f):
+                if len(r) > 1 and r[1].strip().isdigit():
+                    n = r[0].strip().lower().replace("_", " ")
+                    cat[n] = int(r[1])
+                    if len(r) > 3:
+                        for a in r[3].split(","):
+                            if a.strip():
+                                alias.setdefault(a.strip().lower().replace("_", " "), n)
         _DICT = cat, alias
+        _DICT_KEY = key
     return _DICT
 
 
