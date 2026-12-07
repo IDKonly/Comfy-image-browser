@@ -14,7 +14,7 @@ use gpui_kit::{
     ParentElement, SharedString, Styled, Window,
 };
 
-use crate::elements::masonry_grid::{MasonryGrid, TileQuickAction};
+use crate::elements::masonry_grid::{render_masonry_scrollbar, MasonryGrid, TileQuickAction};
 use crate::masonry::{MasonryItem, MasonryState, TextureKey};
 use crate::theme::{
     ACCENT_BLUE_TEXT, BORDER_DEFAULT, BORDER_SUBTLE, SOLID_BASE, SOLID_PANEL, TEXT_PRIMARY,
@@ -348,6 +348,8 @@ impl SidebarPanel {
             );
         }
 
+        let scroll_handle = self.masonry_state.borrow().scroll_handle.clone();
+
         div()
             .size_full()
             .flex()
@@ -360,11 +362,17 @@ impl SidebarPanel {
             .child(list_header)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .bg(rgb(SOLID_BASE))
-                    .child(grid),
+                    .child(grid)
+                    .child(render_masonry_scrollbar(
+                        "sidebar-masonry-scrollbar",
+                        "sidebar-masonry-scrollbar",
+                        &scroll_handle,
+                    )),
             )
     }
 

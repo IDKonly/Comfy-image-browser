@@ -291,6 +291,17 @@ impl ScrollAnchorManager {
         self.folder_epoch
     }
 
+    /// Record the anchor tile at `scroll_top` so subsequent relayouts preserve this offset.
+    pub fn record_anchor_at(&mut self, layout: &MasonryLayout, item_ids: &[u64], scroll_top: f32) {
+        self.sticky_anchor = layout.anchor_at(scroll_top).and_then(|idx| {
+            item_ids.get(idx).copied().map(|id| StickyAnchor {
+                anchor_id: id,
+                offset_within_tile: scroll_top - layout.y[idx],
+                last_reconciled_scroll: scroll_top,
+            })
+        });
+    }
+
     fn sample_and_reconcile(
         prev_layout: &MasonryLayout,
         prev_item_ids: &[u64],
@@ -406,6 +417,34 @@ impl ScrollAnchorManager {
         self.prev_layout = Some(new_layout.clone());
         self.prev_item_ids = new_item_ids.to_vec();
         target_scroll
+    }
+}
+
+/// Compute nearest-edge scroll top to reveal `idx` without recentering already-visible tiles.
+pub fn compute_nearest_edge_reveal(
+    layout: &MasonryLayout,
+    idx: usize,
+    current_scroll_top: f32,
+    viewport_height: f32,
+    edge_margin: f32,
+) -> f32 {
+    if idx >= layout.len() || viewport_height <= 0.0 {
+        return current_scroll_top.max(0.0);
+    }
+    let max_scroll = (layout.total_height - viewport_height).max(0.0);
+    let cur = current_scroll_top.clamp(0.0, max_scroll);
+    let tile_top = layout.y[idx];
+    let tile_h = layout.h[idx];
+    let tile_bottom = tile_top + tile_h;
+    let view_top = cur;
+    let view_bottom = cur + viewport_height;
+
+    if tile_top >= view_top && tile_bottom <= view_bottom {
+        cur
+    } else if tile_top < view_top || tile_h >= viewport_height {
+        (tile_top - edge_margin).clamp(0.0, max_scroll)
+    } else {
+        (tile_bottom + edge_margin - viewport_height).clamp(0.0, max_scroll)
     }
 }
 
@@ -932,6 +971,7 @@ pub struct MasonryState {
     pub scroll_handle: ScrollHandle,
     pub anchor_manager: ScrollAnchorManager,
     pub follow_index: Option<usize>,
+    pub pending_reveal_index: Option<usize>,
     pub current_index: Option<usize>,
     pub selected_indices: HashSet<usize>,
     pub batch_range: Option<(usize, usize)>,
@@ -979,6 +1019,7 @@ impl MasonryState {
             scroll_handle: ScrollHandle::new(),
             anchor_manager: ScrollAnchorManager::new(0),
             follow_index: None,
+            pending_reveal_index: None,
             current_index: None,
             selected_indices,
             batch_range: None,
@@ -1023,6 +1064,11 @@ impl MasonryState {
 
     pub fn set_current_index(&mut self, index: Option<usize>) {
         self.current_index = index;
+    }
+
+    /// Schedule a one-shot nearest-edge scroll reveal for `index` on the next layout pass.
+    pub fn request_reveal(&mut self, index: Option<usize>) {
+        self.pending_reveal_index = index;
     }
 
     pub fn set_checked(&mut self, index: usize, checked: bool) {
@@ -1163,6 +1209,25 @@ impl MasonryState {
             let current_x = self.scroll_handle.offset().x;
             self.scroll_handle
                 .set_offset(point(current_x, px(-next_top)));
+        }
+
+        if viewport_height > 0.0 && !self.layout.is_empty() {
+            if let Some(target_idx) = self.pending_reveal_index.take() {
+                let clamped_idx = target_idx.min(self.layout.len() - 1);
+                let current_top = (-self.scroll_handle.offset().y.to_f64()).max(0.0) as f32;
+                let next_top = compute_nearest_edge_reveal(
+                    &self.layout,
+                    clamped_idx,
+                    current_top,
+                    viewport_height,
+                    GAP,
+                );
+                let current_x = self.scroll_handle.offset().x;
+                self.scroll_handle
+                    .set_offset(point(current_x, px(-next_top)));
+                self.anchor_manager
+                    .record_anchor_at(&self.layout, &self.item_ids, next_top);
+            }
         }
     }
 }
@@ -2061,5 +2126,47 @@ mod tests {
         assert_eq!(byte_len, 16);
         let bytes = render_img.as_bytes(0).expect("frame bytes");
         assert_eq!(&bytes[0..4], &[20, 10, 250, 255]);
+    }
+
+    #[test]
+    fn test_compute_nearest_edge_reveal_and_one_shot_manual_scroll_preservation() {
+        let items = generate_poc_items(40);
+        let mut state = MasonryState::new(items, 2, 16, 4 * 1024 * 1024);
+        let viewport_w = 280.0;
+        let viewport_h = 360.0;
+
+        state.ensure_layout(viewport_w, viewport_h);
+        assert!(state.layout.total_height > viewport_h * 3.0);
+
+        // Tile 0 is already visible at scroll_top=0 -> stays 0 without jitter.
+        assert_eq!(
+            compute_nearest_edge_reveal(&state.layout, 0, 0.0, viewport_h, GAP),
+            0.0
+        );
+
+        // One-shot reveal of deep tile 30 scrolls downward so tile 30 is fully in viewport.
+        state.request_reveal(Some(30));
+        state.ensure_layout(viewport_w, viewport_h);
+        assert_eq!(state.pending_reveal_index, None);
+        let top_after_down = (-state.scroll_handle.offset().y.to_f64()) as f32;
+        assert!(top_after_down > 0.0);
+        assert!(state.layout.y[30] >= top_after_down - 0.5);
+        assert!(state.layout.y[30] + state.layout.h[30] <= top_after_down + viewport_h + 0.5);
+
+        // One-shot reveal back to tile 0 scrolls upward to 0.
+        state.request_reveal(Some(0));
+        state.ensure_layout(viewport_w, viewport_h);
+        let top_after_up = (-state.scroll_handle.offset().y.to_f64()) as f32;
+        assert_eq!(top_after_up, 0.0);
+
+        // Manual user scroll down is preserved across subsequent async `set_item_dims` updates.
+        state.scroll_handle.set_offset(point(px(0.0), px(-300.0)));
+        state.set_item_dims(0, 1024, 1536);
+        state.ensure_layout(viewport_w, viewport_h);
+        let top_after_dims = (-state.scroll_handle.offset().y.to_f64()) as f32;
+        assert!(
+            top_after_dims > 200.0,
+            "manual scroll must not snap back to current_index=0 (got {top_after_dims})"
+        );
     }
 }

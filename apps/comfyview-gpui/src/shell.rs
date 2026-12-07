@@ -1222,6 +1222,11 @@ impl ComfyShellApp {
         self.masonry_state
             .borrow_mut()
             .set_cols(self.session.columns_for(mode));
+        if !self.library.images.is_empty() {
+            self.masonry_state
+                .borrow_mut()
+                .request_reveal(Some(self.library.current_index));
+        }
         self.needs_view_sync = true;
         if mode == ViewMode::Compare {
             self.needs_compare_sync = true;
@@ -1493,6 +1498,21 @@ fn handle_comfy_keystroke(
     if should_dispatch_viewer_shortcut(cmd, &guard) {
         if cmd == ViewerCommand::EscapeTopLayer {
             if !guard.dropdown_open && window.has_focused_input(cx) {
+                let transient_ai_size_ps = {
+                    let s = ent.read(cx);
+                    if matches!(
+                        s.active_overlay,
+                        ActiveOverlay::PromptStudio(PromptStudioTab::AiComposer)
+                    ) {
+                        s.prompt_studio.as_ref().and_then(|ps| {
+                            ps.read(cx)
+                                .is_ai_composer_size_input_focused(window, cx)
+                                .then(|| ps.clone())
+                        })
+                    } else {
+                        None
+                    }
+                };
                 let target_focus = {
                     let s = ent.read(cx);
                     match &s.active_overlay {
@@ -1515,6 +1535,9 @@ fn handle_comfy_keystroke(
                     }
                 };
                 target_focus.focus(window, cx);
+                if let Some(ps) = transient_ai_size_ps {
+                    let _ = ps.update(cx, |p, cx| p.handle_escape(window, cx));
+                }
                 cx.stop_propagation();
                 return;
             }

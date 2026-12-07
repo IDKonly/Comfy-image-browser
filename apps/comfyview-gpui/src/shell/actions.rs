@@ -551,6 +551,11 @@ impl ComfyShellApp {
                     self.library.current_index = idx;
                 }
                 self.set_view_mode(ViewMode::Single, cx);
+                if !self.library.images.is_empty() {
+                    self.masonry_state
+                        .borrow_mut()
+                        .request_reveal(Some(self.library.current_index));
+                }
                 self.on_current_image_changed(cx);
             }
             ShellViewAction::NextImage => {
@@ -558,6 +563,9 @@ impl ComfyShellApp {
                     && self.library.current_index + 1 < self.library.images.len()
                 {
                     self.library.current_index += 1;
+                    self.masonry_state
+                        .borrow_mut()
+                        .request_reveal(Some(self.library.current_index));
                     self.needs_view_sync = true;
                     self.on_current_image_changed(cx);
                     cx.notify();
@@ -566,6 +574,9 @@ impl ComfyShellApp {
             ShellViewAction::PrevImage => {
                 if !self.library.images.is_empty() && self.library.current_index > 0 {
                     self.library.current_index -= 1;
+                    self.masonry_state
+                        .borrow_mut()
+                        .request_reveal(Some(self.library.current_index));
                     self.needs_view_sync = true;
                     self.on_current_image_changed(cx);
                     cx.notify();
@@ -576,6 +587,9 @@ impl ComfyShellApp {
                 if len > 1 {
                     self.library.current_index =
                         pseudo_random_index(len, self.library.current_index);
+                    self.masonry_state
+                        .borrow_mut()
+                        .request_reveal(Some(self.library.current_index));
                     self.needs_view_sync = true;
                     self.on_current_image_changed(cx);
                     cx.notify();

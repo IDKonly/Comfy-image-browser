@@ -225,6 +225,14 @@ impl PromptStudioController {
         self.workshop.read(cx).has_open_modal()
     }
 
+    pub fn is_ai_composer_size_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.active_tab == PromptStudioTab::AiComposer
+            && self
+                .ai_composer
+                .read(cx)
+                .is_size_add_input_focused(window, cx)
+    }
+
     pub fn has_focused_custom_input(&self, window: &Window, cx: &App) -> (bool, bool) {
         match self.active_tab {
             PromptStudioTab::Workshop => {

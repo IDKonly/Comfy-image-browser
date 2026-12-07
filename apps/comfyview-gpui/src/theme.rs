@@ -46,6 +46,8 @@ pub const TEXT_PRIMARY: u32 = 0xf4f4f5;
 pub const TEXT_SECONDARY: u32 = 0xa3a3a3;
 pub const TEXT_MUTED: u32 = 0x8a8a8a;
 pub const TEXT_FAINT: u32 = 0x6e6e6e;
+pub const SCROLLBAR_THUMB: u32 = 0x6b6b6b;
+pub const SCROLLBAR_THUMB_HOVER: u32 = 0x8a8a8a;
 
 pub const BORDER_SUBTLE: u32 = 0xffffff0d;
 pub const BORDER_DEFAULT: u32 = 0xffffff1a;
@@ -216,8 +218,8 @@ pub fn init_theme(cx: &mut App) {
         theme.colors.tab_foreground = rgb(TEXT_SECONDARY).into();
 
         theme.colors.scrollbar = rgba(0x00000000).into();
-        theme.colors.scrollbar_thumb = rgba(0x333333e6).into();
-        theme.colors.scrollbar_thumb_hover = rgb(0x444444).into();
+        theme.colors.scrollbar_thumb = rgba((SCROLLBAR_THUMB << 8) | 0xe6).into();
+        theme.colors.scrollbar_thumb_hover = rgb(SCROLLBAR_THUMB_HOVER).into();
 
         theme.colors.danger = rgb(ACCENT_RED).into();
         theme.colors.danger_hover = rgb(0xdc2626).into();
@@ -316,5 +318,12 @@ mod tests {
             faint_ratio >= 3.0,
             "TEXT_FAINT on SOLID_BASE contrast {faint_ratio:.2}:1 is below 3.0:1"
         );
+        for (bg_name, bg) in [("SOLID_BASE", SOLID_BASE), ("SOLID_PANEL", SOLID_PANEL)] {
+            let thumb_ratio = wcag_contrast_ratio(SCROLLBAR_THUMB, bg);
+            assert!(
+                thumb_ratio >= 3.0,
+                "SCROLLBAR_THUMB on {bg_name} contrast {thumb_ratio:.2}:1 is below 3.0:1"
+            );
+        }
     }
 }
