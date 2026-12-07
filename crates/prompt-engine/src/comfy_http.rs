@@ -51,6 +51,8 @@ pub struct ComfySendOptions {
     pub subfolder: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    #[serde(default)]
+    pub random_sizes: Vec<(u32, u32)>,
     pub seed_base: Option<u64>,
 }
 
@@ -865,14 +867,17 @@ pub async fn comfy_send(
         }
         let seed: u64 = rng.gen_range(1..(1u64 << 48));
         let fname = format!("{stamp}_{:05}", idx + 1);
+        let (prompt_w, prompt_h) = match (opts.width, opts.height) {
+            (Some(w), Some(h)) => (Some(w), Some(h)),
+            _ if !opts.random_sizes.is_empty() => {
+                let pick_ix = rng.gen_range(0..opts.random_sizes.len());
+                let (w, h) = opts.random_sizes[pick_ix];
+                (Some(w), Some(h))
+            }
+            _ => (opts.width, opts.height),
+        };
         let graph = build_prompt_graph(
-            &template,
-            text,
-            seed,
-            &clean_sub,
-            &fname,
-            opts.width,
-            opts.height,
+            &template, text, seed, &clean_sub, &fname, prompt_w, prompt_h,
         )?;
 
         let req_fut = client
@@ -1485,6 +1490,7 @@ mod tests {
             subfolder: Some("auto screening/v3auto/2026-11-29".into()),
             width: None,
             height: None,
+            random_sizes: Vec::new(),
             seed_base: Some(77),
         };
         let res = comfy_send(
@@ -1533,6 +1539,85 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().to_lowercase().contains("cancel"));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn comfy_send_random_sizes_samples_per_prompt_from_pool() {
+        let received_dims = Arc::new(Mutex::new(Vec::<(u32, u32)>::new()));
+        let received_c = Arc::clone(&received_dims);
+
+        let (url, server) =
+            spawn_mock_http_server(Arc::new(move |method, path, body| match (method, path) {
+                ("GET", "/system_stats") => MockRouteResponse {
+                    status: 200,
+                    body: json!({"system": {"os": "windows"}}).to_string(),
+                },
+                ("GET", "/queue") => MockRouteResponse {
+                    status: 200,
+                    body: json!({"queue_running": [], "queue_pending": []}).to_string(),
+                },
+                ("POST", "/prompt") => {
+                    let parsed: Value = serde_json::from_str(body).unwrap();
+                    let w = parsed["prompt"]["5"]["inputs"]["width"].as_u64().unwrap() as u32;
+                    let h = parsed["prompt"]["5"]["inputs"]["height"].as_u64().unwrap() as u32;
+                    let mut guard = received_c.lock().unwrap();
+                    guard.push((w, h));
+                    MockRouteResponse {
+                        status: 200,
+                        body:
+                            json!({"prompt_id": format!("pid-{}", guard.len()), "node_errors": {}})
+                                .to_string(),
+                    }
+                }
+                _ => MockRouteResponse {
+                    status: 404,
+                    body: "{}".to_string(),
+                },
+            }))
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tpl_path = dir.path().join("tpl.json");
+        std::fs::write(
+            &tpl_path,
+            json!({
+                "4": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}},
+                "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 896, "height": 1152}},
+                "6": {"class_type": "KSampler", "inputs": {"positive": ["4", 0], "seed": 1}},
+                "7": {"class_type": "SaveImage", "inputs": {"filename_prefix": "init"}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let pool = vec![(896, 1152), (1152, 896), (832, 1216)];
+        let prompts: Vec<String> = (0..12).map(|i| format!("1girl, solo, pose_{i}")).collect();
+        let opts = ComfySendOptions {
+            url: Some(url),
+            template: Some(tpl_path),
+            subfolder: Some("v3auto/rand_test".into()),
+            width: None,
+            height: None,
+            random_sizes: pool.clone(),
+            seed_base: Some(42),
+        };
+
+        let res = comfy_send(&prompts, &opts, &NoopProgress, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(res.queued, 12);
+        assert_eq!(res.failed, 0);
+
+        let dims = received_dims.lock().unwrap().clone();
+        assert_eq!(dims.len(), 12);
+        assert!(dims.iter().all(|d| pool.contains(d)));
+        let unique: std::collections::HashSet<(u32, u32)> = dims.into_iter().collect();
+        assert!(
+            unique.len() >= 2,
+            "expected at least 2 distinct sampled resolutions across 12 prompts, got {unique:?}"
+        );
 
         server.abort();
     }

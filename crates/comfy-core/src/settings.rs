@@ -528,6 +528,8 @@ pub struct AiComposerSettings {
     pub comfy_template: String,
     pub comfy_subfolder: String,
     pub comfy_size: String,
+    #[serde(default)]
+    pub custom_comfy_sizes: Vec<String>,
     pub auto_send_comfy: bool,
 }
 
@@ -548,6 +550,7 @@ impl Default for AiComposerSettings {
             comfy_template: String::new(),
             comfy_subfolder: "auto screening/v3auto/{date}".to_string(),
             comfy_size: "template".to_string(),
+            custom_comfy_sizes: Vec::new(),
             auto_send_comfy: false,
         }
     }
@@ -1656,6 +1659,36 @@ mod tests {
         assert_eq!(
             store.get().workshop.filter.exact_match,
             vec!["1girl".to_string(), "solo".to_string()]
+        );
+    }
+
+    #[test]
+    fn ai_composer_custom_comfy_sizes_backward_compat_and_round_trip() {
+        let legacy: AiComposerSettings = serde_json::from_value(serde_json::json!({
+            "comfySize": "896x1152"
+        }))
+        .expect("legacy AiComposerSettings without customComfySizes must deserialize");
+        assert_eq!(legacy.comfy_size, "896x1152");
+        assert!(legacy.custom_comfy_sizes.is_empty());
+
+        let app_dir = tempdir().unwrap();
+        let secrets = SecretStore::with_backend(Arc::new(MemoryKeyringBackend::new()));
+        let store = SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap();
+        store
+            .patch(serde_json::json!({
+                "aiComposer": {
+                    "comfySize": "random",
+                    "customComfySizes": ["832x1216", "1216x832"]
+                }
+            }))
+            .unwrap();
+
+        let reloaded = SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap();
+        let ai = reloaded.get().ai_composer;
+        assert_eq!(ai.comfy_size, "random");
+        assert_eq!(
+            ai.custom_comfy_sizes,
+            vec!["832x1216".to_string(), "1216x832".to_string()]
         );
     }
 }

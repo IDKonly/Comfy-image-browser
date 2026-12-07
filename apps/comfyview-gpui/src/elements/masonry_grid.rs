@@ -5,16 +5,48 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::{
-    fill, point, px, quad, relative, rgb, rgba, size, App, BorderStyle, Bounds, Corners,
+    div, fill, point, px, quad, relative, rgb, rgba, size, App, BorderStyle, Bounds, Corners,
     CursorStyle, Edges, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId,
     InteractiveElement, Interactivity, LayoutId, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Overflow, Pixels, Point, Rgba, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window,
+    MouseMoveEvent, Overflow, ParentElement, Pixels, Point, Rgba, ScrollHandle,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window,
 };
 
 use crate::elements::paint_badge;
 use crate::masonry::{MasonryItem, MasonryState, TextureKey};
+use crate::theme::{SCROLLBAR_THUMB, SCROLLBAR_THUMB_HOVER, TEXT_SECONDARY};
+
+/// Always-visible vertical scrollbar overlay bound to `MasonryState::scroll_handle`.
+/// Automatically hides thumb and hitboxes when content fits within the viewport.
+pub fn render_masonry_scrollbar(
+    id: &'static str,
+    debug_selector: &'static str,
+    scroll_handle: &ScrollHandle,
+) -> gpui_kit::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .debug_selector(move || debug_selector.to_string())
+        .child(
+            Scrollbar::vertical(scroll_handle)
+                .id(id)
+                .mode(ScrollbarMode::Always)
+                .viewport_from_layout()
+                .styles(|styles| {
+                    styles
+                        .track(|style| style.bg(rgba(0x00000000).into()))
+                        .thumb(|style| {
+                            style
+                                .bg(rgba((SCROLLBAR_THUMB << 8) | 0xe6))
+                                .radius(px(3.0))
+                        })
+                        .thumb_hover(|style| style.bg(rgb(SCROLLBAR_THUMB_HOVER)).radius(px(4.0)))
+                        .thumb_active(|style| style.bg(rgb(TEXT_SECONDARY)).radius(px(4.0)))
+                }),
+        )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileQuickAction {

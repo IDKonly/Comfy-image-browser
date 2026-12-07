@@ -195,6 +195,8 @@ pub struct ComfySendRequest {
     #[serde(default)]
     pub height: Option<u32>,
     #[serde(default)]
+    pub random_sizes: Vec<(u32, u32)>,
+    #[serde(default)]
     pub seed_base: Option<u64>,
     /// Per-call override for [`ComposerConfig::unload_ml_vram_before_comfy`].
     #[serde(default)]
@@ -740,6 +742,7 @@ impl AiComposerService {
             subfolder: req.subfolder,
             width: req.width,
             height: req.height,
+            random_sizes: req.random_sizes,
             seed_base: req.seed_base,
         };
         let sink = progress.unwrap_or(&NoopProgress);

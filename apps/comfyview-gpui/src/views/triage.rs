@@ -15,7 +15,7 @@ use gpui_kit::{
     div, px, rgb, rgba, Context, Entity, ParentElement, SharedString, Styled, Subscription, Window,
 };
 
-use crate::elements::masonry_grid::{MasonryGrid, TileQuickAction};
+use crate::elements::masonry_grid::{render_masonry_scrollbar, MasonryGrid, TileQuickAction};
 use crate::masonry::{MasonryItem, MasonryState};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_TEXT, ACCENT_GREEN_TEXT, ACCENT_RED_TEXT, BORDER_DEFAULT,
@@ -426,13 +426,20 @@ impl TriagePanel {
                     self.on_action.clone(),
                 ))
         } else {
+            let scroll_handle = self.masonry_state.borrow().scroll_handle.clone();
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .bg(rgb(SOLID_CANVAS))
                 .p_2()
                 .child(grid)
+                .child(render_masonry_scrollbar(
+                    "triage-masonry-scrollbar",
+                    "triage-masonry-scrollbar",
+                    &scroll_handle,
+                ))
         };
 
         div()

@@ -177,6 +177,11 @@ impl ComfyShellApp {
                 self.library.images = dtos;
                 self.library.current_index = target_index;
                 self.library.clamp_current_index();
+                if !self.library.images.is_empty() && self.library.current_index > 0 {
+                    self.masonry_state
+                        .borrow_mut()
+                        .request_reveal(Some(self.library.current_index));
+                }
 
                 let paths: Vec<String> =
                     self.library.images.iter().map(|i| i.path.clone()).collect();

@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use comfy_core::settings::{AiComposerSettings, WorkshopFilter};
 use gpui_kit::assets::IconName as AssetIconName;
@@ -21,7 +21,9 @@ use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _};
+use gpui_kit::component::{
+    Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgb, rgba, uniform_list, AnyElement, App, AppContext as _, AsyncApp, ClipboardItem,
@@ -480,25 +482,135 @@ pub fn format_supervisor_lock(status: SupervisorLockStatus) -> &'static str {
     }
 }
 
-fn comfy_size_options() -> Vec<StringSelectOption> {
-    vec![
+pub const COMFY_SIZE_MIN_PX: u32 = 64;
+pub const COMFY_SIZE_MAX_PX: u32 = 8192;
+pub const BUILTIN_COMFY_SIZES: &[(u32, u32)] = &[(896, 1152), (1152, 896), (1024, 1024)];
+
+#[inline]
+pub fn is_valid_comfy_dims(w: u32, h: u32) -> bool {
+    (COMFY_SIZE_MIN_PX..=COMFY_SIZE_MAX_PX).contains(&w)
+        && (COMFY_SIZE_MIN_PX..=COMFY_SIZE_MAX_PX).contains(&h)
+}
+
+#[inline]
+pub fn format_comfy_size_value(w: u32, h: u32) -> String {
+    format!("{w}x{h}")
+}
+
+pub fn format_comfy_size_label(w: u32, h: u32) -> String {
+    let orient = if w < h {
+        "Portrait"
+    } else if w > h {
+        "Landscape"
+    } else {
+        "Square"
+    };
+    format!("{w}×{h} ({orient})")
+}
+
+/// Parse separate `width`/`height` fields or a combined string (`"832x1216"`, `"832×1216"`,
+/// `"832*1216"`, `"832, 1216"`, `"832 1216"`) pasted into the width field.
+pub fn parse_custom_size_inputs(width_raw: &str, height_raw: &str) -> Result<(u32, u32), String> {
+    let err = || {
+        format!(
+            "Width and height must be {COMFY_SIZE_MIN_PX}–{COMFY_SIZE_MAX_PX} px (e.g. 832 × 1216)."
+        )
+    };
+    let w_trim = width_raw.trim();
+    let h_trim = height_raw.trim();
+
+    let pair = if let Some((left, right)) =
+        w_trim.split_once(['x', 'X', '×', '*', ',']).or_else(|| {
+            h_trim
+                .is_empty()
+                .then(|| w_trim.split_once(char::is_whitespace))
+                .flatten()
+        }) {
+        let right_trim = right.trim();
+        if h_trim.is_empty() || h_trim == right_trim {
+            (left.trim(), right_trim)
+        } else {
+            (w_trim, h_trim)
+        }
+    } else {
+        (w_trim, h_trim)
+    };
+
+    match (pair.0.parse::<u32>(), pair.1.parse::<u32>()) {
+        (Ok(w), Ok(h)) if is_valid_comfy_dims(w, h) => Ok((w, h)),
+        _ => Err(err()),
+    }
+}
+
+/// Normalize, validate, and deduplicate custom `"WxH"` sizes (excluding built-ins/`"template"`/`"random"`),
+/// preserving a valid saved `active_size` if it is not yet in built-ins or `custom`.
+pub fn normalize_custom_comfy_sizes(custom: &[String], active_size: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_if_custom = |raw: &str| {
+        if let (Some(w), Some(h)) = parse_comfy_size(raw) {
+            if is_valid_comfy_dims(w, h) && !BUILTIN_COMFY_SIZES.contains(&(w, h)) {
+                let canon = format_comfy_size_value(w, h);
+                if !out.contains(&canon) {
+                    out.push(canon);
+                }
+            }
+        }
+    };
+    for raw in custom {
+        push_if_custom(raw);
+    }
+    push_if_custom(active_size);
+    out
+}
+
+/// Ordered pool of all concrete `(width, height)` presets (built-ins + custom).
+pub fn concrete_comfy_size_pool(custom: &[String]) -> Vec<(u32, u32)> {
+    let mut pool = BUILTIN_COMFY_SIZES.to_vec();
+    for raw in custom {
+        if let (Some(w), Some(h)) = parse_comfy_size(raw) {
+            if is_valid_comfy_dims(w, h) && !pool.contains(&(w, h)) {
+                pool.push((w, h));
+            }
+        }
+    }
+    pool
+}
+
+/// Returns `true` when `value` matches a removable user-defined custom resolution preset.
+pub fn is_custom_comfy_size(custom: &[String], value: &str) -> bool {
+    if let (Some(w), Some(h)) = parse_comfy_size(value) {
+        if !BUILTIN_COMFY_SIZES.contains(&(w, h)) {
+            let canon = format_comfy_size_value(w, h);
+            return custom.iter().any(|c| c == &canon);
+        }
+    }
+    false
+}
+
+pub fn build_comfy_size_options(custom: &[String]) -> Vec<StringSelectOption> {
+    let mut opts = vec![
         StringSelectOption {
             value: "template".to_string(),
             label: "Template default".into(),
         },
         StringSelectOption {
-            value: "896x1152".to_string(),
-            label: "896×1152 (Portrait)".into(),
+            value: "random".to_string(),
+            label: "Random (per prompt)".into(),
         },
-        StringSelectOption {
-            value: "1152x896".to_string(),
-            label: "1152×896 (Landscape)".into(),
-        },
-        StringSelectOption {
-            value: "1024x1024".to_string(),
-            label: "1024×1024 (Square)".into(),
-        },
-    ]
+    ];
+    for (w, h) in concrete_comfy_size_pool(custom) {
+        opts.push(StringSelectOption {
+            value: format_comfy_size_value(w, h),
+            label: format_comfy_size_label(w, h).into(),
+        });
+    }
+    opts
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SizePresetAddState {
+    Entering { error: Option<String> },
+    ConfirmRotated { width: u32, height: u32 },
 }
 
 fn retrain_device_options() -> Vec<StringSelectOption> {
@@ -579,6 +691,12 @@ pub struct AiComposerController {
     settings_patch_seq: u64,
     _settings_patch_task: Option<Task<()>>,
 
+    // Custom Image size preset add & rotated-pair confirmation state
+    size_add_state: Option<SizePresetAddState>,
+    size_width_input: Entity<InputState>,
+    size_height_input: Entity<InputState>,
+    random_pick_counter: u64,
+
     // GPUI child states (created ONCE in `new`)
     count_slider: Entity<SliderState>,
     pair_share_slider: Entity<SliderState>,
@@ -615,6 +733,8 @@ impl AiComposerController {
         cfg.count = cfg.count.clamp(10, 2000);
         cfg.pair_share = cfg.pair_share.clamp(0.0, 1.0);
         cfg.explore = cfg.explore.clamp(0.0, 0.4);
+        cfg.custom_comfy_sizes =
+            normalize_custom_comfy_sizes(&cfg.custom_comfy_sizes, &cfg.comfy_size);
         let workshop_filter = settings.workshop.filter.clone();
 
         let count_slider = cx.new(|_| {
@@ -680,7 +800,10 @@ impl AiComposerController {
                 .default_value(cfg.python.clone())
         });
 
-        let size_opts = comfy_size_options();
+        let size_opts = build_comfy_size_options(&cfg.custom_comfy_sizes);
+        if !size_opts.iter().any(|o| o.value == cfg.comfy_size) {
+            cfg.comfy_size = "template".to_string();
+        }
         let initial_size_ix = size_opts
             .iter()
             .position(|o| o.value == cfg.comfy_size)
@@ -693,6 +816,9 @@ impl AiComposerController {
                 cx,
             )
         });
+        let size_width_input = cx.new(|cx| InputState::new(window, cx).placeholder("Width (832)"));
+        let size_height_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Height (1216)"));
 
         let retrain_device = "auto".to_string();
         let retrain_device_select = cx.new(|cx| {
@@ -914,6 +1040,44 @@ impl AiComposerController {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &size_width_input,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    if matches!(
+                        this.size_add_state,
+                        Some(SizePresetAddState::Entering { error: Some(_) })
+                    ) {
+                        this.size_add_state = Some(SizePresetAddState::Entering { error: None });
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.submit_size_preset_entry(window, cx);
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &size_height_input,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    if matches!(
+                        this.size_add_state,
+                        Some(SizePresetAddState::Entering { error: Some(_) })
+                    ) {
+                        this.size_add_state = Some(SizePresetAddState::Entering { error: None });
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.submit_size_preset_entry(window, cx);
+                }
+                _ => {}
+            },
+        ));
         subs.push(cx.subscribe(
             &retrain_device_select,
             |this: &mut Self, _, ev: &SelectEvent<SearchableVec<StringSelectOption>>, cx| {
@@ -969,6 +1133,10 @@ impl AiComposerController {
             retrain_cancel: None,
             settings_patch_seq: 0,
             _settings_patch_task: None,
+            size_add_state: None,
+            size_width_input,
+            size_height_input,
+            random_pick_counter: 0,
             count_slider,
             pair_share_slider,
             explore_slider,
@@ -1006,17 +1174,283 @@ impl AiComposerController {
             &self.comfy_template_input,
             &self.comfy_subfolder_input,
             &self.python_input,
+            &self.size_width_input,
+            &self.size_height_input,
         ]
         .iter()
         .any(|inp| inp.read(cx).focus_handle(cx).is_focused(window));
         (false, any_focused)
     }
 
+    /// Returns `true` while the transient inline custom-size Width/Height input is focused.
+    pub fn is_size_add_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.size_add_state.is_some()
+            && (self
+                .size_width_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+                || self
+                    .size_height_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window))
+    }
+
     /// Handle Escape inside AI Composer before closing the outer `PromptStudio` overlay.
-    pub fn handle_escape(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        // Active alert dialogs (e.g. Rollback confirmation) are closed by GPUI at higher priority
-        // (`window.has_active_dialog(cx)`). No internal sub-modal state needs intercepting here.
+    pub fn handle_escape(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.size_add_state.is_some() {
+            self.size_add_state = None;
+            cx.notify();
+            return true;
+        }
         false
+    }
+
+    pub fn comfy_size(&self) -> &str {
+        &self.cfg.comfy_size
+    }
+
+    pub fn custom_comfy_sizes(&self) -> &[String] {
+        &self.cfg.custom_comfy_sizes
+    }
+
+    pub fn is_adding_size_preset(&self) -> bool {
+        self.size_add_state.is_some()
+    }
+
+    pub fn is_confirming_rotated_size(&self) -> bool {
+        matches!(
+            self.size_add_state,
+            Some(SizePresetAddState::ConfirmRotated { .. })
+        )
+    }
+
+    pub fn is_sending(&self) -> bool {
+        self.sending
+    }
+
+    pub fn set_generated_lines(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
+        self.lines = lines;
+        cx.notify();
+    }
+
+    pub fn set_comfy_target(
+        &mut self,
+        url: impl Into<String>,
+        template: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let url = url.into();
+        let template = template.into();
+        self.cfg.comfy_url = url.clone();
+        self.cfg.comfy_template = template.clone();
+        self.comfy_url_input
+            .update(cx, |s, cx| s.set_value(url, window, cx));
+        self.comfy_template_input
+            .update(cx, |s, cx| s.set_value(template, window, cx));
+        self.persist_settings_immediate();
+        cx.notify();
+    }
+
+    pub fn set_comfy_size_value(
+        &mut self,
+        value: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = value.into();
+        let opts = build_comfy_size_options(&self.cfg.custom_comfy_sizes);
+        if opts.iter().any(|o| o.value == next) {
+            self.cfg.comfy_size = next;
+            self.sync_comfy_size_select(window, cx);
+            self.persist_settings_immediate();
+            cx.notify();
+        }
+    }
+
+    pub fn set_size_preset_inputs(
+        &mut self,
+        width: impl Into<String>,
+        height: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let w = width.into();
+        let h = height.into();
+        self.size_width_input
+            .update(cx, |s, cx| s.set_value(w, window, cx));
+        self.size_height_input
+            .update(cx, |s, cx| s.set_value(h, window, cx));
+        cx.notify();
+    }
+
+    fn persist_settings_immediate(&mut self) {
+        self.settings_patch_seq = self.settings_patch_seq.wrapping_add(1);
+        self._settings_patch_task = None;
+        let patch_val = serde_json::json!({ "aiComposer": self.cfg });
+        if let Err(err) = self.core.settings.patch(patch_val) {
+            log::warn!("[ai-composer] Failed to persist settings immediately: {err}");
+        }
+    }
+
+    fn sync_comfy_size_select(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let opts = build_comfy_size_options(&self.cfg.custom_comfy_sizes);
+        let active = self.cfg.comfy_size.clone();
+        self.comfy_size_select.update(cx, |s, cx| {
+            s.set_items(SearchableVec::new(opts), window, cx);
+            s.set_selected_value(&active, window, cx);
+        });
+    }
+
+    fn open_add_size_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.size_add_state.is_some() {
+            self.size_add_state = None;
+            cx.notify();
+            return;
+        }
+        self.size_width_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.size_height_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.size_add_state = Some(SizePresetAddState::Entering { error: None });
+        let width_fh = self.size_width_input.read(cx).focus_handle(cx);
+        width_fh.focus(window, cx);
+        cx.notify();
+    }
+
+    fn submit_size_preset_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let w_raw = self.size_width_input.read(cx).value().to_string();
+        let h_raw = self.size_height_input.read(cx).value().to_string();
+        let (w, h) = match parse_custom_size_inputs(&w_raw, &h_raw) {
+            Ok(dims) => dims,
+            Err(msg) => {
+                self.size_add_state = Some(SizePresetAddState::Entering { error: Some(msg) });
+                cx.notify();
+                return;
+            }
+        };
+
+        let pool = concrete_comfy_size_pool(&self.cfg.custom_comfy_sizes);
+        if pool.contains(&(w, h)) {
+            self.size_add_state = None;
+            self.cfg.comfy_size = format_comfy_size_value(w, h);
+            self.sync_comfy_size_select(window, cx);
+            self.persist_settings_immediate();
+            self.emit_toast(
+                format!("{w}×{h} is already in presets"),
+                ToastLevel::Info,
+                window,
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+
+        if w == h || pool.contains(&(h, w)) {
+            self.commit_new_size_presets(w, h, false, window, cx);
+            return;
+        }
+
+        // Non-square new resolution whose rotated counterpart is also absent -> ask inline.
+        let sel_fh = self.comfy_size_select.read(cx).focus_handle(cx);
+        sel_fh.focus(window, cx);
+        self.size_add_state = Some(SizePresetAddState::ConfirmRotated {
+            width: w,
+            height: h,
+        });
+        cx.notify();
+    }
+
+    fn commit_new_size_presets(
+        &mut self,
+        w: u32,
+        h: u32,
+        include_rotated: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let primary = format_comfy_size_value(w, h);
+        if !BUILTIN_COMFY_SIZES.contains(&(w, h)) && !self.cfg.custom_comfy_sizes.contains(&primary)
+        {
+            self.cfg.custom_comfy_sizes.push(primary.clone());
+        }
+        if include_rotated && w != h {
+            let rotated = format_comfy_size_value(h, w);
+            if !BUILTIN_COMFY_SIZES.contains(&(h, w))
+                && !self.cfg.custom_comfy_sizes.contains(&rotated)
+            {
+                self.cfg.custom_comfy_sizes.push(rotated);
+            }
+        }
+        self.cfg.comfy_size = primary;
+        self.size_add_state = None;
+        self.sync_comfy_size_select(window, cx);
+        self.persist_settings_immediate();
+        let msg = if include_rotated && w != h {
+            format!("Added {w}×{h} and {h}×{w} presets")
+        } else {
+            format!("Added {w}×{h} preset")
+        };
+        self.emit_toast(msg, ToastLevel::Success, window, cx);
+        cx.notify();
+    }
+
+    fn remove_selected_custom_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !is_custom_comfy_size(&self.cfg.custom_comfy_sizes, &self.cfg.comfy_size) {
+            return;
+        }
+        let Some((w, h)) = parse_comfy_size(&self.cfg.comfy_size)
+            .0
+            .zip(parse_comfy_size(&self.cfg.comfy_size).1)
+        else {
+            return;
+        };
+        let target = format_comfy_size_value(w, h);
+        self.cfg.custom_comfy_sizes.retain(|s| s != &target);
+        self.cfg.comfy_size = "template".to_string();
+        self.sync_comfy_size_select(window, cx);
+        self.persist_settings_immediate();
+        self.emit_toast(
+            format!("Removed custom size {w}×{h}"),
+            ToastLevel::Info,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn pick_random_comfy_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pool = concrete_comfy_size_pool(&self.cfg.custom_comfy_sizes);
+        if pool.is_empty() {
+            return;
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        self.random_pick_counter = self.random_pick_counter.wrapping_add(1);
+        let mut h = nanos
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(self.random_pick_counter.wrapping_mul(0xbf58_476d_1ce4_e5b9));
+        h ^= h >> 30;
+        h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h ^= h >> 31;
+
+        let mut ix = (h as usize) % pool.len();
+        let cur_ix = parse_comfy_size(&self.cfg.comfy_size)
+            .0
+            .zip(parse_comfy_size(&self.cfg.comfy_size).1)
+            .and_then(|pair| pool.iter().position(|&p| p == pair));
+        if pool.len() > 1 && cur_ix == Some(ix) {
+            ix = (ix + 1 + ((h >> 8) as usize % (pool.len() - 1))) % pool.len();
+        }
+        let (w, h_px) = pool[ix];
+        self.cfg.comfy_size = format_comfy_size_value(w, h_px);
+        self.sync_comfy_size_select(window, cx);
+        self.persist_settings_immediate();
+        cx.notify();
     }
 
     /// Re-sync cached Workshop filter rules from [`CoreServices::settings`] when Workshop or
@@ -1453,7 +1887,17 @@ impl AiComposerController {
         });
         self._comfy_progress_task = Some(pump);
 
-        let (width, height) = parse_comfy_size(&self.cfg.comfy_size);
+        let (width, height, random_sizes) =
+            if self.cfg.comfy_size.trim().eq_ignore_ascii_case("random") {
+                (
+                    None,
+                    None,
+                    concrete_comfy_size_pool(&self.cfg.custom_comfy_sizes),
+                )
+            } else {
+                let (w, h) = parse_comfy_size(&self.cfg.comfy_size);
+                (w, h, Vec::new())
+            };
         let template_trimmed = self.cfg.comfy_template.trim();
         let template = (!template_trimmed.is_empty()).then(|| PathBuf::from(template_trimmed));
         let url_trimmed = self.cfg.comfy_url.trim();
@@ -1468,6 +1912,7 @@ impl AiComposerController {
             subfolder,
             width,
             height,
+            random_sizes,
             seed_base: None,
             unload_ml_vram: None,
         };
@@ -2485,19 +2930,278 @@ impl AiComposerController {
                             .child("Subfolder under ComfyUI/output (supports {date})."),
                     ),
             )
-            .child(
-                div()
+            .child({
+                let can_remove_custom =
+                    is_custom_comfy_size(&self.cfg.custom_comfy_sizes, &self.cfg.comfy_size);
+                let mut size_section = div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child("Image size"),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Image size"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .debug_selector(|| {
+                                                "ai-composer-size-random-btn".to_string()
+                                            })
+                                            .child(
+                                                Button::new("ai-composer-size-random")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(Icon::new(AssetIconName::WandSparkles))
+                                                    .label("Random")
+                                                    .tooltip("Pick random resolution preset")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.pick_random_comfy_size(window, cx);
+                                                    })),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .debug_selector(|| {
+                                                "ai-composer-size-add-btn".to_string()
+                                            })
+                                            .child(
+                                                Button::new("ai-composer-size-add")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(Icon::new(IconName::Plus))
+                                                    .label("Add")
+                                                    .tooltip("Add custom resolution preset")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.open_add_size_preset(window, cx);
+                                                    })),
+                                            ),
+                                    )
+                                    .when(can_remove_custom, |el| {
+                                        el.child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "ai-composer-size-remove-btn".to_string()
+                                                })
+                                                .child(
+                                                    Button::new("ai-composer-size-remove")
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(Icon::new(AssetIconName::Trash))
+                                                        .tooltip("Remove custom resolution preset")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.remove_selected_custom_size(
+                                                                    window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                    }),
+                            ),
                     )
-                    .child(Select::new(&self.comfy_size_select).small()),
-            )
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-composer-size-select".to_string())
+                            .child(Select::new(&self.comfy_size_select).small()),
+                    );
+
+                match &self.size_add_state {
+                    Some(SizePresetAddState::Entering { error }) => {
+                        let err_text = error.clone();
+                        size_section = size_section.child(
+                            div()
+                                .mt_1()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(theme::SOLID_BASE))
+                                .border_1()
+                                .border_color(rgba(theme::BORDER_DEFAULT))
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .debug_selector(|| {
+                                                    "ai-composer-size-width-input".to_string()
+                                                })
+                                                .child(Input::new(&self.size_width_input).xsmall()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .child("×"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .debug_selector(|| {
+                                                    "ai-composer-size-height-input".to_string()
+                                                })
+                                                .child(
+                                                    Input::new(&self.size_height_input).xsmall(),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "ai-composer-size-submit-btn".to_string()
+                                                })
+                                                .child(
+                                                    Button::new("ai-composer-size-submit")
+                                                        .xsmall()
+                                                        .primary()
+                                                        .icon(Icon::new(IconName::Check))
+                                                        .tooltip("Add preset (Enter)")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.submit_size_preset_entry(
+                                                                    window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "ai-composer-size-cancel-btn".to_string()
+                                                })
+                                                .child(
+                                                    Button::new("ai-composer-size-cancel")
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(Icon::new(IconName::Close))
+                                                        .tooltip("Cancel (Esc)")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.size_add_state = None;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                                .when_some(err_text, |el, msg| {
+                                    el.child(
+                                        div()
+                                            .debug_selector(|| "ai-composer-size-error".to_string())
+                                            .text_xs()
+                                            .text_color(rgb(theme::ACCENT_RED_TEXT))
+                                            .child(msg),
+                                    )
+                                }),
+                        );
+                    }
+                    Some(SizePresetAddState::ConfirmRotated { width, height }) => {
+                        let w = *width;
+                        let h = *height;
+                        let rotated_label = format_comfy_size_label(h, w);
+                        size_section = size_section.child(
+                            div()
+                                .debug_selector(|| "ai-composer-size-rotate-prompt".to_string())
+                                .mt_1()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(theme::TINT_INFO))
+                                .border_1()
+                                .border_color(rgb(theme::ACCENT_BLUE))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                        .child(format!("Also add rotated {rotated_label}?")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "ai-composer-size-add-both-btn".to_string()
+                                                })
+                                                .child(
+                                                    Button::new("ai-composer-size-add-both")
+                                                        .xsmall()
+                                                        .primary()
+                                                        .label("Add Both")
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.commit_new_size_presets(
+                                                                    w, h, true, window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "ai-composer-size-add-only-btn".to_string()
+                                                })
+                                                .child(
+                                                    Button::new("ai-composer-size-add-only")
+                                                        .xsmall()
+                                                        .secondary()
+                                                        .label(format!("Add {w}×{h} Only"))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.commit_new_size_presets(
+                                                                    w, h, false, window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "ai-composer-size-cancel-btn".to_string()
+                                                })
+                                                .child(
+                                                    Button::new("ai-composer-size-rotate-cancel")
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .label("Cancel")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.size_add_state = None;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        ),
+                                ),
+                        );
+                    }
+                    None => {}
+                }
+
+                size_section
+            })
             .child(
                 div()
                     .flex()
@@ -3465,20 +4169,24 @@ impl Render for AiComposerController {
         right_header = match right_tab {
             RightTab::Prompts => right_header
                 .child(
-                    Button::new("ai-composer-send-all")
-                        .xsmall()
-                        .primary()
-                        .disabled(self.lines.is_empty() || busy)
-                        .icon(Icon::new(AssetIconName::Send))
-                        .label(if self.sending {
-                            format!("Sending… {}%", self.comfy_pct.round() as i32)
-                        } else {
-                            "Send to ComfyUI".to_string()
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let all = this.lines.clone();
-                            this.send_to_comfy(all, window, cx);
-                        })),
+                    div()
+                        .debug_selector(|| "ai-composer-send-all-btn".to_string())
+                        .child(
+                            Button::new("ai-composer-send-all")
+                                .xsmall()
+                                .primary()
+                                .disabled(self.lines.is_empty() || busy)
+                                .icon(Icon::new(AssetIconName::Send))
+                                .label(if self.sending {
+                                    format!("Sending… {}%", self.comfy_pct.round() as i32)
+                                } else {
+                                    "Send to ComfyUI".to_string()
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let all = this.lines.clone();
+                                    this.send_to_comfy(all, window, cx);
+                                })),
+                        ),
                 )
                 .child(
                     Button::new("ai-composer-copy-all")

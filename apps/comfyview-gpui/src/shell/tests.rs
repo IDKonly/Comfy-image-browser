@@ -3044,3 +3044,685 @@ fn gpui_test_image_tools_tab_bar_clicks_sync_active_overlay_and_preserve_single_
         );
     });
 }
+
+struct SizedShellHarness {
+    app_dir: tempfile::TempDir,
+    _drop_tx: async_channel::Sender<Vec<PathBuf>>,
+    tokio_rt: Arc<AppTokioRuntime>,
+    shell_ent: Entity<ComfyShellApp>,
+    vcx: VisualTestContext,
+}
+
+fn open_sized_shell_for_test(win_w: f32, win_h: f32, cx: &mut TestAppContext) -> SizedShellHarness {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    cx.update(theme::init_theme);
+    cx.update(ime::bind_ime_text_input_keys);
+    cx.update(selectable_text::ensure_key_bindings);
+    cx.update(app_state::bind_viewer_fixed_keys);
+
+    let app_dir = tempfile::tempdir().expect("temp app dir");
+    let core = Arc::new(
+        CoreServices::init_in_dir_with_secrets(
+            app_dir.path().to_path_buf(),
+            false,
+            comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                comfy_core::secrets::MemoryKeyringBackend::new(),
+            )),
+        )
+        .expect("init core"),
+    );
+    let tokio_rt = Arc::new(AppTokioRuntime::new().expect("tokio rt"));
+    let (drop_tx, drop_rx) = async_channel::bounded::<Vec<PathBuf>>(8);
+    let ime_flag = Arc::new(AtomicBool::new(false));
+    let ai = Arc::new(SharedAiComposerService::new(core.app_data_dir.clone()));
+
+    let core_c = Arc::clone(&core);
+    let rt_c = Arc::clone(&tokio_rt);
+    let (wh, shell_ent) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(win_w), px(win_h)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let ent = cx.new(|cx| {
+                        ComfyShellApp::new(
+                            Arc::clone(&core_c),
+                            Arc::clone(&rt_c),
+                            Arc::clone(&ai),
+                            None,
+                            None,
+                            ime_flag.clone(),
+                            false,
+                            false,
+                            drop_rx,
+                            window,
+                            cx,
+                        )
+                    });
+                    let weak = ent.downgrade();
+                    cx.intercept_keystrokes(move |event, window, cx| {
+                        if let Some(e) = weak.upgrade() {
+                            handle_comfy_keystroke(&e, event, window, cx);
+                        }
+                    })
+                    .detach();
+                    ent
+                },
+            )
+        })
+        .expect("open ComfyShellApp test window");
+
+    let vcx = VisualTestContext::from_window(wh, cx);
+    vcx.run_until_parked();
+    SizedShellHarness {
+        app_dir,
+        _drop_tx: drop_tx,
+        tokio_rt,
+        shell_ent,
+        vcx,
+    }
+}
+
+fn synthetic_library_dtos(count: usize) -> Vec<ImageItemDto> {
+    (0..count)
+        .map(|i| ImageItemDto {
+            path: format!("C:/synthetic/img_{i:03}.png"),
+            name: format!("img_{i:03}.png"),
+            size: 1024,
+            mtime: 1_700_000_000 + i as u64,
+            width: 896,
+            height: 1152,
+            batch_key: 0,
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn gpui_test_thumbnail_scrollbar_and_prev_next_navigation_auto_follow(cx: &mut TestAppContext) {
+    let SizedShellHarness {
+        app_dir: _app_dir,
+        _drop_tx,
+        tokio_rt: _tokio_rt,
+        shell_ent,
+        mut vcx,
+    } = open_sized_shell_for_test(1280.0, 800.0, cx);
+
+    let seed_items = |vcx: &mut VisualTestContext, count: usize| {
+        vcx.update(|_window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.folder_epoch = s.folder_epoch.wrapping_add(1);
+                s.session.folder_path = Some("C:/synthetic".to_string());
+                s.library.images = synthetic_library_dtos(count);
+                s.library.current_index = 0;
+                s.needs_view_sync = true;
+                s.on_current_image_changed(cx);
+                cx.notify();
+            });
+        });
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.run_until_parked();
+    };
+
+    // 1. Seed 36 overflowing images in Single mode -> verify sidebar scrollbar overlay & drag scrubbing.
+    seed_items(&mut vcx, 36);
+    let sb_bounds = vcx
+        .debug_bounds("sidebar-masonry-scrollbar")
+        .expect("sidebar vertical scrollbar overlay must be mounted");
+    assert!(sb_bounds.size.width > px(0.0) && sb_bounds.size.height > px(0.0));
+
+    let max_off_y = shell_ent.read_with(&vcx, |s, _| {
+        s.masonry_state.borrow().scroll_handle.max_offset().y
+    });
+    assert!(
+        max_off_y > px(100.0),
+        "36 tiles in 520px window must overflow sidebar vertically (max_offset.y={max_off_y:?})"
+    );
+
+    let thumb_start = point(sb_bounds.right() - px(6.0), sb_bounds.top() + px(16.0));
+    let thumb_end = point(thumb_start.x, thumb_start.y + px(120.0));
+    vcx.simulate_mouse_down(
+        thumb_start,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    vcx.simulate_mouse_move(
+        thumb_end,
+        Some(gpui_kit::MouseButton::Left),
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    vcx.simulate_mouse_up(
+        thumb_end,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    let after_drag_y = shell_ent.read_with(&vcx, |s, _| {
+        s.masonry_state.borrow().scroll_handle.offset().y
+    });
+    assert!(
+        after_drag_y < px(-10.0),
+        "dragging always-visible sidebar scrollbar thumb must scroll MasonryGrid (offset.y={after_drag_y:?})"
+    );
+
+    // Reset scroll back to top for navigation auto-follow assertions.
+    shell_ent.read_with(&vcx, |s, _| {
+        s.masonry_state
+            .borrow()
+            .scroll_handle
+            .set_offset(point(px(0.0), px(0.0)));
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    // 2. NextImage within row 0 (already visible) keeps scroll steady at 0.
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |s, cx| {
+            s.handle_action(ShellViewAction::NextImage, window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    let off_after_first_next = shell_ent.read_with(&vcx, |s, _| {
+        s.masonry_state.borrow().scroll_handle.offset().y
+    });
+    assert_eq!(
+        off_after_first_next,
+        px(0.0),
+        "stepping to an already-visible tile must not jump scroll position"
+    );
+
+    // 3. Stepping NextImage down to index 30 reveals tile 30 inside viewport.
+    for _ in 1..30 {
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(ShellViewAction::NextImage, window, cx);
+            });
+        });
+    }
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    shell_ent.read_with(&vcx, |s, _| {
+        let ms = s.masonry_state.borrow();
+        let scroll_top = (-ms.scroll_handle.offset().y.to_f64()) as f32;
+        let vh = ms.last_viewport_height;
+        assert!(
+            scroll_top > 0.0,
+            "NextImage past viewport bottom must scroll thumbnail view downward"
+        );
+        assert!(
+            ms.layout.y[30] >= scroll_top - 0.5
+                && ms.layout.y[30] + ms.layout.h[30] <= scroll_top + vh + 0.5,
+            "tile 30 ([{}, {}]) must be fully visible inside [{}, {}]",
+            ms.layout.y[30],
+            ms.layout.y[30] + ms.layout.h[30],
+            scroll_top,
+            scroll_top + vh
+        );
+    });
+
+    // 4. Stepping PrevImage back to index 0 scrolls thumbnail view back up to top.
+    for _ in 0..30 {
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |s, cx| {
+                s.handle_action(ShellViewAction::PrevImage, window, cx);
+            });
+        });
+    }
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    let off_after_prev_home = shell_ent.read_with(&vcx, |s, _| {
+        s.masonry_state.borrow().scroll_handle.offset().y
+    });
+    assert_eq!(
+        off_after_prev_home,
+        px(0.0),
+        "PrevImage back to index 0 must scroll thumbnail view back to top"
+    );
+
+    // 5. Manual scroll away from index 0 must NOT snap back when async dims arrive.
+    shell_ent.read_with(&vcx, |s, _| {
+        s.masonry_state
+            .borrow()
+            .scroll_handle
+            .set_offset(point(px(0.0), px(-240.0)));
+        s.masonry_state.borrow_mut().set_item_dims(0, 768, 1344);
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    let manual_scroll_after_dims = shell_ent.read_with(&vcx, |s, _| {
+        (-s.masonry_state.borrow().scroll_handle.offset().y.to_f64()) as f32
+    });
+    assert!(
+        manual_scroll_after_dims > 180.0,
+        "async set_item_dims must preserve manual scroll anchor instead of snapping to index 0 (got {manual_scroll_after_dims})"
+    );
+
+    // 6. Switch to Triage -> verify triage scrollbar overlay, then OpenSingleAt(32) reveals tile 32 in Single.
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |s, cx| {
+            s.handle_action(ShellViewAction::SetViewMode(ViewMode::Triage), window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    let triage_sb = vcx
+        .debug_bounds("triage-masonry-scrollbar")
+        .expect("Triage vertical scrollbar overlay must be mounted");
+    assert!(triage_sb.size.width > px(0.0) && triage_sb.size.height > px(0.0));
+
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |s, cx| {
+            s.handle_action(ShellViewAction::OpenSingleAt(32), window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+    shell_ent.read_with(&vcx, |s, _| {
+        let ms = s.masonry_state.borrow();
+        let scroll_top = (-ms.scroll_handle.offset().y.to_f64()) as f32;
+        let vh = ms.last_viewport_height;
+        assert!(
+            scroll_top > 0.0,
+            "OpenSingleAt(32) from Triage must reveal tile 32 in Single sidebar"
+        );
+        assert!(
+            ms.layout.y[32] >= scroll_top - 0.5
+                && ms.layout.y[32] + ms.layout.h[32] <= scroll_top + vh + 0.5
+        );
+    });
+
+    // 7. Small non-overflowing folder (2 items) has max_offset.y == 0 and dragging edge leaves offset at 0.
+    seed_items(&mut vcx, 2);
+    let small_max_y = shell_ent.read_with(&vcx, |s, _| {
+        s.masonry_state.borrow().scroll_handle.max_offset().y
+    });
+    assert_eq!(small_max_y, px(0.0));
+    vcx.simulate_mouse_down(
+        thumb_start,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        thumb_end,
+        Some(gpui_kit::MouseButton::Left),
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.simulate_mouse_up(
+        thumb_end,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    let small_off_y = shell_ent.read_with(&vcx, |s, _| {
+        s.masonry_state.borrow().scroll_handle.offset().y
+    });
+    assert_eq!(small_off_y, px(0.0));
+}
+
+#[gpui_kit::test]
+fn gpui_test_ai_composer_custom_resolutions_rotated_prompt_escape_and_random_comfy_send(
+    cx: &mut TestAppContext,
+) {
+    let SizedShellHarness {
+        app_dir,
+        _drop_tx,
+        tokio_rt,
+        shell_ent,
+        mut vcx,
+    } = open_sized_shell_for_test(1440.0, 1900.0, cx);
+
+    // Spawn a non-inheritable loopback mock ComfyUI HTTP server capturing queued (width, height).
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock comfy");
+    let addr = std_listener.local_addr().unwrap();
+    std_listener.set_nonblocking(true).unwrap();
+
+    let received_dims = Arc::new(std::sync::Mutex::new(Vec::<(u32, u32)>::new()));
+    let received_c = Arc::clone(&received_dims);
+    let _mock_server_task = tokio_rt
+        .spawn_on_tokio(async move {
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            let app = axum::Router::new()
+                .route(
+                    "/system_stats",
+                    axum::routing::get(|| async {
+                        axum::Json(serde_json::json!({"system": {"os": "windows"}}))
+                    }),
+                )
+                .route(
+                    "/queue",
+                    axum::routing::get(|| async {
+                        axum::Json(serde_json::json!({"queue_running": [], "queue_pending": []}))
+                    }),
+                )
+                .route(
+                    "/prompt",
+                    axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                        let received = Arc::clone(&received_c);
+                        async move {
+                            let w =
+                                body["prompt"]["5"]["inputs"]["width"].as_u64().unwrap_or(0) as u32;
+                            let h = body["prompt"]["5"]["inputs"]["height"]
+                                .as_u64()
+                                .unwrap_or(0) as u32;
+                            let mut guard = received.lock().unwrap();
+                            guard.push((w, h));
+                            let id = format!("pid-{}", guard.len());
+                            axum::Json(serde_json::json!({"prompt_id": id, "node_errors": {}}))
+                        }
+                    }),
+                );
+            let _ = axum::serve(listener, app).await;
+        })
+        .expect("spawn mock ComfyUI server");
+
+    let tpl_path = app_dir.path().join("mock_tpl.json");
+    std::fs::write(
+        &tpl_path,
+        serde_json::json!({
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}},
+            "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 896, "height": 1152}},
+            "6": {"class_type": "KSampler", "inputs": {"positive": ["4", 0], "seed": 1}},
+            "7": {"class_type": "SaveImage", "inputs": {"filename_prefix": "init"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Open Prompt Studio -> AI Composer overlay.
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |s, cx| {
+            s.handle_action(
+                ShellViewAction::OpenOverlay(ActiveOverlay::PromptStudio(
+                    PromptStudioTab::AiComposer,
+                )),
+                window,
+                cx,
+            );
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    let ai_ent = shell_ent.read_with(&vcx, |s, cx| {
+        s.prompt_studio
+            .as_ref()
+            .expect("prompt_studio initialized")
+            .read(cx)
+            .ai_composer
+            .clone()
+    });
+
+    // 1. Validation error on out-of-range dimensions + Esc cancels inline tray without closing Prompt Studio.
+    click_selector(&mut vcx, "ai-composer-size-add-btn");
+    assert!(ai_ent.read_with(&vcx, |ac, _| ac.is_adding_size_preset()));
+
+    vcx.update(|window, cx| {
+        ai_ent.update(cx, |ac, cx| {
+            ac.set_size_preset_inputs("10", "99999", window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    click_selector(&mut vcx, "ai-composer-size-submit-btn");
+    assert!(
+        vcx.debug_bounds("ai-composer-size-error").is_some(),
+        "out-of-range size must display inline Cause + Remedy error"
+    );
+
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(
+        !ai_ent.read_with(&vcx, |ac, _| ac.is_adding_size_preset()),
+        "Esc must cancel transient size-add tray"
+    );
+    shell_ent.read_with(&vcx, |s, _| {
+        assert_eq!(
+            s.active_overlay,
+            ActiveOverlay::PromptStudio(PromptStudioTab::AiComposer),
+            "Esc cancelling size-add tray must keep Prompt Studio overlay open"
+        );
+    });
+
+    // 2. Non-square new pair (832x1216) prompts for rotated 1216x832; Esc cancels prompt without closing overlay.
+    click_selector(&mut vcx, "ai-composer-size-add-btn");
+    vcx.update(|window, cx| {
+        ai_ent.update(cx, |ac, cx| {
+            ac.set_size_preset_inputs("832", "1216", window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    click_selector(&mut vcx, "ai-composer-size-submit-btn");
+    assert!(ai_ent.read_with(&vcx, |ac, _| ac.is_confirming_rotated_size()));
+    assert!(vcx.debug_bounds("ai-composer-size-rotate-prompt").is_some());
+
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(!ai_ent.read_with(&vcx, |ac, _| ac.is_adding_size_preset()));
+    assert!(ai_ent.read_with(&vcx, |ac, _| ac.custom_comfy_sizes().is_empty()));
+    shell_ent.read_with(&vcx, |s, _| {
+        assert_eq!(
+            s.active_overlay,
+            ActiveOverlay::PromptStudio(PromptStudioTab::AiComposer)
+        );
+    });
+
+    // 3. Combined "832x1216" paste -> rotated prompt -> Add Both.
+    click_selector(&mut vcx, "ai-composer-size-add-btn");
+    vcx.update(|window, cx| {
+        ai_ent.update(cx, |ac, cx| {
+            ac.set_size_preset_inputs("832x1216", "", window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    click_selector(&mut vcx, "ai-composer-size-submit-btn");
+    assert!(vcx.debug_bounds("ai-composer-size-rotate-prompt").is_some());
+    click_selector(&mut vcx, "ai-composer-size-add-both-btn");
+
+    ai_ent.read_with(&vcx, |ac, _| {
+        assert_eq!(ac.custom_comfy_sizes(), &["832x1216", "1216x832"]);
+        assert_eq!(ac.comfy_size(), "832x1216");
+    });
+
+    // 4. Another non-square pair (768x1344) -> Add Only.
+    click_selector(&mut vcx, "ai-composer-size-add-btn");
+    vcx.update(|window, cx| {
+        ai_ent.update(cx, |ac, cx| {
+            ac.set_size_preset_inputs("768", "1344", window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    click_selector(&mut vcx, "ai-composer-size-submit-btn");
+    click_selector(&mut vcx, "ai-composer-size-add-only-btn");
+    ai_ent.read_with(&vcx, |ac, _| {
+        assert_eq!(
+            ac.custom_comfy_sizes(),
+            &["832x1216", "1216x832", "768x1344"]
+        );
+        assert_eq!(ac.comfy_size(), "768x1344");
+    });
+
+    // 5. Adding 1344x768 (rotated counterpart 768x1344 already exists) skips rotation prompt.
+    click_selector(&mut vcx, "ai-composer-size-add-btn");
+    vcx.update(|window, cx| {
+        ai_ent.update(cx, |ac, cx| {
+            ac.set_size_preset_inputs("1344", "768", window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    click_selector(&mut vcx, "ai-composer-size-submit-btn");
+    assert!(
+        vcx.debug_bounds("ai-composer-size-rotate-prompt").is_none(),
+        "must skip rotation prompt when rotated counterpart already exists"
+    );
+    ai_ent.read_with(&vcx, |ac, _| {
+        assert_eq!(
+            ac.custom_comfy_sizes(),
+            &["832x1216", "1216x832", "768x1344", "1344x768"]
+        );
+        assert_eq!(ac.comfy_size(), "1344x768");
+    });
+
+    // 6. Square resolution (1536x1536) skips rotation prompt and can be removed cleanly.
+    click_selector(&mut vcx, "ai-composer-size-add-btn");
+    vcx.update(|window, cx| {
+        ai_ent.update(cx, |ac, cx| {
+            ac.set_size_preset_inputs("1536", "1536", window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    click_selector(&mut vcx, "ai-composer-size-submit-btn");
+    assert!(
+        vcx.debug_bounds("ai-composer-size-rotate-prompt").is_none(),
+        "square resolution must skip rotation prompt"
+    );
+    ai_ent.read_with(&vcx, |ac, _| {
+        assert_eq!(ac.comfy_size(), "1536x1536");
+    });
+
+    click_selector(&mut vcx, "ai-composer-size-remove-btn");
+    ai_ent.read_with(&vcx, |ac, _| {
+        assert_eq!(ac.comfy_size(), "template");
+        assert_eq!(
+            ac.custom_comfy_sizes(),
+            &["832x1216", "1216x832", "768x1344", "1344x768"]
+        );
+    });
+
+    // Verify atomic persistence in settings.json across fresh reload.
+    let reloaded_secrets = comfy_core::secrets::SecretStore::with_backend(Arc::new(
+        comfy_core::secrets::MemoryKeyringBackend::new(),
+    ));
+    let reloaded =
+        comfy_core::settings::SettingsStore::load_or_init(app_dir.path(), &[], &reloaded_secrets)
+            .unwrap();
+    assert_eq!(
+        reloaded.get().ai_composer.custom_comfy_sizes,
+        vec![
+            "832x1216".to_string(),
+            "1216x832".to_string(),
+            "768x1344".to_string(),
+            "1344x768".to_string()
+        ]
+    );
+
+    // 7. Quick Random preset button picks concrete sizes without consecutive repeats.
+    click_selector(&mut vcx, "ai-composer-size-random-btn");
+    let first_pick = ai_ent.read_with(&vcx, |ac, _| ac.comfy_size().to_string());
+    assert!(
+        comfyview_gpui::prompt_studio::ai_composer::parse_comfy_size(&first_pick)
+            .0
+            .is_some(),
+        "Random button must select a concrete WxH preset, got {first_pick}"
+    );
+    click_selector(&mut vcx, "ai-composer-size-random-btn");
+    let second_pick = ai_ent.read_with(&vcx, |ac, _| ac.comfy_size().to_string());
+    assert_ne!(
+        first_pick, second_pick,
+        "consecutive Random clicks with >1 presets must avoid immediate repeat"
+    );
+
+    // 8. Select "random" (per-prompt) mode and click Send to ComfyUI -> verify mock /prompt receives
+    //    varied (width, height) pairs sampled from built-in + custom preset pool.
+    let mock_url = format!("http://{addr}");
+    let tpl_str = tpl_path.to_string_lossy().into_owned();
+    vcx.update(|window, cx| {
+        ai_ent.update(cx, |ac, cx| {
+            ac.set_comfy_target(mock_url, tpl_str, window, cx);
+            ac.set_comfy_size_value("random", window, cx);
+            ac.set_generated_lines(
+                (0..12)
+                    .map(|i| format!("1girl, solo, test_prompt_{i}"))
+                    .collect(),
+                cx,
+            );
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    click_selector(&mut vcx, "ai-composer-send-all-btn");
+
+    let send_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < send_deadline {
+        vcx.run_until_parked();
+        let done = !ai_ent.read_with(&vcx, |ac, _| ac.is_sending())
+            && received_dims.lock().unwrap().len() == 12;
+        if done {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    let expected_pool = [
+        (896u32, 1152u32),
+        (1152, 896),
+        (1024, 1024),
+        (832, 1216),
+        (1216, 832),
+        (768, 1344),
+        (1344, 768),
+    ];
+    let dims = received_dims.lock().unwrap().clone();
+    assert_eq!(
+        dims.len(),
+        12,
+        "mock ComfyUI server must receive all 12 prompts"
+    );
+    assert!(
+        dims.iter().all(|d| expected_pool.contains(d)),
+        "all queued dimensions must belong to built-in + custom preset pool, got {dims:?}"
+    );
+    let distinct: std::collections::HashSet<(u32, u32)> = dims.into_iter().collect();
+    assert!(
+        distinct.len() >= 2,
+        "Random (per prompt) across 12 prompts must sample multiple distinct presets, got {distinct:?}"
+    );
+}
