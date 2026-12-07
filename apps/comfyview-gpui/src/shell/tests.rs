@@ -2440,14 +2440,23 @@ fn write_png_with_prompt(path: &Path, parameters: &str) {
 }
 
 fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
-    vcx.update(|window, cx| {
+    let viewport = vcx.update(|window, cx| {
         let _ = window.draw(cx);
+        window.viewport_size()
     });
     vcx.run_until_parked();
     let bounds = vcx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected debug_bounds for `{selector}`"));
-    vcx.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+    let center = bounds.center();
+    assert!(
+        center.x >= px(0.0)
+            && center.y >= px(0.0)
+            && center.x <= viewport.width
+            && center.y <= viewport.height,
+        "selector `{selector}` center {center:?} (bounds {bounds:?}) lies outside window viewport {viewport:?}; enlarge test window or scroll container before clicking"
+    );
+    vcx.simulate_click(center, gpui_kit::Modifiers::none());
     vcx.update(|window, cx| {
         let _ = window.draw(cx);
     });

@@ -12,6 +12,7 @@ Checks:
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -594,6 +595,25 @@ def check_entry_configs(repo_root: Path | None = None) -> list[str]:
     return errors
 
 
+def _find_orphan_secondary_targets(repo_root: Path | None = None) -> list[str]:
+    base_root = (repo_root if repo_root is not None else REPO_ROOT).resolve()
+    active_paths: set[str] = set()
+    for env_key in ("CARGO_TARGET_DIR", "COMFYVIEW_E2E_CARGO_TARGET_DIR"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            try:
+                active_paths.add(Path(raw).resolve().as_posix().lower())
+            except OSError:
+                pass
+    orphans: list[str] = []
+    for cand in sorted(base_root.glob("target_*")):
+        if not cand.is_dir():
+            continue
+        if cand.resolve().as_posix().lower() not in active_paths:
+            orphans.append(cand.name)
+    return orphans
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -616,6 +636,12 @@ def main() -> int:
         for err in all_errors:
             print(f"  - {err}")
         return 1
+    orphans = _find_orphan_secondary_targets()
+    if orphans:
+        print(
+            "[guardrail-note] Orphaned secondary target dir(s) at repo root "
+            f"(auto-cleaned by scripts/verify.ps1): {', '.join(orphans)}"
+        )
     print("\nAll repository guardrails passed.")
     return 0
 
