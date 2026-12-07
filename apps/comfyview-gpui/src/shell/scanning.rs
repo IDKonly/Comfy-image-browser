@@ -140,36 +140,45 @@ impl ComfyShellApp {
                     }
                 }
                 self.completed_folder_scans = self.completed_folder_scans.saturating_add(1);
-                let folder_changed = self.session.folder_path.as_deref() != Some(&norm_folder);
+                let folder_changed = !self.loaded_folder_path.as_deref().is_some_and(|prev| {
+                    normalize_folder_scope(prev).eq_ignore_ascii_case(&norm_folder)
+                });
                 if folder_changed {
                     self.folder_epoch = self.folder_epoch.wrapping_add(1);
                     self.library.checked_indices.clear();
                     self.last_loaded_image_key = None;
                 }
+                self.loaded_folder_path = Some(norm_folder.clone());
                 self.session.folder_path = Some(norm_folder.clone());
                 self.session.push_recent_folder(norm_folder.clone());
 
                 let dtos = hydrate_image_dtos(&self.core.db, &res.images);
                 let total = dtos.len();
-                let target_index = if let Some(sel) = self.pending_selected_file.take() {
+                let saved_pos = self
+                    .session
+                    .folder_positions
+                    .get(&norm_folder.to_lowercase())
+                    .cloned();
+                let target_index = if total == 0 {
+                    0
+                } else if let Some(sel) = self.pending_selected_file.take() {
                     let sel_ci = normalize_path(&sel).to_lowercase();
                     dtos.iter()
                         .position(|d| normalize_path(&d.path).to_lowercase() == sel_ci)
                         .unwrap_or(0)
                 } else if res.initial_index < total && res.initial_index > 0 {
                     res.initial_index
+                } else if let Some(saved_pos) = saved_pos {
+                    let saved_ci = normalize_path(&saved_pos.path).to_lowercase();
+                    if !saved_ci.is_empty() {
+                        dtos.iter()
+                            .position(|d| normalize_path(&d.path).to_lowercase() == saved_ci)
+                            .unwrap_or_else(|| saved_pos.index.min(total.saturating_sub(1)))
+                    } else {
+                        saved_pos.index.min(total.saturating_sub(1))
+                    }
                 } else if !folder_changed && self.library.current_index < total {
                     self.library.current_index
-                } else if let Some(saved_pos) = self
-                    .session
-                    .folder_positions
-                    .get(&norm_folder.to_lowercase())
-                    .cloned()
-                {
-                    let saved_ci = normalize_path(&saved_pos.path).to_lowercase();
-                    dtos.iter()
-                        .position(|d| normalize_path(&d.path).to_lowercase() == saved_ci)
-                        .unwrap_or_else(|| saved_pos.index.min(total.saturating_sub(1)))
                 } else {
                     0
                 };
@@ -376,6 +385,9 @@ impl ComfyShellApp {
             }
         }
         self.library.clamp_current_index();
+        if self.record_current_folder_position() {
+            self.schedule_persist_session_settings(cx);
+        }
 
         let paths: Vec<String> = self.library.images.iter().map(|i| i.path.clone()).collect();
         self.library.batch_map = views::batch::compute_batch_map_from_db(&self.core.db, &paths)

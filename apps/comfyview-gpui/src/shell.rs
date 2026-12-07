@@ -15,9 +15,9 @@ use comfy_core::db::DbState;
 use comfy_core::file_ops;
 use comfy_core::metadata;
 use comfy_core::nas_assist;
-use comfy_core::paths::normalize_folder_scope;
+use comfy_core::paths::{normalize_folder_scope, normalize_path};
 use comfy_core::scanner::{self, IndexProgress, ScanEvent};
-use comfy_core::settings::FolderPosition;
+use comfy_core::settings::{FolderPosition, SettingsStore};
 use comfy_core::thumbnails::{RgbaThumbnail, ThumbPriority, ThumbScheduler};
 use comfy_core::types::ImageInfo;
 use comfyview_gpui::{
@@ -54,6 +54,50 @@ use mobile_core::MobileServerStatus;
 // ---------------------------------------------------------------------------
 // M2.1b ComfyShellApp (Full GPUI Shell Integration)
 // ---------------------------------------------------------------------------
+
+/// Debounce delay before persisting image navigation state to `settings.json` off the UI thread.
+const SESSION_PERSIST_DEBOUNCE_MS: u64 = 300;
+
+/// Detached snapshot of session and viewer layout settings persisted atomically to `settings.json`.
+struct SessionSettingsSnapshot {
+    folder_path: Option<String>,
+    recent_folders: Vec<String>,
+    favorite_folders: Vec<String>,
+    current_index: usize,
+    folder_positions: HashMap<String, FolderPosition>,
+    view_mode: &'static str,
+    batch_mode: bool,
+    batch_sub_mode: &'static str,
+    recursive: bool,
+    sort_method: &'static str,
+    single_sidebar_width: u32,
+    single_columns: u32,
+    batch_sidebar_width: u32,
+    batch_columns: u32,
+    peaking_columns: u32,
+}
+
+fn apply_and_save_session_snapshot(store: &SettingsStore, snap: SessionSettingsSnapshot) {
+    let mut next = store.get();
+    next.session.folder_path = snap.folder_path;
+    next.session.recent_folders = snap.recent_folders;
+    next.session.favorite_folders = snap.favorite_folders;
+    next.session.current_index = snap.current_index;
+    next.session.folder_positions = snap.folder_positions;
+    next.viewer.view_mode = snap.view_mode.to_string();
+    next.viewer.batch_mode = snap.batch_mode;
+    next.viewer.batch_sub_mode = snap.batch_sub_mode.to_string();
+    next.viewer.recursive = snap.recursive;
+    next.viewer.sort_method = snap.sort_method.to_string();
+    next.viewer.single_sidebar_width = snap.single_sidebar_width;
+    next.viewer.single_columns = snap.single_columns;
+    next.viewer.batch_sidebar_width = snap.batch_sidebar_width;
+    next.viewer.batch_columns = snap.batch_columns;
+    next.viewer.peaking_columns = snap.peaking_columns;
+    if let Err(err) = store.update(next) {
+        log::warn!("Failed to persist settings.json: {err}");
+    }
+}
 
 fn hydrate_image_dtos(db: &DbState, images: &[ImageInfo]) -> Vec<ImageItemDto> {
     if images.is_empty() {
@@ -309,6 +353,7 @@ struct ComfyShellApp {
     pending_auto_classify_folder: Option<String>,
     pending_auto_workshop_folder: Option<String>,
     pending_selected_file: Option<String>,
+    loaded_folder_path: Option<String>,
     is_searching: bool,
     folder_epoch: u64,
     cached_models: Vec<String>,
@@ -332,6 +377,9 @@ struct ComfyShellApp {
     _pump_tasks: Vec<Task<()>>,
     _full_res_task: Option<Task<()>>,
     _toast_timer_task: Option<Task<()>>,
+    session_persist_seq: u64,
+    session_settings_dirty: bool,
+    _session_persist_task: Option<Task<()>>,
 }
 
 impl ComfyShellApp {
@@ -535,6 +583,7 @@ impl ComfyShellApp {
             pending_auto_classify_folder: None,
             pending_auto_workshop_folder: None,
             pending_selected_file: None,
+            loaded_folder_path: None,
             is_searching: false,
             folder_epoch: 0,
             cached_models: Vec::new(),
@@ -555,6 +604,9 @@ impl ComfyShellApp {
             _pump_tasks: vec![scan_pump, mobile_pump, drop_pump],
             _full_res_task: None,
             _toast_timer_task: None,
+            session_persist_seq: 0,
+            session_settings_dirty: false,
+            _session_persist_task: None,
         };
 
         let launch = match open_path.as_deref() {
@@ -654,39 +706,116 @@ impl ComfyShellApp {
         }));
     }
 
-    fn persist_session_settings(&mut self) {
-        let mut next = self.core.settings.get();
-        next.session.folder_path = self.session.folder_path.clone();
-        next.session.recent_folders = self.session.recent_folders.clone();
-        next.session.favorite_folders = self.session.favorite_folders.clone();
-        next.session.current_index = self.library.current_index;
-        next.session.folder_positions = self
-            .session
-            .folder_positions
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    FolderPosition {
-                        path: v.path.clone(),
-                        index: v.index,
-                    },
-                )
-            })
-            .collect();
+    pub(super) fn active_loaded_folder(&self) -> Option<String> {
+        let active = self.session.folder_path.as_deref()?;
+        let norm_active = normalize_folder_scope(active);
+        if let Some(loaded) = self.loaded_folder_path.as_deref() {
+            if !normalize_folder_scope(loaded).eq_ignore_ascii_case(&norm_active) {
+                return None;
+            }
+        }
+        Some(norm_active)
+    }
+
+    fn capture_session_settings_snapshot(&self) -> SessionSettingsSnapshot {
+        let current_index = if !self.is_searching
+            && !self.library.images.is_empty()
+            && self.active_loaded_folder().is_some()
+        {
+            self.library.current_index
+        } else {
+            self.session
+                .folder_path
+                .as_deref()
+                .and_then(|fp| {
+                    self.session
+                        .folder_positions
+                        .get(&normalize_folder_scope(fp).to_lowercase())
+                })
+                .map(|p| p.index)
+                .unwrap_or(0)
+        };
         let (vm, sub) = self.library.view_mode.to_legacy_viewer();
-        next.viewer.view_mode = vm.to_string();
-        next.viewer.batch_mode = self.library.view_mode == ViewMode::Batch;
-        next.viewer.batch_sub_mode = sub.to_string();
-        next.viewer.recursive = self.session.recursive;
-        next.viewer.sort_method = self.session.sort_method.as_setting_str().to_string();
-        next.viewer.single_sidebar_width = self.session.single_sidebar_width.round() as u32;
-        next.viewer.single_columns = self.session.single_columns as u32;
-        next.viewer.batch_sidebar_width = self.session.batch_sidebar_width.round() as u32;
-        next.viewer.batch_columns = self.session.batch_columns as u32;
-        next.viewer.peaking_columns = self.session.triage_columns as u32;
-        if let Err(err) = self.core.settings.update(next) {
-            log::warn!("Failed to persist settings.json: {err}");
+        SessionSettingsSnapshot {
+            folder_path: self.session.folder_path.clone(),
+            recent_folders: self.session.recent_folders.clone(),
+            favorite_folders: self.session.favorite_folders.clone(),
+            current_index,
+            folder_positions: self
+                .session
+                .folder_positions
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        FolderPosition {
+                            path: v.path.clone(),
+                            index: v.index,
+                        },
+                    )
+                })
+                .collect(),
+            view_mode: vm,
+            batch_mode: self.library.view_mode == ViewMode::Batch,
+            batch_sub_mode: sub,
+            recursive: self.session.recursive,
+            sort_method: self.session.sort_method.as_setting_str(),
+            single_sidebar_width: self.session.single_sidebar_width.round() as u32,
+            single_columns: self.session.single_columns as u32,
+            batch_sidebar_width: self.session.batch_sidebar_width.round() as u32,
+            batch_columns: self.session.batch_columns as u32,
+            peaking_columns: self.session.triage_columns as u32,
+        }
+    }
+
+    pub(super) fn persist_session_settings(&mut self) {
+        self.session_persist_seq = self.session_persist_seq.wrapping_add(1);
+        self._session_persist_task = None;
+        self.session_settings_dirty = false;
+        let snap = self.capture_session_settings_snapshot();
+        apply_and_save_session_snapshot(&self.core.settings, snap);
+    }
+
+    pub(super) fn schedule_persist_session_settings(&mut self, cx: &mut Context<Self>) {
+        self.session_settings_dirty = true;
+        self.session_persist_seq = self.session_persist_seq.wrapping_add(1);
+        let seq = self.session_persist_seq;
+        self._session_persist_task = Some(cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
+            async_cx
+                .background_executor()
+                .timer(Duration::from_millis(SESSION_PERSIST_DEBOUNCE_MS))
+                .await;
+
+            let payload = weak
+                .update(async_cx, |this, _| {
+                    if this.session_persist_seq != seq || !this.session_settings_dirty {
+                        return None;
+                    }
+                    this.session_settings_dirty = false;
+                    Some((
+                        Arc::clone(&this.core.settings),
+                        this.capture_session_settings_snapshot(),
+                    ))
+                })
+                .ok()
+                .flatten();
+
+            let Some((settings, snap)) = payload else {
+                return;
+            };
+
+            let _ = async_cx
+                .background_executor()
+                .spawn(async move {
+                    apply_and_save_session_snapshot(&settings, snap);
+                })
+                .await;
+        }));
+    }
+
+    pub(super) fn flush_session_settings_if_dirty(&mut self) {
+        if self.session_settings_dirty {
+            self.persist_session_settings();
         }
     }
 
@@ -704,30 +833,32 @@ impl ComfyShellApp {
         }
     }
 
-    fn record_current_folder_position(&mut self) {
+    pub(super) fn record_current_folder_position(&mut self) -> bool {
         if self.is_searching {
-            return;
+            return false;
         }
-        let Some(folder) = self.session.folder_path.clone() else {
-            return;
+        let Some(folder) = self.active_loaded_folder() else {
+            return false;
         };
         let Some(item) = self.library.images.get(self.library.current_index) else {
-            return;
+            return false;
         };
-        let key = normalize_folder_scope(&folder).to_lowercase();
+        let key = folder.to_lowercase();
+        let next_pos = FolderPositionDto {
+            path: normalize_path(&item.path),
+            index: self.library.current_index,
+        };
+        if self.session.folder_positions.get(&key) == Some(&next_pos) {
+            return false;
+        }
         self.session.folder_positions.remove(&key);
         if self.session.folder_positions.len() >= MAX_FOLDER_POSITIONS {
             if let Some(oldest_key) = self.session.folder_positions.keys().next().cloned() {
                 self.session.folder_positions.remove(&oldest_key);
             }
         }
-        self.session.folder_positions.insert(
-            key,
-            FolderPositionDto {
-                path: item.path.clone(),
-                index: self.library.current_index,
-            },
-        );
+        self.session.folder_positions.insert(key, next_pos);
+        true
     }
 
     fn sync_tool_viewer_context(&mut self, cx: &mut Context<Self>) {
@@ -902,7 +1033,9 @@ impl ComfyShellApp {
             self.library.current_index,
             self.library.images.len(),
         );
-        self.record_current_folder_position();
+        if self.record_current_folder_position() {
+            self.schedule_persist_session_settings(cx);
+        }
         self.sync_tool_viewer_context(cx);
 
         {
@@ -1401,6 +1534,12 @@ impl Render for ComfyShellApp {
     }
 }
 
+impl Drop for ComfyShellApp {
+    fn drop(&mut self) {
+        self.flush_session_settings_if_dirty();
+    }
+}
+
 fn handle_comfy_keystroke(
     ent: &Entity<ComfyShellApp>,
     event: &KeystrokeEvent,
@@ -1642,6 +1781,9 @@ pub(crate) fn run_comfy_shell(open_path: Option<PathBuf>) {
             let main_window_handle: Arc<Mutex<Option<AnyWindowHandle>>> =
                 Arc::new(Mutex::new(None));
             let main_window_for_close = Arc::clone(&main_window_handle);
+            let main_app_entity: Arc<Mutex<Option<gpui_kit::WeakEntity<ComfyShellApp>>>> =
+                Arc::new(Mutex::new(None));
+            let main_app_for_close = Arc::clone(&main_app_entity);
 
             cx.on_window_closed(move |cx, window_id| {
                 let is_main = main_window_for_close
@@ -1650,6 +1792,14 @@ pub(crate) fn run_comfy_shell(open_path: Option<PathBuf>) {
                     .and_then(|g| *g)
                     .is_some_and(|h| h.window_id() == window_id);
                 if is_main {
+                    if let Some(weak_app) = main_app_for_close.lock().ok().and_then(|g| g.clone()) {
+                        let _ = weak_app.update(cx, |app, _| {
+                            if app.record_current_folder_position() {
+                                app.session_settings_dirty = true;
+                            }
+                            app.flush_session_settings_if_dirty();
+                        });
+                    }
                     let ctrl = Arc::clone(&core_for_close.mobile_controller);
                     let ai = Arc::clone(&ai_for_close);
                     let _ = rt_for_close.spawn_on_tokio(async move {
@@ -1727,6 +1877,8 @@ pub(crate) fn run_comfy_shell(open_path: Option<PathBuf>) {
             if let Ok(mut guard) = main_window_handle.lock() {
                 *guard = Some(window_handle);
             }
-            let _ = app_entity;
+            if let Ok(mut guard) = main_app_entity.lock() {
+                *guard = Some(app_entity.downgrade());
+            };
         });
 }

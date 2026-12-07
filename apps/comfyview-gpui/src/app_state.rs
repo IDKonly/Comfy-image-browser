@@ -480,16 +480,34 @@ impl SessionViewModel {
             .session
             .folder_positions
             .iter()
+            .filter(|(k, _)| !k.trim().is_empty())
             .map(|(k, v)| {
+                let norm_key = comfy_core::paths::normalize_folder_scope(k).to_lowercase();
+                let norm_path = if v.path.trim().is_empty() {
+                    String::new()
+                } else {
+                    comfy_core::paths::normalize_path(&v.path)
+                };
                 (
-                    k.clone(),
+                    norm_key,
                     FolderPositionDto {
-                        path: v.path.clone(),
+                        path: norm_path,
                         index: v.index,
                     },
                 )
             })
             .collect();
+        if let Some(ref fp) = settings.session.folder_path {
+            if !fp.trim().is_empty() && settings.session.current_index > 0 {
+                let active_key = comfy_core::paths::normalize_folder_scope(fp).to_lowercase();
+                self.folder_positions
+                    .entry(active_key)
+                    .or_insert_with(|| FolderPositionDto {
+                        path: String::new(),
+                        index: settings.session.current_index,
+                    });
+            }
+        }
         self.recursive = settings.viewer.recursive;
         self.sort_method = SortMethod::from_setting_str(&settings.viewer.sort_method);
         self.single_sidebar_width =
@@ -1891,5 +1909,39 @@ mod tests {
         let empty_folder = resolve_empty_state(Some("C:/empty"), false, ViewMode::Single);
         assert_eq!(empty_folder.title, "No images in this folder");
         assert_eq!(empty_folder.action, EmptyStateAction::OpenFolder);
+    }
+
+    #[test]
+    fn session_sync_from_settings_normalizes_folder_position_keys_and_seeds_current_index() {
+        let mut settings_a = comfy_core::settings::AppSettings::default();
+        settings_a.session.folder_positions.insert(
+            r"D:\Art\SetA\".to_string(),
+            comfy_core::settings::FolderPosition {
+                path: r"D:\Art\SetA\03.png".to_string(),
+                index: 2,
+            },
+        );
+        let mut vm_a = SessionViewModel::default();
+        vm_a.sync_from_settings(&settings_a);
+        assert_eq!(
+            vm_a.folder_positions.get("d:/art/seta"),
+            Some(&FolderPositionDto {
+                path: "D:/Art/SetA/03.png".to_string(),
+                index: 2,
+            })
+        );
+
+        let mut settings_b = comfy_core::settings::AppSettings::default();
+        settings_b.session.folder_path = Some(r"D:\Art\SetB".to_string());
+        settings_b.session.current_index = 4;
+        let mut vm_b = SessionViewModel::default();
+        vm_b.sync_from_settings(&settings_b);
+        assert_eq!(
+            vm_b.folder_positions.get("d:/art/setb"),
+            Some(&FolderPositionDto {
+                path: String::new(),
+                index: 4,
+            })
+        );
     }
 }

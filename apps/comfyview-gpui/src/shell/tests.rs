@@ -3735,3 +3735,290 @@ fn gpui_test_ai_composer_custom_resolutions_rotated_prompt_escape_and_random_com
         "Random (per prompt) across 12 prompts must sample multiple distinct presets, got {distinct:?}"
     );
 }
+
+#[gpui_kit::test]
+fn comfy_shell_session_restart_restores_last_opened_image_and_folder_positions(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    cx.update(theme::init_theme);
+    cx.update(ime::bind_ime_text_input_keys);
+    cx.update(selectable_text::ensure_key_bindings);
+    cx.update(app_state::bind_viewer_fixed_keys);
+
+    let app_dir = tempfile::tempdir().unwrap();
+    let lib_dir = tempfile::tempdir().unwrap();
+    let folder_a = lib_dir.path().join("folder_a");
+    let folder_b = lib_dir.path().join("folder_b");
+    std::fs::create_dir_all(&folder_a).unwrap();
+    std::fs::create_dir_all(&folder_b).unwrap();
+
+    for (name, rgb) in [
+        ("01_first.png", [10, 20, 30, 255]),
+        ("02_second.png", [40, 50, 60, 255]),
+        ("03_target.png", [70, 80, 90, 255]),
+        ("04_fourth.png", [100, 110, 120, 255]),
+    ] {
+        image::RgbaImage::from_pixel(8, 8, image::Rgba(rgb))
+            .save(folder_a.join(name))
+            .unwrap();
+    }
+    for (name, rgb) in [
+        ("b1.png", [130, 140, 150, 255]),
+        ("b2.png", [160, 170, 180, 255]),
+    ] {
+        image::RgbaImage::from_pixel(8, 8, image::Rgba(rgb))
+            .save(folder_b.join(name))
+            .unwrap();
+    }
+
+    let norm_a = normalize_folder_scope(&folder_a.to_string_lossy());
+    let norm_b = normalize_folder_scope(&folder_b.to_string_lossy());
+
+    let open_session = |open_path: Option<PathBuf>, cx: &mut TestAppContext| {
+        let core = Arc::new(
+            startup::CoreServices::init_in_dir_with_secrets(
+                app_dir.path().to_path_buf(),
+                false,
+                comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                    comfy_core::secrets::MemoryKeyringBackend::new(),
+                )),
+            )
+            .unwrap(),
+        );
+        let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+        let core_w = Arc::clone(&core);
+        let rt_w = Arc::clone(&tokio_rt);
+        let (wh, shell_ent) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(1200.), px(780.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let (_tx, rx) = async_channel::bounded(4);
+                        let ai =
+                            Arc::new(SharedAiComposerService::new(core_w.app_data_dir.clone()));
+                        cx.new(|cx| {
+                            ComfyShellApp::new(
+                                Arc::clone(&core_w),
+                                Arc::clone(&rt_w),
+                                ai,
+                                open_path.clone(),
+                                None,
+                                Arc::new(AtomicBool::new(false)),
+                                false,
+                                false,
+                                rx,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let vcx = VisualTestContext::from_window(wh, cx);
+        (core, tokio_rt, shell_ent, vcx)
+    };
+
+    let wait_scans =
+        |vcx: &mut VisualTestContext, shell_ent: &Entity<ComfyShellApp>, target: u64| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                vcx.run_until_parked();
+                if shell_ent.read_with(vcx, |app, _| app.completed_folder_scans >= target) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for completed_folder_scans >= {target} (got {})",
+                shell_ent.read_with(vcx, |app, _| app.completed_folder_scans)
+            );
+        };
+
+    // Session 1: open folder_a, navigate, switch folder_a -> folder_b -> folder_a, then close.
+    {
+        let (_core, _tokio_rt, shell_ent, mut vcx) = open_session(Some(folder_a.clone()), cx);
+        wait_scans(&mut vcx, &shell_ent, 1);
+
+        let epoch_after_a1 = shell_ent.read_with(&vcx, |app, _| {
+            assert_eq!(app.library.current_index, 0);
+            assert_eq!(app.library.images[0].name, "01_first.png");
+            app.folder_epoch
+        });
+
+        // Navigate to index 2 ("03_target.png").
+        for _ in 0..2 {
+            vcx.update(|window, cx| {
+                shell_ent.update(cx, |app, cx| {
+                    app.handle_action(ShellViewAction::NextImage, window, cx);
+                });
+            });
+        }
+        shell_ent.read_with(&vcx, |app, _| {
+            assert_eq!(app.library.current_index, 2);
+            assert_eq!(app.library.images[2].name, "03_target.png");
+        });
+
+        // Switch to unvisited folder_b: must start at 0 ("b1.png") and bump folder_epoch.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |app, cx| {
+                app.handle_action(
+                    ShellViewAction::OpenFolder {
+                        path: norm_b.clone(),
+                        recursive: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_scans(&mut vcx, &shell_ent, 2);
+        shell_ent.read_with(&vcx, |app, _| {
+            assert!(
+                app.folder_epoch > epoch_after_a1,
+                "switching folders must increment folder_epoch"
+            );
+            assert_eq!(
+                app.library.current_index, 0,
+                "unvisited folder_b must open at index 0, not inherit folder_a index"
+            );
+            assert_eq!(app.library.images[0].name, "b1.png");
+        });
+
+        // Select b2.png (index 1) in folder_b, then return to folder_a.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |app, cx| {
+                app.handle_action(ShellViewAction::SelectImage(1), window, cx);
+            });
+        });
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |app, cx| {
+                app.handle_action(
+                    ShellViewAction::OpenFolder {
+                        path: norm_a.clone(),
+                        recursive: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_scans(&mut vcx, &shell_ent, 3);
+        shell_ent.read_with(&vcx, |app, _| {
+            assert_eq!(
+                app.library.current_index, 2,
+                "re-opening folder_a must restore saved image index 2"
+            );
+            assert_eq!(app.library.images[2].name, "03_target.png");
+        });
+
+        // Advance to index 3 ("04_fourth.png") and immediately close window before debounce finishes.
+        vcx.update(|window, cx| {
+            shell_ent.update(cx, |app, cx| {
+                app.handle_action(ShellViewAction::NextImage, window, cx);
+            });
+        });
+        vcx.update(|window, _| {
+            window.remove_window();
+        });
+        drop(shell_ent);
+        drop(vcx);
+    }
+    cx.run_until_parked();
+
+    // Verify settings.json persisted folder_a at index 3 ("04_fourth.png").
+    {
+        let secrets = comfy_core::secrets::SecretStore::with_backend(Arc::new(
+            comfy_core::secrets::MemoryKeyringBackend::new(),
+        ));
+        let reloaded =
+            comfy_core::settings::SettingsStore::load_or_init(app_dir.path(), &[], &secrets)
+                .unwrap();
+        let snap = reloaded.get();
+        assert_eq!(snap.session.folder_path.as_deref(), Some(norm_a.as_str()));
+        assert_eq!(
+            snap.session.current_index, 3,
+            "closing session must persist current_index=3 to settings.json"
+        );
+        let pos_a = snap
+            .session
+            .folder_positions
+            .get(&norm_a.to_lowercase())
+            .expect("folder_a position must be persisted");
+        assert!(
+            pos_a.path.ends_with("04_fourth.png"),
+            "folder_a persisted path must end with 04_fourth.png, got {}",
+            pos_a.path
+        );
+        assert_eq!(pos_a.index, 3);
+    }
+
+    // Session 2: insert a new file before target, restart with open_path=None -> restores "04_fourth.png" at index 4.
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([5, 5, 5, 255]))
+        .save(folder_a.join("00_inserted.png"))
+        .unwrap();
+    {
+        let (_core, _tokio_rt, shell_ent, mut vcx) = open_session(None, cx);
+        wait_scans(&mut vcx, &shell_ent, 1);
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |app, cx| {
+            assert_eq!(
+                app.library.current_index, 4,
+                "session restart must restore 04_fourth.png by path at shifted index 4"
+            );
+            assert_eq!(app.library.images[4].name, "04_fourth.png");
+            let zoom_src = app.zoom_state.read(cx).image_id().to_string();
+            assert!(
+                zoom_src.ends_with("04_fourth.png"),
+                "Single view ZoomPanState must load restored image 04_fourth.png, got {zoom_src}"
+            );
+        });
+
+        vcx.update(|window, _| {
+            window.remove_window();
+        });
+        drop(shell_ent);
+        drop(vcx);
+    }
+    cx.run_until_parked();
+
+    // Session 3: externally delete 04_fourth.png -> restart falls back to clamped index 3 ("03_target.png"), not 0.
+    std::fs::remove_file(folder_a.join("04_fourth.png")).unwrap();
+    {
+        let (_core, _tokio_rt, shell_ent, mut vcx) = open_session(None, cx);
+        wait_scans(&mut vcx, &shell_ent, 1);
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.run_until_parked();
+
+        shell_ent.read_with(&vcx, |app, _| {
+            assert_eq!(app.library.images.len(), 4);
+            assert_eq!(
+                app.library.current_index, 3,
+                "when last opened file was deleted externally, restart must clamp to saved index (3) instead of 0"
+            );
+            assert_eq!(app.library.images[3].name, "03_target.png");
+        });
+
+        vcx.update(|window, _| {
+            window.remove_window();
+        });
+        drop(shell_ent);
+        drop(vcx);
+    }
+    cx.run_until_parked();
+}

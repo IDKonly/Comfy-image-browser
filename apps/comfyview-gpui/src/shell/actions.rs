@@ -179,6 +179,9 @@ impl ComfyShellApp {
                         });
                         app.library.checked_indices.clear();
                         app.library.clamp_current_index();
+                        if app.record_current_folder_position() {
+                            app.schedule_persist_session_settings(cx);
+                        }
                         let remaining_paths: Vec<String> =
                             app.library.images.iter().map(|i| i.path.clone()).collect();
                         app.library.batch_map =
