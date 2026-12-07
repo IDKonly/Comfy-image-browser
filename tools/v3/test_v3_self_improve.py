@@ -1255,7 +1255,7 @@ class TestAuditRegressionFixes(unittest.TestCase):
                 "     mock.patch.object(failure_ml, 'fit_critic_staged', side_effect=fake_critic), \\\n"
                 "     mock.patch.object(qwen_reranker, 'fit_qwen_reranker_staged', side_effect=fake_qwen):\n"
                 "    res = lora_retrain.train_run(device=_dev, only='keep', skip_dpo=True, fresh=True)\n"
-                "print(json.dumps({'captured': captured, 'status': res['status']}))\n"
+                "print(json.dumps({'captured': captured, 'status': res['status'], 'dev': _dev}))\n"
             )
             proc = subprocess.run(
                 [sys.executable, "-X", "utf8", "-c", probe],
@@ -1270,9 +1270,12 @@ class TestAuditRegressionFixes(unittest.TestCase):
             expected_c = os.path.normcase(os.path.abspath(os.path.join(v3_data, "kb", "failure_ml.pt")))
             expected_r = os.path.normcase(os.path.abspath(os.path.join(v3_data, "kb", "qwen_reranker.pt")))
             self.assertEqual(os.path.normcase(os.path.abspath(out["captured"]["critic_current"])), expected_c)
-            self.assertEqual(os.path.normcase(os.path.abspath(out["captured"]["qwen_current"])), expected_r)
             self.assertTrue(os.path.exists(expected_c))
-            self.assertTrue(os.path.exists(expected_r))
+            if out["dev"] == "cuda":
+                self.assertEqual(os.path.normcase(os.path.abspath(out["captured"]["qwen_current"])), expected_r)
+                self.assertTrue(os.path.exists(expected_r))
+            else:
+                self.assertNotIn("qwen_current", out["captured"])
 
     def test_same_second_rollback_backup_disambiguation(self):
         with tempfile.TemporaryDirectory() as tmp:

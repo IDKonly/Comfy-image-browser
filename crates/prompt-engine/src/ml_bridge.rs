@@ -104,8 +104,69 @@ fn venv_python(venv: &Path) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+fn is_usable_python_on_path(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if cfg!(windows) && meta.len() == 0 {
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        if lower.contains("windowsapps") {
+            return false;
+        }
+    }
+    true
+}
+
+fn resolve_command_in_dirs<I>(cmd_name: &str, dirs: I) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    if cmd_name.is_empty()
+        || cmd_name.contains('/')
+        || cmd_name.contains('\\')
+        || cmd_name.contains(':')
+    {
+        return None;
+    }
+    let has_ext = Path::new(cmd_name).extension().is_some();
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if cfg!(windows) {
+            if has_ext {
+                let cand = dir.join(cmd_name);
+                if is_usable_python_on_path(&cand) {
+                    return Some(cand);
+                }
+            } else {
+                for ext in [".exe", ".cmd", ".bat", ""] {
+                    let cand = dir.join(format!("{cmd_name}{ext}"));
+                    if is_usable_python_on_path(&cand) {
+                        return Some(cand);
+                    }
+                }
+            }
+        } else {
+            let cand = dir.join(cmd_name);
+            if is_usable_python_on_path(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_command_on_path(cmd_name: &str) -> Option<PathBuf> {
+    let path_os = std::env::var_os("PATH")?;
+    resolve_command_in_dirs(cmd_name, std::env::split_paths(&path_os))
+}
+
 /// Discover Python interpreter:
-/// explicit `chosen` -> `COMFYVIEW_PYTHON` -> `{tools/v3, tools, tools/.., tools/../..}/{.venv, venv, eg2-venv}` -> `"python"`.
+/// explicit `chosen` -> `COMFYVIEW_PYTHON` -> `{tools/v3, tools, tools/.., tools/../..}/{.venv, venv, eg2-venv}` -> `PATH` `"python"`.
 pub fn find_python(chosen: Option<&str>, tools: &Path) -> Result<PathBuf, EngineError> {
     if let Some(chosen) = chosen.map(str::trim).filter(|c| !c.is_empty()) {
         let path = PathBuf::from(chosen);
@@ -114,13 +175,15 @@ pub fn find_python(chosen: Option<&str>, tools: &Path) -> Result<PathBuf, Engine
                 EngineError::InvalidInput(format!("No Python found in environment: {chosen}"))
             });
         }
-        return if path.is_file() {
-            Ok(path)
-        } else {
-            Err(EngineError::InvalidInput(format!(
-                "Configured Python interpreter does not exist: {chosen}"
-            )))
-        };
+        if path.is_file() {
+            return Ok(path);
+        }
+        if let Some(resolved) = resolve_command_on_path(chosen) {
+            return Ok(resolved);
+        }
+        return Err(EngineError::InvalidInput(format!(
+            "Configured Python interpreter does not exist: {chosen}"
+        )));
     }
 
     if let Some(env_py) = std::env::var_os("COMFYVIEW_PYTHON").filter(|p| !p.is_empty()) {
@@ -141,7 +204,9 @@ pub fn find_python(chosen: Option<&str>, tools: &Path) -> Result<PathBuf, Engine
         }
     }
 
-    Ok(PathBuf::from("python"))
+    Ok(resolve_command_on_path("python")
+        .or_else(|| resolve_command_on_path("python3"))
+        .unwrap_or_else(|| PathBuf::from("python")))
 }
 
 // ---------------------------------------------------------------------------
@@ -1155,6 +1220,38 @@ mod tests {
 
         if std::env::var_os("COMFYVIEW_PYTHON").is_none() {
             assert_eq!(find_python(None, &tools).unwrap(), exe);
+        }
+    }
+
+    #[test]
+    fn find_python_resolves_bare_command_on_path_and_rejects_missing_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools");
+        let stub_dir = dir.path().join("Microsoft").join("WindowsApps");
+        let real_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&stub_dir).unwrap();
+        std::fs::create_dir_all(&real_dir).unwrap();
+
+        let exe_name = if cfg!(windows) {
+            "fake_py_test.exe"
+        } else {
+            "fake_py_test"
+        };
+        if cfg!(windows) {
+            std::fs::write(stub_dir.join(exe_name), b"").unwrap();
+        }
+        let real_exe = real_dir.join(exe_name);
+        std::fs::write(&real_exe, b"real-python-stub").unwrap();
+
+        let resolved = resolve_command_in_dirs("fake_py_test", [stub_dir, real_dir]);
+        assert_eq!(resolved.as_deref(), Some(real_exe.as_path()));
+
+        assert!(find_python(Some("definitely_missing_python_cmd_xyz987"), &tools).is_err());
+        assert!(find_python(Some("./definitely_missing_python_cmd_xyz987"), &tools).is_err());
+
+        if resolve_command_on_path("python").is_some() {
+            let py = find_python(Some("python"), &tools).unwrap();
+            assert!(py.is_file(), "expected resolved PATH python file: {py:?}");
         }
     }
 
