@@ -197,13 +197,27 @@ pub struct RetrainHistoryItem {
 /// Matches `V3RetrainStatus.active_model` in `src/api/v3.ts`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveModelInfo {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loras: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus: Option<String>,
 }
+
+/// Provenance of the resolved Multi-LoRA suite directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuiteSource {
+    UserPersonalized,
+    BundledBase,
+}
+
+pub const DEFAULT_BASE_MODEL_LABEL: &str = "Danbooru Base (Taste-Free)";
 
 /// Matches `V3RetrainStatus` in `src/api/v3.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -290,6 +304,82 @@ pub fn v3_db_path(data_dir: &Path) -> PathBuf {
 /// Resolve the Multi-LoRA suite directory (`<data_dir>/lm_lora_suite`).
 pub fn suite_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("lm_lora_suite")
+}
+
+fn is_valid_suite_dir(dir: &Path) -> bool {
+    dir.join("best.pt").is_file() && dir.join("corpus.json").is_file()
+}
+
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+}
+
+/// Resolve the immutable read-only Danbooru `base_suite` directory:
+/// explicit `base_suite_dir` -> `COMFYVIEW_BASE_SUITE_DIR` -> `<exe_dir>/ai-composer/base_suite`
+/// -> `<exe_dir>/base_suite` -> `<app_data_dir>/ai-composer/base_suite` -> `<tools_dir>/v3/base_suite`.
+pub fn resolve_base_suite_dir(
+    base_suite_dir: Option<&Path>,
+    exe_dir_override: Option<&Path>,
+    app_data_dir: Option<&Path>,
+    tools_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = base_suite_dir.filter(|d| is_valid_suite_dir(d)) {
+        return Some(dir.to_path_buf());
+    }
+    if let Some(env_dir) = std::env::var_os("COMFYVIEW_BASE_SUITE_DIR").filter(|p| !p.is_empty()) {
+        let cand = PathBuf::from(env_dir);
+        if is_valid_suite_dir(&cand) {
+            return Some(cand);
+        }
+    }
+    let exe_dir = exe_dir_override
+        .map(Path::to_path_buf)
+        .or_else(current_exe_dir);
+    if let Some(dir) = exe_dir {
+        for cand in [
+            dir.join("ai-composer").join("base_suite"),
+            dir.join("base_suite"),
+        ] {
+            if is_valid_suite_dir(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    let eff_app_data = app_data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_app_data_dir);
+    let app_base = eff_app_data.join("ai-composer").join("base_suite");
+    if is_valid_suite_dir(&app_base) {
+        return Some(app_base);
+    }
+    let eff_tools = tools_dir.map(Path::to_path_buf).unwrap_or_else(|| {
+        crate::ml_bridge::resolve_tools_dir(None, exe_dir_override, app_data_dir)
+    });
+    let tools_base = eff_tools.join("v3").join("base_suite");
+    if is_valid_suite_dir(&tools_base) {
+        return Some(tools_base);
+    }
+    None
+}
+
+/// Resolve the active Multi-LoRA suite directory:
+/// mutable `<data_dir>/lm_lora_suite` (`best.pt` + `corpus.json`) first, falling back
+/// read-only to `base_suite` when user suite is absent.
+pub fn resolve_active_suite_dir(
+    data_dir: &Path,
+    base_suite_dir: Option<&Path>,
+    exe_dir_override: Option<&Path>,
+    app_data_dir: Option<&Path>,
+    tools_dir: Option<&Path>,
+) -> Option<(PathBuf, SuiteSource)> {
+    let user_suite = suite_dir(data_dir);
+    if is_valid_suite_dir(&user_suite) {
+        return Some((user_suite, SuiteSource::UserPersonalized));
+    }
+    resolve_base_suite_dir(base_suite_dir, exe_dir_override, app_data_dir, tools_dir)
+        .map(|base| (base, SuiteSource::BundledBase))
 }
 
 /// Resolve ComfyUI output root (`configured` -> `COMFYVIEW_COMFY_OUTPUT` -> `COMFYVIEW_OUTPUT_DIR` -> default).
@@ -474,9 +564,9 @@ struct CorpusVocabOnly {
     vocab: Vec<String>,
 }
 
-/// Load only the `vocab` set from `<data_dir>/lm_lora_suite/corpus.json` if present.
-pub fn load_suite_vocab_set(data_dir: &Path) -> Option<HashSet<String>> {
-    let corpus_path = suite_dir(data_dir).join("corpus.json");
+/// Load only the `vocab` set from `<suite_dir>/corpus.json` if present.
+pub fn load_suite_vocab_set_from_dir(suite_dir: &Path) -> Option<HashSet<String>> {
+    let corpus_path = suite_dir.join("corpus.json");
     let raw = fs::read_to_string(&corpus_path).ok()?;
     let parsed: CorpusVocabOnly = serde_json::from_str(&raw).ok()?;
     if parsed.vocab.is_empty() {
@@ -484,6 +574,11 @@ pub fn load_suite_vocab_set(data_dir: &Path) -> Option<HashSet<String>> {
     } else {
         Some(parsed.vocab.into_iter().collect())
     }
+}
+
+/// Load only the `vocab` set from `<data_dir>/lm_lora_suite/corpus.json` if present.
+pub fn load_suite_vocab_set(data_dir: &Path) -> Option<HashSet<String>> {
+    load_suite_vocab_set_from_dir(&suite_dir(data_dir))
 }
 
 /// Record post-processed or re-rolled prompts into `v3.sqlite`'s `generated_prompt` ledger
@@ -495,10 +590,23 @@ pub fn record_postprocessed_prompts(
     prompts: &[String],
     metas: &[Value],
 ) -> Result<usize, EngineError> {
+    record_postprocessed_prompts_with_suite(data_dir, None, prompts, metas)
+}
+
+/// Variant of [`record_postprocessed_prompts`] that reads `vocab` from an explicit active suite
+/// directory (such as read-only `base_suite`) when `<data_dir>/lm_lora_suite/corpus.json` is absent.
+pub fn record_postprocessed_prompts_with_suite(
+    data_dir: &Path,
+    active_suite_dir: Option<&Path>,
+    prompts: &[String],
+    metas: &[Value],
+) -> Result<usize, EngineError> {
     if prompts.is_empty() {
         return Ok(0);
     }
-    let Some(vocab_set) = load_suite_vocab_set(data_dir) else {
+    let Some(vocab_set) = load_suite_vocab_set(data_dir)
+        .or_else(|| active_suite_dir.and_then(load_suite_vocab_set_from_dir))
+    else {
         return Ok(0);
     };
 
@@ -950,8 +1058,16 @@ pub fn read_active_model(suite_dir: &Path) -> ActiveModelInfo {
         if let Ok(raw) = fs::read_to_string(&meta_path) {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 let src = val.get("retrained").unwrap_or(&val);
-                if let Ok(parsed) = serde_json::from_value::<ActiveModelInfo>(src.clone()) {
-                    if parsed.at.is_some() || parsed.loras.is_some() || parsed.corpus.is_some() {
+                if let Ok(mut parsed) = serde_json::from_value::<ActiveModelInfo>(src.clone()) {
+                    if parsed.mode.is_some()
+                        || parsed.label.is_some()
+                        || parsed.at.is_some()
+                        || parsed.loras.is_some()
+                        || parsed.corpus.is_some()
+                    {
+                        if parsed.mode.as_deref() == Some("base") && parsed.label.is_none() {
+                            parsed.label = Some(DEFAULT_BASE_MODEL_LABEL.to_string());
+                        }
                         return parsed;
                     }
                 }
@@ -978,6 +1094,8 @@ pub fn read_active_model(suite_dir: &Path) -> ActiveModelInfo {
         .collect();
 
     ActiveModelInfo {
+        mode: None,
+        label: None,
         at,
         loras: if loras.is_empty() { None } else { Some(loras) },
         corpus: None,
@@ -985,6 +1103,7 @@ pub fn read_active_model(suite_dir: &Path) -> ActiveModelInfo {
 }
 
 /// Load `policy.json` merged over measured defaults (`lora_produce.load_policy`).
+/// Explicit `explore_arms` / `arm_stats` objects (including `{}` in Base Mode) replace defaults.
 pub fn load_policy(suite_dir: &Path) -> Policy {
     let mut base = Policy::default();
     let policy_path = suite_dir.join("policy.json");
@@ -999,28 +1118,31 @@ pub fn load_policy(suite_dir: &Path) -> Policy {
         merge_arm_weights(&mut base.exploit, ex);
     }
     if let Some(arms) = raw.get("explore_arms").and_then(|v| v.as_object()) {
+        let mut parsed_arms = BTreeMap::new();
         for (k, v) in arms {
             if let Some(obj) = v.as_object() {
-                let entry = base
-                    .explore_arms
-                    .entry(k.clone())
-                    .or_insert_with(|| base.exploit.clone());
-                merge_arm_weights(entry, obj);
+                let mut entry = base.exploit.clone();
+                merge_arm_weights(&mut entry, obj);
+                parsed_arms.insert(k.clone(), entry);
             }
         }
+        base.explore_arms = parsed_arms;
     }
     if let Some(stats) = raw.get("arm_stats").and_then(|v| v.as_object()) {
+        let mut parsed_stats = BTreeMap::new();
         for (k, v) in stats {
             if let Some(obj) = v.as_object() {
-                let entry = base.arm_stats.entry(k.clone()).or_default();
+                let mut entry = ArmStat::default();
                 if let Some(n) = obj.get("n").and_then(|x| x.as_u64()) {
                     entry.n = n;
                 }
                 if let Some(kv) = obj.get("k").and_then(|x| x.as_u64()) {
                     entry.k = kv;
                 }
+                parsed_stats.insert(k.clone(), entry);
             }
         }
+        base.arm_stats = parsed_stats;
     }
     base
 }
@@ -1148,7 +1270,41 @@ pub fn get_retrain_status(
     data_dir: &Path,
     output_root: &Path,
 ) -> Result<RetrainStatus, EngineError> {
-    let suite = suite_dir(data_dir);
+    let base_suite = resolve_base_suite_dir(None, None, None, None);
+    get_retrain_status_with_base(data_dir, output_root, base_suite.as_deref())
+}
+
+/// Build [`RetrainStatus`] with an explicit read-only `base_suite_dir` fallback.
+///
+/// When `<data_dir>/lm_lora_suite` has no active user suite, `active_model` and `policy` are read
+/// read-only from `base_suite_dir` (reporting `mode = Some("base")` and `label = Some("Danbooru Base (Taste-Free)")`)
+/// while `snapshots`, `folders`, and `history` always read strictly from `<data_dir>`.
+pub fn get_retrain_status_with_base(
+    data_dir: &Path,
+    output_root: &Path,
+    base_suite_dir: Option<&Path>,
+) -> Result<RetrainStatus, EngineError> {
+    let user_suite = suite_dir(data_dir);
+    let user_has_suite =
+        user_suite.join("best.pt").is_file() || user_suite.join("active_meta.json").is_file();
+
+    let (active_model, policy) = if user_has_suite {
+        (read_active_model(&user_suite), load_policy(&user_suite))
+    } else if let Some(base) = base_suite_dir
+        .filter(|b| b.join("best.pt").is_file() || b.join("active_meta.json").is_file())
+    {
+        let mut active = read_active_model(base);
+        if active.mode.is_none() {
+            active.mode = Some("base".to_string());
+        }
+        if active.mode.as_deref() == Some("base") && active.label.is_none() {
+            active.label = Some(DEFAULT_BASE_MODEL_LABEL.to_string());
+        }
+        (active, load_policy(base))
+    } else {
+        (read_active_model(&user_suite), load_policy(&user_suite))
+    };
+
     let db_path = v3_db_path(data_dir);
     let (folders, history) = if let Some(con) = open_v3_db_readonly(&db_path)? {
         (
@@ -1164,9 +1320,9 @@ pub fn get_retrain_status(
     };
 
     Ok(RetrainStatus {
-        active_model: read_active_model(&suite),
-        snapshots: list_snapshots(&suite),
-        policy: load_policy(&suite),
+        active_model,
+        snapshots: list_snapshots(&user_suite),
+        policy,
         folders,
         history,
     })
@@ -1624,5 +1780,148 @@ mod tests {
         assert_eq!(arm, "explore_novel");
         assert_eq!(cast, "solo");
         assert_eq!(char_lock.as_deref(), Some("hatsune miku"));
+    }
+
+    #[test]
+    fn resolve_active_suite_dir_and_retrain_status_fallback_to_readonly_base_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = dir.path().join("v3_data");
+        let exe_dir = dir.path().join("install_exe");
+        let tools_dir = dir.path().join("tools");
+        let output_root = dir.path().join("output");
+
+        let explicit_base = dir.path().join("explicit_base_suite");
+        let exe_ai_base = exe_dir.join("ai-composer").join("base_suite");
+        let exe_base = exe_dir.join("base_suite");
+        let app_ai_base = app_data.join("ai-composer").join("base_suite");
+        let tools_base = tools_dir.join("v3").join("base_suite");
+
+        let seed_base = |p: &Path| {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("best.pt"), b"base_weights").unwrap();
+            fs::write(
+                p.join("corpus.json"),
+                r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+            )
+            .unwrap();
+            fs::write(
+                p.join("policy.json"),
+                r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+            )
+            .unwrap();
+            fs::write(
+                p.join("active_meta.json"),
+                r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+            )
+            .unwrap();
+        };
+
+        for cand in [
+            &explicit_base,
+            &exe_ai_base,
+            &exe_base,
+            &app_ai_base,
+            &tools_base,
+        ] {
+            seed_base(cand);
+        }
+
+        // Fallback precedence when user suite is absent
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                Some(&explicit_base),
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((explicit_base.clone(), SuiteSource::BundledBase))
+        );
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                None,
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((exe_ai_base.clone(), SuiteSource::BundledBase))
+        );
+        fs::remove_dir_all(&exe_ai_base).unwrap();
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                None,
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((exe_base.clone(), SuiteSource::BundledBase))
+        );
+        fs::remove_dir_all(&exe_base).unwrap();
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                None,
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((app_ai_base.clone(), SuiteSource::BundledBase))
+        );
+        fs::remove_dir_all(&app_ai_base).unwrap();
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                None,
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((tools_base.clone(), SuiteSource::BundledBase))
+        );
+
+        // Retrain status reads Base Mode metadata and zeroed policy without mutating base_suite
+        let st =
+            get_retrain_status_with_base(&data_dir, &output_root, Some(&explicit_base)).unwrap();
+        assert_eq!(st.active_model.mode.as_deref(), Some("base"));
+        assert_eq!(
+            st.active_model.label.as_deref(),
+            Some("Danbooru Base (Taste-Free)")
+        );
+        assert_eq!(st.policy.exploit.w_ts, 0.0);
+        assert_eq!(st.policy.exploit.w_keep, 0.0);
+        assert_eq!(st.policy.exploit.w_fail, 0.0);
+        assert_eq!(st.policy.exploit.w_ml_step, 0.0);
+        assert_eq!(st.policy.exploit.novel_bonus, 0.0);
+        assert!(st.policy.explore_arms.is_empty());
+        assert!(st.policy.arm_stats.is_empty());
+        assert!(st.snapshots.is_empty());
+
+        // User suite takes precedence once populated
+        let user_suite = suite_dir(&data_dir);
+        fs::create_dir_all(&user_suite).unwrap();
+        fs::write(user_suite.join("best.pt"), b"user_weights").unwrap();
+        fs::write(user_suite.join("corpus.json"), r#"{"vocab":["1girl"]}"#).unwrap();
+        fs::write(
+            user_suite.join("active_meta.json"),
+            r#"{"mode":"personalized","at":"2026-12-11 10:00","loras":["keep"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                Some(&explicit_base),
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((user_suite, SuiteSource::UserPersonalized))
+        );
+        let st_user =
+            get_retrain_status_with_base(&data_dir, &output_root, Some(&explicit_base)).unwrap();
+        assert_eq!(st_user.active_model.mode.as_deref(), Some("personalized"));
+        assert_eq!(st_user.active_model.at.as_deref(), Some("2026-12-11 10:00"));
     }
 }

@@ -23,10 +23,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def _active_data_dir():
-    v3_data = os.environ.get("COMFYVIEW_V3_DATA", "").strip()
-    if v3_data:
-        return v3_data
+def _active_app_data_dir():
     app_data = os.environ.get("COMFYVIEW_APP_DATA_DIR", "").strip()
     appdata = os.environ.get("APPDATA", "").strip()
     if app_data:
@@ -36,10 +33,133 @@ def _active_data_dir():
             and os.path.basename(os.path.normpath(app_data)).lower() != "com.kill9.comfyview"
         )
         if not same_as_roaming:
-            return os.path.join(app_data, "preference-lab", "v3")
+            return app_data
     if appdata:
-        return os.path.join(appdata, "com.kill9.comfyview", "preference-lab", "v3")
-    return os.path.join(tempfile.gettempdir(), "com.kill9.comfyview", "preference-lab", "v3")
+        return os.path.join(appdata, "com.kill9.comfyview")
+    return os.path.join(tempfile.gettempdir(), "com.kill9.comfyview")
+
+
+def _active_data_dir():
+    v3_data = os.environ.get("COMFYVIEW_V3_DATA", "").strip()
+    if v3_data:
+        return v3_data
+    return os.path.join(_active_app_data_dir(), "preference-lab", "v3")
+
+
+def _candidate_exe_dirs():
+    dirs = []
+    seen = set()
+
+    def _add(path):
+        if not path:
+            return
+        norm = os.path.normcase(os.path.abspath(path))
+        if norm not in seen:
+            seen.add(norm)
+            dirs.append(os.path.abspath(path))
+
+    for env_key in ("COMFYVIEW_LEXICON_BIN", "COMFYVIEW_LAB_BIN"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            _add(os.path.dirname(val))
+    tools_env = os.environ.get("COMFYVIEW_TOOLS_DIR", "").strip()
+    if tools_env:
+        parent = os.path.dirname(os.path.normpath(tools_env))
+        _add(parent)
+        if os.path.basename(parent).lower() == "ai-composer":
+            _add(os.path.dirname(parent))
+    tools_here = os.path.dirname(HERE)
+    parent_here = os.path.dirname(tools_here)
+    _add(parent_here)
+    if os.path.basename(parent_here).lower() == "ai-composer":
+        _add(os.path.dirname(parent_here))
+    return dirs
+
+
+def _candidate_tools_dirs():
+    dirs = []
+    seen = set()
+
+    def _add(path):
+        if not path:
+            return
+        norm = os.path.normcase(os.path.abspath(path))
+        if norm not in seen:
+            seen.add(norm)
+            dirs.append(os.path.abspath(path))
+
+    tools_env = os.environ.get("COMFYVIEW_TOOLS_DIR", "").strip()
+    if tools_env:
+        _add(tools_env)
+    _add(os.path.dirname(HERE))
+    return dirs
+
+
+def resolve_danbooru_csv_path(explicit_fallback=None):
+    """Resolve `danbooru.csv` read-only with user copy winning over bundled fallbacks:
+    `<app_data_dir>/tags/danbooru.csv` -> `explicit_fallback` -> `COMFYVIEW_BUNDLED_DANBOORU_CSV`
+    -> `<exe_dir>/ai-composer/tags/danbooru.csv` -> `<exe_dir>/tags/danbooru.csv`
+    -> `<app_data_dir>/ai-composer/tags/danbooru.csv` -> `<tools_dir>/v3/kb/danbooru.csv`."""
+    app_data = _active_app_data_dir()
+    cands = [os.path.join(app_data, "tags", "danbooru.csv")]
+    if explicit_fallback:
+        cands.append(str(explicit_fallback))
+    env_csv = os.environ.get("COMFYVIEW_BUNDLED_DANBOORU_CSV", "").strip()
+    if env_csv:
+        cands.append(env_csv)
+    for exe_dir in _candidate_exe_dirs():
+        cands.append(os.path.join(exe_dir, "ai-composer", "tags", "danbooru.csv"))
+        cands.append(os.path.join(exe_dir, "tags", "danbooru.csv"))
+    cands.append(os.path.join(app_data, "ai-composer", "tags", "danbooru.csv"))
+    for tools_dir in _candidate_tools_dirs():
+        cands.append(os.path.join(tools_dir, "v3", "kb", "danbooru.csv"))
+    for p in cands:
+        if p and os.path.isfile(p):
+            return p
+    return ""
+
+
+def _is_valid_suite_dir(path):
+    return (
+        bool(path)
+        and os.path.isfile(os.path.join(path, "best.pt"))
+        and os.path.isfile(os.path.join(path, "corpus.json"))
+    )
+
+
+def resolve_base_suite_dir(explicit_base_dir=None):
+    """Resolve the immutable read-only Danbooru `base_suite` directory:
+    `explicit_base_dir` -> `COMFYVIEW_BASE_SUITE_DIR` -> `<exe_dir>/ai-composer/base_suite`
+    -> `<exe_dir>/base_suite` -> `<app_data_dir>/ai-composer/base_suite` -> `<tools_dir>/v3/base_suite`."""
+    app_data = _active_app_data_dir()
+    cands = []
+    if explicit_base_dir:
+        cands.append(str(explicit_base_dir))
+    env_base = os.environ.get("COMFYVIEW_BASE_SUITE_DIR", "").strip()
+    if env_base:
+        cands.append(env_base)
+    for exe_dir in _candidate_exe_dirs():
+        cands.append(os.path.join(exe_dir, "ai-composer", "base_suite"))
+        cands.append(os.path.join(exe_dir, "base_suite"))
+    cands.append(os.path.join(app_data, "ai-composer", "base_suite"))
+    for tools_dir in _candidate_tools_dirs():
+        cands.append(os.path.join(tools_dir, "v3", "base_suite"))
+    for d in cands:
+        if _is_valid_suite_dir(d):
+            return d
+    return ""
+
+
+def resolve_active_suite_dir(user_suite_dir=None, explicit_base_dir=None):
+    """Return `(suite_dir, is_base)`: user `<data_dir>/lm_lora_suite` when populated,
+    falling back read-only to `base_suite` when user suite is absent."""
+    user_suite = user_suite_dir or os.path.join(_active_data_dir(), "lm_lora_suite")
+    if _is_valid_suite_dir(user_suite):
+        return user_suite, False
+    base_dir = resolve_base_suite_dir(explicit_base_dir=explicit_base_dir)
+    if base_dir:
+        return base_dir, True
+    return user_suite, False
 
 
 DATA = _active_data_dir()

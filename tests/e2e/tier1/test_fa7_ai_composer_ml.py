@@ -1100,3 +1100,305 @@ class TestFa7AiComposerMl(unittest.TestCase):
                             os.chmod(Path(dirpath) / fn, stat.S_IWRITE | stat.S_IREAD)
                         except OSError:
                             pass
+
+    def test_t1_fa7_09_taste_free_base_cold_start_and_readonly_suite(self) -> None:
+        import stat
+
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        gpui_info = reg.require("gpui-app")
+        assert py_info.path is not None and gpui_info.path is not None
+
+        with TempWorkspace() as ws:
+            pack_ro = ws.root / "pack_ro"
+            ro_tags = pack_ro / "tags"
+            ro_base = pack_ro / "base_suite"
+            unrelated_cwd = ws.root / "unrelated_cwd"
+            ro_tags.mkdir(parents=True, exist_ok=True)
+            unrelated_cwd.mkdir(parents=True, exist_ok=True)
+
+            bundled_csv = ro_tags / "danbooru.csv"
+            bundled_csv.write_text(
+                "\n".join(
+                    [
+                        "1girl,0,6000000,",
+                        "1boy,0,2000000,",
+                        "solo,0,5000000,",
+                        "hetero,0,1000000,",
+                        "blue_eyes,0,500000,",
+                        "silver_hair,0,400000,",
+                        "long_hair,0,800000,",
+                        "smile,0,700000,",
+                        "school_uniform,0,600000,",
+                        "classroom,0,300000,",
+                        "outdoors,0,500000,",
+                        "standing,0,500000,",
+                        "indoors,0,500000,",
+                        "looking_at_viewer,0,700000,",
+                        "dress,0,600000,",
+                        "skirt,0,600000,",
+                        "hat,0,200000,",
+                        "beard,0,50000,",
+                        "pubic_hair,0,100000,",
+                        "bad_anatomy,0,10000,",
+                        "yuuka_(blue_archive),4,20000,",
+                        "blue_archive,3,300000,",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            pool_file = ws.root / "synthetic_danbooru_pool.jsonl"
+            pool_lines = []
+            for i in range(10):
+                pool_lines.append(
+                    json.dumps(
+                        {
+                            "id": 1000 + i,
+                            "score": 100 - i,
+                            "rating": "g",
+                            "general": [
+                                "1girl",
+                                "solo",
+                                "silver_hair",
+                                "blue_eyes",
+                                "long_hair",
+                                "smile",
+                                "school_uniform",
+                                "classroom",
+                                "outdoors",
+                                "standing",
+                                "hat",
+                                "dress",
+                                "bad_anatomy",
+                                "yuuka_(blue_archive)",
+                                "blue_archive",
+                            ],
+                        }
+                    )
+                )
+                pool_lines.append(
+                    json.dumps(
+                        {
+                            "id": 2000 + i,
+                            "score": 90 - i,
+                            "rating": "g",
+                            "general": [
+                                "1girl",
+                                "1boy",
+                                "hetero",
+                                "silver_hair",
+                                "blue_eyes",
+                                "beard",
+                                "standing",
+                                "indoors",
+                                "looking_at_viewer",
+                                "smile",
+                                "skirt",
+                                "outdoors",
+                            ],
+                        }
+                    )
+                )
+            pool_file.write_text("\n".join(pool_lines) + "\n", encoding="utf-8")
+
+            build_env = _v3_env(
+                ws,
+                reg,
+                {
+                    "COMFYVIEW_LEXICON_BIN": str(gpui_info.path),
+                    "COMFYVIEW_APP_DATA_DIR": str(ws.app_data_dir / "com.kill9.comfyview"),
+                    "COMFYVIEW_V3_DATA": str(_v3_data_dir(ws)),
+                    "COMFYVIEW_BUNDLED_DANBOORU_CSV": str(bundled_csv),
+                },
+            )
+            build_proc = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-B",
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "v3.base_suite",
+                    "build",
+                    "--out",
+                    str(ro_base),
+                    "--pool",
+                    str(pool_file),
+                    "--danbooru-csv",
+                    str(bundled_csv),
+                    "--device",
+                    "cpu",
+                    "--epochs",
+                    "1",
+                    "--dim",
+                    "24",
+                    "--layers",
+                    "2",
+                    "--heads",
+                    "2",
+                    "--rank",
+                    "4",
+                    "--min-tag",
+                    "1",
+                    "--min-danbooru",
+                    "200",
+                ],
+                cwd=ws.repo_root / "tools",
+                env=build_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(
+                build_proc.returncode,
+                0,
+                f"v3.base_suite build failed:\nstdout={build_proc.stdout}\nstderr={build_proc.stderr}",
+            )
+
+            verify_proc = subprocess.run(
+                [
+                    str(py_info.path),
+                    "-B",
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "v3.base_suite",
+                    "verify",
+                    "--suite",
+                    str(ro_base),
+                    "--danbooru-csv",
+                    str(bundled_csv),
+                ],
+                cwd=ws.repo_root / "tools",
+                env=build_env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(
+                verify_proc.returncode,
+                0,
+                f"v3.base_suite verify failed:\nstdout={verify_proc.stdout}\nstderr={verify_proc.stderr}",
+            )
+
+            # Wipe any transient app_data artifacts so cold-start begins with a genuinely empty %APPDATA%
+            if ws.app_data_dir.exists():
+                shutil.rmtree(ws.app_data_dir)
+            ws.app_data_dir.mkdir(parents=True, exist_ok=True)
+
+            def _snapshot_tree(root: Path) -> dict[str, tuple[int, int]]:
+                snap: dict[str, tuple[int, int]] = {}
+                for dirpath, _, filenames in os.walk(root):
+                    for fn in filenames:
+                        p = Path(dirpath) / fn
+                        st = p.stat()
+                        snap[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+                return snap
+
+            for dirpath, _, filenames in os.walk(pack_ro):
+                for fn in filenames:
+                    os.chmod(Path(dirpath) / fn, stat.S_IREAD)
+            before_snap = _snapshot_tree(pack_ro)
+
+            try:
+                cold_env = _v3_env(
+                    ws,
+                    reg,
+                    {
+                        "PYTHONNOUSERSITE": "1",
+                        "PYTHONDONTWRITEBYTECODE": "1",
+                        "PYTHONUTF8": "1",
+                        "COMFYVIEW_LEXICON_BIN": str(gpui_info.path),
+                        "COMFYVIEW_APP_DATA_DIR": str(ws.app_data_dir / "com.kill9.comfyview"),
+                        "COMFYVIEW_V3_DATA": str(_v3_data_dir(ws)),
+                        "COMFYVIEW_BASE_SUITE_DIR": str(ro_base),
+                        "COMFYVIEW_BUNDLED_DANBOORU_CSV": str(bundled_csv),
+                    },
+                )
+                with JsonRpcClient(
+                    [py_info.path, "-B", "-X", "utf8", "-u", "-W", "ignore", "-m", "v3.ml_worker", "--idle-unload-secs", "0"],
+                    cwd=unrelated_cwd,
+                    env=cold_env,
+                    tracker=ws.tracker,
+                ) as client:
+                    # 1) Offline solo cold-start (no suite_dir, no critic_path passed!)
+                    res_solo = client.call(
+                        "produce",
+                        {
+                            "count": 4,
+                            "pair_share": 0.0,
+                            "explore": 0.2,
+                            "must": ["pubic hair"],
+                            "device": "cpu",
+                            "seed": 11,
+                            "no_ledger": False,
+                        },
+                        timeout=90.0,
+                    )
+                    self.assertEqual(res_solo["count"], 4)
+                    for prompt in res_solo["prompts"]:
+                        tags = [t.strip() for t in prompt.split(",") if t.strip()]
+                        self.assertGreater(len(tags), 4, f"Solo base prompt truncated: {prompt}")
+                        self.assertIn("1girl", tags)
+                        self.assertIn("solo", tags)
+                        self.assertIn("pubic hair", tags, f"Subjective author dislike blocked pubic hair: {prompt}")
+                        self.assertNotIn("yuuka (blue archive)", tags)
+                        self.assertNotIn("blue archive", tags)
+
+                    # 2) Offline pair cold-start: beard allowed, objective defect `bad anatomy` still blocked
+                    res_pair = client.call(
+                        "produce",
+                        {
+                            "count": 4,
+                            "pair_share": 1.0,
+                            "explore": 0.2,
+                            "must": ["beard", "bad anatomy"],
+                            "device": "cpu",
+                            "seed": 22,
+                            "no_ledger": False,
+                        },
+                        timeout=90.0,
+                    )
+                    self.assertEqual(res_pair["count"], 4)
+                    for prompt in res_pair["prompts"]:
+                        tags = [t.strip() for t in prompt.split(",") if t.strip()]
+                        self.assertGreater(len(tags), 4, f"Pair base prompt truncated: {prompt}")
+                        self.assertIn("1girl", tags)
+                        self.assertIn("1boy", tags)
+                        self.assertIn("beard", tags, f"Subjective author dislike blocked beard: {prompt}")
+                        self.assertNotIn("bad anatomy", tags, f"Objective defect leaked: {prompt}")
+                        self.assertNotIn("yuuka (blue archive)", tags)
+
+                    # 3) Explicit user ban blocks subjective tags cleanly
+                    res_banned = client.call(
+                        "produce",
+                        {
+                            "count": 2,
+                            "pair_share": 1.0,
+                            "must": ["beard"],
+                            "ban": ["beard"],
+                            "device": "cpu",
+                            "seed": 33,
+                            "no_ledger": True,
+                        },
+                        timeout=90.0,
+                    )
+                    for prompt in res_banned["prompts"]:
+                        tags = [t.strip() for t in prompt.split(",") if t.strip()]
+                        self.assertNotIn("beard", tags)
+
+                # Zero mutations inside read-only base_suite and bundled tags
+                self.assertEqual(_snapshot_tree(pack_ro), before_snap, "Read-only pack_ro was mutated!")
+                # Mutable state persisted strictly inside isolated %APPDATA%
+                self.assertTrue((_v3_data_dir(ws) / "lora_produce_state.json").is_file())
+                self.assertTrue((_v3_data_dir(ws) / "v3.sqlite").is_file())
+                self.assertFalse((ws.app_data_dir / "com.kill9.comfyview" / "tags" / "danbooru.csv").exists())
+            finally:
+                for dirpath, _, filenames in os.walk(pack_ro):
+                    for fn in filenames:
+                        try:
+                            os.chmod(Path(dirpath) / fn, stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass

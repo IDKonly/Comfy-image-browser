@@ -41,7 +41,7 @@ use prompt_engine::post_process::{
     post_process_prompts, ComposerPostProcessOptions, CAMERA_SHOT_CATALOG, DEFAULT_CAMERA_SHOTS,
 };
 use prompt_engine::v3_monitor::{SupervisorLockStatus, TrainingState};
-use prompt_engine::v3_store::RetrainStatus;
+use prompt_engine::v3_store::{ActiveModelInfo, RetrainStatus};
 use prompt_engine::workshop::ops::save_to_file;
 use prompt_engine::ProgressSink;
 use tokio_util::sync::CancellationToken;
@@ -318,6 +318,38 @@ pub fn format_device_badge(device: &str) -> String {
         "cuda" => "GPU".to_string(),
         other => other.to_uppercase(),
     }
+}
+
+/// Format the active Multi-LoRA model badge for the `Self-Improve` tab:
+/// `"Danbooru Base (Taste-Free)"` in Base Mode, `"Personalized Multi-LoRA · Trained <at>"`
+/// when user LoRAs are active, or `"Not loaded"` only when no suite exists.
+pub fn format_active_model_badge(active: &ActiveModelInfo) -> String {
+    if active.mode.as_deref() == Some("base") {
+        return active
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(prompt_engine::v3_store::DEFAULT_BASE_MODEL_LABEL)
+            .to_string();
+    }
+    if let Some(at) = active
+        .at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("Personalized Multi-LoRA · Trained {at}");
+    }
+    if let Some(label) = active
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return label.to_string();
+    }
+    "Not loaded".to_string()
 }
 
 /// Format Thompson Sampling arm statistics (`50.0% (5/10)` or `—`).
@@ -4153,12 +4185,23 @@ impl AiComposerController {
         }
 
         // 1. Active Multi-LoRA Suite & Policy
-        let trained_at = self
+        let active_badge = self
             .retrain_status
             .as_ref()
-            .and_then(|s| s.active_model.at.clone())
-            .map(|at| format!("Trained {at}"))
+            .map(|s| format_active_model_badge(&s.active_model))
             .unwrap_or_else(|| "Not loaded".to_string());
+        let is_base_mode = self
+            .retrain_status
+            .as_ref()
+            .is_some_and(|s| s.active_model.mode.as_deref() == Some("base"));
+        let is_personalized = !is_base_mode && active_badge != "Not loaded";
+        let badge_color = if is_base_mode {
+            rgb(theme::ACCENT_BLUE_TEXT)
+        } else if is_personalized {
+            rgb(theme::ACCENT_GREEN_TEXT)
+        } else {
+            rgb(theme::TEXT_SECONDARY)
+        };
 
         let mut suite_card = div()
             .p_2p5()
@@ -4184,9 +4227,15 @@ impl AiComposerController {
                     )
                     .child(
                         div()
+                            .debug_selector(|| "ai-composer-active-model-badge".to_string())
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(trained_at),
+                            .font_weight(if is_base_mode || is_personalized {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(badge_color)
+                            .child(active_badge),
                     ),
             );
 
@@ -5758,5 +5807,132 @@ for line in sys.stdin:
         ctrl.read_with(&vcx, |this, _| {
             assert_eq!(this.lines, this.base_lines);
         });
+    }
+
+    #[test]
+    fn format_active_model_badge_distinguishes_base_personalized_and_not_loaded() {
+        use prompt_engine::v3_store::ActiveModelInfo;
+
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo::default()),
+            "Not loaded"
+        );
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo {
+                mode: Some("base".to_string()),
+                label: Some("Danbooru Base (Taste-Free)".to_string()),
+                ..Default::default()
+            }),
+            "Danbooru Base (Taste-Free)"
+        );
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo {
+                mode: Some("base".to_string()),
+                ..Default::default()
+            }),
+            "Danbooru Base (Taste-Free)"
+        );
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo {
+                mode: Some("personalized".to_string()),
+                at: Some("2026-12-11 10:30".to_string()),
+                loras: Some(vec!["keep".to_string()]),
+                ..Default::default()
+            }),
+            "Personalized Multi-LoRA · Trained 2026-12-11 10:30"
+        );
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo {
+                at: Some("2026-11-29 09:30".to_string()),
+                ..Default::default()
+            }),
+            "Personalized Multi-LoRA · Trained 2026-11-29 09:30"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_fresh_workspace_displays_danbooru_base_badge_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let app_data = dir.path().join("empty_appdata");
+        let data_dir = app_data.join("preference-lab").join("v3");
+        let base_suite = dir.path().join("readonly_base_suite");
+        let bundled_csv = dir.path().join("bundled_danbooru.csv");
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::create_dir_all(&base_suite).unwrap();
+        std::fs::write(base_suite.join("best.pt"), b"base").unwrap();
+        std::fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &bundled_csv,
+            "1girl,0,6000000,\nyuuka_(blue_archive),4,20000,\n",
+        )
+        .unwrap();
+
+        let base_cfg = ComposerConfig {
+            app_data_dir: app_data.clone(),
+            data_dir: Some(data_dir),
+            base_suite_dir: Some(base_suite.clone()),
+            bundled_danbooru_csv: Some(bundled_csv),
+            python_override: Some(r"Z:\nonexistent\python.exe".into()),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(&app_data, shared, Rc::clone(&toasts), cx);
+
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.right_tab = RightTab::SelfImprove;
+                this.refresh_self_improve(cx);
+                cx.notify();
+            });
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && ctrl.read_with(&vcx, |this, _| {
+                this.retrain_status.is_none() || this.status_loading
+            })
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        vcx.run_until_parked();
+
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this
+                .retrain_status
+                .as_ref()
+                .expect("retrain_status must load from read-only base_suite");
+            assert_eq!(st.active_model.mode.as_deref(), Some("base"));
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Danbooru Base (Taste-Free)"
+            );
+            assert!(st.policy.explore_arms.is_empty());
+        });
+
+        // Verify the rendered Self-Improve tab exposes the active-model badge selector
+        let badge_bounds = vcx.debug_bounds("ai-composer-active-model-badge");
+        assert!(
+            badge_bounds.is_some(),
+            "Self-Improve tab must render `ai-composer-active-model-badge`"
+        );
     }
 }
