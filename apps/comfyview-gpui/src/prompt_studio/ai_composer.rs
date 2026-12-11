@@ -7217,11 +7217,14 @@ for line in sys.stdin:
                 .unwrap();
         });
 
-        let wait_idle = |vcx: &mut gpui_kit::VisualTestContext, ctrl: &Entity<AiComposerController>| {
+        let wait_idle = |vcx: &mut gpui_kit::VisualTestContext,
+                         ctrl: &Entity<AiComposerController>| {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             vcx.run_until_parked();
             while std::time::Instant::now() < deadline
-                && ctrl.read_with(vcx, |this, _| this.retrain_status.is_none() || this.status_loading)
+                && ctrl.read_with(vcx, |this, _| {
+                    this.retrain_status.is_none() || this.status_loading
+                })
             {
                 std::thread::sleep(Duration::from_millis(15));
                 vcx.run_until_parked();
@@ -7239,11 +7242,19 @@ for line in sys.stdin:
         wait_idle(&mut vcx, &ctrl);
 
         // 1. Authorized Library Folder discovered automatically; Browse/Clear selectors rendered
-        assert!(vcx.debug_bounds("ai-composer-pick-training-root-btn").is_some());
-        assert!(vcx.debug_bounds("ai-composer-clear-training-root-btn").is_some());
+        assert!(vcx
+            .debug_bounds("ai-composer-pick-training-root-btn")
+            .is_some());
+        assert!(vcx
+            .debug_bounds("ai-composer-clear-training-root-btn")
+            .is_some());
         ctrl.read_with(&vcx, |this, _| {
             let st = this.retrain_status.as_ref().unwrap();
-            assert_eq!(st.folders.len(), 1, "Authorized Library Folder must be discovered");
+            assert_eq!(
+                st.folders.len(),
+                1,
+                "Authorized Library Folder must be discovered"
+            );
             assert_eq!(st.folders[0].n_keep, 1);
             assert_eq!(
                 format_active_model_badge(&st.active_model),

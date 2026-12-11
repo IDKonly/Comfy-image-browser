@@ -2012,8 +2012,8 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn retrain_status_and_retrain_run_discover_authorized_folders_and_forward_curated_prompts()
-    {
+    async fn retrain_status_and_retrain_run_discover_authorized_folders_and_forward_curated_prompts(
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let app_data = dir.path().join("app_data");
         let data_dir = dir.path().join("v3_data");
@@ -2095,7 +2095,12 @@ for line in sys.stdin:
         );
 
         let st = service.retrain_status().await.unwrap();
-        assert_eq!(st.folders.len(), 2, "expected both training_root child and authorized_dir: {:?}", st.folders);
+        assert_eq!(
+            st.folders.len(),
+            2,
+            "expected both training_root child and authorized_dir: {:?}",
+            st.folders
+        );
 
         let auth_str = auth_dir.to_string_lossy().into_owned();
         let marked = service.mark_sorted_folder(&auth_str, true).await.unwrap();
@@ -2117,9 +2122,13 @@ for line in sys.stdin:
             PathBuf::from(params["comfy_db"].as_str().unwrap()),
             comfy_db
         );
-        let extra = params["extra_prompts"].as_object().expect("extra_prompts passed");
+        let extra = params["extra_prompts"]
+            .as_object()
+            .expect("extra_prompts passed");
         let keep_key = comfy_core::normalize_path(&keep_img.to_string_lossy()).to_lowercase();
-        let tags = extra.get(&keep_key).expect("curated prompt extracted from v3 DB");
+        let tags = extra
+            .get(&keep_key)
+            .expect("curated prompt extracted from v3 DB");
         assert!(tags.as_array().unwrap().iter().any(|t| t == "silver hair"));
     }
 }

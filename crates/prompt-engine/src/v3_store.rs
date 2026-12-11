@@ -774,8 +774,9 @@ fn norm_path_str(p: &Path) -> String {
 /// For each root directory, inspects:
 /// 1) The root itself when it directly contains `_Keep` or `_Trash`,
 /// 2) Immediate child subdirectories (excluding `_keep`, `_trash`, `tag screening`, `auto screening`),
-/// 3) `auto screening/{v3auto,v3eval}/*` if present,
-/// deduplicating case-insensitively by normalized path.
+/// 3) `auto screening/{v3auto,v3eval}/*` if present.
+///
+/// Deduplicates case-insensitively by normalized path.
 pub fn discover_folders_multi(
     con: &Connection,
     roots: &[PathBuf],
@@ -2145,7 +2146,9 @@ mod tests {
         text_data.extend_from_slice(value.as_bytes());
         out.extend_from_slice(&make_png_chunk(b"tEXt", &text_data));
         // Minimal zlib stream for 1x1 RGB row [0, 0, 0, 0]
-        let idat_payload = [0x78, 0x01, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x05, 0x00, 0x01];
+        let idat_payload = [
+            0x78, 0x01, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x05, 0x00, 0x01,
+        ];
         out.extend_from_slice(&make_png_chunk(b"IDAT", &idat_payload));
         out.extend_from_slice(&make_png_chunk(b"IEND", &[]));
         out
@@ -2173,8 +2176,8 @@ mod tests {
     }
 
     #[test]
-    fn discover_folders_multi_supports_authorized_roots_direct_curated_root_and_multi_format_images()
-    {
+    fn discover_folders_multi_supports_authorized_roots_direct_curated_root_and_multi_format_images(
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let train_root = dir.path().join("training_root");
         let batch_a = train_root.join("batch_a");
@@ -2203,7 +2206,11 @@ mod tests {
         ];
 
         let folders = discover_folders_multi(&con, &roots).unwrap();
-        assert_eq!(folders.len(), 2, "expected batch_a + direct auth_root: {folders:?}");
+        assert_eq!(
+            folders.len(),
+            2,
+            "expected batch_a + direct auth_root: {folders:?}"
+        );
 
         let f_batch = folders
             .iter()
@@ -2274,17 +2281,24 @@ mod tests {
             "3": {"class_type": "KSampler", "inputs": {"positive": ["6", 0]}}
         })
         .to_string();
-        fs::write(&disk_comfy, make_minimal_png_with_text("prompt", &comfy_json)).unwrap();
+        fs::write(
+            &disk_comfy,
+            make_minimal_png_with_text("prompt", &comfy_json),
+        )
+        .unwrap();
 
         let con = open_v3_db(&dir.path().join("v3.sqlite")).unwrap();
-        mark_sorted_folder_multi(&con, &[root.clone()], &batch, true).unwrap();
+        mark_sorted_folder_multi(&con, std::slice::from_ref(&root), &batch, true).unwrap();
 
         let prompts = collect_curated_prompts(&con, &[root], Some(&v3_db_file)).unwrap();
         let k1 = normalize_path(&moved_keep.to_string_lossy()).to_lowercase();
         let k2 = normalize_path(&disk_a1111.to_string_lossy()).to_lowercase();
         let k3 = normalize_path(&disk_comfy.to_string_lossy()).to_lowercase();
 
-        assert!(prompts.get(&k1).unwrap().contains(&"silver hair".to_string()));
+        assert!(prompts
+            .get(&k1)
+            .unwrap()
+            .contains(&"silver hair".to_string()));
         assert!(prompts.get(&k2).unwrap().contains(&"blue eyes".to_string()));
         assert!(prompts.get(&k3).unwrap().contains(&"dark room".to_string()));
     }
