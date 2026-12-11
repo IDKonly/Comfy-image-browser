@@ -82,17 +82,17 @@ impl Default for MlWorkerConfig {
     }
 }
 
-fn has_worker_scripts(dir: &Path) -> bool {
+pub(crate) fn has_worker_scripts(dir: &Path) -> bool {
     dir.join("v3").join("ml_worker.py").exists() || dir.join("v3").join("produce.py").exists()
 }
 
-fn current_exe_dir() -> Option<PathBuf> {
+pub(crate) fn current_exe_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
 }
 
-fn portable_runtime_python(runtime_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn portable_runtime_python(runtime_dir: &Path) -> Option<PathBuf> {
     let candidates: &[PathBuf] = if cfg!(windows) {
         &[
             runtime_dir.join("python.exe"),
@@ -105,6 +105,29 @@ fn portable_runtime_python(runtime_dir: &Path) -> Option<PathBuf> {
         ]
     };
     candidates.iter().find(|p| p.is_file()).cloned()
+}
+
+pub(crate) fn dev_fallback_env_disabled() -> bool {
+    std::env::var("COMFYVIEW_DISABLE_DEV_FALLBACK")
+        .ok()
+        .is_some_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+}
+
+pub(crate) fn dev_workspace_tools_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tools")
+}
+
+pub(crate) fn dev_source_tree_exists() -> bool {
+    dev_workspace_tools_dir()
+        .join("v3")
+        .join("ml_worker.py")
+        .is_file()
 }
 
 /// Resolve the `comfyview-gpui` executable path for `--lexicon` subcommands strictly relative
@@ -183,10 +206,13 @@ pub fn resolve_tools_dir(
     if has_worker_scripts(&app_tools) {
         return app_tools;
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("tools")
+    if !dev_fallback_env_disabled() {
+        let dev_tools = dev_workspace_tools_dir();
+        if has_worker_scripts(&dev_tools) {
+            return dev_tools;
+        }
+    }
+    app_tools
 }
 
 /// Resolve the `tools/` directory:
@@ -195,7 +221,7 @@ pub fn tools_dir() -> PathBuf {
     resolve_tools_dir(None, None, None)
 }
 
-fn venv_python(venv: &Path) -> Option<PathBuf> {
+pub(crate) fn venv_python(venv: &Path) -> Option<PathBuf> {
     [
         venv.join("Scripts").join("python.exe"),
         venv.join("bin").join("python"),
@@ -260,7 +286,7 @@ where
     None
 }
 
-fn resolve_command_on_path(cmd_name: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_command_on_path(cmd_name: &str) -> Option<PathBuf> {
     let path_os = std::env::var_os("PATH")?;
     resolve_command_in_dirs(cmd_name, std::env::split_paths(&path_os))
 }
@@ -320,23 +346,31 @@ pub fn find_python_with_dirs(
         }
     }
 
-    let homes = [
-        tools.join("v3"),
-        tools.to_path_buf(),
-        tools.join(".."),
-        tools.join("..").join(".."),
-    ];
-    for home in homes {
-        for env_name in [".venv", "venv", "eg2-venv"] {
-            if let Some(py) = venv_python(&home.join(env_name)) {
-                return Ok(py);
+    if !dev_fallback_env_disabled() && dev_source_tree_exists() {
+        let homes = [
+            tools.join("v3"),
+            tools.to_path_buf(),
+            tools.join(".."),
+            tools.join("..").join(".."),
+        ];
+        for home in homes {
+            for env_name in [".venv", "venv", "eg2-venv"] {
+                if let Some(py) = venv_python(&home.join(env_name)) {
+                    return Ok(py);
+                }
             }
+        }
+
+        if let Some(py) =
+            resolve_command_on_path("python").or_else(|| resolve_command_on_path("python3"))
+        {
+            return Ok(py);
         }
     }
 
-    Ok(resolve_command_on_path("python")
-        .or_else(|| resolve_command_on_path("python3"))
-        .unwrap_or_else(|| PathBuf::from("python")))
+    Err(EngineError::InvalidInput(
+        "No AI Composer Python runtime installed. Run Set Up AI Composer to install.".into(),
+    ))
 }
 
 /// Discover Python interpreter:
