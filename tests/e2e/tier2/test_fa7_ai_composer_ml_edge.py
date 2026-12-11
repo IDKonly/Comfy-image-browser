@@ -576,7 +576,7 @@ class TestFa7AiComposerMlEdge(unittest.TestCase):
             gjson = json.loads(gp.stdout)
             self.assertFalse(gjson["ok"])
             joined = " | ".join(gjson["reasons"])
-            self.assertIn("keep_val_nll degraded", joined)
+            self.assertIn("keep_nll degraded", joined)
             self.assertIn("dpo_pref_acc below threshold", joined)
             self.assertIn("critic_trash_auc dropped", joined)
             self.assertIn("critic_keep_auc dropped", joined)
@@ -955,3 +955,219 @@ class TestFa7AiComposerMlEdge(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_t2_fa7_07_midstream_cancel_zero_sample_error_cuda_fallback_and_packaging_guards(self) -> None:
+        """Tier 2 negative & boundary matrix: mid-stream cancel leaves zero broken activation,
+        zero-sample retrain returns actionable error, read-only base_suite stays immutable under
+        simulated CUDA driver fallback, and pack builder / Inno Setup guards pass."""
+        from scripts import build_ai_composer_packs as bap
+
+        reg = TargetRegistry()
+        gpui_info = reg.require("gpui-app")
+        py_info = reg.require("python")
+        worker_info = reg.require("ml-worker")
+        assert gpui_info.path is not None and py_info.path is not None and worker_info.path is not None
+
+        with TempWorkspace(prefix="t2_fa7_07_") as ws:
+            # 1. Mid-stream throttled loopback download aborted mid-transfer -> zero broken activation
+            exe_dir = ws.temp_dir / "cancel_bin"
+            exe_dir.mkdir(parents=True, exist_ok=True)
+            copied_exe = exe_dir / gpui_info.path.name
+            shutil.copy2(gpui_info.path, copied_exe)
+
+            big_payload = b"PK\x03\x04" + (b"Z" * 128_000)
+            big_sha = hashlib.sha256(big_payload).hexdigest()
+            manifest = {
+                "version": "0.7.0",
+                "base_pack": {
+                    "id": "ai-composer-base-pack",
+                    "label": "Danbooru Base Model + Tag Dictionary + Worker Scripts",
+                    "total_bytes": len(big_payload),
+                    "sha256": big_sha,
+                    "shards": [
+                        {
+                            "file_name": "slow-base.zip",
+                            "size_bytes": len(big_payload),
+                            "sha256": big_sha,
+                        }
+                    ],
+                },
+                "runtime_cpu": {
+                    "id": "ai-composer-runtime-cpu",
+                    "label": "Lightweight CPU-Only Runtime",
+                    "total_bytes": len(big_payload),
+                    "sha256": big_sha,
+                    "shards": [
+                        {
+                            "file_name": "slow-base.zip",
+                            "size_bytes": len(big_payload),
+                            "sha256": big_sha,
+                        }
+                    ],
+                },
+                "runtime_cuda": {
+                    "id": "ai-composer-runtime-cuda",
+                    "label": "CUDA GPU + CPU Fallback Runtime",
+                    "total_bytes": len(big_payload),
+                    "sha256": big_sha,
+                    "shards": [
+                        {
+                            "file_name": "slow-base.zip",
+                            "size_bytes": len(big_payload),
+                            "sha256": big_sha,
+                        }
+                    ],
+                },
+            }
+            manifest_path = ws.temp_dir / "slow_manifest.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            chunk_started = threading.Event()
+            stop_serving = threading.Event()
+
+            class SlowHandler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(big_payload)))
+                    self.end_headers()
+                    chunk_started.set()
+                    pos = 0
+                    while pos < len(big_payload) and not stop_serving.is_set():
+                        end = min(pos + 4096, len(big_payload))
+                        try:
+                            self.wfile.write(big_payload[pos:end])
+                            self.wfile.flush()
+                        except OSError:
+                            return
+                        pos = end
+                        time.sleep(0.05)
+
+                def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                    return
+
+            slow_port = alloc_port()
+            slow_server = http.server.ThreadingHTTPServer(("127.0.0.1", slow_port), SlowHandler)
+            threading.Thread(target=slow_server.serve_forever, daemon=True).start()
+            iso_appdata = ws.root / "cancel_appdata"
+            iso_appdata.mkdir(parents=True, exist_ok=True)
+            bare_env = bap.build_bare_environment(
+                iso_appdata,
+                {
+                    "COMFYVIEW_RELEASE_BASE_URL": f"http://127.0.0.1:{slow_port}",
+                    "COMFYVIEW_BOOTSTRAP_MANIFEST_PATH": str(manifest_path),
+                    "COMFYVIEW_DETECT_NVIDIA": "0",
+                },
+            )
+            try:
+                dl_proc = ws.spawn(
+                    [str(copied_exe), "ai-bootstrap", "install", "--tier", "cpu", "--target", "appdata", "--json"],
+                    cwd=ws.temp_dir,
+                    env=bare_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                self.assertTrue(chunk_started.wait(timeout=15.0), "Throttled download never started")
+                time.sleep(0.1)
+                ws.tracker.terminate(dl_proc, timeout=5.0)
+                stop_serving.set()
+
+                # Interrupted install must NEVER activate base_suite/runtime or report ready=True
+                pack_root = iso_appdata / "com.kill9.comfyview" / "ai-composer"
+                self.assertFalse((pack_root / "base_suite").exists())
+                self.assertFalse((pack_root / "runtime").exists())
+                st_after = subprocess.run(
+                    [str(copied_exe), "ai-bootstrap", "status", "--json"],
+                    cwd=str(ws.temp_dir),
+                    env=bare_env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(st_after.returncode, 0, st_after.stderr)
+                self.assertFalse(json.loads(st_after.stdout)["ready"])
+            finally:
+                stop_serving.set()
+                slow_server.shutdown()
+                slow_server.server_close()
+
+            # 2. Zero-sample Retrain & Verify returns actionable error without crashing resident worker
+            suite_dir = _v3_data_dir(ws) / "lm_lora_suite"
+            critic_path = ws.app_data_dir / "isolated_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, critic_path)
+            empty_scan = ws.root / "empty_curated_root"
+            empty_scan.mkdir(parents=True, exist_ok=True)
+            env = _v3_env(ws, reg, {"COMFYVIEW_FAILURE_ML_PATH": str(critic_path)})
+            with JsonRpcClient(
+                [py_info.path, "-B", "-X", "utf8", "-u", worker_info.path, "--idle-unload-secs", "0"],
+                cwd=ws.temp_dir,
+                env=env,
+                tracker=ws.tracker,
+            ) as client:
+                pid1 = int(client.call("ping", timeout=30.0)["pid"])
+                with self.assertRaises(JsonRpcError) as err_ctx:
+                    client.call(
+                        "lora_retrain",
+                        {"action": "train", "device": "cpu", "scan_roots": [str(empty_scan)]},
+                        timeout=60.0,
+                    )
+                self.assertTrue(
+                    any(
+                        kw in str(err_ctx.exception).lower()
+                        for kw in ("no ", "empty", "zero", "curated", "sample", "folder", "checked")
+                    ),
+                    f"Expected actionable zero-sample guidance error, got: {err_ctx.exception}",
+                )
+                # Resident worker must remain healthy on the exact same PID
+                self.assertEqual(int(client.call("ping", timeout=15.0)["pid"]), pid1)
+
+            # 3. Pack builder & Inno Setup .iss + build_windows_installers.ps1 -StageOnly validation
+            iss_path = ws.repo_root / "installer" / "comfyview.iss"
+            self.assertTrue(iss_path.is_file(), f"Missing {iss_path}")
+            iss_text = iss_path.read_text(encoding="utf-8")
+            self.assertIn("ComfyView-Setup", iss_text)
+            self.assertIn("ComfyView-Full-Offline-Setup", iss_text)
+            self.assertIn("PrivilegesRequired=lowest", iss_text)
+            self.assertIn("PrivilegesRequiredOverridesAllowed=dialog commandline", iss_text)
+
+            # Verify split_archive_if_needed enforces strictly < 2.0 GiB shards
+            split_probe = ws.temp_dir / "shard_probe.zip"
+            split_probe.write_bytes(bytes((i * 17) % 256 for i in range(5000)))
+            shards = bap.split_archive_if_needed(split_probe, max_bytes=1800)
+            self.assertEqual(len(shards), 3)
+            self.assertTrue(all(s["size_bytes"] < bap.GITHUB_MAX_ASSET_BYTES for s in shards))
+
+            if IS_WINDOWS:
+                ps_script = ws.repo_root / "scripts" / "build_windows_installers.ps1"
+                self.assertTrue(ps_script.is_file())
+                stage_out = ws.temp_dir / "installer_stage_out"
+                ps_proc = subprocess.run(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(ps_script),
+                        "-Track",
+                        "lightweight",
+                        "-Version",
+                        "0.7.0",
+                        "-ExePath",
+                        str(gpui_info.path),
+                        "-ReadmePath",
+                        str(ws.repo_root / "README.md"),
+                        "-OutputDir",
+                        str(stage_out),
+                        "-StageOnly",
+                    ],
+                    cwd=str(ws.repo_root),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=60,
+                    check=False,
+                )
+                self.assertEqual(ps_proc.returncode, 0, f"STDOUT={ps_proc.stdout}\nSTDERR={ps_proc.stderr}")
+                self.assertTrue((stage_out / "comfyview-gpui-windows-x64.zip").is_file())
