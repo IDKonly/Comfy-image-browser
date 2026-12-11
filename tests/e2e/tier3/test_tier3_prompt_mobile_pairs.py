@@ -51,9 +51,10 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use comfy_core::db::DbState;
+use comfy_core::file_ops::{delete_to_trash, move_to_keep};
 use comfy_core::metadata::extract_metadata;
 use comfy_core::secrets::{MemoryKeyringBackend, SecretStore};
 use comfy_core::settings::SettingsStore;
@@ -63,8 +64,6 @@ use prompt_engine::composer::{
 };
 use prompt_engine::ml_bridge::{MlWorkerClient, MlWorkerConfig};
 use prompt_engine::pipeline::{run_workshop_batch, SeparationMode, WorkshopBatchRequest};
-use prompt_engine::recombine::colour::{DecolourOptions, RecolourOptions};
-use prompt_engine::recombine::conflicts::PinPolicy;
 use prompt_engine::recombine::export::{ColourSource, Dialect, ExportOptions, Mode, OnUnexportable};
 use prompt_engine::recombine::ops::{recombine_export_rules, recombine_run};
 use prompt_engine::recombine::swap::RecombineOptions;
@@ -306,6 +305,7 @@ fn main() {
                     unload_ml_vram_before_comfy: true,
                     query_gpu_in_monitor: false,
                     ml_request_timeout: Some(Duration::from_secs(60)),
+                    ..Default::default()
                 });
 
                 let prod = svc
@@ -365,6 +365,7 @@ fn main() {
                     unload_ml_vram_before_comfy: true,
                     query_gpu_in_monitor: false,
                     ml_request_timeout: Some(Duration::from_secs(60)),
+                    ..Default::default()
                 });
 
                 let prod = svc
@@ -395,6 +396,7 @@ fn main() {
                             height: Some(1152),
                             seed_base: Some(42),
                             unload_ml_vram: Some(true),
+                            ..Default::default()
                         },
                         None,
                         CancellationToken::new(),
@@ -473,6 +475,7 @@ fn main() {
                     unload_ml_vram_before_comfy: true,
                     query_gpu_in_monitor: false,
                     ml_request_timeout: None,
+                    ..Default::default()
                 });
                 let screened = svc.screen_prompt_tags(&screen_tags, Some(&filter));
                 let mark_res = svc
@@ -608,6 +611,7 @@ fn main() {
                     idle_unload: Some(Duration::from_secs(1)),
                     request_timeout: Duration::from_secs(90),
                     custom_args: None,
+                    ..Default::default()
                 }));
                 let svc = Arc::new(AiComposerService::with_ml_client(
                     ComposerConfig {
@@ -622,6 +626,7 @@ fn main() {
                         unload_ml_vram_before_comfy: true,
                         query_gpu_in_monitor: false,
                         ml_request_timeout: Some(Duration::from_secs(90)),
+                        ..Default::default()
                     },
                     Arc::clone(&ml_client),
                 ));
@@ -730,6 +735,146 @@ fn main() {
                     "loadedAfterIdle": status_idle["loaded"],
                     "rollback": rb,
                     "retrainStatus": retrain_st,
+                })
+            })
+        }
+        "t3_17_fa3_fa5_fa7_triage_workshop_lora_reset_rollback" => {
+            let app_data = PathBuf::from(payload["app_data_dir"].as_str().unwrap());
+            let data_dir = PathBuf::from(payload["data_dir"].as_str().unwrap());
+            let tools_dir = PathBuf::from(payload["tools_dir"].as_str().unwrap());
+            let base_suite_dir = PathBuf::from(payload["base_suite_dir"].as_str().unwrap());
+            let bundled_csv = PathBuf::from(payload["bundled_danbooru_csv"].as_str().unwrap());
+            let curated_dir = PathBuf::from(payload["curated_dir"].as_str().unwrap());
+            let python = payload["python"].as_str().map(String::from);
+            let keep_paths: Vec<String> = serde_json::from_value(payload["keep_paths"].clone()).unwrap();
+            let trash_paths: Vec<String> = serde_json::from_value(payload["trash_paths"].clone()).unwrap();
+            let pass_paths: Vec<String> = serde_json::from_value(payload["pass_paths"].clone()).unwrap();
+            let filter: WildcardFilter = serde_json::from_value(payload["filter"].clone()).unwrap();
+
+            // Index all images into SQLite v3 DB before Triage Keep/Trash moves
+            let db = DbState::open(&app_data).expect("DbState::open");
+            let mut all_paths = Vec::new();
+            all_paths.extend(keep_paths.iter().cloned());
+            all_paths.extend(trash_paths.iter().cloned());
+            all_paths.extend(pass_paths.iter().cloned());
+            seed_db_images_from_paths(&db, &all_paths);
+
+            // Real FA3 Triage curation via comfy_core::file_ops (Keep -> _Keep, Trash -> _Trash)
+            let keep_res = move_to_keep(&db, &keep_paths).expect("move_to_keep");
+            let trash_res = delete_to_trash(&db, &trash_paths).expect("delete_to_trash");
+            assert_eq!(keep_res.moved.len(), keep_paths.len());
+            assert_eq!(trash_res.moved.len(), trash_paths.len());
+            assert!(keep_res.failed.is_empty());
+            assert!(trash_res.failed.is_empty());
+
+            let comfy_db_path = app_data.join(comfy_core::db::DB_FILE_NAME);
+            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            rt.block_on(async {
+                let svc = AiComposerService::new(ComposerConfig {
+                    app_data_dir: app_data.clone(),
+                    data_dir: Some(data_dir),
+                    kb_dir: None,
+                    tools_dir: Some(tools_dir),
+                    python_override: python,
+                    comfy_output_dir: None,
+                    authorized_folders: vec![curated_dir.clone()],
+                    comfyview_db_path: Some(comfy_db_path),
+                    idle_unload_secs: Some(60.0),
+                    unload_ml_vram_before_comfy: true,
+                    query_gpu_in_monitor: false,
+                    ml_request_timeout: Some(Duration::from_secs(180)),
+                    base_suite_dir: Some(base_suite_dir),
+                    bundled_danbooru_csv: Some(bundled_csv),
+                    ..Default::default()
+                });
+
+                // 1. Starts in Taste-Free Base Mode + Authorized Folder discovers Keep/Trash/Pass counts
+                let st_base = svc.retrain_status().await.expect("retrain_status base");
+
+                // 2. Base Produce with Workshop SSOT filter (exact_match - exceptions)
+                let base_prod = svc
+                    .produce(
+                        ProduceRequest {
+                            count: 8,
+                            pair_share: 0.0,
+                            explore: 0.0,
+                            anti_near: false,
+                            must: "blue eyes".to_string(),
+                            ban: "classroom".to_string(),
+                            workshop_filter: Some(filter.clone()),
+                            device: Some("auto".to_string()),
+                            seed: Some(101),
+                            no_ledger: Some(true),
+                            ..Default::default()
+                        },
+                        None,
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .expect("produce base");
+
+                // 3. Mark curated folder done & run cold-start Retrain & Verify (`device="auto"`)
+                let mark = svc
+                    .mark_sorted_folder(&curated_dir.to_string_lossy(), true)
+                    .await
+                    .expect("mark_sorted_folder");
+                let retrain = svc
+                    .retrain_run("auto", None, CancellationToken::new())
+                    .await
+                    .expect("retrain_run");
+                let st_pers = svc.retrain_status().await.expect("retrain_status pers");
+
+                // 4. Personalized Multi-LoRA Produce with Workshop filter sync
+                let pers_prod = svc
+                    .produce(
+                        ProduceRequest {
+                            count: 8,
+                            pair_share: 0.0,
+                            explore: 0.0,
+                            anti_near: false,
+                            must: "blue eyes".to_string(),
+                            ban: "classroom".to_string(),
+                            workshop_filter: Some(filter.clone()),
+                            device: Some("auto".to_string()),
+                            seed: Some(101),
+                            no_ledger: Some(true),
+                            ..Default::default()
+                        },
+                        None,
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .expect("produce personalized");
+
+                // 5. Reset to Base -> VRAM unload + prev_before_reset_* snapshot
+                let reset = svc.reset_to_base().await.expect("reset_to_base");
+                let ml_after_reset = svc.ml_status().await.expect("ml_status after reset");
+                let st_after_reset = svc.retrain_status().await.expect("retrain_status after reset");
+
+                // 6. Rollback prev_before_reset_* -> restores Personalized Multi-LoRA
+                let rollback = svc
+                    .retrain_rollback(&reset.snapshot)
+                    .await
+                    .expect("retrain_rollback");
+                let st_after_rb = svc.retrain_status().await.expect("retrain_status after rb");
+                let _ = svc.shutdown_ml().await;
+
+                json!({
+                    "keepMoved": keep_res.moved.len(),
+                    "trashMoved": trash_res.moved.len(),
+                    "statusBase": st_base,
+                    "baseEffectiveBans": base_prod.effective_bans,
+                    "basePrompts": base_prod.prompts,
+                    "mark": mark,
+                    "retrain": retrain,
+                    "statusPersonalized": st_pers,
+                    "persEffectiveBans": pers_prod.effective_bans,
+                    "persPrompts": pers_prod.prompts,
+                    "reset": reset,
+                    "mlAfterReset": ml_after_reset,
+                    "statusAfterReset": st_after_reset,
+                    "rollback": rollback,
+                    "statusAfterRollback": st_after_rb,
                 })
             })
         }
@@ -1668,3 +1813,193 @@ class TestTier3PromptMobilePairs(unittest.TestCase):
             self.assertEqual(cargo_proc.returncode, 0, cargo_proc.stderr)
             counts = [int(m) for m in re.findall(r"running (\d+) test", cargo_proc.stdout + "\n" + cargo_proc.stderr)]
             self.assertGreaterEqual(sum(counts), 1, "tokio_bridge filter matched 0 tests")
+
+    @e2e_test(tier=3, area=("FA3", "FA5", "FA7"))
+    def test_t3_17_fa3_fa5_fa7_triage_keep_trash_workshop_ssot_to_personalized_lora_and_reset_rollback(self) -> None:
+        """Cross-feature FA3 (Triage Keep/Trash) + FA5 (Workshop filter/exception SSOT) +
+        FA7 (AI Composer Base -> Personalized Multi-LoRA -> Reset to Base -> prev_before_reset_* rollback)."""
+        import random
+
+        reg = TargetRegistry()
+        reg.require("comfy-core")
+        reg.require("prompt-engine")
+        py_info = reg.require("python")
+        gpui_info = reg.require("gpui-app")
+        reg.require("cargo")
+        assert py_info.path is not None and gpui_info.path is not None
+
+        with TempWorkspace(prefix="t3_17_") as ws:
+            all_tags = [
+                "1girl", "1boy", "solo", "hetero",
+                "silver_hair", "blue_eyes", "long_hair", "short_hair", "blonde_hair", "red_eyes",
+                "smile", "blush", "looking_at_viewer", "standing", "sitting", "outdoors", "indoors",
+                "classroom", "school_uniform", "skirt", "shirt", "hat", "day", "night",
+                "ribbon", "white_dress", "flower", "garden", "sunlight", "park",
+                "rain", "dark", "umbrella", "crying", "alley", "shadow",
+                "window", "library", "book", "chair", "table", "cafe", "tea", "clouds",
+            ]
+            bundled_csv = ws.temp_dir / "bundled_danbooru.csv"
+            bundled_csv.write_text(
+                "\n".join(f"{t},0,500000," for t in all_tags) + "\n",
+                encoding="utf-8",
+            )
+            rng = random.Random(20261217)
+            scene_pool = [t for t in all_tags if t not in ("1girl", "1boy", "solo", "hetero")]
+            pool_lines = []
+            for i in range(40):
+                pool_lines.append(
+                    json.dumps({
+                        "id": 9000 + i,
+                        "score": 100 - i,
+                        "rating": "g",
+                        "general": ["1girl", "solo"] + rng.sample(scene_pool, 10),
+                    })
+                )
+                pool_lines.append(
+                    json.dumps({
+                        "id": 9500 + i,
+                        "score": 90 - i,
+                        "rating": "g",
+                        "general": ["1girl", "1boy", "hetero"] + rng.sample(scene_pool, 10),
+                    })
+                )
+            pool_file = ws.temp_dir / "t3_17_pool.jsonl"
+            pool_file.write_text("\n".join(pool_lines) + "\n", encoding="utf-8")
+
+            base_suite_dir = ws.temp_dir / "ro_base_suite"
+            build_env = ws.env({
+                "PYTHONPATH": os.pathsep.join([
+                    str(reg.tools_dir),
+                    str(ws.repo_root / "experiments" / "multicast"),
+                    str(ws.repo_root / "experiments" / "autoloop"),
+                    str(ws.repo_root / "experiments" / "py"),
+                ]),
+                "COMFYVIEW_LEXICON_BIN": str(gpui_info.path),
+                "COMFYVIEW_APP_DATA_DIR": str(ws.temp_dir / "build_appdata"),
+                "COMFYVIEW_V3_DATA": str(ws.temp_dir / "build_appdata" / "preference-lab" / "v3"),
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": str(bundled_csv),
+            })
+            b_proc = subprocess.run(
+                [
+                    str(py_info.path), "-B", "-X", "utf8", "-m", "v3.base_suite", "build",
+                    "--out", str(base_suite_dir),
+                    "--pool", str(pool_file),
+                    "--danbooru-csv", str(bundled_csv),
+                    "--device", "auto",
+                    "--epochs", "2",
+                    "--dim", "24",
+                    "--layers", "2",
+                    "--heads", "2",
+                    "--rank", "4",
+                    "--min-tag", "1",
+                    "--min-danbooru", "200",
+                ],
+                cwd=ws.repo_root / "tools",
+                env=build_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            self.assertEqual(b_proc.returncode, 0, f"STDOUT={b_proc.stdout}\nSTDERR={b_proc.stderr}")
+
+            # Seed uncurated root images so Rust `comfy_core::file_ops` performs real Triage Keep/Trash moves
+            curated_dir = ws.library_dir / "TriageSession01"
+            curated_dir.mkdir(parents=True, exist_ok=True)
+            keep_paths: list[str] = []
+            trash_paths: list[str] = []
+            pass_paths: list[str] = []
+            hairs = ["silver hair", "blonde hair", "long hair", "short hair"]
+            for i in range(10):
+                h = hairs[i % len(hairs)]
+                kp = f"1girl, solo, {h}, blue eyes, ribbon, white dress, flower, garden, sunlight, smile"
+                kf = curated_dir / f"keep_{i}.png"
+                kf.write_bytes(make_a1111_png(positive=kp, width=16, height=16))
+                keep_paths.append(str(kf))
+
+                tr = f"1girl, solo, {h}, red eyes, rain, dark, umbrella, crying, alley, shadow"
+                tf = curated_dir / f"trash_{i}.png"
+                tf.write_bytes(make_comfy_png(positive=tr, width=16, height=16))
+                trash_paths.append(str(tf))
+            for i in range(12):
+                h = hairs[i % len(hairs)]
+                ps = f"1girl, solo, {h}, indoors, library, book, chair, table, window, cafe"
+                pf = curated_dir / f"pass_{i}.png"
+                pf.write_bytes(make_a1111_png(positive=ps, width=16, height=16))
+                pass_paths.append(str(pf))
+
+            composer_app_data = ws.app_data_dir / "com.kill9.comfyview"
+            v3_dir = _v3_data_dir(ws)
+            res = run_tier34_rust_probe(
+                ws,
+                reg,
+                "t3_17_fa3_fa5_fa7_triage_workshop_lora_reset_rollback",
+                {
+                    "app_data_dir": str(composer_app_data),
+                    "data_dir": str(v3_dir),
+                    "tools_dir": str(reg.tools_dir),
+                    "base_suite_dir": str(base_suite_dir),
+                    "bundled_danbooru_csv": str(bundled_csv),
+                    "curated_dir": str(curated_dir),
+                    "python": str(py_info.path),
+                    "keep_paths": keep_paths,
+                    "trash_paths": trash_paths,
+                    "pass_paths": pass_paths,
+                    "filter": {
+                        "partial_match": [],
+                        "exact_match": ["school uniform", "blue eyes"],
+                        "exceptions": ["blue eyes"],
+                        "max_words": 5,
+                        "min_tags": 1,
+                        "max_depth": 4,
+                        "simple_mode": False,
+                        "simple_exclusions": [],
+                        "mix_mode": False,
+                        "mix_depth": 0,
+                        "mix_tandem_min_branches": 2,
+                        "mix_tandem_ratio": 0.5,
+                        "preserve_order": False,
+                        "use_enhanced": False,
+                        "drop_categories": [],
+                        "identity_groups": [],
+                        "abstract_facets": [],
+                        "min_post_count": 0,
+                    },
+                },
+                timeout=420.0,
+            )
+
+            self.assertEqual(res["keepMoved"], 10)
+            self.assertEqual(res["trashMoved"], 10)
+            self.assertTrue((curated_dir / "_Keep" / "keep_0.png").is_file())
+            self.assertTrue((curated_dir / "_Trash" / "trash_0.png").is_file())
+
+            # Base Mode initial state + authorized folder discovery
+            self.assertEqual(res["statusBase"]["active_model"]["mode"], "base")
+            self.assertEqual(res["statusBase"]["active_model"]["label"], "Danbooru Base (Taste-Free)")
+            self.assertEqual(len(res["statusBase"]["folders"]), 1)
+            self.assertEqual(res["statusBase"]["folders"][0]["n_keep"], 10)
+            self.assertEqual(res["statusBase"]["folders"][0]["n_trash"], 10)
+            self.assertEqual(res["statusBase"]["folders"][0]["n_root"], 12)
+
+            # Workshop filter/exception SSOT applied in Base & Personalized modes
+            self.assertEqual(res["baseEffectiveBans"], ["classroom", "school uniform"])
+            self.assertEqual(res["persEffectiveBans"], ["classroom", "school uniform"])
+            for prompt in res["basePrompts"] + res["persPrompts"]:
+                tags = [t.strip().lower() for t in prompt.split(",")]
+                self.assertIn("blue eyes", tags)
+                self.assertNotIn("school uniform", tags)
+                self.assertNotIn("classroom", tags)
+
+            # Cold-start promotion -> Personalized Multi-LoRA
+            self.assertEqual(res["retrain"]["status"], "promoted")
+            self.assertEqual(res["statusPersonalized"]["active_model"]["mode"], "personalized")
+
+            # Reset to Base -> VRAM unload + prev_before_reset_* snapshot -> Rollback restores personalized
+            snap_name = str(res["reset"]["snapshot"])
+            self.assertTrue(snap_name.startswith("prev_before_reset_"))
+            self.assertEqual(res["mlAfterReset"].get("loaded"), [])
+            self.assertEqual(res["statusAfterReset"]["active_model"]["mode"], "base")
+            self.assertEqual(res["rollback"]["status"], "rolled_back")
+            self.assertEqual(res["rollback"]["restored"], snap_name)
+            self.assertEqual(res["statusAfterRollback"]["active_model"]["mode"], "personalized")

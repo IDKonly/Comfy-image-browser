@@ -124,25 +124,133 @@ jobs:
       - name: Build comfyview-gpui release binary
         run: cargo build --release -p comfyview-gpui --locked
 
-      - name: Package Windows GPUI archive
+      - name: Setup Python 3.12 for Base Suite & Pack Builder
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python build dependencies (zero scipy/scikit-learn)
         shell: pwsh
         run: |
-          $stage = "release-stage-gpui"
-          New-Item -ItemType Directory -Force -Path "$stage\tools", "$stage\experiments" | Out-Null
-          Copy-Item "target\release\comfyview-gpui.exe" "$stage\comfyview-gpui.exe"
-          Copy-Item "README.md" "$stage\README.md"
-          Copy-Item -Recurse "tools\v3" "$stage\tools\v3"
-          foreach ($sub in @("multicast", "autoloop", "py")) {
-            Copy-Item -Recurse "experiments\$sub" "$stage\experiments\$sub"
-          }
-          Get-ChildItem -Path $stage -Directory -Recurse -Filter "__pycache__" | Remove-Item -Recurse -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath "comfyview-gpui-windows-x64.zip" -Force
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install numpy safetensors tokenizers
 
-      - name: Upload Windows GPUI artifact
+      - name: Resolve package version
+        shell: pwsh
+        run: |
+          $toml = Get-Content -Path "apps\comfyview-gpui\Cargo.toml" -Raw
+          if ($toml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            "APP_VERSION=$($Matches[1])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            throw "Could not parse version from apps\comfyview-gpui\Cargo.toml"
+          }
+
+      - name: Download Danbooru tag dictionary and build verified Taste-Free Base Suite
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release-work", "release-packs", "release-installers" | Out-Null
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/danbooru.csv" -OutFile "release-work\danbooru.csv"
+          $env:COMFYVIEW_LEXICON_BIN = (Resolve-Path "target\release\comfyview-gpui.exe").Path
+          Push-Location "tools"
+          try {
+            python -X utf8 -m v3.base_suite build --out "..\release-work\base_suite" --danbooru-csv "..\release-work\danbooru.csv" --device auto
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -X utf8 -m v3.base_suite verify --suite "..\release-work\base_suite" --danbooru-csv "..\release-work\danbooru.csv"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Build on-demand AI Composer packs and SHA-256 manifest
+        shell: pwsh
+        run: |
+          python -X utf8 scripts/build_ai_composer_packs.py build-base-pack `
+            --base-suite "release-work\base_suite" `
+            --danbooru-csv "release-work\danbooru.csv" `
+            --out-dir "release-packs" `
+            --version "$env:APP_VERSION" `
+            --desc-out "release-work\base-desc.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python -X utf8 scripts/build_ai_composer_packs.py build-runtime-pack `
+            --tier cpu `
+            --out-dir "release-packs" `
+            --version "$env:APP_VERSION" `
+            --skip-smoke `
+            --desc-out "release-work\cpu-desc.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python -X utf8 scripts/build_ai_composer_packs.py build-runtime-pack `
+            --tier cuda `
+            --out-dir "release-packs" `
+            --version "$env:APP_VERSION" `
+            --skip-smoke `
+            --desc-out "release-work\cuda-desc.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python -X utf8 scripts/build_ai_composer_packs.py write-manifest `
+            --out "release-packs\ai-composer-manifest.json" `
+            --version "$env:APP_VERSION" `
+            --base-desc "release-work\base-desc.json" `
+            --cpu-desc "release-work\cpu-desc.json" `
+            --cuda-desc "release-work\cuda-desc.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage Full-Offline layout and run bare-environment smoke test
+        shell: pwsh
+        run: |
+          python -X utf8 scripts/build_ai_composer_packs.py stage-full-offline `
+            --out-dir "release-work\stage-full-offline" `
+            --exe "target\release\comfyview-gpui.exe" `
+            --readme "README.md" `
+            --version "$env:APP_VERSION" `
+            --tier cuda `
+            --manifest "release-packs\ai-composer-manifest.json" `
+            --packs-dir "release-packs" `
+            --smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Track 1 & Track 2 Windows installers (Inno Setup 6)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_windows_installers.ps1 `
+            -Track all `
+            -Version "$env:APP_VERSION" `
+            -ExePath "target\release\comfyview-gpui.exe" `
+            -ReadmePath "README.md" `
+            -FullOfflineStageDir "release-work\stage-full-offline" `
+            -OutputDir "release-installers"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify all Windows release assets are strictly under 2.0 GiB
+        shell: pwsh
+        run: |
+          $limit = [int64]2147483648
+          foreach ($dir in @("release-packs", "release-installers")) {
+            foreach ($f in (Get-ChildItem -Path $dir -File)) {
+              Write-Host ("{0,-48} {1,14:N0} bytes" -f $f.Name, $f.Length)
+              if ($f.Length -le 0 -or $f.Length -ge $limit) {
+                throw "Asset $($f.Name) has invalid size $($f.Length) bytes (must be > 0 and < 2.0 GiB)"
+              }
+            }
+          }
+
+      - name: Upload Windows installers, portable archive, and AI Composer packs
         uses: actions/upload-artifact@v4
         with:
-          name: comfyview-gpui-windows-x64
-          path: comfyview-gpui-windows-x64.zip
+          name: comfyview-windows-release-assets
+          path: |
+            release-installers/comfyview-gpui-windows-x64.zip
+            release-installers/ComfyView-Setup.exe
+            release-installers/ComfyView-Full-Offline-Setup.exe
+            release-installers/ComfyView-Full-Offline-Setup-*.bin
+            release-packs/ai-composer-manifest.json
+            release-packs/ai-composer-*.zip*
           if-no-files-found: error
 
   build-linux-nas-feed:
@@ -200,7 +308,19 @@ jobs:
         run: |
           ls -lh release-assets
           test -s release-assets/comfyview-gpui-windows-x64.zip
+          test -s release-assets/ComfyView-Setup.exe
+          test -s release-assets/ComfyView-Full-Offline-Setup.exe
+          test -s release-assets/ai-composer-manifest.json
           test -s release-assets/nas-feed-linux-x64.tar.gz
+          python3 -c '
+          import pathlib, sys
+          limit = 2 * 1024 * 1024 * 1024
+          for p in sorted(pathlib.Path("release-assets").iterdir()):
+              if p.is_file():
+                  sz = p.stat().st_size
+                  if sz <= 0 or sz >= limit:
+                      sys.exit(f"Invalid asset size for {p.name}: {sz} bytes")
+          '
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -211,7 +331,6 @@ jobs:
           prerelease: false
           generate_release_notes: true
           files: |
-            release-assets/comfyview-gpui-windows-x64.zip
-            release-assets/nas-feed-linux-x64.tar.gz
+            release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
