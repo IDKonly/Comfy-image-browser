@@ -56,69 +56,71 @@ def scene_features(T):
     return lf + [nsfw, act, pov, st_val]
 
 
-def load_all_datasets(extra_rows=None, db_path=None):
-    """Load week1, all discovered v3 render rounds dynamically, and optional `extra_rows` from checked sorted folders."""
-    con = connect(db_path) if db_path else connect()
+def load_all_datasets(extra_rows=None, db_path=None, user_only=False):
+    """Load week1, all discovered v3 render rounds dynamically, and optional `extra_rows` from checked sorted folders.
+    When `user_only=True`, excludes legacy author `week1` and `r1..r8` DB rows so the critic trains exclusively on the user's own curated outcomes."""
     rows = []
     seen_files = set()
-    # 1. week1 renders
-    w1 = con.execute("""
-        SELECT r.id, p.id, p.text,
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'judge'),
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'user:batch'),
-          (SELECT value FROM label WHERE render_id = r.id AND source = 'user:feed')
-        FROM render r JOIN prompt p ON p.id = r.prompt_id WHERE r.source = 'week1'
-    """).fetchall()
-    for rid, pid, text, judge, ub, uf in w1:
-        if judge is None:
-            continue
-        user = ub or uf
-        T = [t.replace("_", " ").strip() for t in tags_of(text) if t.strip()]
-        cast = "pair" if "1boy" in T else "solo"
-        rows.append({
-            "round": "week1",
-            "slot": None,
-            "cast": cast,
-            "tags": [t for t in T if t not in CAST_TAGS],
-            "all": T,
-            "fail": int(judge == "fail"),
-            "trash": None if (user is None or judge == "fail") else int(user == "trash"),
-            "keep": None if (user is None or judge == "fail") else int(user == "keep"),
-        })
-
-    # 2. All v3 rounds/batches in job ledger with exact slot IDs when present
-    rounds = sorted({
-        r for r, in con.execute("SELECT DISTINCT json_extract(payload, '$.round') FROM job WHERE kind = 'render'")
-        if r
-    })
-    if rounds:
-        from v3.loop import where
-        for pl, in con.execute(
-            "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN (%s)"
-            % ",".join("?" * len(rounds)),
-            rounds,
-        ):
-            p = json.loads(pl)
-            if p.get("dup_of") or p.get("arm") == "dup":
+    if not user_only:
+        con = connect(db_path) if db_path else connect()
+        # 1. week1 renders
+        w1 = con.execute("""
+            SELECT r.id, p.id, p.text,
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'judge'),
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'user:batch'),
+              (SELECT value FROM label WHERE render_id = r.id AND source = 'user:feed')
+            FROM render r JOIN prompt p ON p.id = r.prompt_id WHERE r.source = 'week1'
+        """).fetchall()
+        for rid, pid, text, judge, ub, uf in w1:
+            if judge is None:
                 continue
-            fpath = os.path.join(p["folder"], p["name"] + ".png")
-            v = where(fpath)
-            if not v:
-                continue
-            seen_files.add(os.path.normpath(fpath).lower())
-            T = [t.replace("_", " ").strip() for t in tags_of(p["text"]) if t.strip()]
-            cast = p.get("cast", "pair" if "1boy" in T else "solo")
+            user = ub or uf
+            T = [t.replace("_", " ").strip() for t in tags_of(text) if t.strip()]
+            cast = "pair" if "1boy" in T else "solo"
             rows.append({
-                "round": p["round"],
-                "slot": p.get("slot"),
-                "arm": p.get("arm"),
+                "round": "week1",
+                "slot": None,
                 "cast": cast,
                 "tags": [t for t in T if t not in CAST_TAGS],
                 "all": T,
-                "fail": None,
-                "trash": int(v == "trash"),
-                "keep": int(v == "keep"),
+                "fail": int(judge == "fail"),
+                "trash": None if (user is None or judge == "fail") else int(user == "trash"),
+                "keep": None if (user is None or judge == "fail") else int(user == "keep"),
             })
+
+        # 2. All v3 rounds/batches in job ledger with exact slot IDs when present
+        rounds = sorted({
+            r for r, in con.execute("SELECT DISTINCT json_extract(payload, '$.round') FROM job WHERE kind = 'render'")
+            if r
+        })
+        if rounds:
+            from v3.loop import where
+            for pl, in con.execute(
+                "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN (%s)"
+                % ",".join("?" * len(rounds)),
+                rounds,
+            ):
+                p = json.loads(pl)
+                if p.get("dup_of") or p.get("arm") == "dup":
+                    continue
+                fpath = os.path.join(p["folder"], p["name"] + ".png")
+                v = where(fpath)
+                if not v:
+                    continue
+                seen_files.add(os.path.normpath(fpath).lower())
+                T = [t.replace("_", " ").strip() for t in tags_of(p["text"]) if t.strip()]
+                cast = p.get("cast", "pair" if "1boy" in T else "solo")
+                rows.append({
+                    "round": p["round"],
+                    "slot": p.get("slot"),
+                    "arm": p.get("arm"),
+                    "cast": cast,
+                    "tags": [t for t in T if t not in CAST_TAGS],
+                    "all": T,
+                    "fail": None,
+                    "trash": int(v == "trash"),
+                    "keep": int(v == "keep"),
+                })
 
     # 3. Extra rows from user-checked sorted folders (deduplicated by file path when supplied)
     for r in (extra_rows or ()):
@@ -368,12 +370,13 @@ def warmstart_linear_anchors(net, train_rows, vocab):
         net.bias_v3[1, 1] = leg_pair.m["intercept"] + leg_pair.m["weights"].get("sfw", 0.0) - 2.2
 
 
-def train_critic(train_rows, vocab, epochs=14, lr=2e-3, device="cuda"):
+def train_critic(train_rows, vocab, epochs=14, lr=2e-3, device="cuda", use_legacy_anchors=True):
     ix = {t: i for i, t in enumerate(vocab)}
     comp_meta = build_comp_tables(vocab)
     dev = device if torch.cuda.is_available() else "cpu"
     net = InteractionCriticNet(len(vocab), comp_meta)
-    warmstart_linear_anchors(net, train_rows, vocab)
+    if use_legacy_anchors:
+        warmstart_linear_anchors(net, train_rows, vocab)
     net = net.to(dev)
 
     x_np, s_np, y_np, w1_np = pack_tensors(train_rows, ix)
@@ -473,7 +476,6 @@ def evaluate_offline(_args=None):
     and compare Legacy risk.py vs Explicit Toxic Lookup vs New FailurePreferenceML on:
       1) Out-of-sample Trash Prediction ROC-AUC (Solo & Pair)
       2) Identical-Seed Within-Slot Ranking Win Rate (Keep vs Trash, Keep vs Pass)"""
-    from sklearn.metrics import roc_auc_score
     from v3.risk import PairRisk, Risk
 
     rows = load_all_datasets()
@@ -513,9 +515,9 @@ def evaluate_offline(_args=None):
         mask = np.array([r["trash"] is not None and (cast == "all" or r["cast"] == cast) for r in te_rows])
         y_tr = np.array([r["trash"] for r, m in zip(te_rows, mask) if m])
         if 0 < y_tr.sum() < len(y_tr):
-            auc_leg = roc_auc_score(y_tr, leg_trash[mask])
-            auc_tox = roc_auc_score(y_tr, tox_only[mask])
-            auc_ml = roc_auc_score(y_tr, ml_probs[mask, 1])
+            auc_leg = roc_auc_np(y_tr, leg_trash[mask])
+            auc_tox = roc_auc_np(y_tr, tox_only[mask])
+            auc_ml = roc_auc_np(y_tr, ml_probs[mask, 1])
             print(f"  {cast:5s} (N={len(y_tr):4d}, trash={int(y_tr.sum()):3d}): "
                   f"Legacy risk.py AUC={auc_leg:.3f} | Explicit Toxic Pairs AUC={auc_tox:.3f} | "
                   f"New FailurePreferenceML AUC={auc_ml:.3f}")
@@ -597,12 +599,43 @@ def _save_critic_checkpoint(net, vocab, comp_meta, toxic, n_rows, out_path, trai
     os.replace(tmp, out_path)
 
 
+def roc_auc_np(y_true, y_score):
+    """Pure-NumPy tie-averaged Mann-Whitney U ROC-AUC for binary {0, 1} targets."""
+    y_t = np.asarray(y_true, dtype=np.int64).ravel()
+    y_s = np.asarray(y_score, dtype=np.float64).ravel()
+    if y_t.shape[0] != y_s.shape[0]:
+        raise ValueError("y_true and y_score must have the same length")
+    n = y_t.shape[0]
+    n_pos = int(np.sum(y_t == 1))
+    n_neg = int(np.sum(y_t == 0))
+    if n == 0 or n_pos == 0 or n_neg == 0 or (n_pos + n_neg) != n:
+        raise ValueError("roc_auc_np requires binary {0, 1} labels with both classes present")
+    if not np.all(np.isfinite(y_s)):
+        raise ValueError("y_score must contain only finite values")
+
+    order = np.argsort(y_s, kind="mergesort")
+    sorted_scores = y_s[order]
+    sorted_y = y_t[order]
+
+    diff = np.empty(n + 1, dtype=bool)
+    diff[0] = True
+    diff[-1] = True
+    diff[1:-1] = sorted_scores[1:] != sorted_scores[:-1]
+    starts = np.flatnonzero(diff)
+    counts = np.diff(starts)
+    avg_ranks = 0.5 * (starts[:-1] + 1.0 + starts[1:])
+    ranks = np.repeat(avg_ranks, counts)
+
+    sum_pos_ranks = float(np.sum(ranks[sorted_y == 1]))
+    u_stat = sum_pos_ranks - n_pos * (n_pos + 1) / 2.0
+    return float(u_stat / (n_pos * n_neg))
+
+
 def _auc(y_true, y_score):
-    y_t = np.asarray(y_true, dtype=np.int64)
+    y_t = np.asarray(y_true, dtype=np.int64).ravel()
     if len(y_t) == 0 or y_t.sum() == 0 or y_t.sum() == len(y_t):
         return None
-    from sklearn.metrics import roc_auc_score
-    return float(roc_auc_score(y_t, np.asarray(y_score, dtype=np.float64)))
+    return float(roc_auc_np(y_t, y_score))
 
 
 def fit_all(_args=None, out_path=None):
@@ -624,7 +657,7 @@ def _split_group_key(r):
     return ("prompt", sha1(r["cast"], ",".join(sorted(r["tags"]))))
 
 
-def fit_critic_staged(out_path=None, extra_rows=None, current_model_path=_UNSET, device="auto", epochs=14, db_path=None):
+def fit_critic_staged(out_path=None, extra_rows=None, current_model_path=_UNSET, device="auto", epochs=14, db_path=None, user_only=False):
     """Compare old vs new critic strictly out-of-sample (never evaluating old on rounds it already trained on),
     then retrain on all rows and save atomically to `out_path`."""
     default_critic, _ = default_kb_paths()
@@ -633,14 +666,14 @@ def fit_critic_staged(out_path=None, extra_rows=None, current_model_path=_UNSET,
     if current_model_path is _UNSET:
         current_model_path = default_critic
     dev = device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
-    rows = load_all_datasets(extra_rows=extra_rows, db_path=db_path)
+    rows = load_all_datasets(extra_rows=extra_rows, db_path=db_path, user_only=user_only)
 
     old_st = None
     old_rounds = set()
     old_oos = {}
     if current_model_path and os.path.exists(current_model_path):
         old_st = torch.load(current_model_path, map_location="cpu", weights_only=False)
-        old_rounds = set(old_st.get("trained_rounds") or LEGACY_CRITIC_ROUNDS)
+        old_rounds = set(old_st.get("trained_rounds") or ([] if user_only else LEGACY_CRITIC_ROUNDS))
         old_oos = old_st.get("oos_metrics") or {}
 
     unseen_rows = [
@@ -679,21 +712,26 @@ def fit_critic_staged(out_path=None, extra_rows=None, current_model_path=_UNSET,
     else:
         gkeys = sorted(all_groups.keys(), key=lambda x: str(x))
         random.Random("critic-holdout").shuffle(gkeys)
-        n_hold = max(1, int(0.10 * len(gkeys))) if gkeys else 0
+        n_hold = max(1, int(0.10 * len(gkeys))) if len(gkeys) > 1 else 0
         hold_set = set(gkeys[:n_hold])
         holdout_rows = [rows[i] for gk in gkeys[:n_hold] for i in all_groups[gk]]
         tr_rows = base_rows + [rows[i] for gk in gkeys[n_hold:] for i in all_groups[gk] if gk not in hold_set]
 
+    min_tag_freq = 1 if len(rows) < 60 else (2 if len(rows) < 150 else 3)
+    use_legacy_anchors = not user_only
     eval_tc = collections.Counter(t for r in tr_rows for t in set(r["tags"]))
-    eval_vocab = ["<pad>"] + sorted(t for t, c in eval_tc.items() if c >= 3)
+    eval_vocab = ["<pad>"] + sorted(t for t, c in eval_tc.items() if c >= min_tag_freq)
     eval_toxic = mine_toxic_pairs(tr_rows, min_trash=3)
-    net_eval, _ = train_critic(tr_rows, eval_vocab, epochs=epochs, device=dev)
-    new_probs = predict_rows(net_eval, holdout_rows, eval_vocab, toxic_pairs=eval_toxic, device="cpu") if holdout_rows else np.zeros((0, 3))
+    if tr_rows and holdout_rows:
+        net_eval, _ = train_critic(tr_rows, eval_vocab, epochs=epochs, device=dev, use_legacy_anchors=use_legacy_anchors)
+        new_probs = predict_rows(net_eval, holdout_rows, eval_vocab, toxic_pairs=eval_toxic, device="cpu")
+    else:
+        new_probs = np.zeros((0, 3))
 
     y_tr = [r["trash"] for r in holdout_rows]
     y_kp = [r["keep"] for r in holdout_rows]
-    new_trash_auc = _auc(y_tr, new_probs[:, 1]) if holdout_rows else None
-    new_keep_auc = _auc(y_kp, new_probs[:, 2]) if holdout_rows else None
+    new_trash_auc = _auc(y_tr, new_probs[:, 1]) if holdout_rows and len(new_probs) == len(holdout_rows) else None
+    new_keep_auc = _auc(y_kp, new_probs[:, 2]) if holdout_rows and len(new_probs) == len(holdout_rows) else None
 
     old_trash_auc, old_keep_auc = None, None
     if can_compare_direct and holdout_rows:
@@ -706,9 +744,9 @@ def fit_critic_staged(out_path=None, extra_rows=None, current_model_path=_UNSET,
         old_keep_auc = old_oos.get("keep_auc")
 
     full_tc = collections.Counter(t for r in rows for t in set(r["tags"]))
-    full_vocab = ["<pad>"] + sorted(t for t, c in full_tc.items() if c >= 3)
+    full_vocab = ["<pad>"] + sorted(t for t, c in full_tc.items() if c >= min_tag_freq)
     full_toxic = mine_toxic_pairs(rows, min_trash=3)
-    net_full, comp_meta = train_critic(rows, full_vocab, epochs=epochs, device=dev)
+    net_full, comp_meta = train_critic(rows, full_vocab, epochs=epochs, device=dev, use_legacy_anchors=use_legacy_anchors)
     trained_rounds = {r["round"] for r in rows if r.get("round")}
     oos_metrics = {"trash_auc": new_trash_auc, "keep_auc": new_keep_auc}
     _save_critic_checkpoint(net_full, full_vocab, comp_meta, full_toxic, len(rows), out_path,
@@ -718,6 +756,7 @@ def fit_critic_staged(out_path=None, extra_rows=None, current_model_path=_UNSET,
         "n_rows": len(rows),
         "n_holdout": len(holdout_rows),
         "compare_mode": "unseen_direct" if can_compare_direct else ("stored_oos" if old_oos else "fresh_oos"),
+        "user_only": bool(user_only),
         "n_vocab": len(full_vocab),
         "n_toxic": len(full_toxic),
         "old_trash_auc": round(old_trash_auc, 4) if old_trash_auc is not None else None,

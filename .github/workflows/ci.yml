@@ -24,10 +24,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install numpy scipy scikit-learn Pillow safetensors tokenizers
+          python -m pip install numpy Pillow safetensors tokenizers
 
       - name: Run repository guardrails
         run: python -X utf8 scripts/check_guardrails.py
+
+      - name: Python pack builder unit tests
+        run: python -X utf8 -m unittest scripts.test_build_ai_composer_packs
 
       - name: Python v3 unit tests
         working-directory: tools
@@ -53,7 +56,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install numpy scipy scikit-learn Pillow safetensors tokenizers
+          python -m pip install numpy Pillow safetensors tokenizers
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable

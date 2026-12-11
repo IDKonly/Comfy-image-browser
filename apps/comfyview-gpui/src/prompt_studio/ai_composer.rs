@@ -14,6 +14,7 @@ use comfy_core::settings::{AiComposerSettings, WorkshopFilter};
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -30,18 +31,22 @@ use gpui_kit::{
     Context, Entity, Focusable as _, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window,
 };
+use prompt_engine::bootstrap::{
+    format_bytes, BootstrapInstallResult, ComposerEnvironmentStatus, InstallTarget,
+    RuntimeProvenance, RuntimeTier,
+};
 use prompt_engine::comfy_http::{ComfySendResult, ComfyStatus};
 use prompt_engine::composer::{
     resolve_effective_bans, AiComposerService, ComfySendRequest, ComposerConfig,
     ComposerMonitorSnapshot, PostProcessedProduceResponse, ProduceRequest, ProduceResponse,
-    RollbackResult, SortedFolderMarkResult,
+    ResetToBaseResult, RollbackResult, SortedFolderMarkResult,
 };
 use prompt_engine::normalize_tag;
 use prompt_engine::post_process::{
     post_process_prompts, ComposerPostProcessOptions, CAMERA_SHOT_CATALOG, DEFAULT_CAMERA_SHOTS,
 };
 use prompt_engine::v3_monitor::{SupervisorLockStatus, TrainingState};
-use prompt_engine::v3_store::RetrainStatus;
+use prompt_engine::v3_store::{ActiveModelInfo, RetrainStatus};
 use prompt_engine::workshop::ops::save_to_file;
 use prompt_engine::ProgressSink;
 use tokio_util::sync::CancellationToken;
@@ -60,15 +65,23 @@ const PROMPT_ROW_HEIGHT_PX: f32 = 34.0;
 // Shared ML Service Holder (Keyed by `python_override`, Clean Tokio Shutdown)
 // ---------------------------------------------------------------------------
 
-/// Thread-safe holder around `(python_override, Arc<AiComposerService>)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServiceKey {
+    python: String,
+    training_output_dir: String,
+    authorized_folders: Vec<String>,
+}
+
+/// Thread-safe holder around `(ServiceKey, Arc<AiComposerService>)`.
 ///
 /// Lazily constructs [`AiComposerService`] on first use (incurring zero Python startup on cold
-/// app open), transparently swaps instances when `python_override` changes (gracefully shutting
-/// down the previous worker on [`AppTokioRuntime`]), and exposes [`Self::shutdown`] for
+/// app open), transparently swaps instances when `python_override`, `training_output_dir`, or
+/// `authorized_folders` changes (gracefully shutting down the previous worker on
+/// [`AppTokioRuntime`]), and exposes [`Self::shutdown`] for
 /// `AppTokioRuntime::register_shutdown_hook("ai-composer-ml", ...)`.
 pub struct SharedAiComposerService {
     base_config: ComposerConfig,
-    inner: Mutex<Option<(String, Arc<AiComposerService>)>>,
+    inner: Mutex<Option<(ServiceKey, Arc<AiComposerService>)>>,
 }
 
 impl SharedAiComposerService {
@@ -101,7 +114,11 @@ impl SharedAiComposerService {
         python_key: impl Into<String>,
         service: Arc<AiComposerService>,
     ) -> Self {
-        let key = python_key.into().trim().to_string();
+        let key = ServiceKey {
+            python: python_key.into().trim().to_string(),
+            training_output_dir: String::new(),
+            authorized_folders: Vec::new(),
+        };
         Self {
             base_config,
             inner: Mutex::new(Some((key, service))),
@@ -115,7 +132,30 @@ impl SharedAiComposerService {
         python_override: &str,
         tokio_rt: Option<&AppTokioRuntime>,
     ) -> Arc<AiComposerService> {
-        let key = python_override.trim().to_string();
+        self.get_or_create_with_roots(python_override, "", &[], tokio_rt)
+    }
+
+    /// Return the active [`AiComposerService`] configured with `python_override`,
+    /// `training_output_dir`, and ComfyView `authorized_folders`.
+    pub fn get_or_create_with_roots(
+        &self,
+        python_override: &str,
+        training_output_dir: &str,
+        authorized_folders: &[String],
+        tokio_rt: Option<&AppTokioRuntime>,
+    ) -> Arc<AiComposerService> {
+        let python = python_override.trim().to_string();
+        let training_root = training_output_dir.trim().to_string();
+        let auth_norm: Vec<String> = authorized_folders
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let key = ServiceKey {
+            python: python.clone(),
+            training_output_dir: training_root.clone(),
+            authorized_folders: auth_norm.clone(),
+        };
         let (service, old_service) = {
             let mut guard = self.inner.lock().unwrap();
             if let Some((existing_key, existing_svc)) = guard.as_ref() {
@@ -125,11 +165,27 @@ impl SharedAiComposerService {
             }
 
             let mut cfg = self.base_config.clone();
-            cfg.python_override = if key.is_empty() {
+            cfg.python_override = if python.is_empty() {
                 None
             } else {
-                Some(key.clone())
+                Some(python)
             };
+            if !training_root.is_empty() {
+                cfg.comfy_output_dir = Some(PathBuf::from(&training_root));
+            }
+            if !auth_norm.is_empty() {
+                let mut merged = cfg.authorized_folders.clone();
+                for f in auth_norm {
+                    let p = PathBuf::from(&f);
+                    if !merged
+                        .iter()
+                        .any(|e| e.to_string_lossy().eq_ignore_ascii_case(&f))
+                    {
+                        merged.push(p);
+                    }
+                }
+                cfg.authorized_folders = merged;
+            }
             let new_svc = Arc::new(AiComposerService::new(cfg));
             let old = guard
                 .replace((key, Arc::clone(&new_svc)))
@@ -161,7 +217,7 @@ impl SharedAiComposerService {
         self.inner
             .lock()
             .ok()
-            .and_then(|guard| guard.as_ref().map(|(k, _)| k.clone()))
+            .and_then(|guard| guard.as_ref().map(|(k, _)| k.python.clone()))
     }
 
     /// Gracefully shut down any active resident ML worker (`AppTokioRuntime` shutdown hook target).
@@ -318,6 +374,38 @@ pub fn format_device_badge(device: &str) -> String {
         "cuda" => "GPU".to_string(),
         other => other.to_uppercase(),
     }
+}
+
+/// Format the active Multi-LoRA model badge for the `Self-Improve` tab:
+/// `"Danbooru Base (Taste-Free)"` in Base Mode, `"Personalized Multi-LoRA · Trained <at>"`
+/// when user LoRAs are active, or `"Not loaded"` only when no suite exists.
+pub fn format_active_model_badge(active: &ActiveModelInfo) -> String {
+    if active.mode.as_deref() == Some("base") {
+        return active
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(prompt_engine::v3_store::DEFAULT_BASE_MODEL_LABEL)
+            .to_string();
+    }
+    if let Some(at) = active
+        .at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("Personalized Multi-LoRA · Trained {at}");
+    }
+    if let Some(label) = active
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return label.to_string();
+    }
+    "Not loaded".to_string()
 }
 
 /// Format Thompson Sampling arm statistics (`50.0% (5/10)` or `—`).
@@ -617,6 +705,14 @@ enum SizePresetAddState {
     ConfirmRotated { width: u32, height: u32 },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BootstrapDialogState {
+    tier: RuntimeTier,
+    target: InstallTarget,
+    user_picked_tier: bool,
+    user_picked_target: bool,
+}
+
 fn normalize_camera_shots(shots: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for raw in shots {
@@ -698,6 +794,18 @@ pub struct AiComposerController {
     ml_unloading: bool,
     cancelling: bool,
 
+    // On-demand bootstrap & runtime environment state (zero-network, zero-spawn inspection)
+    env_status: Option<ComposerEnvironmentStatus>,
+    env_checking: bool,
+    env_status_token: u64,
+    bootstrapping: bool,
+    bootstrap_pct: f64,
+    bootstrap_stage: String,
+    bootstrap_token: u64,
+    bootstrap_cancel: Option<CancellationToken>,
+    active_bootstrap_dialog: Option<Entity<BootstrapDialogState>>,
+    _bootstrap_progress_task: Option<Task<()>>,
+
     // Right column / Self-Improve state
     right_tab: RightTab,
     retrain_status: Option<RetrainStatus>,
@@ -707,6 +815,7 @@ pub struct AiComposerController {
     retrain_device: String,
     retraining: bool,
     rolling_back: bool,
+    resetting_to_base: bool,
     retrain_pct: f64,
     retrain_stage: String,
     retrain_report: Option<RetrainGateReport>,
@@ -1100,10 +1209,11 @@ impl AiComposerController {
                         if this.running || this.sending || this.retraining {
                             this.cancel_active_run(window, cx);
                         }
-                        let _ = this
-                            .shared_service
-                            .get_or_create(&this.cfg.python, Some(&this.tokio_rt));
+                        let _ = this.current_service();
                         this.refresh_ml_status(cx);
+                        this.refresh_env_status(cx);
+                    } else {
+                        this.refresh_env_status(cx);
                     }
                 }
                 _ => {}
@@ -1198,6 +1308,16 @@ impl AiComposerController {
             ml_checking: false,
             ml_unloading: false,
             cancelling: false,
+            env_status: None,
+            env_checking: false,
+            env_status_token: 0,
+            bootstrapping: false,
+            bootstrap_pct: 0.0,
+            bootstrap_stage: String::new(),
+            bootstrap_token: 0,
+            bootstrap_cancel: None,
+            active_bootstrap_dialog: None,
+            _bootstrap_progress_task: None,
             right_tab: RightTab::Prompts,
             retrain_status: None,
             monitor_snapshot: None,
@@ -1206,6 +1326,7 @@ impl AiComposerController {
             retrain_device,
             retraining: false,
             rolling_back: false,
+            resetting_to_base: false,
             retrain_pct: 0.0,
             retrain_stage: String::new(),
             retrain_report: None,
@@ -1249,6 +1370,7 @@ impl AiComposerController {
 
         ctrl.refresh_comfy_status(cx);
         ctrl.refresh_ml_status(cx);
+        ctrl.refresh_env_status(cx);
         ctrl
     }
 
@@ -1555,12 +1677,832 @@ impl AiComposerController {
     }
 
     pub fn is_gpu_busy(&self) -> bool {
-        self.running || self.sending || self.ml_unloading || self.retraining || self.cancelling
+        self.running
+            || self.sending
+            || self.ml_unloading
+            || self.retraining
+            || self.cancelling
+            || self.bootstrapping
+            || self.resetting_to_base
+    }
+
+    pub fn env_status(&self) -> Option<&ComposerEnvironmentStatus> {
+        self.env_status.as_ref()
+    }
+
+    pub fn is_bootstrapping(&self) -> bool {
+        self.bootstrapping
+    }
+
+    fn needs_bootstrap_setup(&self) -> bool {
+        if self.current_service().has_injected_ml_client() {
+            return false;
+        }
+        self.env_status
+            .as_ref()
+            .is_some_and(|st| !st.ready && st.custom_python_error.is_none())
+    }
+
+    fn custom_python_error(&self) -> Option<&str> {
+        if self.current_service().has_injected_ml_client() {
+            return None;
+        }
+        self.env_status
+            .as_ref()
+            .and_then(|st| st.custom_python_error.as_deref())
+    }
+
+    fn default_unprobed_env_status(&self) -> ComposerEnvironmentStatus {
+        let cfg = &self.shared_service.base_config;
+        ComposerEnvironmentStatus {
+            ready: false,
+            missing_runtime: true,
+            missing_base_pack: true,
+            missing_worker_scripts: true,
+            python_path: None,
+            runtime_provenance: None,
+            installed_runtime_tier: None,
+            custom_python_error: None,
+            tools_dir: None,
+            active_suite_dir: None,
+            nvidia_gpu_detected: false,
+            recommended_tier: RuntimeTier::Cpu,
+            beside_exe_writable: false,
+            default_install_target: InstallTarget::AppData,
+            app_data_pack_root: cfg.app_data_dir.join("ai-composer"),
+            beside_exe_pack_root: None,
+            release_base_url: prompt_engine::bootstrap::resolve_release_base_url(cfg),
+            manifest: prompt_engine::bootstrap::ReleasePackManifest::embedded_default(),
+            manifest_error: None,
+        }
+    }
+
+    fn apply_env_status(&mut self, status: ComposerEnvironmentStatus, cx: &mut Context<Self>) {
+        if let Some(dialog_state) = &self.active_bootstrap_dialog {
+            let rec_tier = status.recommended_tier;
+            let rec_target = if status.beside_exe_writable {
+                status.default_install_target
+            } else {
+                InstallTarget::AppData
+            };
+            dialog_state.update(cx, |s, cx| {
+                if !s.user_picked_tier {
+                    s.tier = rec_tier;
+                }
+                if !s.user_picked_target || !status.beside_exe_writable {
+                    s.target = rec_target;
+                }
+                cx.notify();
+            });
+        }
+        self.env_status = Some(status);
+    }
+
+    /// Lazily inspect local runtime & base-pack availability off the UI thread
+    /// with ZERO network requests and ZERO Python spawns.
+    pub fn refresh_env_status(&mut self, cx: &mut Context<Self>) {
+        self.env_status_token = self.env_status_token.wrapping_add(1);
+        let token = self.env_status_token;
+        self.env_checking = true;
+        cx.notify();
+
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            tokio::task::spawn_blocking(move || service.environment_status())
+                .await
+                .ok()
+        }) else {
+            self.env_checking = false;
+            return;
+        };
+
+        cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
+            let Ok(Some(status)) = rx.recv().await else {
+                let _ = weak.update(async_cx, |this, cx| {
+                    if this.env_status_token == token {
+                        this.env_checking = false;
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+            let _ = weak.update(async_cx, |this, cx| {
+                if this.env_status_token != token {
+                    return;
+                }
+                this.env_checking = false;
+                this.apply_env_status(status, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Probe `environment_status()` asynchronously via Tokio `spawn_blocking` when the cached
+    /// snapshot is not yet populated, then invoke `on_ready` back on the GPUI foreground thread.
+    fn probe_env_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_ready: fn(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        self.env_status_token = self.env_status_token.wrapping_add(1);
+        let token = self.env_status_token;
+        self.env_checking = true;
+        cx.notify();
+
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            tokio::task::spawn_blocking(move || service.environment_status())
+                .await
+                .ok()
+        }) else {
+            self.env_checking = false;
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let Ok(Some(status)) = rx.recv().await else {
+                let _ = async_cx.update(|_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.env_status_token == token {
+                            this.env_checking = false;
+                            cx.notify();
+                        }
+                    });
+                });
+                return;
+            };
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.env_status_token != token {
+                        return;
+                    }
+                    this.env_checking = false;
+                    this.apply_env_status(status, cx);
+                    cx.notify();
+                    on_ready(this, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Open the `ADR-0001`-compliant **Confirmation Dialog** requesting explicit user consent
+    /// before downloading version-pinned GitHub Release packs or importing offline `.zip` packs.
+    pub fn open_bootstrap_confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bootstrapping {
+            return;
+        }
+        let fallback_env = if let Some(cached) = self.env_status.clone() {
+            cached
+        } else {
+            if !self.env_checking {
+                self.refresh_env_status(cx);
+            }
+            self.default_unprobed_env_status()
+        };
+
+        if let Some(err) = fallback_env.custom_python_error.clone() {
+            self.error = Some(err.clone());
+            self.emit_toast(err, ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        }
+
+        // Constructed ONCE outside `window.open_alert_dialog`'s per-frame render closure.
+        let dialog_state = cx.new(|_| BootstrapDialogState {
+            tier: fallback_env.recommended_tier,
+            target: fallback_env.default_install_target,
+            user_picked_tier: false,
+            user_picked_target: false,
+        });
+        self.active_bootstrap_dialog = Some(dialog_state.clone());
+
+        let ctrl = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let env = ctrl
+                .upgrade()
+                .and_then(|c| c.read(cx).env_status.clone())
+                .unwrap_or_else(|| fallback_env.clone());
+            let sel = dialog_state.read(cx).clone();
+            let selected_tier = sel.tier;
+            let selected_target = if env.beside_exe_writable {
+                sel.target
+            } else {
+                InstallTarget::AppData
+            };
+            let total_bytes = env.required_download_bytes(selected_tier);
+            let total_label = format_bytes(total_bytes);
+
+            let state_cuda = dialog_state.clone();
+            let state_cpu = dialog_state.clone();
+            let state_appdata = dialog_state.clone();
+            let state_portable = dialog_state.clone();
+            let state_ok = dialog_state.clone();
+            let ctrl_ok = ctrl.clone();
+            let ctrl_offline = ctrl.clone();
+
+            let style_selected_toggle = |btn: Button, selected: bool| {
+                if selected {
+                    btn.secondary()
+                        .icon(Icon::new(IconName::Check))
+                        .bg(rgb(theme::TINT_INFO))
+                        .border_1()
+                        .border_color(rgb(theme::ACCENT_BLUE))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                } else {
+                    btn.secondary()
+                }
+            };
+
+            let dest_preview = match selected_target {
+                InstallTarget::AppData => env.app_data_pack_root.display().to_string(),
+                InstallTarget::BesideExe => env
+                    .beside_exe_pack_root
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| env.app_data_pack_root.display().to_string()),
+            };
+
+            let cuda_label = format!(
+                "CUDA GPU + CPU Fallback ({}){}",
+                format_bytes(env.manifest.runtime_cuda.total_bytes),
+                if env.nvidia_gpu_detected {
+                    " · Recommended"
+                } else {
+                    ""
+                }
+            );
+            let cpu_label = format!(
+                "Lightweight CPU-Only ({}){}",
+                format_bytes(env.manifest.runtime_cpu.total_bytes),
+                if !env.nvidia_gpu_detected {
+                    " · Recommended"
+                } else {
+                    ""
+                }
+            );
+
+            let mut body = div().px_6().pb_2().flex().flex_col().gap_3();
+
+            // Component summary
+            let mut comps = div()
+                .p_2p5()
+                .rounded_md()
+                .bg(rgb(theme::SOLID_BASE))
+                .border_1()
+                .border_color(rgba(theme::BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_1();
+            if env.missing_base_pack {
+                comps = comps.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                .child(env.manifest.base_pack.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(format_bytes(env.manifest.base_pack.total_bytes)),
+                        ),
+                );
+            }
+            if env.missing_runtime {
+                let rt_pack = env.manifest.runtime_pack(selected_tier);
+                comps = comps.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                .child(rt_pack.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(format_bytes(rt_pack.total_bytes)),
+                        ),
+                );
+            }
+            comps = comps.child(
+                div()
+                    .pt_1()
+                    .mt_1()
+                    .border_t_1()
+                    .border_color(rgba(theme::BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .child(
+                        div()
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(format!("Total download (v{})", env.manifest.version)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(theme::ACCENT_BLUE_TEXT))
+                            .child(total_label.clone()),
+                    ),
+            );
+            body = body.child(comps);
+
+            // Runtime tier selector (active toggles use TINT_INFO + ACCENT_BLUE border, never Primary)
+            if env.missing_runtime {
+                let cuda_btn = style_selected_toggle(
+                    Button::new("ai-bootstrap-tier-cuda-btn")
+                        .small()
+                        .h(px(30.))
+                        .w_full()
+                        .label(cuda_label),
+                    selected_tier == RuntimeTier::Cuda,
+                );
+                let cpu_btn = style_selected_toggle(
+                    Button::new("ai-bootstrap-tier-cpu-btn")
+                        .small()
+                        .h(px(30.))
+                        .w_full()
+                        .label(cpu_label),
+                    selected_tier == RuntimeTier::Cpu,
+                );
+
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(if env.nvidia_gpu_detected {
+                                    "Runtime Tier (NVIDIA GPU detected)"
+                                } else {
+                                    "Runtime Tier (No NVIDIA GPU detected)"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .debug_selector(|| "ai-bootstrap-tier-cuda".to_string())
+                                        .child(cuda_btn.on_click(move |_, window, cx| {
+                                            state_cuda.update(cx, |s, cx| {
+                                                s.tier = RuntimeTier::Cuda;
+                                                s.user_picked_tier = true;
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "ai-bootstrap-tier-cpu".to_string())
+                                        .child(cpu_btn.on_click(move |_, window, cx| {
+                                            state_cpu.update(cx, |s, cx| {
+                                                s.tier = RuntimeTier::Cpu;
+                                                s.user_picked_tier = true;
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        })),
+                                ),
+                        ),
+                );
+            }
+
+            // Storage target selector (active toggles use TINT_INFO + ACCENT_BLUE border, never Primary)
+            let appdata_btn = style_selected_toggle(
+                Button::new("ai-bootstrap-target-appdata-btn")
+                    .small()
+                    .h(px(30.))
+                    .label("%APPDATA% (Default)"),
+                selected_target == InstallTarget::AppData,
+            );
+            let portable_label = if env.beside_exe_writable {
+                "Beside Executable (Portable)"
+            } else {
+                "Beside Executable (Read-only)"
+            };
+            let portable_btn = style_selected_toggle(
+                Button::new("ai-bootstrap-target-portable-btn")
+                    .small()
+                    .h(px(30.))
+                    .disabled(!env.beside_exe_writable)
+                    .label(portable_label),
+                selected_target == InstallTarget::BesideExe,
+            );
+
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Install Location"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .debug_selector(|| "ai-bootstrap-target-appdata".to_string())
+                                    .child(appdata_btn.on_click(move |_, window, cx| {
+                                        state_appdata.update(cx, |s, cx| {
+                                            s.target = InstallTarget::AppData;
+                                            s.user_picked_target = true;
+                                            cx.notify();
+                                        });
+                                        window.refresh();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "ai-bootstrap-target-portable".to_string())
+                                    .child(portable_btn.on_click(move |_, window, cx| {
+                                        if env.beside_exe_writable {
+                                            state_portable.update(cx, |s, cx| {
+                                                s.target = InstallTarget::BesideExe;
+                                                s.user_picked_target = true;
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        }
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(format!("Destination: {dest_preview}")),
+                    ),
+            );
+
+            // Offline pack import secondary action
+            body = body.child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Air-gapped PC? Verify & install local GitHub Release .zip packs:"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-bootstrap-import-offline-btn".to_string())
+                            .child(
+                                Button::new("ai-bootstrap-import-offline")
+                                    .small()
+                                    .secondary()
+                                    .h(px(30.))
+                                    .icon(Icon::new(AssetIconName::FolderOpen))
+                                    .label("Import Offline Pack (.zip)…")
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let _ = ctrl_offline.update(cx, |this, cx| {
+                                            this.pick_and_import_offline_packs(
+                                                selected_target,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            ),
+                    ),
+            );
+
+            let ok_target_allowed = env.beside_exe_writable;
+            alert
+                .confirm()
+                .centered()
+                .width(px(540.))
+                .title("Set Up AI Composer")
+                .description(format!(
+                    "AI Composer requires the version-pinned Danbooru Base Model and Portable Python/PyTorch Runtime packs from GitHub Releases ({total_label}). SHA-256 checksums are verified before activation."
+                ))
+                .ok_text(format!("Download & Install ({total_label})"))
+                .ok_variant(ButtonVariant::Primary)
+                .cancel_text("Cancel")
+                .child(body)
+                .on_ok(move |_, window, cx| {
+                    let chosen = state_ok.read(cx).clone();
+                    let eff_target = if ok_target_allowed {
+                        chosen.target
+                    } else {
+                        InstallTarget::AppData
+                    };
+                    let _ = ctrl_ok.update(cx, |this, cx| {
+                        this.start_release_bootstrap(chosen.tier, eff_target, window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn pick_and_import_offline_packs(
+        &mut self,
+        target: InstallTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let initial_dir = self.dialog_initial_dir(None);
+        let fut = win32_shell::open_files_dialog_with_filter_at(
+            window,
+            "Import AI Composer Offline Pack (.zip)",
+            "AI Composer Pack Archive",
+            &["zip", "001", "002", "003"],
+            initial_dir.as_deref(),
+        );
+        let weak = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, async_cx| {
+            let paths = fut.await;
+            if paths.is_empty() {
+                return;
+            }
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.start_offline_pack_import(paths, target, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn launch_bootstrap_task<F, Fut>(
+        &mut self,
+        initial_pct: f64,
+        initial_stage: String,
+        success_msg: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        op: F,
+    ) where
+        F: FnOnce(Arc<AiComposerService>, ChannelProgressSink, CancellationToken) -> Fut,
+        Fut: std::future::Future<Output = Result<BootstrapInstallResult, prompt_engine::EngineError>>
+            + Send
+            + 'static,
+    {
+        self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
+        let token = self.bootstrap_token;
+        let cancel = CancellationToken::new();
+        self.bootstrap_cancel = Some(cancel.clone());
+        self.bootstrapping = true;
+        self.bootstrap_pct = initial_pct;
+        self.bootstrap_stage = initial_stage;
+        self.error = None;
+        cx.notify();
+
+        let (prog_tx, prog_rx) = self.tokio_rt.bridge_stream::<ProgressUpdate>(64);
+        let pump = spawn_gpui_event_pump(prog_rx, &cx.entity(), cx, move |upd, this, cx| {
+            if this.bootstrap_token == token && this.bootstrapping {
+                this.bootstrap_pct = upd.pct.clamp(0.0, 100.0);
+                if !upd.stage.trim().is_empty() {
+                    this.bootstrap_stage = upd.stage;
+                }
+                cx.notify();
+            }
+        });
+        self._bootstrap_progress_task = Some(pump);
+
+        let service = self.current_service();
+        let sink = ChannelProgressSink::new(prog_tx);
+        let fut = op(service, sink, cancel);
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(fut) else {
+            self.bootstrapping = false;
+            self.bootstrap_cancel = None;
+            self._bootstrap_progress_task = None;
+            self.error = Some("Tokio runtime unavailable".to_string());
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        self.attach_bootstrap_completion(token, rx, success_msg, window, cx);
+    }
+
+    /// Start downloading & installing required GitHub Release packs after explicit user confirmation.
+    pub fn start_release_bootstrap(
+        &mut self,
+        tier: RuntimeTier,
+        target: InstallTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_gpu_busy() {
+            return;
+        }
+        self.launch_bootstrap_task(
+            1.0,
+            format!("Preparing {} download…", tier.short_label()),
+            "AI Composer setup complete",
+            window,
+            cx,
+            move |service, sink, cancel| async move {
+                service
+                    .bootstrap_from_release(tier, target, Some(&sink), cancel)
+                    .await
+            },
+        );
+    }
+
+    /// Verify SHA-256 integrity and install locally supplied offline `.zip` pack archives.
+    pub fn start_offline_pack_import(
+        &mut self,
+        zip_paths: Vec<PathBuf>,
+        target: InstallTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_gpu_busy() || zip_paths.is_empty() {
+            return;
+        }
+        self.launch_bootstrap_task(
+            5.0,
+            "Verifying offline pack SHA-256 digests…".to_string(),
+            "Imported offline AI Composer pack",
+            window,
+            cx,
+            move |service, sink, cancel| async move {
+                service
+                    .import_offline_packs(zip_paths, target, Some(&sink), cancel)
+                    .await
+            },
+        );
+    }
+
+    fn attach_bootstrap_completion(
+        &self,
+        token: u64,
+        rx: async_channel::Receiver<Result<BootstrapInstallResult, prompt_engine::EngineError>>,
+        success_msg: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.bootstrap_token != token {
+                        return;
+                    }
+                    this.bootstrapping = false;
+                    this.bootstrap_cancel = None;
+                    this.bootstrap_pct = 0.0;
+                    this.bootstrap_stage.clear();
+                    this._bootstrap_progress_task = None;
+
+                    match recv_res {
+                        Ok(Ok(_res)) => {
+                            this.error = None;
+                            this.refresh_env_status(cx);
+                            this.refresh_ml_status(cx);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: success_msg.to_string(),
+                                    level: ToastLevel::Success,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            let first_line = msg.lines().next().unwrap_or(&msg).to_string();
+                            this.error = Some(msg);
+                            this.refresh_env_status(cx);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: first_line,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(_) => {
+                            this.error = Some("Setup task aborted unexpectedly".to_string());
+                            this.refresh_env_status(cx);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: "Setup task aborted".to_string(),
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Cancel an active on-demand download or offline pack import immediately and delete all `.part` files.
+    pub fn cancel_bootstrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.bootstrapping {
+            return;
+        }
+        if let Some(tok) = self.bootstrap_cancel.take() {
+            tok.cancel();
+        }
+        self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
+        self.bootstrapping = false;
+        self.bootstrap_pct = 0.0;
+        self.bootstrap_stage.clear();
+        self._bootstrap_progress_task = None;
+        self.refresh_env_status(cx);
+        self.emit_toast("Setup cancelled", ToastLevel::Info, window, cx);
+        cx.notify();
     }
 
     fn current_service(&self) -> Arc<AiComposerService> {
-        self.shared_service
-            .get_or_create(&self.cfg.python, Some(&self.tokio_rt))
+        let auth_folders = self.core.settings.get().mobile_server.authorized_folders;
+        self.shared_service.get_or_create_with_roots(
+            &self.cfg.python,
+            &self.cfg.training_output_dir,
+            &auth_folders,
+            Some(&self.tokio_rt),
+        )
+    }
+
+    /// Update `aiComposer.trainingOutputDir`, schedule non-blocking debounced persistence,
+    /// and refresh `Self-Improve` folders.
+    pub fn set_training_output_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        let trimmed = dir.trim();
+        let next = if trimmed.is_empty() {
+            String::new()
+        } else {
+            comfy_core::normalize_path(trimmed)
+        };
+        if self.cfg.training_output_dir != next {
+            self.cfg.training_output_dir = next;
+            self.schedule_settings_patch(cx);
+            self.refresh_self_improve(cx);
+            cx.notify();
+        }
+    }
+
+    fn clear_training_root(&mut self, cx: &mut Context<Self>) {
+        if !self.cfg.training_output_dir.is_empty() {
+            self.set_training_output_dir(String::new(), cx);
+        }
+    }
+
+    fn pick_training_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let initial_dir = self.dialog_initial_dir(Some(&self.cfg.training_output_dir));
+        let fut = win32_shell::open_folder_dialog_at(
+            window,
+            "Select Training Scan Root Folder",
+            initial_dir.as_deref(),
+        );
+        let weak = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, async_cx| {
+            let Some(path) = fut.await else {
+                return;
+            };
+            let norm = comfy_core::normalize_path(&path.to_string_lossy());
+            let _ = async_cx.update(|_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.set_training_output_dir(norm, cx);
+                });
+            });
+        })
+        .detach();
     }
 
     fn emit_toast(
@@ -1774,23 +2716,31 @@ impl AiComposerController {
         if let Some(tok) = self.retrain_cancel.take() {
             tok.cancel();
         }
+        if let Some(tok) = self.bootstrap_cancel.take() {
+            tok.cancel();
+        }
 
         self.run_token = self.run_token.wrapping_add(1);
         self.send_token = self.send_token.wrapping_add(1);
         self.retrain_token = self.retrain_token.wrapping_add(1);
+        self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
 
         self.running = false;
         self.sending = false;
         self.retraining = false;
+        self.bootstrapping = false;
         self.produce_pct = 0.0;
         self.produce_stage.clear();
         self.comfy_pct = 0.0;
         self.comfy_stage.clear();
         self.retrain_pct = 0.0;
         self.retrain_stage.clear();
+        self.bootstrap_pct = 0.0;
+        self.bootstrap_stage.clear();
         self._produce_progress_task = None;
         self._comfy_progress_task = None;
         self._retrain_progress_task = None;
+        self._bootstrap_progress_task = None;
 
         if let Some(svc) = self.shared_service.current() {
             self.cancelling = true;
@@ -1821,6 +2771,22 @@ impl AiComposerController {
     fn run_produce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_gpu_busy() {
             return;
+        }
+        if !self.current_service().has_injected_ml_client() {
+            if self.env_status.is_none() {
+                self.probe_env_then(window, cx, Self::run_produce);
+                return;
+            }
+            if let Some(err) = self.custom_python_error().map(str::to_string) {
+                self.error = Some(err.clone());
+                self.emit_toast(err, ToastLevel::Error, window, cx);
+                cx.notify();
+                return;
+            }
+            if self.needs_bootstrap_setup() {
+                self.open_bootstrap_confirm_dialog(window, cx);
+                return;
+            }
         }
         self.sync_workshop_filter(cx);
         self.run_token = self.run_token.wrapping_add(1);
@@ -2409,6 +3375,22 @@ impl AiComposerController {
         if self.is_gpu_busy() || self.rolling_back {
             return;
         }
+        if !self.current_service().has_injected_ml_client() {
+            if self.env_status.is_none() {
+                self.probe_env_then(window, cx, Self::run_retrain);
+                return;
+            }
+            if let Some(err) = self.custom_python_error().map(str::to_string) {
+                self.status_error = Some(err.clone());
+                self.emit_toast(err, ToastLevel::Error, window, cx);
+                cx.notify();
+                return;
+            }
+            if self.needs_bootstrap_setup() {
+                self.open_bootstrap_confirm_dialog(window, cx);
+                return;
+            }
+        }
         self.retrain_token = self.retrain_token.wrapping_add(1);
         let token = self.retrain_token;
         let cancel = CancellationToken::new();
@@ -2624,6 +3606,144 @@ impl AiComposerController {
         .detach();
     }
 
+    fn confirm_reset_to_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_gpu_busy() || self.rolling_back {
+            return;
+        }
+        let is_personalized = self.retrain_status.as_ref().is_some_and(|s| {
+            s.active_model.mode.as_deref() != Some("base")
+                && format_active_model_badge(&s.active_model) != "Not loaded"
+        });
+        if !is_personalized {
+            return;
+        }
+        let ctrl = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let ctrl_ok = ctrl.clone();
+            let ctrl_confirm = ctrl.clone();
+            alert
+                .confirm()
+                .centered()
+                .width(px(480.))
+                .title("Reset to Danbooru Base Model")
+                .description(
+                    "Archive your active personalized Multi-LoRA adapters and user critic checkpoints into a recoverable prev_before_reset_* backup snapshot, unload GPU VRAM, and revert generation to Danbooru Base (Taste-Free)? You can restore this backup anytime in one click from Snapshots & Rollback.",
+                )
+                .on_ok(move |_, window, cx| {
+                    let _ = ctrl_ok.update(cx, |this, cx| {
+                        this.execute_reset_to_base(window, cx);
+                    });
+                    true
+                })
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            div()
+                                .debug_selector(|| "ai-composer-reset-base-cancel-btn".to_string())
+                                .child(
+                                    Button::new("ai-composer-reset-base-cancel")
+                                        .small()
+                                        .secondary()
+                                        .h(px(30.))
+                                        .label("Cancel")
+                                        .on_click(move |_, window, cx| {
+                                            window.close_dialog(cx);
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "ai-composer-reset-base-confirm-btn".to_string())
+                                .child(
+                                    Button::new("ai-composer-reset-base-confirm")
+                                        .small()
+                                        .danger()
+                                        .h(px(30.))
+                                        .label("Reset to Base")
+                                        .on_click(move |_, window, cx| {
+                                            window.close_dialog(cx);
+                                            let _ = ctrl_confirm.update(cx, |this, cx| {
+                                                this.execute_reset_to_base(window, cx);
+                                            });
+                                        }),
+                                ),
+                        ),
+                )
+        });
+    }
+
+    fn execute_reset_to_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_gpu_busy() || self.rolling_back {
+            return;
+        }
+        self.resetting_to_base = true;
+        self.status_error = None;
+        cx.notify();
+
+        let service = self.current_service();
+        let Ok(rx) = self
+            .tokio_rt
+            .spawn_tokio_result(async move { service.reset_to_base().await })
+        else {
+            self.resetting_to_base = false;
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.resetting_to_base = false;
+                    match recv_res {
+                        Ok(Ok(ResetToBaseResult { snapshot, .. })) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: format!(
+                                        "Reset to Danbooru Base (backup saved: {snapshot})"
+                                    ),
+                                    level: ToastLevel::Success,
+                                },
+                                window,
+                                cx,
+                            );
+                            this.refresh_self_improve(cx);
+                            this.refresh_ml_status(cx);
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            let first = msg.lines().next().unwrap_or(&msg).to_string();
+                            this.status_error = Some(msg);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: first,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(_) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: "Reset to Base task aborted".to_string(),
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     // -----------------------------------------------------------------------
     // Rendering
     // -----------------------------------------------------------------------
@@ -2716,20 +3836,26 @@ impl AiComposerController {
             )
         };
 
-        let active_pct = if self.sending {
+        let active_pct = if self.bootstrapping {
+            self.bootstrap_pct
+        } else if self.sending {
             self.comfy_pct
         } else {
             self.produce_pct
         };
-        let active_stage = if self.sending {
+        let active_stage = if self.bootstrapping {
+            self.bootstrap_stage.clone()
+        } else if self.sending {
             self.comfy_stage.clone()
         } else {
             self.produce_stage.clone()
         };
         let busy = self.is_gpu_busy();
-        let left_job_active = self.running || self.sending;
+        let left_job_active = self.running || self.sending || self.bootstrapping;
         let run_label = if self.cancelling {
             "Cancelling…".to_string()
+        } else if self.bootstrapping {
+            format!("Setting up… {}%", self.bootstrap_pct.round() as i32)
         } else if self.running {
             match &self.active_device {
                 Some(dev) => format!(
@@ -3829,6 +4955,89 @@ impl AiComposerController {
             )
             // Setup & Resident ML Controls
             .child(Self::render_group_label("SETUP & RESIDENT ML"))
+            .child({
+                let active_dev = self
+                    .active_device
+                    .as_deref()
+                    .or(self.ml_status.device.as_deref());
+                let (prov_text, prov_bg, prov_fg) = match &self.env_status {
+                    Some(st) if st.custom_python_error.is_some() => (
+                        st.provenance_badge_text(active_dev),
+                        theme::TINT_DANGER,
+                        theme::ACCENT_RED_TEXT,
+                    ),
+                    Some(st) if matches!(
+                        st.runtime_provenance,
+                        Some(RuntimeProvenance::PortableBesideExe | RuntimeProvenance::PortableAppData)
+                    ) => (
+                        st.provenance_badge_text(active_dev),
+                        theme::TINT_SUCCESS,
+                        theme::ACCENT_EMERALD_TEXT,
+                    ),
+                    Some(st) if st.runtime_provenance.is_some() => (
+                        st.provenance_badge_text(active_dev),
+                        theme::TINT_INFO,
+                        theme::ACCENT_BLUE_TEXT,
+                    ),
+                    Some(st) => (
+                        st.provenance_badge_text(active_dev),
+                        theme::TINT_WARN,
+                        theme::ACCENT_AMBER_TEXT,
+                    ),
+                    None => (
+                        "Checking runtime…".to_string(),
+                        theme::SOLID_BASE,
+                        theme::TEXT_SECONDARY,
+                    ),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-composer-runtime-provenance-badge".to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(prov_bg))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(rgb(prov_fg))
+                            .truncate()
+                            .child(prov_text),
+                    )
+                    .when(self.needs_bootstrap_setup(), |d| {
+                        d.child(
+                            Button::new("ai-composer-setup-inline")
+                                .xsmall()
+                                .secondary()
+                                .disabled(busy)
+                                .label("Set Up")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_bootstrap_confirm_dialog(window, cx);
+                                })),
+                        )
+                    })
+            })
+            .when_some(self.custom_python_error().map(str::to_string), |this, err| {
+                this.child(
+                    div()
+                        .debug_selector(|| "ai-composer-custom-python-error".to_string())
+                        .p_1p5()
+                        .rounded_sm()
+                        .bg(rgb(theme::TINT_DANGER))
+                        .border_1()
+                        .border_color(rgba(theme::BORDER_DEFAULT))
+                        .text_xs()
+                        .text_color(rgb(theme::ACCENT_RED_TEXT))
+                        .child(err),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -3957,20 +5166,22 @@ impl AiComposerController {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Button::new("ai-composer-generate")
-                                .small()
-                                .primary()
-                                .w_full()
-                                .disabled(busy)
-                                .icon(Icon::new(AssetIconName::WandSparkles))
-                                .label(run_label)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.run_produce(window, cx);
-                                })),
-                        ),
-                    )
+                    .child(div().flex_1().min_w_0().child({
+                        let gen_btn = Button::new("ai-composer-generate")
+                            .small()
+                            .w_full()
+                            .disabled(busy)
+                            .icon(Icon::new(AssetIconName::WandSparkles))
+                            .label(run_label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_produce(window, cx);
+                            }));
+                        if self.needs_bootstrap_setup() {
+                            gen_btn.secondary()
+                        } else {
+                            gen_btn.primary()
+                        }
+                    }))
                     .when(left_job_active, |this| {
                         this.child(
                             Button::new("ai-composer-cancel")
@@ -4002,7 +5213,209 @@ impl AiComposerController {
     }
 
     fn render_prompts_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.bootstrapping {
+            let pct = self.bootstrap_pct.clamp(0.0, 100.0);
+            let stage = if self.bootstrap_stage.is_empty() {
+                "Setting up AI Composer…".to_string()
+            } else {
+                self.bootstrap_stage.clone()
+            };
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p_6()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(460.))
+                        .p_4()
+                        .rounded_lg()
+                        .bg(rgb(theme::SOLID_CARD))
+                        .border_1()
+                        .border_color(rgba(theme::BORDER_DEFAULT))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                        .child("Setting Up AI Composer"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::ACCENT_BLUE_TEXT))
+                                        .child(format!("{}%", pct.round() as i32)),
+                                ),
+                        )
+                        .child(Progress::new("ai-composer-bootstrap-progress").value(pct as f32))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(stage),
+                        )
+                        .child(
+                            div().flex().justify_end().child(
+                                div()
+                                    .debug_selector(|| {
+                                        "ai-composer-bootstrap-cancel-btn".to_string()
+                                    })
+                                    .child(
+                                        Button::new("ai-composer-bootstrap-cancel")
+                                            .small()
+                                            .danger()
+                                            .h(px(30.))
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.cancel_bootstrap(window, cx);
+                                            })),
+                                    ),
+                            ),
+                        ),
+                )
+                .into_any_element();
+        }
+
         if self.lines.is_empty() {
+            if let Some(err) = self.custom_python_error().map(str::to_string) {
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_6()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(460.))
+                            .p_4()
+                            .rounded_lg()
+                            .bg(rgb(theme::TINT_DANGER))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_DEFAULT))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::ACCENT_RED_TEXT))
+                                    .child("Invalid Custom Python Interpreter"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(err),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Fix the Python path under Setup & Resident ML, or clear it to use the portable runtime."),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
+            if self.needs_bootstrap_setup() {
+                let env = self.env_status.as_ref().unwrap();
+                let rec_tier = env.recommended_tier;
+                let rec_bytes = format_bytes(env.required_download_bytes(rec_tier));
+                let missing_summary = match (env.missing_base_pack, env.missing_runtime) {
+                    (true, true) => format!(
+                        "Install the Taste-Free Danbooru Base Model and {} ({rec_bytes}) to generate and personalize prompts locally.",
+                        rec_tier.label()
+                    ),
+                    (true, false) => format!(
+                        "Install the Taste-Free Danbooru Base Model & Worker Scripts pack ({rec_bytes}) to start generating prompts."
+                    ),
+                    (false, true) => format!(
+                        "Install the {} ({rec_bytes}) to start the local AI Composer worker.",
+                        rec_tier.label()
+                    ),
+                    (false, false) => "AI Composer setup required.".to_string(),
+                };
+
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_6()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-composer-setup-empty-card".to_string())
+                            .w(px(460.))
+                            .p_4()
+                            .rounded_lg()
+                            .bg(rgb(theme::SOLID_CARD))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_DEFAULT))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child("Set Up AI Composer"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child(missing_summary),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("Nothing is downloaded until you confirm. Library browsing, Triage, Workshop, Tag Taxonomy, Recombiner, and ComfyUI work without downloading."),
+                            )
+                            .child(
+                                div()
+                                    .pt_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .debug_selector(|| {
+                                                "ai-composer-setup-cta-btn".to_string()
+                                            })
+                                            .child(
+                                                Button::new("ai-composer-setup-cta")
+                                                    .small()
+                                                    .primary()
+                                                    .h(px(32.))
+                                                    .icon(Icon::new(AssetIconName::Download))
+                                                    .label("Set Up AI Composer")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.open_bootstrap_confirm_dialog(
+                                                            window, cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
             return div()
                 .flex_1()
                 .min_h_0()
@@ -4153,12 +5566,23 @@ impl AiComposerController {
         }
 
         // 1. Active Multi-LoRA Suite & Policy
-        let trained_at = self
+        let active_badge = self
             .retrain_status
             .as_ref()
-            .and_then(|s| s.active_model.at.clone())
-            .map(|at| format!("Trained {at}"))
+            .map(|s| format_active_model_badge(&s.active_model))
             .unwrap_or_else(|| "Not loaded".to_string());
+        let is_base_mode = self
+            .retrain_status
+            .as_ref()
+            .is_some_and(|s| s.active_model.mode.as_deref() == Some("base"));
+        let is_personalized = !is_base_mode && active_badge != "Not loaded";
+        let badge_color = if is_base_mode {
+            rgb(theme::ACCENT_BLUE_TEXT)
+        } else if is_personalized {
+            rgb(theme::ACCENT_GREEN_TEXT)
+        } else {
+            rgb(theme::TEXT_SECONDARY)
+        };
 
         let mut suite_card = div()
             .p_2p5()
@@ -4184,9 +5608,15 @@ impl AiComposerController {
                     )
                     .child(
                         div()
+                            .debug_selector(|| "ai-composer-active-model-badge".to_string())
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(trained_at),
+                            .font_weight(if is_base_mode || is_personalized {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(badge_color)
+                            .child(active_badge),
                     ),
             );
 
@@ -4238,6 +5668,52 @@ impl AiComposerController {
             }
             suite_card = suite_card.child(arms_row);
         }
+
+        let suite_hint = if is_personalized {
+            "Personalized adapters active — reset archives a recoverable snapshot"
+        } else if is_base_mode {
+            "Pure taste-free Danbooru Base Model active"
+        } else {
+            "No active suite loaded"
+        };
+        suite_card = suite_card.child(
+            div()
+                .pt_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(suite_hint),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "ai-composer-reset-base-btn".to_string())
+                        .child(
+                            Button::new("ai-composer-reset-base")
+                                .small()
+                                .danger()
+                                .h(px(30.))
+                                .disabled(
+                                    !is_personalized || self.is_gpu_busy() || self.rolling_back,
+                                )
+                                .icon(Icon::new(AssetIconName::RotateCcw))
+                                .label(if self.resetting_to_base {
+                                    "Resetting…"
+                                } else {
+                                    "Reset to Base"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_reset_to_base(window, cx);
+                                })),
+                        ),
+                ),
+        );
         col = col.child(suite_card);
 
         // 2. Live Monitor (`monitor_snapshot()`)
@@ -4356,7 +5832,92 @@ impl AiComposerController {
         }
         col = col.child(monitor_card);
 
-        // 3. Sorted Folders Checklist
+        // 3. Training Scan Root + Sorted Folders Checklist
+        let training_root_empty = self.cfg.training_output_dir.trim().is_empty();
+        let training_root_display = if training_root_empty {
+            "Not set — scanning Authorized Library Folders".to_string()
+        } else {
+            self.cfg.training_output_dir.clone()
+        };
+        let training_root_card = div()
+            .p_2p5()
+            .rounded_md()
+            .bg(rgb(theme::SOLID_CARD))
+            .border_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("TRAINING SCAN ROOT"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Authorized Library Folders are automatically included"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-composer-training-root-value".to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(theme::SOLID_BASE))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(if training_root_empty {
+                                rgb(theme::TEXT_MUTED)
+                            } else {
+                                rgb(theme::TEXT_PRIMARY)
+                            })
+                            .truncate()
+                            .child(training_root_display),
+                    )
+                    .child(
+                        Button::new("ai-composer-pick-training-root")
+                            .debug_selector(|| "ai-composer-pick-training-root-btn".to_string())
+                            .xsmall()
+                            .ghost()
+                            .disabled(self.retraining || self.rolling_back)
+                            .label("Browse…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_training_root(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ai-composer-clear-training-root")
+                            .debug_selector(|| "ai-composer-clear-training-root-btn".to_string())
+                            .xsmall()
+                            .ghost()
+                            .disabled(training_root_empty || self.retraining || self.rolling_back)
+                            .label("Clear")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_training_root(cx);
+                            })),
+                    ),
+            );
+        col = col.child(training_root_card);
+
         let mut folders_section = div().flex().flex_col().gap_1p5().child(
             div()
                 .flex()
@@ -4374,7 +5935,7 @@ impl AiComposerController {
                     div()
                         .text_xs()
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("Central _Keep & tag screening always auto-included"),
+                        .child("Authorized Library Folders & central _Keep auto-included"),
                 ),
         );
 
@@ -4775,26 +6336,26 @@ impl Render for AiComposerController {
                                 })),
                         ),
                 )
-                .child(
-                    div()
-                        .debug_selector(|| "ai-composer-send-all-btn".to_string())
-                        .child(
-                            Button::new("ai-composer-send-all")
-                                .xsmall()
-                                .primary()
-                                .disabled(self.lines.is_empty() || busy)
-                                .icon(Icon::new(AssetIconName::Send))
-                                .label(if self.sending {
-                                    format!("Sending… {}%", self.comfy_pct.round() as i32)
-                                } else {
-                                    "Send to ComfyUI".to_string()
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let all = this.lines.clone();
-                                    this.send_to_comfy(all, window, cx);
-                                })),
-                        ),
-                )
+                .child(div().debug_selector(|| "ai-composer-send-all-btn".to_string()).child({
+                    let send_btn = Button::new("ai-composer-send-all")
+                        .xsmall()
+                        .disabled(self.lines.is_empty() || busy)
+                        .icon(Icon::new(AssetIconName::Send))
+                        .label(if self.sending {
+                            format!("Sending… {}%", self.comfy_pct.round() as i32)
+                        } else {
+                            "Send to ComfyUI".to_string()
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let all = this.lines.clone();
+                            this.send_to_comfy(all, window, cx);
+                        }));
+                    if self.needs_bootstrap_setup() {
+                        send_btn.secondary()
+                    } else {
+                        send_btn.primary()
+                    }
+                }))
                 .child(
                     Button::new("ai-composer-copy-all")
                         .xsmall()
@@ -5140,14 +6701,14 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         vcx.run_until_parked();
         while std::time::Instant::now() < deadline
-            && ctrl.read_with(&vcx, |this, _| this.ml_checking)
+            && ctrl.read_with(&vcx, |this, _| this.ml_checking || this.env_checking)
         {
             std::thread::sleep(Duration::from_millis(10));
             vcx.run_until_parked();
         }
         assert!(
-            !ctrl.read_with(&vcx, |this, _| this.ml_checking),
-            "initial refresh_ml_status did not settle within 10s"
+            !ctrl.read_with(&vcx, |this, _| this.ml_checking || this.env_checking),
+            "initial refresh_ml_status/refresh_env_status did not settle within 10s"
         );
         (vcx, ctrl)
     }
@@ -5288,7 +6849,6 @@ for line in sys.stdin:
         let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
             prompt_engine::MlWorkerConfig {
                 python: Some(test_python_exe()),
-                tools_dir: None,
                 idle_unload: None,
                 request_timeout: Duration::from_secs(30),
                 custom_args: Some(vec![
@@ -5298,6 +6858,7 @@ for line in sys.stdin:
                     "-c".into(),
                     script,
                 ]),
+                ..Default::default()
             },
         ));
         let base_cfg = ComposerConfig {
@@ -5481,7 +7042,6 @@ for line in sys.stdin:
         let old_ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
             prompt_engine::MlWorkerConfig {
                 python: Some(test_python_exe()),
-                tools_dir: None,
                 idle_unload: None,
                 request_timeout: Duration::from_secs(30),
                 custom_args: Some(vec![
@@ -5491,6 +7051,7 @@ for line in sys.stdin:
                     "-c".into(),
                     script,
                 ]),
+                ..Default::default()
             },
         ));
         let base_cfg = ComposerConfig {
@@ -5638,7 +7199,6 @@ for line in sys.stdin:
         let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
             prompt_engine::MlWorkerConfig {
                 python: Some(test_python_exe()),
-                tools_dir: None,
                 idle_unload: None,
                 request_timeout: Duration::from_secs(30),
                 custom_args: Some(vec![
@@ -5648,6 +7208,7 @@ for line in sys.stdin:
                     "-c".into(),
                     script,
                 ]),
+                ..Default::default()
             },
         ));
         let base_cfg = ComposerConfig {
@@ -5757,6 +7318,1052 @@ for line in sys.stdin:
 
         ctrl.read_with(&vcx, |this, _| {
             assert_eq!(this.lines, this.base_lines);
+        });
+    }
+
+    #[test]
+    fn format_active_model_badge_distinguishes_base_personalized_and_not_loaded() {
+        use prompt_engine::v3_store::ActiveModelInfo;
+
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo::default()),
+            "Not loaded"
+        );
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo {
+                mode: Some("base".to_string()),
+                label: Some("Danbooru Base (Taste-Free)".to_string()),
+                ..Default::default()
+            }),
+            "Danbooru Base (Taste-Free)"
+        );
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo {
+                mode: Some("base".to_string()),
+                ..Default::default()
+            }),
+            "Danbooru Base (Taste-Free)"
+        );
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo {
+                mode: Some("personalized".to_string()),
+                at: Some("2026-12-11 10:30".to_string()),
+                loras: Some(vec!["keep".to_string()]),
+                ..Default::default()
+            }),
+            "Personalized Multi-LoRA · Trained 2026-12-11 10:30"
+        );
+        assert_eq!(
+            format_active_model_badge(&ActiveModelInfo {
+                at: Some("2026-11-29 09:30".to_string()),
+                ..Default::default()
+            }),
+            "Personalized Multi-LoRA · Trained 2026-11-29 09:30"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_fresh_workspace_displays_danbooru_base_badge_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let app_data = dir.path().join("empty_appdata");
+        let data_dir = app_data.join("preference-lab").join("v3");
+        let base_suite = dir.path().join("readonly_base_suite");
+        let bundled_csv = dir.path().join("bundled_danbooru.csv");
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::create_dir_all(&base_suite).unwrap();
+        std::fs::write(base_suite.join("best.pt"), b"base").unwrap();
+        std::fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &bundled_csv,
+            "1girl,0,6000000,\nyuuka_(blue_archive),4,20000,\n",
+        )
+        .unwrap();
+
+        let base_cfg = ComposerConfig {
+            app_data_dir: app_data.clone(),
+            data_dir: Some(data_dir),
+            base_suite_dir: Some(base_suite.clone()),
+            bundled_danbooru_csv: Some(bundled_csv),
+            python_override: Some(r"Z:\nonexistent\python.exe".into()),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(&app_data, shared, Rc::clone(&toasts), cx);
+
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.right_tab = RightTab::SelfImprove;
+                this.refresh_self_improve(cx);
+                cx.notify();
+            });
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && ctrl.read_with(&vcx, |this, _| {
+                this.retrain_status.is_none() || this.status_loading
+            })
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        vcx.run_until_parked();
+
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this
+                .retrain_status
+                .as_ref()
+                .expect("retrain_status must load from read-only base_suite");
+            assert_eq!(st.active_model.mode.as_deref(), Some("base"));
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Danbooru Base (Taste-Free)"
+            );
+            assert!(st.policy.explore_arms.is_empty());
+        });
+
+        // Verify the rendered Self-Improve tab exposes the active-model badge selector
+        let badge_bounds = vcx.debug_bounds("ai-composer-active-model-badge");
+        assert!(
+            badge_bounds.is_some(),
+            "Self-Improve tab must render `ai-composer-active-model-badge`"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_training_root_authorized_folders_and_personalized_badge_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = app_data.join("preference-lab").join("v3");
+        let base_suite = dir.path().join("readonly_base_suite");
+        let auth_lib = dir.path().join("AuthorizedArt");
+        let custom_root = dir.path().join("CustomTrainingRoot");
+        let custom_batch = custom_root.join("BatchOne");
+
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::create_dir_all(&base_suite).unwrap();
+        std::fs::create_dir_all(auth_lib.join("_Keep")).unwrap();
+        std::fs::create_dir_all(custom_batch.join("_Keep")).unwrap();
+        std::fs::write(auth_lib.join("_Keep").join("fav.webp"), b"webp").unwrap();
+        std::fs::write(custom_batch.join("_Keep").join("fav2.png"), b"png").unwrap();
+
+        std::fs::write(base_suite.join("best.pt"), b"base").unwrap();
+        std::fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+
+        let base_cfg = ComposerConfig {
+            app_data_dir: app_data.clone(),
+            data_dir: Some(data_dir.clone()),
+            base_suite_dir: Some(base_suite),
+            python_override: Some(r"Z:\nonexistent\python.exe".into()),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(&app_data, shared, Rc::clone(&toasts), cx);
+
+        // Register Authorized Library Folder in SettingsStore (no training_output_dir set yet)
+        let auth_norm = comfy_core::normalize_path(&auth_lib.to_string_lossy());
+        ctrl.read_with(&vcx, |this, _| {
+            this.core
+                .settings
+                .patch(serde_json::json!({
+                    "mobileServer": {
+                        "authorizedFolders": [auth_norm]
+                    }
+                }))
+                .unwrap();
+        });
+
+        let wait_idle = |vcx: &mut gpui_kit::VisualTestContext,
+                         ctrl: &Entity<AiComposerController>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            vcx.run_until_parked();
+            while std::time::Instant::now() < deadline
+                && ctrl.read_with(vcx, |this, _| {
+                    this.retrain_status.is_none() || this.status_loading
+                })
+            {
+                std::thread::sleep(Duration::from_millis(15));
+                vcx.run_until_parked();
+            }
+            vcx.run_until_parked();
+        };
+
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.right_tab = RightTab::SelfImprove;
+                this.refresh_self_improve(cx);
+                cx.notify();
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+
+        // 1. Authorized Library Folder discovered automatically; Browse/Clear selectors rendered
+        assert!(vcx
+            .debug_bounds("ai-composer-pick-training-root-btn")
+            .is_some());
+        assert!(vcx
+            .debug_bounds("ai-composer-clear-training-root-btn")
+            .is_some());
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(
+                st.folders.len(),
+                1,
+                "Authorized Library Folder must be discovered"
+            );
+            assert_eq!(st.folders[0].n_keep, 1);
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Danbooru Base (Taste-Free)"
+            );
+        });
+
+        // 2. Setting `training_output_dir` schedules non-blocking debounced persistence to
+        // SettingsStore and discovers both roots.
+        let custom_norm = comfy_core::normalize_path(&custom_root.to_string_lossy());
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.set_training_output_dir(custom_norm.clone(), cx);
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+        vcx.executor()
+            .advance_clock(Duration::from_millis(SETTINGS_PATCH_DEBOUNCE_MS + 50));
+        vcx.run_until_parked();
+        let persist_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < persist_deadline
+            && ctrl.read_with(&vcx, |this, _| {
+                this.core.settings.get().ai_composer.training_output_dir != custom_norm
+            })
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        ctrl.read_with(&vcx, |this, _| {
+            assert_eq!(
+                this.core.settings.get().ai_composer.training_output_dir,
+                custom_norm
+            );
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(
+                st.folders.len(),
+                2,
+                "Expected both Authorized Library Folder and training_output_dir child: {:?}",
+                st.folders
+            );
+        });
+
+        // 3. Clicking `Clear` button schedules debounced empty `trainingOutputDir` and refreshes to Authorized Library Folder only
+        let clear_bounds = vcx
+            .debug_bounds("ai-composer-clear-training-root-btn")
+            .expect("Clear button bounds must exist");
+        vcx.simulate_click(clear_bounds.center(), gpui_kit::Modifiers::default());
+        wait_idle(&mut vcx, &ctrl);
+        vcx.executor()
+            .advance_clock(Duration::from_millis(SETTINGS_PATCH_DEBOUNCE_MS + 50));
+        vcx.run_until_parked();
+        let clear_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < clear_deadline
+            && ctrl.read_with(&vcx, |this, _| {
+                !this
+                    .core
+                    .settings
+                    .get()
+                    .ai_composer
+                    .training_output_dir
+                    .is_empty()
+            })
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(
+                this.core
+                    .settings
+                    .get()
+                    .ai_composer
+                    .training_output_dir
+                    .is_empty(),
+                "Clear button must persist empty trainingOutputDir"
+            );
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(st.folders.len(), 1);
+        });
+
+        // 4. After personalized suite promotion into `%APPDATA%`, active model badge updates
+        let user_suite = data_dir.join("lm_lora_suite");
+        std::fs::create_dir_all(&user_suite).unwrap();
+        std::fs::write(user_suite.join("best.pt"), b"personalized").unwrap();
+        std::fs::write(
+            user_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            user_suite.join("active_meta.json"),
+            r#"{"mode":"personalized","schema_version":1,"at":"2026-12-11 11:30","loras":["keep"]}"#,
+        )
+        .unwrap();
+
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.refresh_self_improve(cx);
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Personalized Multi-LoRA · Trained 2026-12-11 11:30"
+            );
+        });
+    }
+
+    fn build_visual_test_base_pack_zip() -> Vec<u8> {
+        let worker_py: &[u8] = br#"import json, os, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "ping":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "pid": os.getpid()}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}}), flush=True)
+        break
+"#;
+        let entries: &[(&str, &[u8])] = &[
+            ("tools/v3/__init__.py", b""),
+            ("tools/v3/ml_worker.py", worker_py),
+            ("base_suite/best.pt", b"VISUAL_TEST_BASE"),
+            (
+                "base_suite/corpus.json",
+                br#"{"vocab":["1girl"],"rows":[]}"#,
+            ),
+            ("base_suite/active_meta.json", br#"{"mode":"base"}"#),
+        ];
+
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let local_off = out.len() as u32;
+            let raw_crc = prompt_engine::bootstrap::crc32(data);
+            let nb = name.as_bytes();
+
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // Store method 0
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&raw_crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(nb);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // Store method 0
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&raw_crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&local_off.to_le_bytes());
+            central.extend_from_slice(nb);
+        }
+        let cd_off = out.len() as u32;
+        let cd_len = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_len.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn click_debug_selector(vcx: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("expected visible debug_selector `{selector}`"));
+        let center = bounds.center();
+        vcx.simulate_click(center, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_bootstrap_empty_state_consent_gating_and_tier_target_selection_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtOrd};
+
+        // Start a loopback HTTP hit-counter server (std::net -> from_std guardrail compliant!)
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = std_listener.local_addr().unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let rt_srv = AppTokioRuntime::new().unwrap();
+        let _ = rt_srv.spawn_on_tokio(async move {
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            while let Ok((_sock, _)) = listener.accept().await {
+                hits_bg.fetch_add(1, AtOrd::SeqCst);
+            }
+        });
+
+        // Case 1: NVIDIA GPU detected + writable portable exe dir
+        let dir = tempdir().unwrap();
+        let writable_exe = dir.path().join("portable_exe");
+        std::fs::create_dir_all(&writable_exe).unwrap();
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            exe_dir_override: Some(writable_exe),
+            release_base_url: Some(format!("http://{addr}")),
+            disable_dev_fallback: true,
+            nvidia_gpu_override: Some(true),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        // Verify uninstalled empty state & CTA >= 28px height per ADR-0001
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let cta_bounds = vcx
+            .debug_bounds("ai-composer-setup-cta-btn")
+            .expect("uninstalled AI Composer must render Set Up CTA");
+        assert!(
+            cta_bounds.size.height >= px(28.),
+            "ADR-0001 requires empty-state CTA height >= 28px, got {:?}",
+            cta_bounds.size.height
+        );
+        assert!(
+            vcx.debug_bounds("ai-composer-runtime-provenance-badge")
+                .is_some(),
+            "runtime provenance badge must render in Setup & Resident ML"
+        );
+        assert_eq!(
+            hits.load(AtOrd::SeqCst),
+            0,
+            "entering AI Composer must make 0 HTTP calls"
+        );
+
+        // Triggering Produce opens the Confirmation Dialog with 0 HTTP calls
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.run_produce(window, cx);
+                assert!(!this.running);
+            });
+            assert!(window.has_active_dialog(cx));
+        });
+        vcx.run_until_parked();
+        assert_eq!(hits.load(AtOrd::SeqCst), 0);
+
+        // Verify NVIDIA GPU auto-recommended CUDA and user can toggle to CPU & Portable target
+        let dlg_state = ctrl.read_with(&vcx, |this, _| {
+            this.active_bootstrap_dialog.clone().unwrap()
+        });
+        dlg_state.read_with(&vcx, |s, _| {
+            assert_eq!(s.tier, RuntimeTier::Cuda);
+            assert_eq!(s.target, InstallTarget::AppData);
+        });
+        click_debug_selector(&mut vcx, "ai-bootstrap-tier-cpu");
+        click_debug_selector(&mut vcx, "ai-bootstrap-target-portable");
+        dlg_state.read_with(&vcx, |s, _| {
+            assert_eq!(s.tier, RuntimeTier::Cpu);
+            assert_eq!(s.target, InstallTarget::BesideExe);
+        });
+        assert!(
+            vcx.debug_bounds("ai-bootstrap-import-offline-btn")
+                .is_some(),
+            "dialog must show Import Offline Pack (.zip) button"
+        );
+
+        // Dismiss/Cancel leaves 0 HTTP hits and 0 partial files
+        vcx.update(|window, cx| {
+            window.close_dialog(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        vcx.run_until_parked();
+        assert_eq!(hits.load(AtOrd::SeqCst), 0);
+        assert!(!dir.path().join("ai-composer").exists());
+
+        // Case 2: Non-NVIDIA PC + read-only exe dir -> auto-recommends CPU & locks to %APPDATA%
+        let dir2 = tempdir().unwrap();
+        let ro_blocker = dir2.path().join("file_blocker");
+        std::fs::write(&ro_blocker, b"ro").unwrap();
+        let ro_cfg = ComposerConfig {
+            app_data_dir: dir2.path().to_path_buf(),
+            exe_dir_override: Some(ro_blocker.join("program_files_ro")),
+            release_base_url: Some(format!("http://{addr}")),
+            disable_dev_fallback: true,
+            nvidia_gpu_override: Some(false),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared2 = Arc::new(SharedAiComposerService::from_base_config(ro_cfg));
+        let toasts2 = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx2, ctrl2) =
+            init_ai_composer_test_app(dir2.path(), shared2, Rc::clone(&toasts2), cx);
+
+        vcx2.update(|window, cx| {
+            ctrl2.update(cx, |this, cx| {
+                this.run_retrain(window, cx);
+                assert!(!this.retraining);
+            });
+            assert!(window.has_active_dialog(cx));
+        });
+        vcx2.run_until_parked();
+        let dlg_state2 = ctrl2.read_with(&vcx2, |this, _| {
+            this.active_bootstrap_dialog.clone().unwrap()
+        });
+        dlg_state2.read_with(&vcx2, |s, _| {
+            assert_eq!(s.tier, RuntimeTier::Cpu);
+            assert_eq!(s.target, InstallTarget::AppData);
+        });
+        // Clicking disabled portable target must stay locked to AppData
+        click_debug_selector(&mut vcx2, "ai-bootstrap-target-portable");
+        dlg_state2.read_with(&vcx2, |s, _| {
+            assert_eq!(s.target, InstallTarget::AppData);
+        });
+        // Case 3: Unprobed `env_status = None` triggers non-blocking Tokio `spawn_blocking`
+        // probe in `run_produce` and opens the Confirmation Dialog asynchronously without blocking UI.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.env_status = None;
+                this.run_produce(window, cx);
+                assert!(
+                    this.env_checking,
+                    "run_produce with unprobed env_status must kick off async probe"
+                );
+                assert!(!this.running);
+            });
+        });
+        let probe_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < probe_deadline
+            && !vcx.update(|window, cx| window.has_active_dialog(cx))
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        vcx.update(|window, cx| {
+            assert!(
+                window.has_active_dialog(cx),
+                "async env probe from run_produce must open Confirmation Dialog once resolved"
+            );
+            window.close_dialog(cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(hits.load(AtOrd::SeqCst), 0);
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_bootstrap_live_progress_cancel_and_offline_zip_import_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempdir().unwrap();
+        let exe_dir = dir.path().join("exe");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+
+        let pack_zip = build_visual_test_base_pack_zip();
+        let zip_path = dir.path().join("offline_base_pack.zip");
+        std::fs::write(&zip_path, &pack_zip).unwrap();
+
+        let manifest = prompt_engine::bootstrap::ReleasePackManifest {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            base_pack: prompt_engine::bootstrap::PackDescriptor {
+                id: "ai-composer-base-pack".to_string(),
+                label: "Base Pack".to_string(),
+                total_bytes: pack_zip.len() as u64,
+                sha256: prompt_engine::bootstrap::sha256_bytes(&pack_zip),
+                shards: vec![prompt_engine::bootstrap::PackShard {
+                    file_name: "slow_pack.zip".to_string(),
+                    size_bytes: pack_zip.len() as u64,
+                    sha256: prompt_engine::bootstrap::sha256_bytes(&pack_zip),
+                }],
+            },
+            runtime_cpu: prompt_engine::bootstrap::ReleasePackManifest::embedded_default()
+                .runtime_cpu,
+            runtime_cuda: prompt_engine::bootstrap::ReleasePackManifest::embedded_default()
+                .runtime_cuda,
+        };
+        let manifest_path = dir.path().join("manifest.json");
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        // Slow loopback server for mid-download cancel test (std::net -> from_std!)
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = std_listener.local_addr().unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let rt_srv = AppTokioRuntime::new().unwrap();
+        let _ = rt_srv.spawn_on_tokio(async move {
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req).await;
+                let hdr = "HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\n\r\n";
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&vec![0x11u8; 2048]).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+
+        let py_exe = test_python_exe();
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            exe_dir_override: Some(exe_dir),
+            python_override: Some(py_exe.clone()),
+            release_base_url: Some(format!("http://{addr}")),
+            bootstrap_manifest_path: Some(manifest_path),
+            disable_dev_fallback: true,
+            nvidia_gpu_override: Some(false),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        // Sync python_input value to match base_cfg.python_override so `current_service()` keeps it
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.cfg.python = py_exe.clone();
+                this.refresh_env_status(cx);
+                let _ = window;
+            });
+        });
+        let settle_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < settle_deadline
+            && ctrl.read_with(&vcx, |this, _| this.env_checking)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+
+        // 1. Start release download -> verify live progress card + cancel button -> click Cancel
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.start_release_bootstrap(RuntimeTier::Cpu, InstallTarget::AppData, window, cx);
+                assert!(this.is_bootstrapping());
+                assert!(this.is_gpu_busy());
+            });
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        vcx.run_until_parked();
+        click_debug_selector(&mut vcx, "ai-composer-bootstrap-cancel-btn");
+
+        let cancel_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < cancel_deadline
+            && ctrl.read_with(&vcx, |this, _| this.is_bootstrapping() || this.env_checking)
+        {
+            std::thread::sleep(Duration::from_millis(15));
+            vcx.run_until_parked();
+        }
+        assert!(!ctrl.read_with(&vcx, |this, _| this.is_bootstrapping()));
+        assert!(
+            toasts.borrow().iter().any(|(m, _)| m == "Setup cancelled"),
+            "expected Setup cancelled toast: {:?}",
+            toasts.borrow()
+        );
+        // Zero partial files after cancel
+        let pack_root = dir.path().join("ai-composer");
+        if pack_root.exists() {
+            for entry in std::fs::read_dir(&pack_root).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.ends_with(".part") && !name.starts_with(".staging_"),
+                    "unexpected leftover partial entry: {name}"
+                );
+            }
+        }
+
+        // 2. Import offline `.zip` pack -> verifies SHA-256, health-checks worker, marks ready=true
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.start_offline_pack_import(
+                    vec![zip_path.clone()],
+                    InstallTarget::AppData,
+                    window,
+                    cx,
+                );
+                assert!(this.is_bootstrapping());
+            });
+        });
+        let import_deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < import_deadline
+            && ctrl.read_with(&vcx, |this, _| {
+                this.is_bootstrapping()
+                    || this.env_checking
+                    || !this.env_status().is_some_and(|st| st.ready)
+            })
+        {
+            std::thread::sleep(Duration::from_millis(20));
+            vcx.run_until_parked();
+        }
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.is_bootstrapping());
+            assert!(
+                this.env_status().is_some_and(|st| st.ready),
+                "env_status should be ready after offline zip import: {:?}",
+                this.env_status()
+            );
+        });
+        assert!(
+            toasts
+                .borrow()
+                .iter()
+                .any(|(m, _)| m == "Imported offline AI Composer pack"),
+            "expected offline import success toast: {:?}",
+            toasts.borrow()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_reset_to_base_button_dialog_cancel_noop_and_confirm_workflow_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = app_data.join("preference-lab").join("v3");
+        let kb_dir = data_dir.join("kb");
+        let base_suite = dir.path().join("readonly_base_suite");
+        let user_suite = data_dir.join("lm_lora_suite");
+        let events_log = dir.path().join("visual_reset_events.log");
+
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::create_dir_all(&base_suite).unwrap();
+        std::fs::write(base_suite.join("best.pt"), b"base_best").unwrap();
+        std::fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+
+        let script = format!(
+            r#"
+import json, pathlib, sys
+log_path = pathlib.Path(r"{}")
+best_path = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "status":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "running": True, "busy": False, "loaded": [], "in_flight": 0}}}}), flush=True)
+    elif m == "unload_vram":
+        best_val = best_path.read_text(encoding="utf-8") if best_path.exists() else "<missing>"
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"unload_vram:best={{best_val}}\n")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"unloaded": True}}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#,
+            events_log.display(),
+            user_suite.join("best.pt").display(),
+        );
+
+        let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
+            prompt_engine::MlWorkerConfig {
+                python: Some(test_python_exe()),
+                idle_unload: None,
+                request_timeout: Duration::from_secs(10),
+                custom_args: Some(vec![
+                    "-X".into(),
+                    "utf8".into(),
+                    "-u".into(),
+                    "-c".into(),
+                    script,
+                ]),
+                ..Default::default()
+            },
+        ));
+        let base_cfg = ComposerConfig {
+            app_data_dir: app_data.clone(),
+            data_dir: Some(data_dir.clone()),
+            kb_dir: Some(kb_dir.clone()),
+            base_suite_dir: Some(base_suite),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let svc = Arc::new(AiComposerService::with_ml_client(
+            base_cfg.clone(),
+            Arc::clone(&ml_client),
+        ));
+        let shared = Arc::new(SharedAiComposerService::with_service(base_cfg, "", svc));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(&app_data, shared, Rc::clone(&toasts), cx);
+
+        let wait_idle = |vcx: &mut gpui_kit::VisualTestContext,
+                         ctrl: &Entity<AiComposerController>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            vcx.run_until_parked();
+            while std::time::Instant::now() < deadline
+                && ctrl.read_with(vcx, |this, _| {
+                    this.retrain_status.is_none()
+                        || this.status_loading
+                        || this.resetting_to_base
+                        || this.rolling_back
+                })
+            {
+                std::thread::sleep(Duration::from_millis(15));
+                vcx.run_until_parked();
+            }
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+
+        // 1. Pure Base Mode: Reset to Base button is rendered (>= 28px ADR-0001) and DISABLED.
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.right_tab = RightTab::SelfImprove;
+                this.refresh_self_improve(cx);
+                cx.notify();
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+
+        let reset_bounds_base = vcx
+            .debug_bounds("ai-composer-reset-base-btn")
+            .expect("Reset to Base button must render in ACTIVE MULTI-LORA SUITE card");
+        assert!(
+            reset_bounds_base.size.height >= px(28.),
+            "ADR-0001 requires destructive button height >= 28px, got {:?}",
+            reset_bounds_base.size.height
+        );
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(
+                !window.has_active_dialog(cx),
+                "Reset to Base must be disabled in pure Base Mode"
+            );
+        });
+
+        // 2. Promote personalized user suite + user KB checkpoints; verify disabled while GPU busy.
+        std::fs::create_dir_all(&user_suite).unwrap();
+        std::fs::create_dir_all(&kb_dir).unwrap();
+        for (name, val) in [
+            ("best.pt", "user_best"),
+            (
+                "corpus.json",
+                r#"{"vocab":["<pad>","1girl","solo"],"corpus":[]}"#,
+            ),
+            ("lora_keep.pt", "user_keep"),
+            (
+                "policy.json",
+                r#"{"exploit":{"w_keep":0.7,"w_fail":0.0,"w_ts":0.0,"w_ml_step":0.0,"novel_bonus":1.2}}"#,
+            ),
+            (
+                "active_meta.json",
+                r#"{"mode":"personalized","schema_version":1,"at":"2026-12-11 11:30","loras":["keep"]}"#,
+            ),
+        ] {
+            std::fs::write(user_suite.join(name), val).unwrap();
+        }
+        std::fs::write(kb_dir.join("failure_ml.pt"), "user_critic").unwrap();
+        std::fs::write(kb_dir.join("qwen_reranker.pt"), "user_reranker").unwrap();
+
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.refresh_self_improve(cx);
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Personalized Multi-LoRA · Trained 2026-12-11 11:30"
+            );
+        });
+
+        // Disabled during GPU busy state
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.running = true;
+                cx.notify();
+            });
+        });
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(
+                !window.has_active_dialog(cx),
+                "Reset to Base must be disabled while GPU inference/retraining is in flight"
+            );
+            ctrl.update(cx, |this, cx| {
+                this.running = false;
+                cx.notify();
+            });
+        });
+
+        // 3. Enabled in Personalized mode: clicking opens blocking Confirmation Dialog (ADR-0001 footer).
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(
+                window.has_active_dialog(cx),
+                "Clicking enabled Reset to Base must open blocking Confirmation Dialog"
+            );
+            let _ = window.draw(cx);
+        });
+        let cancel_bounds = vcx
+            .debug_bounds("ai-composer-reset-base-cancel-btn")
+            .expect("Confirmation Dialog must render Cancel button");
+        let confirm_bounds = vcx
+            .debug_bounds("ai-composer-reset-base-confirm-btn")
+            .expect("Confirmation Dialog must render Confirm Reset button");
+        assert!(cancel_bounds.size.height >= px(28.));
+        assert!(confirm_bounds.size.height >= px(28.));
+        assert!(
+            confirm_bounds.origin.x - (cancel_bounds.origin.x + cancel_bounds.size.width)
+                >= px(7.5),
+            "ADR-0001 requires >= 8px gap between Cancel and destructive Reset button: cancel={cancel_bounds:?}, confirm={confirm_bounds:?}"
+        );
+
+        // 4. Clicking Cancel is a strict no-op (suite, worker, and history completely untouched).
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-cancel-btn");
+        vcx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert!(user_suite.join("best.pt").is_file());
+        assert!(kb_dir.join("failure_ml.pt").is_file());
+        assert!(
+            !events_log.exists(),
+            "Cancel must NOT send unload_vram to resident worker"
+        );
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(st.active_model.mode.as_deref(), Some("personalized"));
+            assert!(st.history.is_empty());
+        });
+
+        // 5. Re-open dialog and Confirm -> unloads VRAM first, resets to Base, updates badge & Snapshots list.
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+        });
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-confirm-btn");
+        wait_idle(&mut vcx, &ctrl);
+
+        let log_txt = std::fs::read_to_string(&events_log).unwrap_or_default();
+        assert!(
+            log_txt.contains("unload_vram:best=user_best"),
+            "confirming Reset to Base must unload VRAM before removing best.pt; got: {log_txt}"
+        );
+        assert!(!user_suite.join("best.pt").exists());
+        assert!(!kb_dir.join("failure_ml.pt").exists());
+        assert!(!kb_dir.join("qwen_reranker.pt").exists());
+        assert!(
+            toasts
+                .borrow()
+                .iter()
+                .any(|(m, lvl)| m.contains("Danbooru Base") && *lvl == ToastLevel::Success),
+            "expected Reset to Base success toast: {:?}",
+            toasts.borrow()
+        );
+
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(st.active_model.mode.as_deref(), Some("base"));
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Danbooru Base (Taste-Free)"
+            );
+            let snap = st
+                .snapshots
+                .iter()
+                .find(|s| s.name.starts_with("prev_before_reset_"))
+                .expect("prev_before_reset_* must be listed in Snapshots & Rollback");
+            assert!(snap.has_critic);
+            assert!(snap.has_reranker);
+            assert_eq!(st.history[0].status, "reset_to_base");
+        });
+
+        // Now back in Base Mode, clicking Reset to Base is disabled again.
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
         });
     }
 }

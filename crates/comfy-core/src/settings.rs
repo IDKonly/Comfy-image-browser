@@ -536,6 +536,8 @@ pub struct AiComposerSettings {
     pub ban: String,
     pub boost: String,
     pub python: String,
+    #[serde(default)]
+    pub training_output_dir: String,
     pub use_workshop_filter: bool,
     pub comfy_url: String,
     pub comfy_template: String,
@@ -567,6 +569,7 @@ impl Default for AiComposerSettings {
             ban: String::new(),
             boost: String::new(),
             python: String::new(),
+            training_output_dir: String::new(),
             use_workshop_filter: false,
             comfy_url: "http://127.0.0.1:8188".to_string(),
             comfy_template: String::new(),
@@ -1863,5 +1866,47 @@ mod tests {
         assert_eq!(final_disk.session.current_index, 39);
         assert_eq!(final_disk.nas.url, "http://127.0.0.1:4899");
         assert_eq!(final_disk.mobile_server.port, 5019);
+    }
+
+    #[test]
+    fn ai_composer_training_output_dir_defaults_empty_and_roundtrips() {
+        let def = AiComposerSettings::default();
+        assert!(
+            def.training_output_dir.is_empty(),
+            "training_output_dir must default empty with zero hardcoded drive paths"
+        );
+
+        let legacy: AiComposerSettings = serde_json::from_value(serde_json::json!({
+            "count": 50
+        }))
+        .expect("legacy AiComposerSettings without trainingOutputDir must deserialize");
+        assert!(legacy.training_output_dir.is_empty());
+
+        let app_dir = tempdir().unwrap();
+        let secrets = SecretStore::with_backend(Arc::new(MemoryKeyringBackend::new()));
+        let store = SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap();
+        store
+            .patch(serde_json::json!({
+                "aiComposer": {
+                    "trainingOutputDir": "D:/my_art/curated_batches"
+                }
+            }))
+            .unwrap();
+
+        let reloaded = SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap();
+        assert_eq!(
+            reloaded.get().ai_composer.training_output_dir,
+            "D:/my_art/curated_batches"
+        );
+
+        store
+            .patch(serde_json::json!({
+                "aiComposer": {
+                    "trainingOutputDir": ""
+                }
+            }))
+            .unwrap();
+        let cleared = SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap();
+        assert!(cleared.get().ai_composer.training_output_dir.is_empty());
     }
 }

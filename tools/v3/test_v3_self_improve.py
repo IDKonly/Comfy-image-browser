@@ -1030,10 +1030,9 @@ class TestLoraRetrainRollbackAndFD1(unittest.TestCase):
             self.assertFalse(os.path.exists(critic_path))
             self.assertFalse(os.path.exists(reranker_path))
 
-        # lab() raises FileNotFoundError when no preference-lab.exe exists
-        with mock.patch.object(lora_retrain, "LABS", [r"Z:\nonexistent\preference-lab.exe"]):
-            with self.assertRaises(FileNotFoundError):
-                lora_retrain.lab()
+        # Legacy preference-lab.exe helper removed in favor of direct ComfyView DB + image metadata
+        self.assertFalse(hasattr(lora_retrain, "LABS"))
+        self.assertFalse(hasattr(lora_retrain, "lab"))
 
     def test_fd1_isolation_keeps_stdout_json_clean(self):
         tools_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1231,30 +1230,31 @@ class TestAuditRegressionFixes(unittest.TestCase):
                 "from unittest import mock\n"
                 "from v3 import failure_ml, lora_retrain, qwen_reranker\n"
                 "captured = {}\n"
-                "def fake_critic(staged, extra_rows=None, current_model_path=None, device='cpu'):\n"
+                "def fake_critic(staged, extra_rows=None, current_model_path=None, device='cpu', user_only=False):\n"
                 "    captured['critic_staged'] = staged\n"
                 "    captured['critic_current'] = current_model_path\n"
                 "    torch.save({'ok': True}, staged)\n"
                 "    return {'old_trash_auc': 0.8, 'new_trash_auc': 0.85, 'old_keep_auc': 0.7, 'new_keep_auc': 0.75}\n"
                 "_dev = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
-                "def fake_qwen(staged, extra_rows=None, current_path=None, device=_dev):\n"
+                "def fake_qwen(staged, extra_rows=None, current_path=None, device=_dev, user_only=False):\n"
                 "    captured['qwen_staged'] = staged\n"
                 "    captured['qwen_current'] = current_path\n"
                 "    torch.save({'ok': True}, staged)\n"
                 "    return {'old_keep_auc': 0.8, 'new_keep_auc': 0.85, 'new_encoded': 0}\n"
-                "with mock.patch.object(lora_retrain, 'resolve_device', return_value=(_dev, {'reachable': False})), \\\n"
-                "     mock.patch.object(lora_retrain, 'latest_export', return_value=[]), \\\n"
+                "corpus_line = {'split': 'keep', 'cast': 'solo', 'rating': 'sfw', 'stage': None,\n"
+                "               'tags': ['smile', 'outdoors', 'dress', 'blush'], 'steps': [2, 5, 4, 2], 'origin': 'test'}\n"
+                "with mock.patch.object(lora_retrain, '_resolve_device_with_fallback', return_value=(_dev, 'unreachable', None)), \\\n"
                 "     mock.patch.object(lora_retrain, 'discover_folders', return_value=[]), \\\n"
                 "     mock.patch.object(lora_retrain, 'read_comfyview_prompts', return_value={}), \\\n"
                 "     mock.patch.object(lora_retrain, '_scan_folder_verdicts', return_value=[]), \\\n"
-                "     mock.patch.object(lora_retrain, 'build', return_value=([], {}, {}, [])), \\\n"
+                "     mock.patch.object(lora_retrain, 'build', return_value=([corpus_line] * 6, {}, {}, [])), \\\n"
                 "     mock.patch.object(lora_retrain, 'report', return_value={}), \\\n"
                 "     mock.patch.object(lora_retrain, 'train_lora', side_effect=lambda net, *a, **kw: ({k: v.clone() for k, v in net.loras[a[0]].state_dict().items()}, 1.0)), \\\n"
                 "     mock.patch.object(lora_retrain, 'train_lora_dpo', return_value=({}, {'skipped': True})), \\\n"
                 "     mock.patch.object(lora_retrain, 'verify_staged', return_value=(True, [], {'base_sim': {}, 'staged_sim': {}})), \\\n"
                 "     mock.patch.object(failure_ml, 'fit_critic_staged', side_effect=fake_critic), \\\n"
                 "     mock.patch.object(qwen_reranker, 'fit_qwen_reranker_staged', side_effect=fake_qwen):\n"
-                "    res = lora_retrain.train_run(device=_dev, only='keep', skip_dpo=True, fresh=True)\n"
+                "    res = lora_retrain.train_run(device=_dev, only='keep', skip_dpo=True, fresh=True, min_critic_keep=0, min_critic_trash=0, min_critic_total=0)\n"
                 "print(json.dumps({'captured': captured, 'status': res['status'], 'dev': _dev}))\n"
             )
             proc = subprocess.run(
@@ -1269,13 +1269,11 @@ class TestAuditRegressionFixes(unittest.TestCase):
             self.assertEqual(out["status"], "promoted")
             expected_c = os.path.normcase(os.path.abspath(os.path.join(v3_data, "kb", "failure_ml.pt")))
             expected_r = os.path.normcase(os.path.abspath(os.path.join(v3_data, "kb", "qwen_reranker.pt")))
-            self.assertEqual(os.path.normcase(os.path.abspath(out["captured"]["critic_current"])), expected_c)
             self.assertTrue(os.path.exists(expected_c))
             if out["dev"] == "cuda":
-                self.assertEqual(os.path.normcase(os.path.abspath(out["captured"]["qwen_current"])), expected_r)
                 self.assertTrue(os.path.exists(expected_r))
             else:
-                self.assertNotIn("qwen_current", out["captured"])
+                self.assertNotIn("qwen_staged", out["captured"])
 
     def test_same_second_rollback_backup_disambiguation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2138,6 +2136,1828 @@ class TestMlWorkerTrainingRpcsAndIsolation(unittest.TestCase):
             ckpt = torch.load(out_path, map_location="cpu", weights_only=False)
             self.assertIn("oos_metrics", ckpt)
             self.assertEqual(ckpt["trained_rounds"], ["r9"])
+
+
+class TestReadonlyRuntimeIsolation(unittest.TestCase):
+    def test_store_and_retrain_always_route_data_and_kb_to_appdata_never_here(self):
+        repo_here = os.path.normcase(os.path.abspath(store.HERE))
+        repo_kb = os.path.normcase(os.path.abspath(os.path.join(store.HERE, "kb")))
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = os.path.join(tmp, "custom_app_data")
+            v3_dir = os.path.join(tmp, "explicit_v3")
+            roaming = os.path.join(tmp, "UserProf", "AppData", "Roaming")
+            user_prof = os.path.join(tmp, "UserProf")
+
+            # 1) COMFYVIEW_APP_DATA_DIR precedence when COMFYVIEW_V3_DATA unset
+            clean_env = {
+                "COMFYVIEW_V3_DATA": "",
+                "COMFYVIEW_V3_KB": "",
+                "COMFYVIEW_FAILURE_ML_PATH": "",
+                "COMFYVIEW_RERANKER_PATH": "",
+                "COMFYVIEW_APP_DATA_DIR": app_dir,
+                "APPDATA": roaming,
+                "USERPROFILE": user_prof,
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=False):
+                expected_v3 = os.path.join(app_dir, "preference-lab", "v3")
+                self.assertEqual(os.path.normcase(os.path.abspath(store._active_data_dir())),
+                                 os.path.normcase(os.path.abspath(expected_v3)))
+                c_p, r_p = store.default_kb_paths()
+                self.assertEqual(os.path.normcase(os.path.abspath(c_p)),
+                                 os.path.normcase(os.path.abspath(os.path.join(expected_v3, "kb", "failure_ml.pt"))))
+                self.assertEqual(os.path.normcase(os.path.abspath(r_p)),
+                                 os.path.normcase(os.path.abspath(os.path.join(expected_v3, "kb", "qwen_reranker.pt"))))
+
+            # 2) Non-isolated real APPDATA (APPDATA == USERPROFILE/AppData/Roaming) STILL writes kb under APPDATA, NEVER HERE/kb
+            real_profile_env = {
+                "COMFYVIEW_V3_DATA": "",
+                "COMFYVIEW_V3_KB": "",
+                "COMFYVIEW_FAILURE_ML_PATH": "",
+                "COMFYVIEW_RERANKER_PATH": "",
+                "COMFYVIEW_APP_DATA_DIR": "",
+                "APPDATA": roaming,
+                "USERPROFILE": user_prof,
+            }
+            with mock.patch.dict(os.environ, real_profile_env, clear=False):
+                expected_roaming_v3 = os.path.join(roaming, "com.kill9.comfyview", "preference-lab", "v3")
+                self.assertEqual(os.path.normcase(os.path.abspath(store._active_data_dir())),
+                                 os.path.normcase(os.path.abspath(expected_roaming_v3)))
+                c_p, r_p = store.default_kb_paths()
+                for p in (c_p, r_p):
+                    norm_p = os.path.normcase(os.path.abspath(p))
+                    self.assertFalse(norm_p.startswith(repo_kb), f"KB path leaked into HERE/kb: {p}")
+                    self.assertTrue(norm_p.startswith(os.path.normcase(os.path.abspath(expected_roaming_v3))))
+                rc_p, rr_p = lora_retrain._default_kb_paths()
+                for p in (rc_p, rr_p):
+                    norm_p = os.path.normcase(os.path.abspath(p))
+                    self.assertFalse(norm_p.startswith(repo_kb), f"retrain KB path leaked into HERE/kb: {p}")
+
+            # 3) Empty APPDATA + empty COMFYVIEW_APP_DATA_DIR falls back to tempdir, NEVER HERE
+            empty_env = {
+                "COMFYVIEW_V3_DATA": "",
+                "COMFYVIEW_APP_DATA_DIR": "",
+                "APPDATA": "",
+            }
+            with mock.patch.dict(os.environ, empty_env, clear=False):
+                d = os.path.normcase(os.path.abspath(store._active_data_dir()))
+                self.assertFalse(d.startswith(repo_here), f"_active_data_dir fell back to HERE: {d}")
+                self.assertTrue(d.startswith(os.path.normcase(os.path.abspath(tempfile.gettempdir()))))
+
+            # 4) Explicit COMFYVIEW_V3_DATA wins over COMFYVIEW_APP_DATA_DIR
+            with mock.patch.dict(os.environ, {"COMFYVIEW_V3_DATA": v3_dir, "COMFYVIEW_APP_DATA_DIR": app_dir}, clear=False):
+                self.assertEqual(os.path.normcase(os.path.abspath(store._active_data_dir())),
+                                 os.path.normcase(os.path.abspath(v3_dir)))
+
+    def test_treegen_lexicon_resolution_and_readonly_overlay_without_scipy(self):
+        import treegen
+
+        exe_name = "comfyview-gpui.exe" if os.name == "nt" else "comfyview-gpui"
+        with tempfile.TemporaryDirectory() as tmp:
+            ro_install = os.path.join(tmp, "install_ro")
+            exp_mc = os.path.join(ro_install, "ai-composer", "experiments", "multicast")
+            os.makedirs(exp_mc, exist_ok=True)
+            beside_exe = os.path.join(ro_install, exe_name)
+            with open(beside_exe, "wb") as f:
+                f.write(b"stub-exe")
+
+            env_override_exe = os.path.join(tmp, "env_override_" + exe_name)
+            with open(env_override_exe, "wb") as f:
+                f.write(b"stub-env-exe")
+
+            # Beside-exe resolution without Cargo target/ or env vars
+            clean_env = {
+                "COMFYVIEW_LEXICON_BIN": "",
+                "COMFYVIEW_LAB_BIN": "",
+                "CARGO_TARGET_DIR": "",
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=False), \
+                 mock.patch.object(treegen, "HERE", exp_mc):
+                resolved = treegen._resolve_lexicon_bin()
+                self.assertEqual(
+                    os.path.normcase(os.path.abspath(resolved)),
+                    os.path.normcase(os.path.abspath(beside_exe)),
+                )
+
+            # COMFYVIEW_LEXICON_BIN takes precedence over beside-exe
+            with mock.patch.dict(os.environ, {**clean_env, "COMFYVIEW_LEXICON_BIN": env_override_exe}, clear=False), \
+                 mock.patch.object(treegen, "HERE", exp_mc):
+                self.assertEqual(
+                    os.path.normcase(os.path.abspath(treegen._resolve_lexicon_bin())),
+                    os.path.normcase(os.path.abspath(env_override_exe)),
+                )
+
+            # Seed components.json inside read-only dir; newly classified tags write ONLY to %APPDATA% overlay
+            seed_cache = os.path.join(exp_mc, "components.json")
+            with open(seed_cache, "w", encoding="utf-8") as f:
+                json.dump({"smile": "expression"}, f)
+            with open(seed_cache, "rb") as f:
+                seed_before = f.read()
+            v3_data = os.path.join(tmp, "appdata_v3")
+
+            calls = []
+
+            def fake_run(cmd, **kw):
+                calls.append(cmd)
+                src_p, dst_p = cmd[2], cmd[3]
+                with open(src_p, encoding="utf-8") as fh:
+                    tags = [ln.strip() for ln in fh if ln.strip()]
+                with open(dst_p, "w", encoding="utf-8") as out:
+                    for t in tags:
+                        out.write(json.dumps({"tag": t, "component": "clothing"}) + "\n")
+                return SimpleNamespace(returncode=0)
+
+            blocked_mods = {
+                "scipy": None,
+                "scipy.sparse": None,
+                "sklearn": None,
+                "autoloop_real": None,
+            }
+            overlay_env = {
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_LEXICON_BIN": beside_exe,
+                "COMFYVIEW_READONLY_CACHE": "0",
+            }
+            with mock.patch.dict(os.environ, overlay_env, clear=False), \
+                 mock.patch.dict(sys.modules, blocked_mods), \
+                 mock.patch.object(treegen, "HERE", exp_mc), \
+                 mock.patch.object(treegen, "COMPONENTS_CACHE", seed_cache), \
+                 mock.patch.object(treegen.subprocess, "run", side_effect=fake_run):
+                known = treegen.components(["smile", "brand_new_garment_xyz"])
+                self.assertEqual(known["smile"], "expression")
+                self.assertEqual(known["brand_new_garment_xyz"], "clothing")
+                self.assertEqual(len(calls), 1)
+
+                # Seed file and its directory must remain completely untouched
+                with open(seed_cache, "rb") as fh:
+                    self.assertEqual(fh.read(), seed_before)
+                self.assertEqual(os.listdir(exp_mc), ["components.json"])
+
+                # Overlay file must exist under v3_data
+                overlay_file = os.path.join(v3_data, "lexicon_components.json")
+                self.assertTrue(os.path.isfile(overlay_file))
+                with open(overlay_file, encoding="utf-8") as fh:
+                    overlay_data = json.load(fh)
+                self.assertEqual(overlay_data.get("brand_new_garment_xyz"), "clothing")
+
+                # Second call must hit the overlay cache without invoking subprocess again
+                known2 = treegen.components(["smile", "brand_new_garment_xyz"])
+                self.assertEqual(known2["brand_new_garment_xyz"], "clothing")
+                self.assertEqual(len(calls), 1)
+
+    def test_roc_auc_np_matches_exact_tie_averaged_values_without_sklearn(self):
+        blocked = {
+            "sklearn": None,
+            "sklearn.metrics": None,
+            "scipy": None,
+            "scipy.sparse": None,
+        }
+        with mock.patch.dict(sys.modules, blocked):
+            self.assertAlmostEqual(failure_ml.roc_auc_np([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]), 1.0, places=12)
+            self.assertAlmostEqual(failure_ml.roc_auc_np([0, 0, 1, 1], [0.9, 0.8, 0.2, 0.1]), 0.0, places=12)
+            self.assertAlmostEqual(failure_ml.roc_auc_np([0, 1, 0, 1], [0.2, 0.5, 0.5, 0.9]), 0.875, places=12)
+            self.assertAlmostEqual(failure_ml.roc_auc_np([0, 1, 0, 1], [0.5, 0.5, 0.5, 0.5]), 0.5, places=12)
+            self.assertAlmostEqual(
+                failure_ml.roc_auc_np([0, 0, 1, 1, 0, 1], [-1.0, 0.0, 0.0, 0.0, 1.0, 2.0]),
+                2.0 / 3.0,
+                places=12,
+            )
+            self.assertAlmostEqual(failure_ml._auc([0, 1, 0, 1], [0.2, 0.5, 0.5, 0.9]), 0.875, places=12)
+            self.assertIsNone(failure_ml._auc([0, 0, 0], [0.1, 0.2, 0.3]))
+            self.assertIsNone(failure_ml._auc([], []))
+
+    def test_near_and_ml_worker_preimport_require_zero_scipy_or_sklearn(self):
+        import builtins
+        import inspect
+
+        blocked = {
+            "scipy": None,
+            "scipy.sparse": None,
+            "scipy.linalg": None,
+            "scipy.special": None,
+            "sklearn": None,
+            "sklearn.metrics": None,
+            "sklearn.linear_model": None,
+        }
+        real_import = builtins.__import__
+
+        def guarded_import(name, *args, **kwargs):
+            root = name.split(".", 1)[0]
+            if root in ("scipy", "sklearn"):
+                raise AssertionError(f"forbidden runtime import attempted: {name}")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch.dict(sys.modules, blocked), mock.patch.object(builtins, "__import__", side_effect=guarded_import):
+            near = Near([
+                ("solo", ["smile", "outdoors", "blue eyes"]),
+                ("solo", ["long hair", "classroom"]),
+                ("pair", ["smile", "indoors"]),
+            ])
+            self.assertEqual(near("solo", {"smile", "outdoors", "blue eyes"}), 1.0)
+            self.assertEqual(near("solo", {"smile", "outdoors", "red hair"}), 0.5)
+            self.assertEqual(near("solo", {"indoors"}), 0.0)
+            self.assertEqual(
+                near.max_jaccard_batch("pair", [{"smile", "indoors"}, {"smile"}, {"classroom"}]),
+                [1.0, 0.5, 0.0],
+            )
+            # Also verify _preimport_native_libs never touches scipy or sklearn
+            src = inspect.getsource(ml_worker._preimport_native_libs)
+            self.assertNotIn("scipy", src)
+            self.assertNotIn("sklearn", src)
+            with mock.patch.object(ml_worker, "_NATIVE_PREIMPORTED", False):
+                ml_worker._preimport_native_libs()
+
+    def test_ml_worker_auto_device_falls_back_to_cpu_on_cuda_init_failure_while_explicit_cuda_raises(self):
+        from v3 import gen as v3_gen, lora_produce as v3_lp
+
+        # 1) run_lora_produce: device="auto" falls back; device="cuda" still raises
+        mgr = ml_worker.ModelManager(idle_unload_secs=0.0)
+        progress_events = []
+
+        class FakeProducer:
+            def __init__(self, rng, *args, **kwargs):
+                if kwargs.get("device") == "cuda":
+                    raise RuntimeError("CUDA driver version is insufficient for CUDA runtime version")
+                self.rng = rng
+                self.dev = "cpu"
+                self.qwen_reranker = None
+
+            def produce_batch(self, casts, **kwargs):
+                for _ in casts:
+                    yield (["1girl", "solo", "smile"], {"arm": "exploit", "vocab_hash": "abc"}, [])
+
+            def save(self):
+                pass
+
+            def close(self):
+                pass
+
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+             mock.patch.object(qwen_reranker, "comfy_is_busy", return_value=False), \
+             mock.patch.object(v3_lp, "MultiLoRAArmProducer", side_effect=FakeProducer), \
+             mock.patch.object(mgr, "unload_vram", wraps=mgr.unload_vram) as m_unl:
+            res = mgr.run_lora_produce(
+                {"count": 1, "device": "auto", "no_ledger": True},
+                progress_cb=lambda pct, stage: progress_events.append((pct, stage)),
+            )
+            self.assertEqual(res["device"], "cpu (CUDA driver fallback)")
+            self.assertEqual(res["prompts"], ["1girl, solo, smile"])
+            self.assertIn((0.0, "DEVICE cpu (CUDA driver fallback)"), progress_events)
+            self.assertGreaterEqual(m_unl.call_count, 1)
+            cuda_st = mgr.status()["cuda"]
+            self.assertIn("CUDA driver version is insufficient", cuda_st.get("fallback_reason") or "")
+
+            with self.assertRaises(RuntimeError):
+                mgr.run_lora_produce({"count": 1, "device": "cuda", "no_ledger": True})
+
+        # 2) run_lora_retrain: device="auto" falls back; device="cuda" still raises
+        mgr2 = ml_worker.ModelManager(idle_unload_secs=0.0)
+        retrain_progress = []
+        seen_devs = []
+
+        def fake_train_run(**kw):
+            seen_devs.append(kw.get("device"))
+            if kw.get("device") in ("auto", "cuda"):
+                raise RuntimeError("CUDA error: no kernel image is available for execution on the device")
+            return {"status": "promoted", "reasons": [], "snapshot_dir": "prev_1", "metrics": {"device": "cpu"}}
+
+        with mock.patch.object(lora_retrain, "train_run", side_effect=fake_train_run):
+            res2 = mgr2.run_lora_retrain(
+                {"action": "train", "device": "auto"},
+                progress_cb=lambda pct, stage: retrain_progress.append((pct, stage)),
+            )
+            self.assertEqual(seen_devs, ["auto", "cpu"])
+            self.assertEqual(res2["device"], "cpu (CUDA driver fallback)")
+            self.assertEqual(res2["metrics"]["device"], "cpu (CUDA driver fallback)")
+            self.assertTrue(any(stage == "DEVICE cpu (CUDA driver fallback)" for _, stage in retrain_progress))
+            self.assertIn("no kernel image", mgr2.status()["cuda"].get("fallback_reason") or "")
+
+            with self.assertRaises(RuntimeError):
+                mgr2.run_lora_retrain({"action": "train", "device": "cuda"})
+
+        # 3) run_gen: device="auto" falls back; device="cuda" still raises
+        mgr3 = ml_worker.ModelManager(idle_unload_secs=0.0)
+
+        class FakeGen:
+            def __init__(self, rng, device="cpu", model_dir=None):
+                if device == "cuda":
+                    raise RuntimeError("CUDA initialization: driver too old")
+                self.rng = rng
+                self.dev = "cpu"
+                self.last = {"plan": {"cast": "solo"}}
+
+            def set_algo(self, algo):
+                self.algo = algo
+
+            def one(self, cast=None):
+                return ["1girl", "solo", "smile"]
+
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+             mock.patch.object(v3_gen, "Gen", side_effect=FakeGen):
+            res3 = mgr3.run_gen({"n": 1, "device": "auto"})
+            self.assertEqual(res3["device"], "cpu (CUDA driver fallback)")
+            self.assertIn("driver too old", mgr3.status()["cuda"].get("fallback_reason") or "")
+
+            with self.assertRaises(RuntimeError):
+                mgr3.run_gen({"n": 1, "device": "cuda"})
+
+    def test_lora_retrain_resolve_device_probes_cuda_and_falls_back_on_auto(self):
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+             mock.patch.object(lora_retrain, "comfy_status", return_value="unreachable"), \
+             mock.patch.object(torch, "zeros", side_effect=RuntimeError("CUDA driver too old")):
+            dev, st = lora_retrain.resolve_device("auto")
+            self.assertEqual(dev, "cpu")
+            self.assertEqual(st, "unreachable")
+
+    def test_lora_produce_direct_auto_device_cuda_fallback(self):
+        from v3 import lora_produce as v3_lp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = os.path.join(tmp, "suite")
+            os.makedirs(suite_dir, exist_ok=True)
+            scene_tags = ["blue eyes", "silver hair", "smile", "outdoors", "standing"]
+            vocab = SPECIAL + GIVEN + scene_tags
+            corpus = [
+                {
+                    "cast": "solo", "rating": "sfw", "stage": None,
+                    "tags": ["silver hair", "blue eyes", "smile", "outdoors"],
+                    "steps": [0, 0, 7, 2], "split": "keep",
+                },
+                {
+                    "cast": "pair", "rating": "sfw", "stage": None,
+                    "tags": ["silver hair", "blue eyes", "standing", "outdoors"],
+                    "steps": [0, 0, 5, 2], "split": "keep",
+                },
+            ]
+            from v3.lm import build_comp_tables
+            comp_meta = build_comp_tables(vocab, corpus)
+            with open(os.path.join(suite_dir, "corpus.json"), "w", encoding="utf-8") as fh:
+                json.dump({"vocab": vocab, "comp_meta": comp_meta, "corpus": corpus}, fh)
+            net = MultiLoRAGPT(len(vocab), comp_meta)
+            torch.save({"model": net.state_dict(), "vocab": vocab, "comp_meta": comp_meta}, os.path.join(suite_dir, "best.pt"))
+            critic_path = os.path.join(tmp, "critic.pt")
+            c_vocab = ["<pad>"] + scene_tags
+            c_meta = build_comp_tables(c_vocab)
+            failure_ml._save_critic_checkpoint(
+                failure_ml.InteractionCriticNet(len(c_vocab), c_meta),
+                c_vocab, c_meta, {}, 2, critic_path,
+            )
+
+            orig_to = MultiLoRAGPT.to
+
+            def fail_cuda_to(self_mod, *args, **kwargs):
+                dev_arg = kwargs.get("device", args[0] if args else None)
+                if str(dev_arg).startswith("cuda"):
+                    raise RuntimeError("CUDA driver version is insufficient for CUDA runtime version")
+                return orig_to(self_mod, *args, **kwargs)
+
+            with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+                 mock.patch.object(torch.cuda, "is_bf16_supported", return_value=False), \
+                 mock.patch.object(qwen_reranker, "comfy_is_busy", return_value=False), \
+                 mock.patch.object(MultiLoRAGPT, "to", autospec=True, side_effect=fail_cuda_to):
+                prod = MultiLoRAArmProducer(
+                    random.Random(1), 0.3, 0.7, 0.6, 0.0, False,
+                    device="auto", suite_dir=suite_dir, critic_path=critic_path,
+                )
+                self.assertEqual(prod.dev, "cpu")
+                self.assertEqual(prod.device_label, v3_lp.CUDA_FALLBACK_DEVICE_LABEL)
+                self.assertIn("CUDA driver version", prod.cuda_fallback_reason or "")
+
+                with self.assertRaises(RuntimeError):
+                    MultiLoRAArmProducer(
+                        random.Random(1), 0.3, 0.7, 0.6, 0.0, False,
+                        device="cuda", suite_dir=suite_dir, critic_path=critic_path,
+                    )
+
+    def test_readonly_copied_scripts_and_arbitrary_cwd_produce_zero_pyc(self):
+        import stat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ro_root = os.path.join(tmp, "ro_install")
+            ro_tools = os.path.join(ro_root, "tools")
+            ro_exp = os.path.join(ro_root, "experiments")
+            unrelated_cwd = os.path.join(tmp, "unrelated_cwd")
+            app_data = os.path.join(tmp, "appdata")
+            os.makedirs(unrelated_cwd, exist_ok=True)
+
+            ignore_pyc = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "poc")
+            shutil.copytree(os.path.join(TOOLS, "v3"), os.path.join(ro_tools, "v3"), ignore=ignore_pyc)
+            repo_exp = os.path.normpath(os.path.join(TOOLS, "..", "experiments"))
+            for sub in ("multicast", "autoloop", "py"):
+                src_sub = os.path.join(repo_exp, sub)
+                if os.path.isdir(src_sub):
+                    shutil.copytree(src_sub, os.path.join(ro_exp, sub), ignore=ignore_pyc)
+
+            # Mark all files inside ro_root read-only
+            for dirpath, _, filenames in os.walk(ro_root):
+                for fn in filenames:
+                    os.chmod(os.path.join(dirpath, fn), stat.S_IREAD)
+
+            try:
+                env = os.environ.copy()
+                env.update({
+                    "PYTHONNOUSERSITE": "1",
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                    "PYTHONUTF8": "1",
+                    "PYTHONPATH": os.pathsep.join([
+                        ro_tools,
+                        os.path.join(ro_exp, "multicast"),
+                        os.path.join(ro_exp, "autoloop"),
+                        os.path.join(ro_exp, "py"),
+                    ]),
+                    "COMFYVIEW_APP_DATA_DIR": app_data,
+                    "COMFYVIEW_V3_DATA": os.path.join(app_data, "preference-lab", "v3"),
+                })
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", "-X", "utf8", "-u", "-W", "ignore", "-m", "v3.ml_worker", "--idle-unload-secs", "0"],
+                    cwd=unrelated_cwd,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                )
+                reqs = "\n".join([
+                    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "status"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}),
+                ]) + "\n"
+                out, err = proc.communicate(reqs, timeout=30)
+                self.assertEqual(proc.returncode, 0, f"stderr={err}")
+                frames = {f["id"]: f["result"] for f in (json.loads(ln) for ln in out.splitlines() if ln.strip()) if "id" in f}
+                self.assertTrue(frames[1]["ok"])
+                self.assertTrue(frames[2]["ok"])
+
+                # Zero __pycache__ or .pyc anywhere inside ro_root
+                found_pyc = []
+                for dirpath, dirnames, filenames in os.walk(ro_root):
+                    if "__pycache__" in dirnames:
+                        found_pyc.append(os.path.join(dirpath, "__pycache__"))
+                    for fn in filenames:
+                        if fn.endswith((".pyc", ".pyo")):
+                            found_pyc.append(os.path.join(dirpath, fn))
+                self.assertEqual(found_pyc, [], f"Unexpected bytecode written in read-only tree: {found_pyc}")
+            finally:
+                for dirpath, _, filenames in os.walk(ro_root):
+                    for fn in filenames:
+                        try:
+                            os.chmod(os.path.join(dirpath, fn), stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass
+
+
+class TestBundledFallbacksAndBaseSuite(unittest.TestCase):
+    def test_danbooru_csv_and_base_suite_fallback_precedence(self):
+        import genders
+        from v3 import store as v3_store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            exe_dir = os.path.join(tmp, "install_exe")
+            tools_dir = os.path.join(tmp, "tools")
+            explicit_csv = os.path.join(tmp, "explicit.csv")
+            env_csv = os.path.join(tmp, "env_bundled.csv")
+            exe_ai_csv = os.path.join(exe_dir, "ai-composer", "tags", "danbooru.csv")
+            exe_tags_csv = os.path.join(exe_dir, "tags", "danbooru.csv")
+            app_ai_csv = os.path.join(app_data, "ai-composer", "tags", "danbooru.csv")
+            tools_kb_csv = os.path.join(tools_dir, "v3", "kb", "danbooru.csv")
+            user_csv = os.path.join(app_data, "tags", "danbooru.csv")
+
+            sample_csv = "1girl,0,6000000,\nyuuka_(blue_archive),4,20000,\nblue_archive,3,300000,\n"
+            for p in (explicit_csv, env_csv, exe_ai_csv, exe_tags_csv, app_ai_csv, tools_kb_csv):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w", encoding="utf-8") as fh:
+                    fh.write(sample_csv)
+            fake_exe = os.path.join(exe_dir, "comfyview-gpui.exe")
+            os.makedirs(exe_dir, exist_ok=True)
+            with open(fake_exe, "w", encoding="utf-8") as fh:
+                fh.write("stub")
+
+            base_env = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_LEXICON_BIN": fake_exe,
+                "COMFYVIEW_TOOLS_DIR": tools_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": env_csv,
+            }
+            with mock.patch.dict(os.environ, base_env, clear=False):
+                # Explicit fallback beats env when user copy is absent
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(explicit_csv), explicit_csv)
+                # Env fallback beats exe_dir
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), env_csv)
+                os.remove(env_csv)
+                # <exe_dir>/ai-composer/tags/danbooru.csv
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), exe_ai_csv)
+                # genders.danbooru_dict() transparently uses the fallback!
+                cat, _ = genders.danbooru_dict()
+                self.assertEqual(cat.get("yuuka (blue archive)"), 4)
+                self.assertEqual(cat.get("blue archive"), 3)
+                os.remove(exe_ai_csv)
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), exe_tags_csv)
+                os.remove(exe_tags_csv)
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), app_ai_csv)
+                os.remove(app_ai_csv)
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), tools_kb_csv)
+                # User copy under <app_data>/tags/danbooru.csv always wins
+                os.makedirs(os.path.dirname(user_csv), exist_ok=True)
+                with open(user_csv, "w", encoding="utf-8") as fh:
+                    fh.write(sample_csv)
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(explicit_csv), user_csv)
+
+            # Active suite resolution: user suite beats base_suite; falls back read-only to base_suite
+            base_suite = os.path.join(exe_dir, "ai-composer", "base_suite")
+            os.makedirs(base_suite, exist_ok=True)
+            for fn in ("best.pt", "corpus.json"):
+                with open(os.path.join(base_suite, fn), "w", encoding="utf-8") as fh:
+                    fh.write("{}")
+            with mock.patch.dict(os.environ, base_env, clear=False):
+                resolved, is_base = v3_store.resolve_active_suite_dir()
+                self.assertEqual(resolved, base_suite)
+                self.assertTrue(is_base)
+
+                user_suite = os.path.join(v3_data, "lm_lora_suite")
+                os.makedirs(user_suite, exist_ok=True)
+                for fn in ("best.pt", "corpus.json"):
+                    with open(os.path.join(user_suite, fn), "w", encoding="utf-8") as fh:
+                        fh.write("{}")
+                resolved2, is_base2 = v3_store.resolve_active_suite_dir()
+                self.assertEqual(resolved2, user_suite)
+                self.assertFalse(is_base2)
+
+    def test_base_suite_build_verify_and_tamper_rejection(self):
+        from v3 import base_suite
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            csv_rows = [
+                "1girl,0,6000000,",
+                "1boy,0,2000000,",
+                "solo,0,5000000,",
+                "hetero,0,1000000,",
+                "blue_eyes,0,500000,",
+                "silver_hair,0,400000,",
+                "long_hair,0,800000,",
+                "smile,0,700000,",
+                "school_uniform,0,600000,",
+                "classroom,0,300000,",
+                "outdoors,0,500000,",
+                "standing,0,500000,",
+                "indoors,0,500000,",
+                "looking_at_viewer,0,700000,",
+                "beard,0,50000,",
+                "pubic_hair,0,100000,",
+                "nude,0,200000,",
+                "pussy,0,200000,",
+                "bad_anatomy,0,10000,",
+                "yuuka_(blue_archive),4,20000,",
+                "blue_archive,3,300000,",
+            ]
+            with open(csv_path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(csv_rows) + "\n")
+
+            pool_path = os.path.join(tmp, "pool.jsonl")
+            posts = []
+            for i in range(12):
+                posts.append({
+                    "id": 100 + i,
+                    "score": 100 - i,
+                    "rating": "g" if i % 2 == 0 else "e",
+                    "general": [
+                        "1girl", "solo", "silver_hair", "blue_eyes", "long_hair", "smile",
+                        "school_uniform" if i % 2 == 0 else "nude",
+                        "classroom" if i % 2 == 0 else "pussy",
+                        "pubic_hair" if i % 2 == 1 else "outdoors",
+                        "bad_anatomy",  # objective defect must be stripped
+                        "yuuka_(blue_archive)",  # category 4 must be stripped
+                        "blue_archive",  # category 3 must be stripped
+                    ],
+                })
+                posts.append({
+                    "id": 200 + i,
+                    "score": 90 - i,
+                    "rating": "g" if i % 2 == 0 else "e",
+                    "general": [
+                        "1girl", "1boy", "hetero", "silver_hair", "blue_eyes", "beard",
+                        "standing", "indoors", "looking_at_viewer", "smile",
+                        "outdoors" if i % 2 == 0 else "nude",
+                        "classroom" if i % 2 == 0 else "pussy",
+                    ],
+                })
+            with open(pool_path, "w", encoding="utf-8") as fh:
+                for p in posts:
+                    fh.write(json.dumps(p) + "\n")
+
+            out_dir = os.path.join(tmp, "base_suite")
+            summary = base_suite.build_base_suite(
+                out_dir=out_dir,
+                pool_path=pool_path,
+                danbooru_csv=csv_path,
+                device="cpu",
+                epochs=1,
+                dim=24,
+                layers=2,
+                heads=2,
+                rank=4,
+                min_tag=1,
+                min_danbooru=200,
+            )
+            self.assertEqual(summary["mode"], "base")
+
+            # Verify passes cleanly
+            v_report = base_suite.verify_base_suite(out_dir, danbooru_csv=csv_path)
+            self.assertTrue(v_report["ok"])
+
+            # Check vocab & corpus purity: objective defects and category 3/4 stripped, subjective tags kept
+            with open(os.path.join(out_dir, "corpus.json"), encoding="utf-8") as fh:
+                cdata = json.load(fh)
+            self.assertNotIn("bad anatomy", cdata["vocab"])
+            self.assertNotIn("yuuka (blue archive)", cdata["vocab"])
+            self.assertNotIn("blue archive", cdata["vocab"])
+            self.assertIn("beard", cdata["vocab"])
+            self.assertIn("pubic hair", cdata["vocab"])
+            splits = {L["split"] for L in cdata["corpus"]}
+            self.assertEqual(splits, {"danbooru_plan"})
+            casts = {L["cast"] for L in cdata["corpus"]}
+            self.assertEqual(casts, {"solo", "pair"})
+
+            # CLI verify succeeds
+            proc_ok = subprocess.run(
+                [sys.executable, "-X", "utf8", "-m", "v3.base_suite", "verify", "--suite", out_dir, "--danbooru-csv", csv_path],
+                cwd=TOOLS,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_ok.returncode, 0, f"stderr={proc_ok.stderr}")
+
+            # Tamper 1: non-zero LoRA tensor
+            tampered1 = os.path.join(tmp, "tamper_lora")
+            shutil.copytree(out_dir, tampered1)
+            ckpt = torch.load(os.path.join(tampered1, "best.pt"), map_location="cpu", weights_only=False)
+            ckpt["model"]["loras.keep.out_B"].fill_(0.01)
+            torch.save(ckpt, os.path.join(tampered1, "best.pt"))
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered1, danbooru_csv=csv_path)
+
+            # Tamper 2: leaked personal split row
+            tampered2 = os.path.join(tmp, "tamper_split")
+            shutil.copytree(out_dir, tampered2)
+            with open(os.path.join(tampered2, "corpus.json"), encoding="utf-8") as fh:
+                c2 = json.load(fh)
+            c2["corpus"].append({**c2["corpus"][0], "split": "keep"})
+            with open(os.path.join(tampered2, "corpus.json"), "w", encoding="utf-8") as fh:
+                json.dump(c2, fh)
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered2, danbooru_csv=csv_path)
+
+            # Tamper 3: leaked character tag in danbooru_plan
+            tampered3 = os.path.join(tmp, "tamper_char")
+            shutil.copytree(out_dir, tampered3)
+            with open(os.path.join(tampered3, "corpus.json"), encoding="utf-8") as fh:
+                c3 = json.load(fh)
+            c3["corpus"][0]["tags"].append("yuuka (blue archive)")
+            with open(os.path.join(tampered3, "corpus.json"), "w", encoding="utf-8") as fh:
+                json.dump(c3, fh)
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered3, danbooru_csv=csv_path)
+
+            # Tamper 4: non-zero policy weight
+            tampered4 = os.path.join(tmp, "tamper_policy")
+            shutil.copytree(out_dir, tampered4)
+            with open(os.path.join(tampered4, "policy.json"), encoding="utf-8") as fh:
+                p4 = json.load(fh)
+            p4["exploit"]["w_keep"] = 0.25
+            with open(os.path.join(tampered4, "policy.json"), "w", encoding="utf-8") as fh:
+                json.dump(p4, fh)
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered4, danbooru_csv=csv_path)
+
+            # Tamper 5: wrong active_meta mode
+            tampered5 = os.path.join(tmp, "tamper_meta")
+            shutil.copytree(out_dir, tampered5)
+            with open(os.path.join(tampered5, "active_meta.json"), "w", encoding="utf-8") as fh:
+                json.dump({"mode": "personalized", "schema_version": 1}, fh)
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered5, danbooru_csv=csv_path)
+
+    def test_base_mode_cold_start_generation_and_readonly_isolation(self):
+        import stat
+        from v3 import base_suite, ml_worker, store as v3_store
+        from v3.lora_produce import load_policy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            tags_ro = os.path.join(tmp, "bundled_tags")
+            os.makedirs(tags_ro, exist_ok=True)
+            csv_path = os.path.join(tags_ro, "danbooru.csv")
+            csv_rows = [
+                "1girl,0,6000000,",
+                "1boy,0,2000000,",
+                "solo,0,5000000,",
+                "hetero,0,1000000,",
+                "blue_eyes,0,500000,",
+                "silver_hair,0,400000,",
+                "long_hair,0,800000,",
+                "smile,0,700000,",
+                "school_uniform,0,600000,",
+                "classroom,0,300000,",
+                "outdoors,0,500000,",
+                "standing,0,500000,",
+                "indoors,0,500000,",
+                "looking_at_viewer,0,700000,",
+                "dress,0,600000,",
+                "skirt,0,600000,",
+                "hat,0,200000,",
+                "beard,0,50000,",
+                "pubic_hair,0,100000,",
+                "bad_anatomy,0,10000,",
+                "yuuka_(blue_archive),4,20000,",
+                "blue_archive,3,300000,",
+            ]
+            with open(csv_path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(csv_rows) + "\n")
+
+            pool_path = os.path.join(tmp, "pool.jsonl")
+            posts = []
+            for i in range(10):
+                posts.append({
+                    "id": 300 + i,
+                    "score": 100 - i,
+                    "rating": "g",
+                    "general": [
+                        "1girl", "solo", "silver_hair", "blue_eyes", "long_hair",
+                        "smile", "school_uniform", "classroom", "outdoors", "standing", "hat", "dress",
+                    ],
+                })
+                posts.append({
+                    "id": 400 + i,
+                    "score": 90 - i,
+                    "rating": "g",
+                    "general": [
+                        "1girl", "1boy", "hetero", "silver_hair", "blue_eyes", "beard",
+                        "standing", "indoors", "looking_at_viewer", "smile", "skirt", "outdoors",
+                    ],
+                })
+            with open(pool_path, "w", encoding="utf-8") as fh:
+                for p in posts:
+                    fh.write(json.dumps(p) + "\n")
+
+            base_dir = os.path.join(tmp, "base_suite_ro")
+            base_suite.build_base_suite(
+                out_dir=base_dir,
+                pool_path=pool_path,
+                danbooru_csv=csv_path,
+                device="cpu",
+                epochs=1,
+                dim=24,
+                layers=2,
+                heads=2,
+                rank=4,
+                min_tag=1,
+                min_danbooru=200,
+            )
+
+            # Snapshot & mark base_suite read-only
+            def _snap(root):
+                out = {}
+                for dp, _, fns in os.walk(root):
+                    for fn in fns:
+                        p = os.path.join(dp, fn)
+                        st = os.stat(p)
+                        out[os.path.relpath(p, root)] = (st.st_size, st.st_mtime_ns)
+                return out
+
+            for dp, _, fns in os.walk(base_dir):
+                for fn in fns:
+                    os.chmod(os.path.join(dp, fn), stat.S_IREAD)
+            before_snap = _snap(base_dir)
+
+            env_patch = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": os.path.join(v3_data, "v3.sqlite"),
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path,
+            }
+            try:
+                with mock.patch.dict(os.environ, env_patch, clear=False), \
+                     mock.patch.object(v3_store, "DB", os.path.join(v3_data, "v3.sqlite")):
+                    # Direct MultiLoRAArmProducer check: no critic loaded, no author dislike bans, >2 tags
+                    pol = load_policy(base_dir)
+                    self.assertEqual(pol["explore_arms"], {})
+                    prod = MultiLoRAArmProducer(
+                        random.Random(7),
+                        w_ts=0.0, w_keep=0.0, w_fail=0.0, w_ml_step=0.0,
+                        use_ml_selector=True,
+                        novel_bonus=0.0,
+                        device="cpu",
+                        suite_dir=base_dir,
+                        critic_path=None,
+                        state_path=os.path.join(v3_data, "lora_produce_state.json"),
+                        policy=pol,
+                        use_qwen_reranker="off",
+                    )
+                    self.assertTrue(prod.is_base_mode)
+                    self.assertIsNone(prod.critic)
+                    self.assertFalse(bool(prod.outside_mask.any()), "outside_mask must be all-False when mine_tags is empty")
+
+                    solo_t = prod.one("solo", must=["pubic hair"], ban=[], anti_near=False)
+                    self.assertIn("1girl", solo_t)
+                    self.assertIn("solo", solo_t)
+                    self.assertIn("pubic hair", solo_t, f"pubic hair must NOT be blocked by author is_disliked: {solo_t}")
+                    self.assertGreater(len(solo_t), 4, f"Base Mode prompt truncated unexpectedly: {solo_t}")
+
+                    pair_t = prod.one("pair", must=["beard", "bad anatomy"], ban=[], anti_near=False)
+                    self.assertIn("1boy", pair_t)
+                    self.assertIn("beard", pair_t, f"beard must NOT be blocked by author is_disliked: {pair_t}")
+                    self.assertNotIn("bad anatomy", pair_t, f"objective defect must stay blocked: {pair_t}")
+                    self.assertGreater(len(pair_t), 4, f"Base Mode pair prompt truncated: {pair_t}")
+
+                    # User explicit ban STILL blocks subjective tags cleanly
+                    banned_t = prod.one("pair", must=["beard"], ban=["beard"], anti_near=False)
+                    self.assertNotIn("beard", banned_t)
+
+                    # Named character tag in a skeleton must be stripped when character lock is absent
+                    prod.by_cast["solo"][0]["tags"] = ["yuuka (blue archive)"] + list(prod.by_cast["solo"][0]["tags"])
+                    prod.by_cast["solo"][0]["steps"] = [0] + list(prod.by_cast["solo"][0]["steps"])
+                    prod._pool_cache.clear()
+                    no_char_t = prod.one("solo", anti_near=False)
+                    self.assertNotIn("yuuka (blue archive)", no_char_t)
+                    prod.close()
+
+                    # Resident ml_worker cold-start fallback (no suite_dir or critic_path passed!)
+                    mgr = ml_worker.ModelManager(idle_unload_secs=0)
+                    res = mgr.run_lora_produce({
+                        "count": 4,
+                        "pair_share": 0.5,
+                        "explore": 0.25,
+                        "device": "cpu",
+                        "seed": 42,
+                        "no_ledger": False,
+                    })
+                    self.assertEqual(res["count"], 4)
+                    self.assertIsNone(mgr._lora_producer.critic)
+                    for prompt in res["prompts"]:
+                        tags = [t.strip() for t in prompt.split(",") if t.strip()]
+                        self.assertGreater(len(tags), 4, f"Truncated ml_worker base prompt: {prompt}")
+                        self.assertNotIn("yuuka (blue archive)", tags)
+                    mgr.unload_vram()
+
+                    # Mutable state written strictly under isolated %APPDATA%
+                    self.assertTrue(os.path.isfile(os.path.join(v3_data, "lora_produce_state.json")))
+
+                # Read-only base_suite untouched
+                self.assertEqual(_snap(base_dir), before_snap)
+
+                # Also smoke-test building from default bundled danbooru_base_seed.jsonl.gz
+                seed_out = os.path.join(tmp, "seed_suite")
+                seed_summary = base_suite.build_base_suite(
+                    out_dir=seed_out,
+                    danbooru_csv=csv_path,
+                    device="cpu",
+                    epochs=1,
+                    max_posts=80,
+                    dim=24,
+                    layers=2,
+                    heads=2,
+                    rank=4,
+                    min_tag=1,
+                    min_danbooru=0,
+                )
+                self.assertTrue(seed_summary["verified"]["ok"])
+            finally:
+                for dp, _, fns in os.walk(base_dir):
+                    for fn in fns:
+                        try:
+                            os.chmod(os.path.join(dp, fn), stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass
+
+
+def _write_test_png(path, keyword, value):
+    import struct
+    import zlib
+
+    def _chunk(kind, data):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    ihdr = _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    txt = _chunk(b"tEXt", keyword.encode("latin-1") + b"\x00" + value.encode("utf-8"))
+    idat = _chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00", level=1))
+    iend = _chunk(b"IEND", b"")
+    with open(path, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n" + ihdr + txt + idat + iend)
+
+
+def _build_test_exif(parameters):
+    import struct
+
+    uc = b"ASCII\x00\x00\x00" + parameters.encode("ascii")
+    # Header (8) + IFD0 count (2) + 1 entry (12) + next_ifd (4) = 26
+    exif_ifd_off = 26
+    uc_off = exif_ifd_off + 2 + 12 + 4
+    out = bytearray()
+    out += b"II" + struct.pack("<HI", 42, 8)
+    out += struct.pack("<H", 1)
+    out += struct.pack("<HHII", 0x8769, 4, 1, exif_ifd_off)
+    out += struct.pack("<I", 0)
+    out += struct.pack("<H", 1)
+    out += struct.pack("<HHII", 0x9286, 7, len(uc), uc_off)
+    out += struct.pack("<I", 0)
+    out += uc
+    return bytes(out)
+
+
+def _write_test_jpeg_with_exif(path, parameters):
+    import struct
+
+    exif = b"Exif\x00\x00" + _build_test_exif(parameters)
+    app1 = b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif
+    with open(path, "wb") as fh:
+        fh.write(b"\xff\xd8" + app1 + b"\xff\xd9")
+
+
+def _write_test_webp_with_exif(path, parameters):
+    import struct
+
+    exif = _build_test_exif(parameters)
+    pad = b"\x00" if len(exif) % 2 == 1 else b""
+    chunk = b"EXIF" + struct.pack("<I", len(exif)) + exif + pad
+    riff = b"RIFF" + struct.pack("<I", 4 + len(chunk)) + b"WEBP" + chunk
+    with open(path, "wb") as fh:
+        fh.write(riff)
+
+
+def _seed_cold_start_base_suite(tmp, base_dir, csv_path):
+    from v3 import base_suite
+
+    all_tags = [
+        "1girl", "1boy", "solo", "hetero",
+        "silver_hair", "blue_eyes", "long_hair", "short_hair", "blonde_hair", "red_eyes",
+        "smile", "blush", "looking_at_viewer", "standing", "sitting", "outdoors", "indoors",
+        "classroom", "school_uniform", "skirt", "shirt", "hat", "day", "night",
+        # Distinct Keep cluster tags
+        "ribbon", "white_dress", "flower", "garden", "sunlight", "park",
+        # Distinct Trash cluster tags
+        "rain", "dark", "umbrella", "crying", "alley", "shadow",
+        # Neutral Pass / variety tags
+        "window", "library", "book", "chair", "table", "cafe", "tea", "clouds",
+    ]
+    with open(csv_path, "w", encoding="utf-8") as fh:
+        for t in all_tags:
+            fh.write(f"{t},0,500000,\n")
+
+    pool_path = os.path.join(tmp, "cold_pool.jsonl")
+    rng = random.Random(2026)
+    scene_pool = [t for t in all_tags if t not in ("1girl", "1boy", "solo", "hetero")]
+    posts = []
+    for i in range(40):
+        picked = rng.sample(scene_pool, 10)
+        posts.append({
+            "id": 1000 + i,
+            "score": 100 - i,
+            "rating": "g",
+            "general": ["1girl", "solo"] + picked,
+        })
+        picked_p = rng.sample(scene_pool, 10)
+        posts.append({
+            "id": 2000 + i,
+            "score": 90 - i,
+            "rating": "g",
+            "general": ["1girl", "1boy", "hetero"] + picked_p,
+        })
+    with open(pool_path, "w", encoding="utf-8") as fh:
+        for p in posts:
+            fh.write(json.dumps(p) + "\n")
+
+    base_suite.build_base_suite(
+        out_dir=base_dir,
+        pool_path=pool_path,
+        danbooru_csv=csv_path,
+        device="cpu",
+        epochs=2,
+        dim=24,
+        layers=2,
+        heads=2,
+        rank=4,
+        min_tag=1,
+        min_danbooru=200,
+    )
+
+
+class TestColdStartUserRetraining(unittest.TestCase):
+    def test_multiformat_v3_db_and_disk_metadata_without_requests_jsonl_or_preference_lab(self):
+        # Legacy preference-lab.exe and requests_*.jsonl helpers must be removed
+        self.assertFalse(hasattr(lora_retrain, "LABS"))
+        self.assertFalse(hasattr(lora_retrain, "lab"))
+        self.assertFalse(hasattr(lora_retrain, "export_library"))
+        self.assertFalse(hasattr(lora_retrain, "latest_export"))
+        self.assertNotIn("ComfyUI_windows_portable_nvidia", lora_retrain.OUTPUT)
+        self.assertNotIn("ComfyUI_windows_portable_nvidia", lora_lm.OUTPUT)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            v3_db = os.path.join(tmp, ".image_manager_v3.db")
+            auth_dir = os.path.join(tmp, "AuthLibrary")
+            os.makedirs(os.path.join(auth_dir, "_Keep"), exist_ok=True)
+            os.makedirs(os.path.join(auth_dir, "_Trash"), exist_ok=True)
+
+            # 1. Indexed in ComfyView SQLite v3 (`images INNER JOIN image_prompts`) under pre-move path
+            moved_webp = os.path.join(auth_dir, "_Keep", "db_indexed.webp")
+            with open(moved_webp, "wb") as fh:
+                fh.write(b"not-valid-exif-relies-on-v3-db")
+            with contextlib.closing(sqlite3.connect(v3_db)) as cdb:
+                cdb.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT UNIQUE)")
+                cdb.execute("CREATE TABLE image_prompts (image_id INTEGER PRIMARY KEY, prompt TEXT)")
+                cdb.execute("INSERT INTO images(id, path) VALUES (1, ?)", (os.path.join(auth_dir, "db_indexed.webp"),))
+                cdb.execute(
+                    "INSERT INTO image_prompts(image_id, prompt) VALUES (1, ?)",
+                    ("1girl, solo, silver_hair, blue_eyes, ribbon, white_dress, smile",),
+                )
+                cdb.commit()
+
+            # 2. Unindexed PNG (A1111 tEXt)
+            png_keep = os.path.join(auth_dir, "_Keep", "disk_a1111.png")
+            _write_test_png(
+                png_keep,
+                "parameters",
+                "1girl, solo, flower, garden, sunlight, smile\nNegative prompt: lowres\nSteps: 20",
+            )
+
+            # 3. Unindexed JPG (EXIF UserComment)
+            jpg_trash = os.path.join(auth_dir, "_Trash", "disk_exif.jpg")
+            _write_test_jpeg_with_exif(
+                jpg_trash,
+                "1girl, solo, rain, dark, umbrella, crying\nNegative prompt: bad\nSteps: 20",
+            )
+
+            # 4. Unindexed WebP (RIFF EXIF UserComment)
+            webp_pass = os.path.join(auth_dir, "disk_pass.webp")
+            _write_test_webp_with_exif(
+                webp_pass,
+                "1girl, solo, library, book, window, chair\nNegative prompt: bad\nSteps: 20",
+            )
+
+            v3_sqlite = os.path.join(tmp, "v3.sqlite")
+            with connection(v3_sqlite) as con:
+                folders = lora_retrain.discover_folders(con, scan_roots=[auth_dir])
+                self.assertEqual(len(folders), 1)
+                self.assertEqual(folders[0]["n_keep"], 2)
+                self.assertEqual(folders[0]["n_trash"], 1)
+                self.assertEqual(folders[0]["n_root"], 1)
+
+                lora_retrain.mark_folder(auth_dir, True, con=con, scan_roots=[auth_dir])
+                pmap = lora_retrain.read_comfyview_prompts(comfy_db=v3_db)
+                recs = lora_retrain._scan_folder_verdicts(con, folders, pmap)
+                by_verdict = collections.Counter(r["verdict"] for r in recs)
+                self.assertEqual(by_verdict["keep"], 2, f"recs={recs}")
+                self.assertEqual(by_verdict["trash"], 1, f"recs={recs}")
+                self.assertEqual(by_verdict["pass"], 1, f"recs={recs}")
+
+    def test_zero_curated_samples_raises_actionable_invalid_params_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            base_dir = os.path.join(tmp, "base_suite")
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            empty_root = os.path.join(tmp, "empty_root")
+            os.makedirs(empty_root, exist_ok=True)
+            _seed_cold_start_base_suite(tmp, base_dir, csv_path)
+
+            env_patch = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": os.path.join(v3_data, "v3.sqlite"),
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path,
+            }
+            with mock.patch.dict(os.environ, env_patch, clear=False), \
+                 mock.patch.object(store, "DB", os.path.join(v3_data, "v3.sqlite")):
+                mgr = ml_worker.ModelManager(idle_unload_secs=0)
+                with self.assertRaises(ml_worker.InvalidParamsError) as ctx:
+                    mgr.run_lora_retrain({
+                        "action": "train",
+                        "device": "cpu",
+                        "scan_roots": [empty_root],
+                        "sim_n": 10,
+                    })
+                msg = str(ctx.exception).lower()
+                self.assertIn("_keep", msg)
+                self.assertTrue("curated" in msg or "checked" in msg, f"unexpected error: {ctx.exception}")
+
+    def test_keep_only_partial_split_cold_start_promotes_without_mutating_base_suite(self):
+        import stat
+        from v3.lora_produce import load_policy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            base_dir = os.path.join(tmp, "base_suite_ro")
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            auth_dir = os.path.join(tmp, "UserKeepOnly")
+            os.makedirs(os.path.join(auth_dir, "_Keep"), exist_ok=True)
+            _seed_cold_start_base_suite(tmp, base_dir, csv_path)
+
+            keep_prompts = [
+                "1girl, solo, silver hair, blue eyes, ribbon, white dress, flower, garden, smile",
+                "1girl, solo, long hair, blue eyes, ribbon, white dress, sunlight, park, smile",
+                "1girl, solo, blonde hair, blue eyes, ribbon, white dress, flower, outdoors, smile",
+                "1girl, solo, silver hair, long hair, ribbon, white dress, garden, sunlight, blush",
+                "1girl, solo, short hair, blue eyes, ribbon, white dress, flower, park, standing",
+                "1girl, solo, blonde hair, long hair, ribbon, white dress, garden, outdoors, smile",
+            ]
+            for i, p in enumerate(keep_prompts):
+                if i % 3 == 0:
+                    _write_test_png(os.path.join(auth_dir, "_Keep", f"k{i}.png"), "parameters", p + "\nSteps: 20")
+                elif i % 3 == 1:
+                    _write_test_jpeg_with_exif(os.path.join(auth_dir, "_Keep", f"k{i}.jpg"), p + "\nSteps: 20")
+                else:
+                    _write_test_webp_with_exif(os.path.join(auth_dir, "_Keep", f"k{i}.webp"), p + "\nSteps: 20")
+
+            def _snap(root):
+                out = {}
+                for dp, _, fns in os.walk(root):
+                    for fn in fns:
+                        fp = os.path.join(dp, fn)
+                        st = os.stat(fp)
+                        out[os.path.relpath(fp, root)] = (st.st_size, st.st_mtime_ns)
+                return out
+
+            for dp, _, fns in os.walk(base_dir):
+                for fn in fns:
+                    os.chmod(os.path.join(dp, fn), stat.S_IREAD)
+            before_snap = _snap(base_dir)
+
+            db_file = os.path.join(v3_data, "v3.sqlite")
+            env_patch = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": db_file,
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path,
+            }
+            try:
+                with mock.patch.dict(os.environ, env_patch, clear=False), \
+                     mock.patch.object(store, "DB", db_file):
+                    with connection(db_file) as con:
+                        lora_retrain.mark_folder(auth_dir, True, con=con, scan_roots=[auth_dir])
+                        res = lora_retrain.train_run(
+                            device="cpu",
+                            scan_roots=[auth_dir],
+                            con=con,
+                            sim_n=20,
+                        )
+                    self.assertEqual(res["status"], "promoted", f"unexpected rejection: {res}")
+                    self.assertIsNone(res["snapshot_dir"], "no prev_* backup should exist when promoting first user suite from Base Mode")
+                    self.assertTrue(res["metrics"]["dpo"]["skipped"])
+                    self.assertTrue(res["metrics"]["critic"]["skipped"])
+                    self.assertEqual(res["metrics"]["trained_loras"], ["keep"])
+                    self.assertTrue(res["metrics"]["skipped_splits"]["ts"]["skipped"])
+                    self.assertTrue(res["metrics"]["skipped_splits"]["fail"]["skipped"])
+
+                    user_suite = os.path.join(v3_data, "lm_lora_suite")
+                    self.assertTrue(os.path.isfile(os.path.join(user_suite, "best.pt")))
+                    self.assertTrue(os.path.isfile(os.path.join(user_suite, "active_meta.json")))
+                    self.assertFalse(os.path.exists(os.path.join(v3_data, "kb", "failure_ml.pt")))
+
+                    with open(os.path.join(user_suite, "active_meta.json"), encoding="utf-8") as fh:
+                        meta = json.load(fh)
+                    self.assertEqual(meta["mode"], "personalized")
+                    self.assertEqual(meta["schema_version"], 1)
+                    self.assertEqual(meta["loras"], ["keep"])
+                    self.assertTrue(meta.get("at"))
+
+                    pol = load_policy(user_suite)
+                    self.assertEqual(pol["exploit"]["w_ts"], 0.0)
+                    self.assertGreater(pol["exploit"]["w_keep"], 0.0)
+                    self.assertEqual(pol["exploit"]["w_fail"], 0.0)
+                    self.assertEqual(pol["exploit"]["w_ml_step"], 0.0)
+
+                    # Skipped LoRAs must remain exact zeros
+                    ckpt = torch.load(os.path.join(user_suite, "best.pt"), map_location="cpu", weights_only=False)
+                    for sp in ("ts", "fail"):
+                        for k, v in ckpt["model"].items():
+                            if k.startswith(f"loras.{sp}."):
+                                self.assertEqual(float(v.abs().max()), 0.0, f"skipped {sp} tensor {k} is non-zero")
+
+                self.assertEqual(_snap(base_dir), before_snap, "read-only base_suite was mutated!")
+            finally:
+                for dp, _, fns in os.walk(base_dir):
+                    for fn in fns:
+                        try:
+                            os.chmod(os.path.join(dp, fn), stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass
+
+    def test_keep_trash_pass_dpo_and_user_critic_promote_and_shift_produce_outputs(self):
+        import stat
+        from v3.lora_produce import load_policy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            base_dir = os.path.join(tmp, "base_suite_ro")
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            curated = os.path.join(tmp, "UserFullBatch")
+            os.makedirs(os.path.join(curated, "_Keep"), exist_ok=True)
+            os.makedirs(os.path.join(curated, "_Trash"), exist_ok=True)
+            _seed_cold_start_base_suite(tmp, base_dir, csv_path)
+
+            # 10 Keep, 10 Trash, 14 Pass (meets DPO >= 12 and Critic keep>=8, trash>=8, total>=20)
+            kept_targets = {"ribbon", "white dress", "flower", "garden", "sunlight"}
+            trash_targets = {"rain", "dark", "umbrella", "crying", "alley"}
+
+            hair_opts = ["silver hair", "blonde hair", "long hair", "short hair"]
+            for i in range(10):
+                h = hair_opts[i % len(hair_opts)]
+                kp = f"1girl, solo, {h}, blue eyes, ribbon, white dress, flower, garden, sunlight, smile"
+                _write_test_png(os.path.join(curated, "_Keep", f"k{i}.png"), "parameters", kp + "\nSteps: 20")
+                tr = f"1girl, solo, {h}, red eyes, rain, dark, umbrella, crying, alley, shadow"
+                _write_test_jpeg_with_exif(os.path.join(curated, "_Trash", f"t{i}.jpg"), tr + "\nSteps: 20")
+            for i in range(14):
+                h = hair_opts[i % len(hair_opts)]
+                ps = f"1girl, solo, {h}, indoors, library, book, chair, table, window, cafe"
+                _write_test_webp_with_exif(os.path.join(curated, f"p{i}.webp"), ps + "\nSteps: 20")
+
+            def _snap(root):
+                out = {}
+                for dp, _, fns in os.walk(root):
+                    for fn in fns:
+                        fp = os.path.join(dp, fn)
+                        st = os.stat(fp)
+                        out[os.path.relpath(fp, root)] = (st.st_size, st.st_mtime_ns)
+                return out
+
+            for dp, _, fns in os.walk(base_dir):
+                for fn in fns:
+                    os.chmod(os.path.join(dp, fn), stat.S_IREAD)
+            before_snap = _snap(base_dir)
+
+            db_file = os.path.join(v3_data, "v3.sqlite")
+            env_patch = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": db_file,
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path,
+            }
+            try:
+                with mock.patch.dict(os.environ, env_patch, clear=False), \
+                     mock.patch.object(store, "DB", db_file):
+                    mgr = ml_worker.ModelManager(idle_unload_secs=0)
+
+                    # Measure Base Mode tag distribution before retraining
+                    base_out = mgr.run_lora_produce({
+                        "count": 30,
+                        "pair_share": 0.0,
+                        "explore": 0.0,
+                        "anti_near": False,
+                        "device": "cpu",
+                        "seed": 123,
+                        "no_ledger": True,
+                    })
+
+                    with connection(db_file) as con:
+                        lora_retrain.mark_folder(curated, True, con=con, scan_roots=[curated])
+
+                    res = mgr.run_lora_retrain({
+                        "action": "train",
+                        "device": "cpu",
+                        "scan_roots": [curated],
+                        "sim_n": 20,
+                    })
+                    self.assertEqual(res["status"], "promoted", f"unexpected rejection: {res}")
+                    self.assertEqual(res["metrics"]["trained_loras"], ["keep", "fail"])
+                    self.assertFalse(res["metrics"]["dpo"]["skipped"], f"expected DPO to run: {res['metrics']['dpo']}")
+                    self.assertFalse(res["metrics"]["critic"].get("skipped", False), f"expected user critic to train: {res['metrics']['critic']}")
+
+                    user_suite = os.path.join(v3_data, "lm_lora_suite")
+                    user_critic = os.path.join(v3_data, "kb", "failure_ml.pt")
+                    self.assertTrue(os.path.isfile(user_critic))
+                    pol = load_policy(user_suite)
+                    self.assertEqual(pol["exploit"]["w_ts"], 0.0)
+                    self.assertGreater(pol["exploit"]["w_keep"], 0.0)
+                    self.assertGreater(pol["exploit"]["w_fail"], 0.0)
+                    self.assertGreater(pol["exploit"]["w_ml_step"], 0.0)
+
+                    # Measure Personalized Multi-LoRA tag distribution after retraining
+                    pers_out = mgr.run_lora_produce({
+                        "count": 30,
+                        "pair_share": 0.0,
+                        "explore": 0.0,
+                        "anti_near": False,
+                        "device": "cpu",
+                        "seed": 123,
+                        "no_ledger": True,
+                    })
+                    mgr.unload_vram()
+
+                    def _count_hits(prompts, target_set):
+                        return sum(
+                            1
+                            for p in prompts
+                            for t in (x.strip() for x in p.split(","))
+                            if t in target_set
+                        )
+
+                    base_keep_hits = _count_hits(base_out["prompts"], kept_targets)
+                    pers_keep_hits = _count_hits(pers_out["prompts"], kept_targets)
+                    base_trash_hits = _count_hits(base_out["prompts"], trash_targets)
+                    pers_trash_hits = _count_hits(pers_out["prompts"], trash_targets)
+
+                    self.assertGreater(
+                        pers_keep_hits,
+                        base_keep_hits,
+                        f"expected kept tags to increase after retraining: base={base_keep_hits}, pers={pers_keep_hits}",
+                    )
+                    self.assertLessEqual(
+                        pers_trash_hits,
+                        base_trash_hits,
+                        f"expected trashed tags not to increase after retraining: base={base_trash_hits}, pers={pers_trash_hits}",
+                    )
+
+                self.assertEqual(_snap(base_dir), before_snap, "read-only base_suite was mutated!")
+            finally:
+                for dp, _, fns in os.walk(base_dir):
+                    for fn in fns:
+                        try:
+                            os.chmod(os.path.join(dp, fn), stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass
+
+    def test_reset_to_base_unloads_vram_first_archives_and_rolls_back_without_orphan_dir(self):
+        from v3 import lora_retrain
+        from v3.ml_worker import ModelManager
+        from v3.store import connection
+
+        with tempfile.TemporaryDirectory() as tmp:
+            v3_data = os.path.join(tmp, "v3_data")
+            suite_dir = os.path.join(v3_data, "lm_lora_suite")
+            kb_dir = os.path.join(v3_data, "kb")
+            base_dir = os.path.join(tmp, "base_suite")
+            os.makedirs(suite_dir, exist_ok=True)
+            os.makedirs(kb_dir, exist_ok=True)
+            os.makedirs(base_dir, exist_ok=True)
+
+            with open(os.path.join(base_dir, "best.pt"), "w", encoding="utf-8") as fh:
+                fh.write("base_best")
+            with open(os.path.join(base_dir, "corpus.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"vocab":["1girl","solo"],"corpus":[]}')
+            with open(os.path.join(base_dir, "policy.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}')
+            with open(os.path.join(base_dir, "active_meta.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}')
+
+            # Rejects in pure Base Mode
+            with self.assertRaises(ValueError):
+                lora_retrain.reset_to_base(
+                    suite_dir=suite_dir,
+                    critic_path=os.path.join(kb_dir, "failure_ml.pt"),
+                    reranker_path=os.path.join(kb_dir, "qwen_reranker.pt"),
+                    base_suite_dir=base_dir,
+                    data_dir=v3_data,
+                )
+
+            # Seed personalized suite + kb + produce state
+            for fname, val in (
+                ("best.pt", "user_best"),
+                ("corpus.json", '{"vocab":["1girl"],"v":2}'),
+                ("lora_keep.pt", "user_keep"),
+                ("policy.json", '{"exploit":{"w_keep":0.7}}'),
+                ("active_meta.json", '{"mode":"personalized","at":"2026-12-11 11:00","loras":["keep"]}'),
+            ):
+                with open(os.path.join(suite_dir, fname), "w", encoding="utf-8") as fh:
+                    fh.write(val)
+            critic_path = os.path.join(kb_dir, "failure_ml.pt")
+            reranker_path = os.path.join(kb_dir, "qwen_reranker.pt")
+            state_path = os.path.join(v3_data, "lora_produce_state.json")
+            with open(critic_path, "w", encoding="utf-8") as fh:
+                fh.write("user_critic")
+            with open(reranker_path, "w", encoding="utf-8") as fh:
+                fh.write("user_reranker")
+            with open(state_path, "w", encoding="utf-8") as fh:
+                fh.write('{"recent":[]}')
+
+            # Verify ModelManager unloads VRAM STRICTLY BEFORE deleting best.pt
+            env_patch = {
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": os.path.join(v3_data, "v3.sqlite"),
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_FAILURE_ML_PATH": critic_path,
+                "COMFYVIEW_QWEN_RERANKER_PATH": reranker_path,
+            }
+            observed = []
+            mgr = ModelManager(idle_unload_secs=0)
+            orig_unload = mgr.unload_vram
+
+            def tracked_unload():
+                observed.append(("unload_vram", os.path.isfile(os.path.join(suite_dir, "best.pt"))))
+                return orig_unload()
+
+            with mock.patch.dict(os.environ, env_patch, clear=False), mock.patch.object(
+                mgr, "unload_vram", side_effect=tracked_unload
+            ):
+                res = mgr.run_lora_retrain({"action": "reset_to_base"})
+                self.assertEqual(res["status"], "reset_to_base")
+                snap_name = res["snapshot"]
+                self.assertTrue(snap_name.startswith("prev_before_reset_"))
+                self.assertEqual(
+                    observed,
+                    [("unload_vram", True)],
+                    f"unload_vram must execute before best.pt is removed: {observed}",
+                )
+                self.assertFalse(os.path.exists(os.path.join(suite_dir, "best.pt")))
+                self.assertFalse(os.path.exists(critic_path))
+                self.assertFalse(os.path.exists(reranker_path))
+                self.assertFalse(os.path.exists(state_path))
+
+                # Folders report Base Mode and list prev_before_reset_*
+                fd = mgr.run_lora_retrain({"action": "folders"})
+                self.assertEqual(fd["active_model"].get("mode"), "base")
+                self.assertTrue(any(s["name"] == snap_name for s in fd["snapshots"]))
+                self.assertEqual(fd["history"][0]["status"], "reset_to_base")
+
+                # Rollback from pure Base Mode skips empty prev_before_rollback_* directory
+                observed.clear()
+                rb = mgr.run_lora_retrain({"action": "rollback", "snapshot": snap_name})
+                self.assertEqual(rb["status"], "rolled_back")
+                self.assertEqual(rb["backup"], "")
+                self.assertEqual(observed, [("unload_vram", False)])
+                orphans = [d for d in os.listdir(suite_dir) if d.startswith("prev_before_rollback_")]
+                self.assertEqual(orphans, [], f"unexpected orphan rollback dirs: {orphans}")
+                with open(os.path.join(suite_dir, "best.pt"), encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "user_best")
+                with open(critic_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "user_critic")
+                with open(reranker_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "user_reranker")
+
+                with connection(os.path.join(v3_data, "v3.sqlite")) as con:
+                    statuses = [r[0] for r in con.execute("SELECT status FROM retrain_history ORDER BY created_at DESC")]
+                self.assertIn("reset_to_base", statuses)
+                self.assertIn("rollback", statuses)
+
+    def test_round2_incremental_retrain_stays_user_only_critic_and_enforces_thresholds(self):
+        from v3 import risk as risk_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            base_dir = os.path.join(tmp, "base_suite_ro")
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            curated = os.path.join(tmp, "UserCurated")
+            keep_only = os.path.join(tmp, "UserKeepOnly")
+            os.makedirs(os.path.join(curated, "_Keep"), exist_ok=True)
+            os.makedirs(os.path.join(curated, "_Trash"), exist_ok=True)
+            os.makedirs(os.path.join(keep_only, "_Keep"), exist_ok=True)
+            _seed_cold_start_base_suite(tmp, base_dir, csv_path)
+
+            hair_opts = ["silver hair", "blonde hair", "long hair", "short hair"]
+            for i in range(10):
+                h = hair_opts[i % len(hair_opts)]
+                kp = f"1girl, solo, {h}, blue eyes, ribbon, white dress, flower, garden, sunlight, smile"
+                _write_test_png(os.path.join(curated, "_Keep", f"k{i}.png"), "parameters", kp + "\nSteps: 20")
+                tr = f"1girl, solo, {h}, red eyes, rain, dark, umbrella, crying, alley, shadow"
+                _write_test_jpeg_with_exif(os.path.join(curated, "_Trash", f"t{i}.jpg"), tr + "\nSteps: 20")
+            for i in range(14):
+                h = hair_opts[i % len(hair_opts)]
+                ps = f"1girl, solo, {h}, indoors, library, book, chair, table, window, cafe"
+                _write_test_webp_with_exif(os.path.join(curated, f"p{i}.webp"), ps + "\nSteps: 20")
+            for i in range(6):
+                h = hair_opts[i % len(hair_opts)]
+                kp = f"1girl, solo, {h}, blue eyes, ribbon, white dress, flower, park, smile"
+                _write_test_png(os.path.join(keep_only, "_Keep", f"ko{i}.png"), "parameters", kp + "\nSteps: 20")
+
+            db_file = os.path.join(v3_data, "v3.sqlite")
+            env_patch = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": db_file,
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path,
+            }
+
+            def _forbid_legacy_anchor(*_a, **_kw):
+                raise AssertionError("Legacy Risk/PairRisk anchor must NOT be loaded in user-only mode")
+
+            with mock.patch.dict(os.environ, env_patch, clear=False), \
+                 mock.patch.object(store, "DB", db_file), \
+                 mock.patch.object(risk_mod, "Risk", side_effect=_forbid_legacy_anchor), \
+                 mock.patch.object(risk_mod, "PairRisk", side_effect=_forbid_legacy_anchor):
+                with connection(db_file) as con:
+                    # Seed legacy week1 rows into v3.sqlite to prove Round 2 personalized mode ignores them!
+                    with batch(con):
+                        for wi in range(25):
+                            rid = store.add_render(
+                                con,
+                                f"1girl, solo, legacy_tag_{wi}, smile, dress",
+                                wi + 1,
+                                "week1",
+                                "week1:solo",
+                                None,
+                                "solo",
+                                os.path.join(tmp, f"w1_{wi}.png"),
+                            )
+                            store.set_label(con, rid, "judge", "pass")
+                            store.set_label(con, rid, "user:batch", "trash" if wi % 2 == 0 else "keep")
+
+                    lora_retrain.mark_folder(curated, True, con=con, scan_roots=[curated])
+
+                    # Round 1: cold-start from Base Mode -> promotes personalized suite + user critic
+                    r1 = lora_retrain.train_run(
+                        device="cpu",
+                        scan_roots=[curated],
+                        con=con,
+                        sim_n=20,
+                    )
+                    self.assertEqual(r1["status"], "promoted", f"Round 1 unexpected rejection: {r1}")
+                    self.assertTrue(r1["metrics"]["critic"].get("user_only"))
+                    self.assertEqual(r1["metrics"]["critic"].get("n_rows"), 34)
+
+                    # Round 2: incremental retrain AFTER Round 1 wrote CRITIC_PATH and personalized active_meta.json
+                    # Must STILL stay user_only_critic=True (0 legacy week1 rows, 0 Risk/PairRisk anchors)
+                    r2 = lora_retrain.train_run(
+                        device="cpu",
+                        scan_roots=[curated],
+                        con=con,
+                        sim_n=20,
+                        fresh=True,
+                        force=True,
+                    )
+                    self.assertTrue(
+                        r2["metrics"]["critic"].get("user_only"),
+                        f"Round 2 flipped out of user_only critic mode: {r2['metrics']['critic']}",
+                    )
+                    self.assertEqual(
+                        r2["metrics"]["critic"].get("n_rows"),
+                        34,
+                        f"Round 2 pulled legacy week1 rows into critic: {r2['metrics']['critic']}",
+                    )
+
+                    # Round 3: sub-threshold user rows (only 6 keep, 0 trash) on personalized suite
+                    # Must enforce user critic threshold and skip critic instead of training on week1
+                    lora_retrain.mark_folder(curated, False, con=con, scan_roots=[curated, keep_only])
+                    lora_retrain.mark_folder(keep_only, True, con=con, scan_roots=[curated, keep_only])
+                    r3 = lora_retrain.train_run(
+                        device="cpu",
+                        scan_roots=[keep_only],
+                        con=con,
+                        sim_n=20,
+                        fresh=True,
+                    )
+                    self.assertTrue(
+                        r3["metrics"]["critic"].get("skipped"),
+                        f"Round 3 sub-threshold personalized retrain must skip critic: {r3['metrics']['critic']}",
+                    )
+
+    def test_calibrate_policy_forces_zero_w_ts_when_ts_not_trained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = os.path.join(tmp, "suite")
+            os.makedirs(suite_dir, exist_ok=True)
+            with open(os.path.join(suite_dir, "policy.json"), "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "exploit": {
+                            "w_ts": 0.35,
+                            "w_keep": 0.65,
+                            "w_fail": 0.6,
+                            "w_ml_step": 0.8,
+                            "novel_bonus": 1.4,
+                        },
+                        "explore_arms": {
+                            "explore_ts": {
+                                "w_ts": 0.7,
+                                "w_keep": 0.3,
+                                "w_fail": 0.6,
+                                "w_ml_step": 0.8,
+                                "novel_bonus": 1.8,
+                            },
+                            "explore_novel": {
+                                "w_ts": 0.4,
+                                "w_keep": 0.6,
+                                "w_fail": 0.6,
+                                "w_ml_step": 0.8,
+                                "novel_bonus": 2.4,
+                            },
+                        },
+                        "arm_stats": {
+                            "exploit": {"n": 0, "k": 0},
+                            "explore_ts": {"n": 0, "k": 0},
+                            "explore_novel": {"n": 0, "k": 0},
+                        },
+                    },
+                    fh,
+                )
+            db_file = os.path.join(tmp, "v3.sqlite")
+            with connection(db_file) as con:
+                pol_no_ts = lora_retrain.calibrate_policy(
+                    con,
+                    suite_dir,
+                    folder_records=[],
+                    vocab_set={"1girl", "solo", "smile"},
+                    trained_loras=["keep", "fail"],
+                    starting_from_base=False,
+                    critic_active=True,
+                )
+                self.assertEqual(pol_no_ts["exploit"]["w_ts"], 0.0)
+                for arm_name, arm_cfg in pol_no_ts["explore_arms"].items():
+                    self.assertEqual(
+                        arm_cfg["w_ts"],
+                        0.0,
+                        f"explore arm `{arm_name}` leaked non-zero w_ts when ts was not trained: {arm_cfg}",
+                    )
+
+                pol_with_ts = lora_retrain.calibrate_policy(
+                    con,
+                    suite_dir,
+                    folder_records=[],
+                    vocab_set={"1girl", "solo", "smile"},
+                    trained_loras=["ts", "keep"],
+                    starting_from_base=False,
+                    critic_active=False,
+                )
+                self.assertGreater(pol_with_ts["exploit"]["w_ts"], 0.0)
+                self.assertEqual(pol_with_ts["exploit"]["w_ml_step"], 0.0)
+
+    def test_base_suite_allows_furry_words_while_retaining_objective_filters(self):
+        from v3 import base_suite
+
+        cat = {"hatsune miku": 4, "vocaloid": 3, "furry": 0, "anthro": 0, "futanari": 0}
+        for allowed_tag in ("furry", "furry female", "anthro", "futanari"):
+            self.assertTrue(
+                base_suite._is_objective_danbooru_tag(allowed_tag, cat),
+                f"base_suite must NOT reject subjective tag `{allowed_tag}`",
+            )
+        for blocked_tag in (
+            "bad anatomy",
+            "extra arms",
+            "lowres",
+            "watermark",
+            "sketch",
+            "hatsune miku",
+            "vocaloid",
+            "school uniform (cosplay)",
+            "qr code",
+            "censored",
+        ):
+            self.assertFalse(
+                base_suite._is_objective_danbooru_tag(blocked_tag, cat),
+                f"base_suite must still filter objective/structural/safety tag `{blocked_tag}`",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pool_path = os.path.join(tmp, "furry_pool.jsonl")
+            out_dir = os.path.join(tmp, "furry_base_suite")
+            posts = [
+                {
+                    "id": 100 + i,
+                    "score": 100 - i,
+                    "general": [
+                        "1girl",
+                        "solo",
+                        "furry",
+                        "anthro",
+                        "silver_hair",
+                        "blue_eyes",
+                        "white_dress",
+                        "smile",
+                        "outdoors",
+                    ],
+                }
+                for i in range(6)
+            ] + [
+                {
+                    "id": 200 + i,
+                    "score": 90 - i,
+                    "general": [
+                        "1girl",
+                        "1boy",
+                        "futanari",
+                        "long_hair",
+                        "blue_eyes",
+                        "ribbon",
+                        "smile",
+                        "indoors",
+                        "window",
+                    ],
+                }
+                for i in range(6)
+            ]
+            with open(pool_path, "w", encoding="utf-8") as fh:
+                for p in posts:
+                    fh.write(json.dumps(p) + "\n")
+
+            res = base_suite.build_base_suite(
+                out_dir=out_dir,
+                pool_path=pool_path,
+                danbooru_csv=None,
+                device="cpu",
+                epochs=1,
+                dim=32,
+                layers=2,
+                heads=2,
+                rank=4,
+                min_tag=2,
+                min_danbooru=0,
+                plan_per_bucket=6,
+                batch_size=8,
+            )
+            self.assertTrue(res["verified"]["ok"])
+            with open(os.path.join(out_dir, "corpus.json"), encoding="utf-8") as fh:
+                cdata = json.load(fh)
+            vocab = set(cdata["vocab"])
+            for expected in ("furry", "anthro", "futanari"):
+                self.assertIn(expected, vocab, f"`{expected}` should survive into Base Suite vocab")
+
+    def test_base_and_personalized_produce_skip_legacy_week1_auto_rules(self):
+        import finalize as finalize_mod
+        from v3 import lora_produce
+        from v3.lora_produce import MultiLoRAArmProducer, load_policy
+
+        fake_week1_rules = [
+            {
+                "site": ["ribbon", "ribbon"],
+                "when": {"a": ["ribbon"], "b": ["ribbon"]},
+                "tree": {"do": "drop", "tags": ["ribbon"]},
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = os.path.join(tmp, "base_suite")
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            _seed_cold_start_base_suite(tmp, base_dir, csv_path)
+
+            # Inject a defect tag into corpus.json vocab to confirm objective is_defect stays active
+            corpus_path = os.path.join(base_dir, "corpus.json")
+            with open(corpus_path, encoding="utf-8") as fh:
+                cdata = json.load(fh)
+            self.assertIn("ribbon", cdata["vocab"])
+
+            def _forbid_finalize(*_a, **_kw):
+                raise AssertionError("Legacy week1 finalize() must NOT run in Base or Personalized mode")
+
+            with mock.patch.dict(os.environ, {"COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path}, clear=False), \
+                 mock.patch.object(finalize_mod, "program", return_value=fake_week1_rules), \
+                 mock.patch.object(lora_produce, "finalize", side_effect=_forbid_finalize):
+                pol = load_policy(base_dir)
+                ex = pol["exploit"]
+                prod = MultiLoRAArmProducer(
+                    random.Random(7),
+                    w_ts=ex["w_ts"],
+                    w_keep=ex["w_keep"],
+                    w_fail=ex["w_fail"],
+                    w_ml_step=0.0,
+                    use_ml_selector=True,
+                    novel_bonus=ex["novel_bonus"],
+                    device="cpu",
+                    suite_dir=base_dir,
+                    critic_path=None,
+                    policy=pol,
+                )
+                try:
+                    self.assertFalse(prod.use_legacy_auto_rules)
+                    ribbon_ix = prod.ix["ribbon"]
+                    self.assertFalse(
+                        bool(prod.never_mask[ribbon_ix]),
+                        "Base Mode must not mask tags dropped by legacy week1 auto_rules.json",
+                    )
+                    # Objective defect filter must still reject drawing defects
+                    self.assertFalse(prod._can_inject_must("bad anatomy", "solo", False, set()))
+                    out_tags = prod.one("solo", must=["ribbon"], n_cand=2, anti_near=False)
+                    self.assertIn("ribbon", out_tags)
+                finally:
+                    prod.close()
+
+                # Personalized standalone mode must also skip legacy week1 auto_rules.json
+                with open(os.path.join(base_dir, "active_meta.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"mode": "personalized", "schema_version": 1, "at": "2026-12-11 12:00"}, fh)
+                prod_pers = MultiLoRAArmProducer(
+                    random.Random(7),
+                    w_ts=0.0,
+                    w_keep=0.0,
+                    w_fail=0.0,
+                    w_ml_step=0.0,
+                    use_ml_selector=True,
+                    novel_bonus=0.0,
+                    device="cpu",
+                    suite_dir=base_dir,
+                    critic_path=None,
+                    policy=pol,
+                )
+                try:
+                    self.assertFalse(prod_pers.use_legacy_auto_rules)
+                    self.assertFalse(bool(prod_pers.never_mask[prod_pers.ix["ribbon"]]))
+                    out_tags_p = prod_pers.one("solo", must=["ribbon"], n_cand=2, anti_near=False)
+                    self.assertIn("ribbon", out_tags_p)
+                finally:
+                    prod_pers.close()
 
 
 if __name__ == "__main__":

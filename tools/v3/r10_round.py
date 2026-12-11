@@ -62,107 +62,57 @@ def scene_tags(text):
 
 class Near:
     """Closeness of a prompt to the user's own lines (r6_argon's corpus without its pretraining lines, or `lines`:
-    (cast, tags) pairs). Uses SciPy sparse CSR matrix dot products for batched queries when available."""
+    (cast, tags) pairs). Uses a pure-NumPy per-cast inverted index (zero SciPy dependency)."""
     def __init__(self, lines=None):
+        import numpy as np
+
         if lines is None:
             with open(os.path.join(DATA, "lm_r6_argon", "corpus.json"), encoding="utf-8") as f:
                 lines = [(L["cast"], L["tags"]) for L in json.load(f)["corpus"] if not L.get("pre")]
         ref = {(c, frozenset(set(T) - CAST_TAGS)) for c, T in lines}
         self.ref = list(ref)
-        self._use_sparse = False
-        try:
-            import numpy as np
-            from scipy import sparse
+        self._np = np
+        self._inv_by_cast = {}
+        self._lens_by_cast = {}
 
-            self._np = np
-            self._sparse = sparse
-            tag_ix = {}
-            by_cast = collections.defaultdict(list)
-            for c, S in self.ref:
-                by_cast[c].append(S)
+        by_cast = collections.defaultdict(list)
+        for c, S in self.ref:
+            by_cast[c].append(S)
+
+        for c, sets in by_cast.items():
+            inv_lists = collections.defaultdict(list)
+            ls = np.empty(len(sets), dtype=np.float32)
+            for i, S in enumerate(sets):
+                ls[i] = len(S)
                 for t in S:
-                    if t not in tag_ix:
-                        tag_ix[t] = len(tag_ix)
-            self._tag_ix = tag_ix
-            self._mats_T = {}
-            self._lens = {}
-            n_tags = len(tag_ix)
-            for c, sets in by_cast.items():
-                rows_i, cols_i = [], []
-                ls = np.empty(len(sets), dtype=np.float32)
-                for i, S in enumerate(sets):
-                    ls[i] = len(S)
-                    for t in S:
-                        rows_i.append(i)
-                        cols_i.append(tag_ix[t])
-                self._mats_T[c] = sparse.csr_matrix(
-                    (np.ones(len(rows_i), dtype=np.float32), (cols_i, rows_i)),
-                    shape=(n_tags, len(sets)),
-                    dtype=np.float32,
-                )
-                self._lens[c] = ls
-            self._use_sparse = True
-        except Exception:
-            self._build_fallback_inv()
-
-    def _build_fallback_inv(self):
-        self.inv = collections.defaultdict(list)
-        for i, (_, S) in enumerate(self.ref):
-            for t in S:
-                self.inv[t].append(i)
-
-    def _call_fallback(self, cast, S):
-        if not hasattr(self, "inv"):
-            self._build_fallback_inv()
-        cnt = collections.Counter(i for t in S for i in self.inv.get(t, ()))
-        best = 0.0
-        for i, k in cnt.most_common(400):
-            c, T = self.ref[i]
-            if c == cast:
-                best = max(best, k / len(S | T))
-        return round(best, 3)
+                    inv_lists[t].append(i)
+            self._inv_by_cast[c] = {t: np.asarray(idxs, dtype=np.int32) for t, idxs in inv_lists.items()}
+            self._lens_by_cast[c] = ls
 
     def max_jaccard_batch(self, cast, tag_sets):
         if not tag_sets:
             return []
-        if not self._use_sparse:
-            return [self._call_fallback(cast, S) for S in tag_sets]
-        if cast not in self._mats_T or self._mats_T[cast].shape[1] == 0:
+        ls = self._lens_by_cast.get(cast)
+        if ls is None or ls.shape[0] == 0:
             return [0.0] * len(tag_sets)
 
         np = self._np
-        M = len(tag_sets)
-        q_r, q_c = [], []
-        ql = np.empty(M, dtype=np.float32)
-        tag_ix = self._tag_ix
+        inv = self._inv_by_cast[cast]
+        out = [0.0] * len(tag_sets)
         for qi, S in enumerate(tag_sets):
-            ql[qi] = len(S)
-            for t in S:
-                idx = tag_ix.get(t)
-                if idx is not None:
-                    q_r.append(qi)
-                    q_c.append(idx)
-        Q = self._sparse.csr_matrix(
-            (np.ones(len(q_r), dtype=np.float32), (q_r, q_c)),
-            shape=(M, len(tag_ix)),
-            dtype=np.float32,
-        )
-        C = (Q @ self._mats_T[cast]).tocsr()
-        indptr, indices, cdata = C.indptr, C.indices, C.data
-        ls = self._lens[cast]
-        out = [0.0] * M
-        for qi in range(M):
-            a, b = indptr[qi], indptr[qi + 1]
-            if a < b:
-                inter = cdata[a:b]
-                denom = np.maximum(ql[qi] + ls[indices[a:b]] - inter, 1.0)
-                out[qi] = round(float((inter / denom).max()), 3)
+            if not S:
+                continue
+            arrays = [inv[t] for t in S if t in inv]
+            if not arrays:
+                continue
+            hits = arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+            uniq, counts = np.unique(hits, return_counts=True)
+            denom = np.maximum(len(S) + ls[uniq] - counts, 1.0)
+            out[qi] = round(float((counts / denom).max()), 3)
         return out
 
     def __call__(self, cast, S):
-        if self._use_sparse:
-            return self.max_jaccard_batch(cast, [S])[0]
-        return self._call_fallback(cast, S)
+        return self.max_jaccard_batch(cast, [S])[0]
 
 
 def producers(state):

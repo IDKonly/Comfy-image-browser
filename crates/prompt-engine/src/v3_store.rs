@@ -22,8 +22,6 @@ use serde_json::{json, Value};
 
 use crate::traits::EngineError;
 
-const DEFAULT_COMFY_OUTPUT: &str = r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output";
-
 const V3_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS prompt (
   id TEXT PRIMARY KEY, text TEXT NOT NULL, n_tags INTEGER NOT NULL
@@ -197,13 +195,27 @@ pub struct RetrainHistoryItem {
 /// Matches `V3RetrainStatus.active_model` in `src/api/v3.ts`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveModelInfo {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loras: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus: Option<String>,
 }
+
+/// Provenance of the resolved Multi-LoRA suite directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuiteSource {
+    UserPersonalized,
+    BundledBase,
+}
+
+pub const DEFAULT_BASE_MODEL_LABEL: &str = "Danbooru Base (Taste-Free)";
 
 /// Matches `V3RetrainStatus` in `src/api/v3.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,6 +243,15 @@ pub struct RollbackResult {
     pub status: String,
     pub restored: String,
     pub backup: String,
+}
+
+/// Returned by [`reset_to_base`] and [`crate::composer::AiComposerService::reset_to_base`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetToBaseResult {
+    pub status: String,
+    pub snapshot: String,
+    pub removed_files: Vec<String>,
 }
 
 /// Job queue count row from `v3.sqlite`.
@@ -292,9 +313,79 @@ pub fn suite_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("lm_lora_suite")
 }
 
-/// Resolve ComfyUI output root (`configured` -> `COMFYVIEW_COMFY_OUTPUT` -> `COMFYVIEW_OUTPUT_DIR` -> default).
+fn is_valid_suite_dir(dir: &Path) -> bool {
+    dir.join("best.pt").is_file() && dir.join("corpus.json").is_file()
+}
+
+/// Resolve the immutable read-only Danbooru `base_suite` directory:
+/// explicit `base_suite_dir` -> `COMFYVIEW_BASE_SUITE_DIR` -> `<exe_dir>/ai-composer/base_suite`
+/// -> `<exe_dir>/base_suite` -> `<app_data_dir>/ai-composer/base_suite` -> `<tools_dir>/v3/base_suite`.
+pub fn resolve_base_suite_dir(
+    base_suite_dir: Option<&Path>,
+    exe_dir_override: Option<&Path>,
+    app_data_dir: Option<&Path>,
+    tools_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = base_suite_dir.filter(|d| is_valid_suite_dir(d)) {
+        return Some(dir.to_path_buf());
+    }
+    if let Some(env_dir) = std::env::var_os("COMFYVIEW_BASE_SUITE_DIR").filter(|p| !p.is_empty()) {
+        let cand = PathBuf::from(env_dir);
+        if is_valid_suite_dir(&cand) {
+            return Some(cand);
+        }
+    }
+    let exe_dir = exe_dir_override
+        .map(Path::to_path_buf)
+        .or_else(crate::ml_bridge::current_exe_dir);
+    if let Some(dir) = exe_dir {
+        for cand in [
+            dir.join("ai-composer").join("base_suite"),
+            dir.join("base_suite"),
+        ] {
+            if is_valid_suite_dir(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    let eff_app_data = app_data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_app_data_dir);
+    let app_base = eff_app_data.join("ai-composer").join("base_suite");
+    if is_valid_suite_dir(&app_base) {
+        return Some(app_base);
+    }
+    let eff_tools = tools_dir.map(Path::to_path_buf).unwrap_or_else(|| {
+        crate::ml_bridge::resolve_tools_dir(None, exe_dir_override, app_data_dir)
+    });
+    let tools_base = eff_tools.join("v3").join("base_suite");
+    if is_valid_suite_dir(&tools_base) {
+        return Some(tools_base);
+    }
+    None
+}
+
+/// Resolve the active Multi-LoRA suite directory:
+/// mutable `<data_dir>/lm_lora_suite` (`best.pt` + `corpus.json`) first, falling back
+/// read-only to `base_suite` when user suite is absent.
+pub fn resolve_active_suite_dir(
+    data_dir: &Path,
+    base_suite_dir: Option<&Path>,
+    exe_dir_override: Option<&Path>,
+    app_data_dir: Option<&Path>,
+    tools_dir: Option<&Path>,
+) -> Option<(PathBuf, SuiteSource)> {
+    let user_suite = suite_dir(data_dir);
+    if is_valid_suite_dir(&user_suite) {
+        return Some((user_suite, SuiteSource::UserPersonalized));
+    }
+    resolve_base_suite_dir(base_suite_dir, exe_dir_override, app_data_dir, tools_dir)
+        .map(|base| (base, SuiteSource::BundledBase))
+}
+
+/// Resolve ComfyUI / training output root (`configured` -> `COMFYVIEW_COMFY_OUTPUT` -> `COMFYVIEW_OUTPUT_DIR` -> empty).
 pub fn comfy_output_dir(configured: Option<&Path>) -> PathBuf {
-    if let Some(p) = configured.filter(|p| !p.as_os_str().is_empty()) {
+    if let Some(p) = configured.filter(|p| !p.to_string_lossy().trim().is_empty()) {
         return p.to_path_buf();
     }
     for key in ["COMFYVIEW_COMFY_OUTPUT", "COMFYVIEW_OUTPUT_DIR"] {
@@ -304,7 +395,7 @@ pub fn comfy_output_dir(configured: Option<&Path>) -> PathBuf {
             }
         }
     }
-    PathBuf::from(DEFAULT_COMFY_OUTPUT)
+    PathBuf::new()
 }
 
 /// Resolve ComfyView library DB (`COMFYVIEW_DB` -> `.image_manager_v3.db` with fallback to `.image_manager_v2.db`).
@@ -474,9 +565,9 @@ struct CorpusVocabOnly {
     vocab: Vec<String>,
 }
 
-/// Load only the `vocab` set from `<data_dir>/lm_lora_suite/corpus.json` if present.
-pub fn load_suite_vocab_set(data_dir: &Path) -> Option<HashSet<String>> {
-    let corpus_path = suite_dir(data_dir).join("corpus.json");
+/// Load only the `vocab` set from `<suite_dir>/corpus.json` if present.
+pub fn load_suite_vocab_set_from_dir(suite_dir: &Path) -> Option<HashSet<String>> {
+    let corpus_path = suite_dir.join("corpus.json");
     let raw = fs::read_to_string(&corpus_path).ok()?;
     let parsed: CorpusVocabOnly = serde_json::from_str(&raw).ok()?;
     if parsed.vocab.is_empty() {
@@ -484,6 +575,11 @@ pub fn load_suite_vocab_set(data_dir: &Path) -> Option<HashSet<String>> {
     } else {
         Some(parsed.vocab.into_iter().collect())
     }
+}
+
+/// Load only the `vocab` set from `<data_dir>/lm_lora_suite/corpus.json` if present.
+pub fn load_suite_vocab_set(data_dir: &Path) -> Option<HashSet<String>> {
+    load_suite_vocab_set_from_dir(&suite_dir(data_dir))
 }
 
 /// Record post-processed or re-rolled prompts into `v3.sqlite`'s `generated_prompt` ledger
@@ -495,10 +591,23 @@ pub fn record_postprocessed_prompts(
     prompts: &[String],
     metas: &[Value],
 ) -> Result<usize, EngineError> {
+    record_postprocessed_prompts_with_suite(data_dir, None, prompts, metas)
+}
+
+/// Variant of [`record_postprocessed_prompts`] that reads `vocab` from an explicit active suite
+/// directory (such as read-only `base_suite`) when `<data_dir>/lm_lora_suite/corpus.json` is absent.
+pub fn record_postprocessed_prompts_with_suite(
+    data_dir: &Path,
+    active_suite_dir: Option<&Path>,
+    prompts: &[String],
+    metas: &[Value],
+) -> Result<usize, EngineError> {
     if prompts.is_empty() {
         return Ok(0);
     }
-    let Some(vocab_set) = load_suite_vocab_set(data_dir) else {
+    let Some(vocab_set) = load_suite_vocab_set(data_dir)
+        .or_else(|| active_suite_dir.and_then(load_suite_vocab_set_from_dir))
+    else {
         return Ok(0);
     };
 
@@ -618,7 +727,14 @@ fn system_time_secs(t: SystemTime) -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-fn count_pngs(folder: &Path) -> (usize, f64) {
+const SUPPORTED_IMAGE_EXTS: &[&str] = &[".png", ".webp", ".jpg", ".jpeg"];
+
+fn is_supported_image_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    SUPPORTED_IMAGE_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn count_images(folder: &Path) -> (usize, f64) {
     let Ok(rd) = fs::read_dir(folder) else {
         return (0, 0.0);
     };
@@ -631,11 +747,11 @@ fn count_pngs(folder: &Path) -> (usize, f64) {
         if !ft.is_file() {
             continue;
         }
-        let is_png = entry
+        let is_img = entry
             .file_name()
             .to_str()
-            .is_some_and(|n| n.to_ascii_lowercase().ends_with(".png"));
-        if !is_png {
+            .is_some_and(is_supported_image_name);
+        if !is_img {
             continue;
         }
         count += 1;
@@ -655,10 +771,18 @@ fn norm_path_str(p: &Path) -> String {
     normalize_path(&p.to_string_lossy())
 }
 
-/// Discover candidate output folders under `output_root` and merge completion marks from `sorted_folder`.
-pub fn discover_folders(
+/// Discover candidate output folders across multiple roots (`training_output_dir` + Authorized Library Folders)
+/// and merge completion marks from `sorted_folder`.
+///
+/// For each root directory, inspects:
+/// 1) The root itself when it directly contains `_Keep` or `_Trash`,
+/// 2) Immediate child subdirectories (excluding `_keep`, `_trash`, `tag screening`, `auto screening`),
+/// 3) `auto screening/{v3auto,v3eval}/*` if present.
+///
+/// Deduplicates case-insensitively by normalized path.
+pub fn discover_folders_multi(
     con: &Connection,
-    output_root: &Path,
+    roots: &[PathBuf],
 ) -> Result<Vec<FolderInfo>, EngineError> {
     let mut marked: HashMap<String, (f64, i64, i64, i64)> = HashMap::new();
     {
@@ -683,8 +807,41 @@ pub fn discover_folders(
     }
 
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();
-    if output_root.is_dir() {
-        if let Ok(rd) = fs::read_dir(output_root) {
+    let mut seen_roots = HashSet::new();
+    for root in roots {
+        if root.as_os_str().is_empty() || !root.is_dir() {
+            continue;
+        }
+        let root_norm = norm_path_str(root);
+        let root_key = root_norm.trim_end_matches('/').to_lowercase();
+        if !seen_roots.insert(root_key) {
+            continue;
+        }
+
+        // Inspect root itself when directly curated with `_Keep` or `_Trash`,
+        // skipping ComfyUI central output roots (`auto screening`/`tag screening`) that only hold a central `_Keep`.
+        let has_keep_dir = root.join("_Keep").is_dir();
+        let has_trash_dir = root.join("_Trash").is_dir();
+        if has_keep_dir || has_trash_dir {
+            let is_comfy_central_root =
+                root.join("auto screening").is_dir() || root.join("tag screening").is_dir();
+            let direct_curated = if is_comfy_central_root {
+                count_images(root).0 > 0 || count_images(&root.join("_Trash")).0 > 0
+            } else {
+                true
+            };
+            if direct_curated {
+                let root_label = root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| root_norm.clone());
+                candidates.push((root_label, root.clone()));
+            }
+        }
+
+        if let Ok(rd) = fs::read_dir(root) {
             for entry in rd.flatten() {
                 if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
@@ -696,7 +853,7 @@ pub fn discover_folders(
             }
         }
         for sub in ["v3auto", "v3eval"] {
-            let parent = output_root.join("auto screening").join(sub);
+            let parent = root.join("auto screening").join(sub);
             if parent.is_dir() {
                 if let Ok(rd) = fs::read_dir(&parent) {
                     for entry in rd.flatten() {
@@ -718,13 +875,13 @@ pub fn discover_folders(
     let mut rows = Vec::new();
     for (label, path) in candidates {
         let np_str = norm_path_str(&path);
-        let np_lower = np_str.to_lowercase();
+        let np_lower = np_str.trim_end_matches('/').to_lowercase();
         if !seen.insert(np_lower.clone()) {
             continue;
         }
-        let (n_root, mt0) = count_pngs(&path);
-        let (n_keep, mt1) = count_pngs(&path.join("_Keep"));
-        let (n_trash, mt2) = count_pngs(&path.join("_Trash"));
+        let (n_root, mt0) = count_images(&path);
+        let (n_keep, mt1) = count_images(&path.join("_Keep"));
+        let (n_trash, mt2) = count_images(&path.join("_Trash"));
         if n_root + n_keep + n_trash == 0 {
             continue;
         }
@@ -754,10 +911,21 @@ pub fn discover_folders(
     Ok(rows)
 }
 
-/// Mark or unmark a sorted folder in `v3.sqlite`'s `sorted_folder` table.
-pub fn mark_sorted_folder(
+/// Discover candidate output folders under `output_root` and merge completion marks from `sorted_folder`.
+pub fn discover_folders(
     con: &Connection,
     output_root: &Path,
+) -> Result<Vec<FolderInfo>, EngineError> {
+    if output_root.as_os_str().is_empty() {
+        return discover_folders_multi(con, &[]);
+    }
+    discover_folders_multi(con, &[output_root.to_path_buf()])
+}
+
+/// Mark or unmark a sorted folder in `v3.sqlite`'s `sorted_folder` table across multiple roots.
+pub fn mark_sorted_folder_multi(
+    con: &Connection,
+    roots: &[PathBuf],
     folder: &Path,
     done: bool,
 ) -> Result<MarkFolderResult, EngineError> {
@@ -768,7 +936,7 @@ pub fn mark_sorted_folder(
         )));
     }
     let target = norm_path_str(folder);
-    let folders = discover_folders(con, output_root)?;
+    let folders = discover_folders_multi(con, roots)?;
     let matched = folders
         .into_iter()
         .find(|f| f.path.eq_ignore_ascii_case(&target));
@@ -776,9 +944,9 @@ pub fn mark_sorted_folder(
         Some(f) => (f.path, f.n_keep, f.n_trash, f.n_root),
         None => (
             target,
-            count_pngs(&folder.join("_Keep")).0,
-            count_pngs(&folder.join("_Trash")).0,
-            count_pngs(folder).0,
+            count_images(&folder.join("_Keep")).0,
+            count_images(&folder.join("_Trash")).0,
+            count_images(folder).0,
         ),
     };
 
@@ -810,6 +978,19 @@ pub fn mark_sorted_folder(
         n_trash,
         n_root,
     })
+}
+
+/// Mark or unmark a sorted folder in `v3.sqlite`'s `sorted_folder` table.
+pub fn mark_sorted_folder(
+    con: &Connection,
+    output_root: &Path,
+    folder: &Path,
+    done: bool,
+) -> Result<MarkFolderResult, EngineError> {
+    if output_root.as_os_str().is_empty() {
+        return mark_sorted_folder_multi(con, &[], folder, done);
+    }
+    mark_sorted_folder_multi(con, &[output_root.to_path_buf()], folder, done)
 }
 
 fn query_prompts_from_v3_db(db: &DB, out: &mut HashMap<String, Vec<String>>) -> Result<(), String> {
@@ -942,6 +1123,104 @@ pub fn read_comfyview_prompts(
     Ok(by_path)
 }
 
+/// Collect cleaned prompt tag lists for curated `.png`/`.webp`/`.jpg`/`.jpeg` images across
+/// all checked `sorted_folder`s (plus central `_Keep` / `tag screening` under `scan_roots` if present),
+/// reading ComfyView's SQLite `v3` DB first and falling back to direct on-disk image metadata extraction
+/// via [`comfy_core::metadata::read_metadata`] for any unindexed image files (zero `requests_*.jsonl`).
+pub fn collect_curated_prompts(
+    con: &Connection,
+    scan_roots: &[PathBuf],
+    comfy_db: Option<&Path>,
+) -> Result<HashMap<String, Vec<String>>, EngineError> {
+    let db_prompts = read_comfyview_prompts(comfy_db, None).unwrap_or_default();
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+
+    let mut scan_dirs: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    {
+        let mut stmt = con
+            .prepare("SELECT path FROM sorted_folder")
+            .map_err(|e| EngineError::Db(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| EngineError::Db(e.to_string()))?;
+        for row in rows.flatten() {
+            let folder = PathBuf::from(row);
+            if !folder.is_dir() {
+                continue;
+            }
+            scan_dirs.push((folder.join("_Keep"), Some(folder.clone())));
+            scan_dirs.push((folder.join("_Trash"), Some(folder.clone())));
+            scan_dirs.push((folder, None));
+        }
+    }
+
+    for root in scan_roots {
+        if root.as_os_str().is_empty() || !root.is_dir() {
+            continue;
+        }
+        let central_keep = root.join("_Keep");
+        if central_keep.is_dir() {
+            scan_dirs.push((central_keep, Some(root.clone())));
+        }
+        let central_ts = root.join("tag screening");
+        if central_ts.is_dir() {
+            scan_dirs.push((central_ts, None));
+        }
+    }
+
+    let mut visited_dirs = HashSet::new();
+    for (dir_path, pre_move_parent) in scan_dirs {
+        if !dir_path.is_dir() {
+            continue;
+        }
+        let dir_key = norm_path_str(&dir_path).to_lowercase();
+        if !visited_dirs.insert(dir_key) {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&dir_path) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let fname = entry.file_name();
+            let Some(fname_str) = fname.to_str() else {
+                continue;
+            };
+            if !is_supported_image_name(fname_str) {
+                continue;
+            }
+            let file_path = entry.path();
+            let key = norm_path_str(&file_path).to_lowercase();
+            if out.contains_key(&key) {
+                continue;
+            }
+            if let Some(tags) = db_prompts.get(&key) {
+                out.insert(key, tags.clone());
+                continue;
+            }
+            if let Some(parent) = &pre_move_parent {
+                let alt_key = norm_path_str(&parent.join(fname_str)).to_lowercase();
+                if let Some(tags) = db_prompts.get(&alt_key) {
+                    out.insert(key, tags.clone());
+                    continue;
+                }
+            }
+            if let Ok(meta) = comfy_core::metadata::read_metadata(&file_path) {
+                if let Some(raw_prompt) = meta.prompt.as_deref() {
+                    let cleaned = clean_raw_prompt(raw_prompt);
+                    if cleaned.len() >= 4 {
+                        out.insert(key, cleaned);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(out)
+}
+
 /// Read active model metadata from `active_meta.json`, falling back to `best.pt` mtime
 /// (never calls `torch.load` or spawns Python).
 pub fn read_active_model(suite_dir: &Path) -> ActiveModelInfo {
@@ -950,8 +1229,16 @@ pub fn read_active_model(suite_dir: &Path) -> ActiveModelInfo {
         if let Ok(raw) = fs::read_to_string(&meta_path) {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 let src = val.get("retrained").unwrap_or(&val);
-                if let Ok(parsed) = serde_json::from_value::<ActiveModelInfo>(src.clone()) {
-                    if parsed.at.is_some() || parsed.loras.is_some() || parsed.corpus.is_some() {
+                if let Ok(mut parsed) = serde_json::from_value::<ActiveModelInfo>(src.clone()) {
+                    if parsed.mode.is_some()
+                        || parsed.label.is_some()
+                        || parsed.at.is_some()
+                        || parsed.loras.is_some()
+                        || parsed.corpus.is_some()
+                    {
+                        if parsed.mode.as_deref() == Some("base") && parsed.label.is_none() {
+                            parsed.label = Some(DEFAULT_BASE_MODEL_LABEL.to_string());
+                        }
                         return parsed;
                     }
                 }
@@ -978,6 +1265,8 @@ pub fn read_active_model(suite_dir: &Path) -> ActiveModelInfo {
         .collect();
 
     ActiveModelInfo {
+        mode: None,
+        label: None,
         at,
         loras: if loras.is_empty() { None } else { Some(loras) },
         corpus: None,
@@ -985,6 +1274,7 @@ pub fn read_active_model(suite_dir: &Path) -> ActiveModelInfo {
 }
 
 /// Load `policy.json` merged over measured defaults (`lora_produce.load_policy`).
+/// Explicit `explore_arms` / `arm_stats` objects (including `{}` in Base Mode) replace defaults.
 pub fn load_policy(suite_dir: &Path) -> Policy {
     let mut base = Policy::default();
     let policy_path = suite_dir.join("policy.json");
@@ -999,28 +1289,31 @@ pub fn load_policy(suite_dir: &Path) -> Policy {
         merge_arm_weights(&mut base.exploit, ex);
     }
     if let Some(arms) = raw.get("explore_arms").and_then(|v| v.as_object()) {
+        let mut parsed_arms = BTreeMap::new();
         for (k, v) in arms {
             if let Some(obj) = v.as_object() {
-                let entry = base
-                    .explore_arms
-                    .entry(k.clone())
-                    .or_insert_with(|| base.exploit.clone());
-                merge_arm_weights(entry, obj);
+                let mut entry = base.exploit.clone();
+                merge_arm_weights(&mut entry, obj);
+                parsed_arms.insert(k.clone(), entry);
             }
         }
+        base.explore_arms = parsed_arms;
     }
     if let Some(stats) = raw.get("arm_stats").and_then(|v| v.as_object()) {
+        let mut parsed_stats = BTreeMap::new();
         for (k, v) in stats {
             if let Some(obj) = v.as_object() {
-                let entry = base.arm_stats.entry(k.clone()).or_default();
+                let mut entry = ArmStat::default();
                 if let Some(n) = obj.get("n").and_then(|x| x.as_u64()) {
                     entry.n = n;
                 }
                 if let Some(kv) = obj.get("k").and_then(|x| x.as_u64()) {
                     entry.k = kv;
                 }
+                parsed_stats.insert(k.clone(), entry);
             }
         }
+        base.arm_stats = parsed_stats;
     }
     base
 }
@@ -1148,28 +1441,74 @@ pub fn get_retrain_status(
     data_dir: &Path,
     output_root: &Path,
 ) -> Result<RetrainStatus, EngineError> {
-    let suite = suite_dir(data_dir);
+    let base_suite = resolve_base_suite_dir(None, None, None, None);
+    get_retrain_status_with_base(data_dir, output_root, base_suite.as_deref())
+}
+
+/// Build [`RetrainStatus`] with an explicit read-only `base_suite_dir` fallback and multiple scan roots.
+///
+/// When `<data_dir>/lm_lora_suite` has no active user suite, `active_model` and `policy` are read
+/// read-only from `base_suite_dir` (reporting `mode = Some("base")` and `label = Some("Danbooru Base (Taste-Free)")`)
+/// while `snapshots`, `folders`, and `history` always read strictly from `<data_dir>`.
+pub fn get_retrain_status_with_roots(
+    data_dir: &Path,
+    scan_roots: &[PathBuf],
+    base_suite_dir: Option<&Path>,
+) -> Result<RetrainStatus, EngineError> {
+    let user_suite = suite_dir(data_dir);
+    let user_has_suite =
+        user_suite.join("best.pt").is_file() || user_suite.join("active_meta.json").is_file();
+
+    let (active_model, policy) = if user_has_suite {
+        (read_active_model(&user_suite), load_policy(&user_suite))
+    } else if let Some(base) = base_suite_dir
+        .filter(|b| b.join("best.pt").is_file() || b.join("active_meta.json").is_file())
+    {
+        let mut active = read_active_model(base);
+        if active.mode.is_none() {
+            active.mode = Some("base".to_string());
+        }
+        if active.mode.as_deref() == Some("base") && active.label.is_none() {
+            active.label = Some(DEFAULT_BASE_MODEL_LABEL.to_string());
+        }
+        (active, load_policy(base))
+    } else {
+        (read_active_model(&user_suite), load_policy(&user_suite))
+    };
+
     let db_path = v3_db_path(data_dir);
     let (folders, history) = if let Some(con) = open_v3_db_readonly(&db_path)? {
         (
-            discover_folders(&con, output_root)?,
+            discover_folders_multi(&con, scan_roots)?,
             list_retrain_history(&con, 8)?,
         )
     } else {
         let con = open_v3_db(&db_path)?;
         (
-            discover_folders(&con, output_root)?,
+            discover_folders_multi(&con, scan_roots)?,
             list_retrain_history(&con, 8)?,
         )
     };
 
     Ok(RetrainStatus {
-        active_model: read_active_model(&suite),
-        snapshots: list_snapshots(&suite),
-        policy: load_policy(&suite),
+        active_model,
+        snapshots: list_snapshots(&user_suite),
+        policy,
         folders,
         history,
     })
+}
+
+/// Build [`RetrainStatus`] with an explicit read-only `base_suite_dir` fallback.
+pub fn get_retrain_status_with_base(
+    data_dir: &Path,
+    output_root: &Path,
+    base_suite_dir: Option<&Path>,
+) -> Result<RetrainStatus, EngineError> {
+    if output_root.as_os_str().is_empty() {
+        return get_retrain_status_with_roots(data_dir, &[], base_suite_dir);
+    }
+    get_retrain_status_with_roots(data_dir, &[output_root.to_path_buf()], base_suite_dir)
 }
 
 fn validate_snapshot_name(snapshot_name: &str) -> Result<(), EngineError> {
@@ -1253,36 +1592,50 @@ where
         )));
     }
 
-    let base_backup = format!(
-        "prev_before_rollback_{}",
-        Local::now().format("%Y%m%d_%H%M%S")
-    );
-    let mut backup_name = base_backup.clone();
-    let mut backup_dir = suite.join(&backup_name);
-    let mut suffix = 1u32;
-    while backup_dir.exists() {
-        backup_name = format!("{base_backup}_{suffix}");
-        backup_dir = suite.join(&backup_name);
-        suffix += 1;
-    }
-    fs::create_dir_all(&backup_dir)?;
+    let has_active_suite = is_valid_suite_dir(&suite);
+    let (backup_name, backup_dir) = if has_active_suite {
+        let base_backup = format!(
+            "prev_before_rollback_{}",
+            Local::now().format("%Y%m%d_%H%M%S")
+        );
+        let mut backup_name = base_backup.clone();
+        let mut backup_dir = suite.join(&backup_name);
+        let mut suffix = 1u32;
+        while backup_dir.exists() {
+            backup_name = format!("{base_backup}_{suffix}");
+            backup_dir = suite.join(&backup_name);
+            suffix += 1;
+        }
+        fs::create_dir_all(&backup_dir)?;
+        (backup_name, Some(backup_dir))
+    } else {
+        (String::new(), None)
+    };
 
-    let mut targets: Vec<(PathBuf, PathBuf, PathBuf)> = SUITE_MANAGED
+    let mut targets: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = SUITE_MANAGED
         .iter()
-        .map(|f| (snap_dir.join(f), suite.join(f), backup_dir.join(f)))
+        .map(|f| {
+            (
+                snap_dir.join(f),
+                suite.join(f),
+                backup_dir.as_ref().map(|b| b.join(f)),
+            )
+        })
         .collect();
     for kb_file in ["failure_ml.pt", "qwen_reranker.pt"] {
         targets.push((
             snap_dir.join(kb_file),
             kb_dir.join(kb_file),
-            backup_dir.join(kb_file),
+            backup_dir.as_ref().map(|b| b.join(kb_file)),
         ));
     }
 
-    // Back up currently active managed files before mutating anything.
+    // Back up currently active managed files before mutating anything (skipped in pure Base Mode).
     for (_, active_dst, bkp_dst) in &targets {
-        if active_dst.exists() {
-            fs::copy(active_dst, bkp_dst)?;
+        if let Some(bkp) = bkp_dst {
+            if active_dst.exists() {
+                fs::copy(active_dst, bkp)?;
+            }
         }
     }
 
@@ -1299,10 +1652,10 @@ where
     })();
 
     if let Err(err) = swap_res {
-        // Restore every managed target from backup using direct fs::rename.
+        // Restore every managed target from backup using direct fs::rename (or clean up if Base Mode).
         for (_, active_dst, bkp_src) in &targets {
-            if bkp_src.exists() {
-                let _ = atomic_copy_replace(bkp_src, active_dst, &mut tmp_files, &mut |s, d| {
+            if let Some(bkp) = bkp_src.as_ref().filter(|p| p.exists()) {
+                let _ = atomic_copy_replace(bkp, active_dst, &mut tmp_files, &mut |s, d| {
                     fs::rename(s, d)
                 });
             } else if active_dst.exists() {
@@ -1328,11 +1681,12 @@ where
         if let Ok(con) = open_v3_db(&db_path) {
             let now = system_time_secs(SystemTime::now());
             let rid = sha1_parts(&["rollback", snapshot_name, &now.to_string()]);
-            let metrics = json!({ "restored": snapshot_name, "backup": backup_name }).to_string();
+            let snap_opt = (!backup_name.is_empty()).then_some(backup_name.as_str());
+            let metrics = json!({ "restored": snapshot_name, "backup": snap_opt }).to_string();
             let _ = con.execute(
                 "INSERT INTO retrain_history(id, created_at, status, metrics_json, snapshot_dir)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![rid, now, "rollback", metrics, backup_name],
+                params![rid, now, "rollback", metrics, snap_opt],
             );
         }
     }
@@ -1341,6 +1695,127 @@ where
         status: "rolled_back".to_string(),
         restored: snapshot_name.to_string(),
         backup: backup_name,
+    })
+}
+
+/// Atomically archive the active personalized user suite and user `kb` checkpoints into a
+/// recoverable `prev_before_reset_<YYYYMMDD_HHMMSS_ffffff>` snapshot under `<data_dir>/lm_lora_suite/`,
+/// remove active user override files so suite resolution reverts immediately to read-only `base_suite`,
+/// and record a `reset_to_base` row in `retrain_history`.
+pub fn reset_to_base(
+    data_dir: &Path,
+    kb_dir: &Path,
+    base_suite_dir: Option<&Path>,
+) -> Result<ResetToBaseResult, EngineError> {
+    let suite = suite_dir(data_dir);
+    if !is_valid_suite_dir(&suite) {
+        return Err(EngineError::InvalidInput(
+            "Already using Danbooru Base Model (no personalized user suite active)".to_string(),
+        ));
+    }
+    if !base_suite_dir.is_some_and(is_valid_suite_dir) {
+        return Err(EngineError::InvalidInput(
+            "Cannot reset to base: Danbooru Base Suite (best.pt + corpus.json) is not available"
+                .to_string(),
+        ));
+    }
+
+    let base_snap = format!(
+        "prev_before_reset_{}",
+        Local::now().format("%Y%m%d_%H%M%S_%6f")
+    );
+    let mut snap_name = base_snap.clone();
+    let mut snap_dir = suite.join(&snap_name);
+    let mut suffix = 1u32;
+    while snap_dir.exists() {
+        snap_name = format!("{base_snap}_{suffix}");
+        snap_dir = suite.join(&snap_name);
+        suffix += 1;
+    }
+
+    let staging_dir = suite.join(format!(".tmp_{snap_name}_{}", std::process::id()));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)?;
+
+    let mut managed_sources: Vec<(&str, PathBuf)> = SUITE_MANAGED
+        .iter()
+        .map(|name| (*name, suite.join(name)))
+        .collect();
+    for kb_file in ["failure_ml.pt", "qwen_reranker.pt"] {
+        managed_sources.push((kb_file, kb_dir.join(kb_file)));
+    }
+
+    let copy_res: Result<(), EngineError> = (|| {
+        for (fname, src) in &managed_sources {
+            if src.is_file() {
+                fs::copy(src, staging_dir.join(fname))?;
+            }
+        }
+        fs::rename(&staging_dir, &snap_dir)?;
+        Ok(())
+    })();
+    if let Err(err) = copy_res {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
+
+    let mut removed_files = Vec::new();
+    let remove_res: Result<(), EngineError> = (|| {
+        for (fname, active_path) in &managed_sources {
+            if active_path.is_file() {
+                fs::remove_file(active_path)?;
+                removed_files.push((*fname).to_string());
+            }
+        }
+        let produce_state = data_dir.join("lora_produce_state.json");
+        if produce_state.is_file() {
+            fs::remove_file(&produce_state)?;
+            removed_files.push("lora_produce_state.json".to_string());
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = remove_res {
+        // Restore active user files from the completed snapshot so no partial state remains.
+        let mut tmp_files = Vec::new();
+        for (fname, active_path) in &managed_sources {
+            let bkp_src = snap_dir.join(fname);
+            if bkp_src.is_file() && !active_path.exists() {
+                let _ = atomic_copy_replace(&bkp_src, active_path, &mut tmp_files, &mut |s, d| {
+                    fs::rename(s, d)
+                });
+            }
+        }
+        for tp in tmp_files {
+            if tp.exists() {
+                let _ = fs::remove_file(tp);
+            }
+        }
+        return Err(err);
+    }
+
+    let db_path = v3_db_path(data_dir);
+    let con = open_v3_db(&db_path)?;
+    let now = system_time_secs(SystemTime::now());
+    let rid = sha1_parts(&["reset_to_base", &snap_name, &format!("{now:.6}")]);
+    let metrics = json!({
+        "backup": snap_name,
+        "restored": "base_suite",
+    })
+    .to_string();
+    con.execute(
+        "INSERT INTO retrain_history(id, created_at, status, metrics_json, snapshot_dir)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![rid, now, "reset_to_base", metrics, snap_name],
+    )
+    .map_err(|e| EngineError::Db(e.to_string()))?;
+
+    Ok(ResetToBaseResult {
+        status: "reset_to_base".to_string(),
+        snapshot: snap_name,
+        removed_files,
     })
 }
 
@@ -1624,5 +2099,541 @@ mod tests {
         assert_eq!(arm, "explore_novel");
         assert_eq!(cast, "solo");
         assert_eq!(char_lock.as_deref(), Some("hatsune miku"));
+    }
+
+    #[test]
+    fn resolve_active_suite_dir_and_retrain_status_fallback_to_readonly_base_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = dir.path().join("v3_data");
+        let exe_dir = dir.path().join("install_exe");
+        let tools_dir = dir.path().join("tools");
+        let output_root = dir.path().join("output");
+
+        let explicit_base = dir.path().join("explicit_base_suite");
+        let exe_ai_base = exe_dir.join("ai-composer").join("base_suite");
+        let exe_base = exe_dir.join("base_suite");
+        let app_ai_base = app_data.join("ai-composer").join("base_suite");
+        let tools_base = tools_dir.join("v3").join("base_suite");
+
+        let seed_base = |p: &Path| {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("best.pt"), b"base_weights").unwrap();
+            fs::write(
+                p.join("corpus.json"),
+                r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+            )
+            .unwrap();
+            fs::write(
+                p.join("policy.json"),
+                r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+            )
+            .unwrap();
+            fs::write(
+                p.join("active_meta.json"),
+                r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+            )
+            .unwrap();
+        };
+
+        for cand in [
+            &explicit_base,
+            &exe_ai_base,
+            &exe_base,
+            &app_ai_base,
+            &tools_base,
+        ] {
+            seed_base(cand);
+        }
+
+        // Fallback precedence when user suite is absent
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                Some(&explicit_base),
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((explicit_base.clone(), SuiteSource::BundledBase))
+        );
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                None,
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((exe_ai_base.clone(), SuiteSource::BundledBase))
+        );
+        fs::remove_dir_all(&exe_ai_base).unwrap();
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                None,
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((exe_base.clone(), SuiteSource::BundledBase))
+        );
+        fs::remove_dir_all(&exe_base).unwrap();
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                None,
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((app_ai_base.clone(), SuiteSource::BundledBase))
+        );
+        fs::remove_dir_all(&app_ai_base).unwrap();
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                None,
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((tools_base.clone(), SuiteSource::BundledBase))
+        );
+
+        // Retrain status reads Base Mode metadata and zeroed policy without mutating base_suite
+        let st =
+            get_retrain_status_with_base(&data_dir, &output_root, Some(&explicit_base)).unwrap();
+        assert_eq!(st.active_model.mode.as_deref(), Some("base"));
+        assert_eq!(
+            st.active_model.label.as_deref(),
+            Some("Danbooru Base (Taste-Free)")
+        );
+        assert_eq!(st.policy.exploit.w_ts, 0.0);
+        assert_eq!(st.policy.exploit.w_keep, 0.0);
+        assert_eq!(st.policy.exploit.w_fail, 0.0);
+        assert_eq!(st.policy.exploit.w_ml_step, 0.0);
+        assert_eq!(st.policy.exploit.novel_bonus, 0.0);
+        assert!(st.policy.explore_arms.is_empty());
+        assert!(st.policy.arm_stats.is_empty());
+        assert!(st.snapshots.is_empty());
+
+        // User suite takes precedence once populated
+        let user_suite = suite_dir(&data_dir);
+        fs::create_dir_all(&user_suite).unwrap();
+        fs::write(user_suite.join("best.pt"), b"user_weights").unwrap();
+        fs::write(user_suite.join("corpus.json"), r#"{"vocab":["1girl"]}"#).unwrap();
+        fs::write(
+            user_suite.join("active_meta.json"),
+            r#"{"mode":"personalized","at":"2026-12-11 10:00","loras":["keep"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_active_suite_dir(
+                &data_dir,
+                Some(&explicit_base),
+                Some(&exe_dir),
+                Some(&app_data),
+                Some(&tools_dir),
+            ),
+            Some((user_suite, SuiteSource::UserPersonalized))
+        );
+        let st_user =
+            get_retrain_status_with_base(&data_dir, &output_root, Some(&explicit_base)).unwrap();
+        assert_eq!(st_user.active_model.mode.as_deref(), Some("personalized"));
+        assert_eq!(st_user.active_model.at.as_deref(), Some("2026-12-11 10:00"));
+    }
+
+    fn test_crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                if crc & 1 != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    fn make_png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + data.len());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc_in = Vec::with_capacity(4 + data.len());
+        crc_in.extend_from_slice(kind);
+        crc_in.extend_from_slice(data);
+        out.extend_from_slice(&test_crc32(&crc_in).to_be_bytes());
+        out
+    }
+
+    fn make_minimal_png_with_text(keyword: &str, value: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        // 1x1 RGB IHDR
+        out.extend_from_slice(&make_png_chunk(
+            b"IHDR",
+            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+        ));
+        let mut text_data = Vec::new();
+        text_data.extend_from_slice(keyword.as_bytes());
+        text_data.push(0);
+        text_data.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(&make_png_chunk(b"tEXt", &text_data));
+        // Minimal zlib stream for 1x1 RGB row [0, 0, 0, 0]
+        let idat_payload = [
+            0x78, 0x01, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x05, 0x00, 0x01,
+        ];
+        out.extend_from_slice(&make_png_chunk(b"IDAT", &idat_payload));
+        out.extend_from_slice(&make_png_chunk(b"IEND", &[]));
+        out
+    }
+
+    #[test]
+    fn comfy_output_dir_never_falls_back_to_hardcoded_author_drive() {
+        let resolved = comfy_output_dir(None);
+        let lower = resolved.to_string_lossy().to_ascii_lowercase();
+        assert!(
+            !lower.contains("comfyui_windows_portable_nvidia"),
+            "comfy_output_dir must never return hardcoded author drive: {lower}"
+        );
+        if std::env::var("COMFYVIEW_COMFY_OUTPUT")
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+            && std::env::var("COMFYVIEW_OUTPUT_DIR")
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+        {
+            assert!(resolved.as_os_str().is_empty());
+        }
+    }
+
+    #[test]
+    fn discover_folders_multi_supports_authorized_roots_direct_curated_root_and_multi_format_images(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let train_root = dir.path().join("training_root");
+        let batch_a = train_root.join("batch_a");
+        fs::create_dir_all(batch_a.join("_Keep")).unwrap();
+        fs::create_dir_all(batch_a.join("_Trash")).unwrap();
+        fs::write(batch_a.join("pass1.png"), b"png").unwrap();
+        fs::write(batch_a.join("_Keep").join("keep1.webp"), b"webp").unwrap();
+        fs::write(batch_a.join("_Trash").join("trash1.jpg"), b"jpg").unwrap();
+        fs::write(batch_a.join("_Trash").join("trash2.JPEG"), b"jpeg").unwrap();
+        fs::write(batch_a.join("_Trash").join("notes.txt"), b"ignore").unwrap();
+
+        // Authorized library folder that directly contains _Keep/_Trash (no child subfolder)
+        let auth_root = dir.path().join("AuthorizedLibrary");
+        fs::create_dir_all(auth_root.join("_Keep")).unwrap();
+        fs::create_dir_all(auth_root.join("_Trash")).unwrap();
+        fs::write(auth_root.join("root_pass.jpeg"), b"jpeg").unwrap();
+        fs::write(auth_root.join("_Keep").join("fav.WebP"), b"webp").unwrap();
+        fs::write(auth_root.join("_Trash").join("bad.PNG"), b"png").unwrap();
+
+        let con = open_v3_db(&dir.path().join("v3.sqlite")).unwrap();
+        let roots = vec![
+            train_root.clone(),
+            auth_root.clone(),
+            // Duplicate with trailing slash / case variation must deduplicate cleanly
+            PathBuf::from(auth_root.to_string_lossy().to_uppercase()),
+        ];
+
+        let folders = discover_folders_multi(&con, &roots).unwrap();
+        assert_eq!(
+            folders.len(),
+            2,
+            "expected batch_a + direct auth_root: {folders:?}"
+        );
+
+        let f_batch = folders
+            .iter()
+            .find(|f| f.label == "batch_a")
+            .expect("batch_a discovered");
+        assert_eq!(f_batch.n_root, 1);
+        assert_eq!(f_batch.n_keep, 1);
+        assert_eq!(f_batch.n_trash, 2);
+
+        let f_auth = folders
+            .iter()
+            .find(|f| f.path.eq_ignore_ascii_case(&norm_path_str(&auth_root)))
+            .expect("direct curated auth_root discovered");
+        assert_eq!(f_auth.n_root, 1);
+        assert_eq!(f_auth.n_keep, 1);
+        assert_eq!(f_auth.n_trash, 1);
+
+        let marked = mark_sorted_folder_multi(&con, &roots, &auth_root, true).unwrap();
+        assert!(marked.done);
+        assert_eq!(marked.n_keep, 1);
+        assert_eq!(marked.n_trash, 1);
+        assert_eq!(marked.n_root, 1);
+    }
+
+    #[test]
+    fn collect_curated_prompts_reads_v3_db_and_falls_back_to_disk_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("curated_root");
+        let batch = root.join("round_1");
+        fs::create_dir_all(batch.join("_Keep")).unwrap();
+        fs::create_dir_all(batch.join("_Trash")).unwrap();
+
+        // 1. Indexed in `.image_manager_v3.db` under pre-move root path, moved to `_Keep`
+        let moved_keep = batch.join("_Keep").join("indexed_moved.webp");
+        fs::write(&moved_keep, b"not-parsed-from-disk").unwrap();
+        let v3_db_file = dir.path().join(".image_manager_v3.db");
+        {
+            let mut db = DB::open(&v3_db_file).unwrap();
+            let pre_move = batch.join("indexed_moved.webp");
+            let info = ImageInfo {
+                path: pre_move.to_string_lossy().into_owned(),
+                name: "indexed_moved.webp".into(),
+                mtime: 100,
+                size: 20,
+            };
+            let meta = ImageMetadata {
+                prompt: Some("1girl, solo, silver_hair, classroom, smile, dress".into()),
+                ..Default::default()
+            };
+            db.insert_image(&info, &meta).unwrap();
+        }
+
+        // 2. Unindexed PNG on disk with A1111 `parameters` chunk in `_Keep`
+        let disk_a1111 = batch.join("_Keep").join("unindexed_a1111.png");
+        fs::write(
+            &disk_a1111,
+            make_minimal_png_with_text(
+                "parameters",
+                "1girl, solo, blue_eyes, outdoors, hat, long_hair\nNegative prompt: lowres\nSteps: 20",
+            ),
+        )
+        .unwrap();
+
+        // 3. Unindexed PNG on disk with ComfyUI JSON `prompt` chunk in `_Trash`
+        let disk_comfy = batch.join("_Trash").join("unindexed_comfy.png");
+        let comfy_json = json!({
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "1girl, solo, dark_room, blur, indoors, frown"}},
+            "3": {"class_type": "KSampler", "inputs": {"positive": ["6", 0]}}
+        })
+        .to_string();
+        fs::write(
+            &disk_comfy,
+            make_minimal_png_with_text("prompt", &comfy_json),
+        )
+        .unwrap();
+
+        let con = open_v3_db(&dir.path().join("v3.sqlite")).unwrap();
+        mark_sorted_folder_multi(&con, std::slice::from_ref(&root), &batch, true).unwrap();
+
+        let prompts = collect_curated_prompts(&con, &[root], Some(&v3_db_file)).unwrap();
+        let k1 = normalize_path(&moved_keep.to_string_lossy()).to_lowercase();
+        let k2 = normalize_path(&disk_a1111.to_string_lossy()).to_lowercase();
+        let k3 = normalize_path(&disk_comfy.to_string_lossy()).to_lowercase();
+
+        assert!(prompts
+            .get(&k1)
+            .unwrap()
+            .contains(&"silver hair".to_string()));
+        assert!(prompts.get(&k2).unwrap().contains(&"blue eyes".to_string()));
+        assert!(prompts.get(&k3).unwrap().contains(&"dark room".to_string()));
+    }
+
+    #[test]
+    fn reset_to_base_archives_suite_and_kb_reverts_to_base_and_rolls_back_without_orphan_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("v3_data");
+        let kb_dir = dir.path().join("kb");
+        let base_suite = dir.path().join("base_suite");
+        let output_root = dir.path().join("output");
+        let user_suite = suite_dir(&data_dir);
+
+        fs::create_dir_all(&base_suite).unwrap();
+        fs::write(base_suite.join("best.pt"), b"base_best").unwrap();
+        fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo"],"corpus":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+
+        // 1. Rejects when already in pure Base Mode (no personalized user suite active).
+        let err_base = reset_to_base(&data_dir, &kb_dir, Some(&base_suite)).unwrap_err();
+        assert!(
+            err_base
+                .to_string()
+                .contains("Already using Danbooru Base Model"),
+            "unexpected error: {err_base}"
+        );
+
+        // Seed active personalized suite + KB checkpoints + produce state + existing snapshot.
+        let existing_snap = user_suite.join("prev_20261101_000000");
+        fs::create_dir_all(&existing_snap).unwrap();
+        fs::write(existing_snap.join("best.pt"), b"older_best").unwrap();
+        fs::write(existing_snap.join("corpus.json"), r#"{"v":0}"#).unwrap();
+        fs::create_dir_all(&kb_dir).unwrap();
+
+        for (name, val) in [
+            ("best.pt", "user_best"),
+            ("corpus.json", r#"{"vocab":["1girl"],"v":2}"#),
+            ("lora_ts.pt", "user_ts"),
+            ("lora_keep.pt", "user_keep"),
+            ("lora_fail.pt", "user_fail"),
+            ("policy.json", r#"{"exploit":{"w_keep":0.7}}"#),
+            (
+                "active_meta.json",
+                r#"{"mode":"personalized","at":"2026-12-11 10:00","loras":["ts","keep","fail"]}"#,
+            ),
+        ] {
+            fs::write(user_suite.join(name), val).unwrap();
+        }
+        fs::write(kb_dir.join("failure_ml.pt"), "user_critic").unwrap();
+        fs::write(kb_dir.join("qwen_reranker.pt"), "user_reranker").unwrap();
+        fs::write(data_dir.join("lora_produce_state.json"), r#"{"recent":[]}"#).unwrap();
+
+        // 2. Rejects when base_suite fallback is missing or incomplete so app never loses its generator.
+        let missing_base = dir.path().join("missing_base");
+        assert!(reset_to_base(&data_dir, &kb_dir, None).is_err());
+        assert!(reset_to_base(&data_dir, &kb_dir, Some(&missing_base)).is_err());
+        assert!(user_suite.join("best.pt").is_file());
+
+        // 3. Atomic reset to base archives all user artifacts and reverts immediately to Base Mode.
+        let res = reset_to_base(&data_dir, &kb_dir, Some(&base_suite)).unwrap();
+        assert_eq!(res.status, "reset_to_base");
+        assert!(
+            res.snapshot.starts_with("prev_before_reset_"),
+            "unexpected snapshot name: {}",
+            res.snapshot
+        );
+        for expected in [
+            "corpus.json",
+            "best.pt",
+            "lora_ts.pt",
+            "lora_keep.pt",
+            "lora_fail.pt",
+            "policy.json",
+            "active_meta.json",
+            "failure_ml.pt",
+            "qwen_reranker.pt",
+            "lora_produce_state.json",
+        ] {
+            assert!(
+                res.removed_files.contains(&expected.to_string()),
+                "missing {expected} in removed_files: {:?}",
+                res.removed_files
+            );
+        }
+
+        // Active user overrides and produce state are gone, existing prev_* intact, backup complete.
+        for name in SUITE_MANAGED {
+            assert!(
+                !user_suite.join(name).exists(),
+                "active suite file should be removed: {name}"
+            );
+        }
+        assert!(!kb_dir.join("failure_ml.pt").exists());
+        assert!(!kb_dir.join("qwen_reranker.pt").exists());
+        assert!(!data_dir.join("lora_produce_state.json").exists());
+        assert!(existing_snap.join("best.pt").is_file());
+
+        let snap_dir = user_suite.join(&res.snapshot);
+        assert!(snap_dir.is_dir());
+        assert_eq!(
+            fs::read_to_string(snap_dir.join("best.pt")).unwrap(),
+            "user_best"
+        );
+        assert_eq!(
+            fs::read_to_string(snap_dir.join("lora_keep.pt")).unwrap(),
+            "user_keep"
+        );
+        assert_eq!(
+            fs::read_to_string(snap_dir.join("failure_ml.pt")).unwrap(),
+            "user_critic"
+        );
+        assert_eq!(
+            fs::read_to_string(snap_dir.join("qwen_reranker.pt")).unwrap(),
+            "user_reranker"
+        );
+
+        // Status immediately reports Base Mode, history records reset_to_base, snapshot is listed.
+        let st_base =
+            get_retrain_status_with_base(&data_dir, &output_root, Some(&base_suite)).unwrap();
+        assert_eq!(st_base.active_model.mode.as_deref(), Some("base"));
+        assert_eq!(
+            st_base.active_model.label.as_deref(),
+            Some("Danbooru Base (Taste-Free)")
+        );
+        assert_eq!(st_base.policy.exploit.w_keep, 0.0);
+        let listed = st_base
+            .snapshots
+            .iter()
+            .find(|s| s.name == res.snapshot)
+            .expect("prev_before_reset_* must appear in snapshots");
+        assert!(listed.has_critic);
+        assert!(listed.has_reranker);
+        assert_eq!(st_base.history[0].status, "reset_to_base");
+        assert_eq!(
+            st_base.history[0].snapshot_dir.as_deref(),
+            Some(res.snapshot.as_str())
+        );
+        assert_eq!(st_base.history[0].metrics["backup"], json!(res.snapshot));
+        assert_eq!(st_base.history[0].metrics["restored"], json!("base_suite"));
+
+        // 4. Rolling back prev_before_reset_* from pure Base Mode skips empty prev_before_rollback_* dir.
+        let rb = rollback_snapshot(&data_dir, &kb_dir, &res.snapshot).unwrap();
+        assert_eq!(rb.status, "rolled_back");
+        assert_eq!(rb.restored, res.snapshot);
+        assert!(
+            rb.backup.is_empty(),
+            "rollback from Base Mode must not create an empty backup dir, got: {}",
+            rb.backup
+        );
+        let orphan_rollbacks: Vec<_> = fs::read_dir(&user_suite)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("prev_before_rollback_")
+            })
+            .collect();
+        assert!(
+            orphan_rollbacks.is_empty(),
+            "unexpected orphan prev_before_rollback_* dirs: {orphan_rollbacks:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(user_suite.join("best.pt")).unwrap(),
+            "user_best"
+        );
+        assert_eq!(
+            fs::read_to_string(kb_dir.join("failure_ml.pt")).unwrap(),
+            "user_critic"
+        );
+        assert_eq!(
+            fs::read_to_string(kb_dir.join("qwen_reranker.pt")).unwrap(),
+            "user_reranker"
+        );
+        let st_restored =
+            get_retrain_status_with_base(&data_dir, &output_root, Some(&base_suite)).unwrap();
+        assert_eq!(
+            st_restored.active_model.mode.as_deref(),
+            Some("personalized")
+        );
+        assert_eq!(
+            st_restored.active_model.at.as_deref(),
+            Some("2026-12-11 10:00")
+        );
     }
 }

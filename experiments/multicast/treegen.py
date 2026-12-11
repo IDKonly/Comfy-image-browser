@@ -88,19 +88,102 @@ def rating(T):
     return "nsfw" if any(explicit(t) for t in T) else "sfw"
 
 
+def _active_v3_data_dir():
+    """Pure-stdlib active mutable v3 data directory (matches v3.store._active_data_dir)."""
+    v3_data = os.environ.get("COMFYVIEW_V3_DATA", "").strip()
+    if v3_data:
+        return v3_data
+    app_data = os.environ.get("COMFYVIEW_APP_DATA_DIR", "").strip()
+    appdata = os.environ.get("APPDATA", "").strip()
+    if app_data:
+        same_as_roaming = bool(
+            appdata
+            and os.path.normcase(os.path.abspath(app_data)) == os.path.normcase(os.path.abspath(appdata))
+            and os.path.basename(os.path.normpath(app_data)).lower() != "com.kill9.comfyview"
+        )
+        if not same_as_roaming:
+            return os.path.join(app_data, "preference-lab", "v3")
+    if appdata:
+        return os.path.join(appdata, "com.kill9.comfyview", "preference-lab", "v3")
+    return os.path.join(tempfile.gettempdir(), "com.kill9.comfyview", "preference-lab", "v3")
+
+
+def _lexicon_overlay_path():
+    return os.path.join(_active_v3_data_dir(), "lexicon_components.json")
+
+
+def _resolve_lexicon_bin():
+    """Pure-stdlib resolver for `comfyview-gpui` `--lexicon` binary without importing autoloop_real/scipy."""
+    exe_gpui = "comfyview-gpui.exe" if os.name == "nt" else "comfyview-gpui"
+    cands = []
+    for env_key in ("COMFYVIEW_LEXICON_BIN", "COMFYVIEW_LAB_BIN"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            cands.append(val)
+
+    # Beside-pack / beside-exe layouts relative to `experiments/multicast` (`HERE`)
+    pack_root = os.path.normpath(os.path.join(HERE, "..", ".."))
+    cands.append(os.path.join(pack_root, exe_gpui))
+    cands.append(os.path.normpath(os.path.join(HERE, "..", "..", "..", exe_gpui)))
+
+    # Beside portable Python runtime (`<exe_dir>/ai-composer/runtime/python.exe` -> `<exe_dir>/comfyview-gpui.exe`)
+    py_dir = os.path.dirname(os.path.abspath(sys.executable)) if sys.executable else ""
+    if py_dir:
+        cands.extend([
+            os.path.join(py_dir, exe_gpui),
+            os.path.normpath(os.path.join(py_dir, "..", exe_gpui)),
+            os.path.normpath(os.path.join(py_dir, "..", "..", exe_gpui)),
+            os.path.normpath(os.path.join(py_dir, "..", "..", "..", exe_gpui)),
+        ])
+
+    td = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if td:
+        cands.extend([
+            os.path.join(td, "release", exe_gpui),
+            os.path.join(td, "debug", exe_gpui),
+        ])
+
+    cands.extend([
+        os.path.join(pack_root, "target", "release", exe_gpui),
+        os.path.join(pack_root, "target", "debug", exe_gpui),
+    ])
+
+    for cand in cands:
+        if cand and os.path.isfile(cand):
+            return cand
+    return ""
+
+
 def components(tags):
-    """The app lexicon's component for each tag (cached beside this file)."""
-    known = json.load(open(COMPONENTS_CACHE, encoding="utf-8")) if os.path.exists(COMPONENTS_CACHE) else {}
+    """The app lexicon's component for each tag: reads bundled `components.json` read-only as seed
+    and persists newly classified entries strictly to `<active_data_dir>/lexicon_components.json`."""
+    known = {}
+    if os.path.isfile(COMPONENTS_CACHE):
+        with open(COMPONENTS_CACHE, encoding="utf-8") as fh:
+            known.update(json.load(fh))
+
+    overlay_path = _lexicon_overlay_path()
+    overlay_known = {}
+    if os.path.isfile(overlay_path):
+        try:
+            with open(overlay_path, encoding="utf-8") as fh:
+                loaded_ov = json.load(fh)
+            if isinstance(loaded_ov, dict):
+                overlay_known.update(loaded_ov)
+                known.update(overlay_known)
+        except (OSError, ValueError):
+            pass
+
     if not known:
-        from autoloop_real import run_dir
-        p = os.path.join(run_dir("week1"), "lexicon.json")
-        if os.path.exists(p):
-            known.update(json.load(open(p, encoding="utf-8")))
+        week1_lex = os.path.normpath(os.path.join(_active_v3_data_dir(), "..", "autoloop", "week1", "lexicon.json"))
+        if os.path.isfile(week1_lex):
+            with open(week1_lex, encoding="utf-8") as fh:
+                known.update(json.load(fh))
+
     todo = [t for t in tags if t not in known]
     if todo:
-        from autoloop_real import _resolve_lab_bin
-        lab_bin = _resolve_lab_bin()
-        if os.path.isfile(lab_bin):
+        lab_bin = _resolve_lexicon_bin()
+        if lab_bin and os.path.isfile(lab_bin):
             with tempfile.TemporaryDirectory() as tmp:
                 src, dst = os.path.join(tmp, "t.txt"), os.path.join(tmp, "l.jsonl")
                 with open(src, "w", encoding="utf-8") as fh:
@@ -108,22 +191,30 @@ def components(tags):
                 subprocess.run([lab_bin, "--lexicon", src, dst], check=True, stdout=subprocess.DEVNULL)
                 with open(dst, encoding="utf-8") as fh:
                     rows = [json.loads(line) for line in fh if line.strip()]
+                new_entries = {}
                 for o in rows:
-                    known[o["tag"]] = o["component"]
+                    new_entries[o["tag"]] = o["component"]
                 if len(rows) == len(todo):
                     for raw_t, o in zip(todo, rows):
-                        known.setdefault(raw_t, o["component"])
-            if os.environ.get("COMFYVIEW_READONLY_CACHE", "").strip() != "1":
-                fd, tmp_cache = tempfile.mkstemp(prefix=".components_", suffix=".json.tmp", dir=HERE)
+                        new_entries.setdefault(raw_t, o["component"])
+                known.update(new_entries)
+                overlay_known.update(new_entries)
+            if new_entries and os.environ.get("COMFYVIEW_READONLY_CACHE", "").strip() != "1":
+                overlay_dir = os.path.dirname(os.path.abspath(overlay_path))
                 try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                        json.dump(known, fh, ensure_ascii=False)
-                    os.replace(tmp_cache, COMPONENTS_CACHE)
-                except OSError:
+                    os.makedirs(overlay_dir, exist_ok=True)
+                    fd, tmp_cache = tempfile.mkstemp(prefix=".lexicon_components_", suffix=".json.tmp", dir=overlay_dir)
                     try:
-                        os.unlink(tmp_cache)
+                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                            json.dump(overlay_known, fh, ensure_ascii=False)
+                        os.replace(tmp_cache, overlay_path)
                     except OSError:
-                        pass
+                        try:
+                            os.unlink(tmp_cache)
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
         else:
             for t in todo:
                 known.setdefault(t, "unclassified")

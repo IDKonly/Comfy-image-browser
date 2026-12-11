@@ -67,7 +67,7 @@ from v3.store import DATA, connection, tags_of  # noqa: E402
 OUTPUT = (
     os.environ.get("COMFYVIEW_COMFY_OUTPUT")
     or os.environ.get("COMFYVIEW_OUTPUT_DIR")
-    or r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output"
+    or ""
 )
 SUITE_DIR = os.path.join(DATA, "lm_lora_suite")
 HOLD_ROUNDS = {"r7", "r8"}

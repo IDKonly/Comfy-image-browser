@@ -25,10 +25,45 @@ _DICT_KEY = None
 def _danbooru_csv_path():
     if DANBOORU_CSV != _DEFAULT_DANBOORU_CSV:
         return DANBOORU_CSV
-    appdata = os.environ.get("APPDATA", "")
-    if not appdata:
-        return ""
-    return os.path.join(appdata, "com.kill9.comfyview", "tags", "danbooru.csv")
+    try:
+        from v3.store import resolve_danbooru_csv_path
+        resolved = resolve_danbooru_csv_path()
+        if resolved:
+            return resolved
+    except Exception:
+        pass
+    app_data = os.environ.get("COMFYVIEW_APP_DATA_DIR", "").strip()
+    appdata = os.environ.get("APPDATA", "").strip()
+    if app_data:
+        same_as_roaming = bool(
+            appdata
+            and os.path.normcase(os.path.abspath(app_data)) == os.path.normcase(os.path.abspath(appdata))
+            and os.path.basename(os.path.normpath(app_data)).lower() != "com.kill9.comfyview"
+        )
+        eff_app = app_data if not same_as_roaming else os.path.join(appdata, "com.kill9.comfyview")
+    elif appdata:
+        eff_app = os.path.join(appdata, "com.kill9.comfyview")
+    else:
+        eff_app = ""
+    cands = []
+    if eff_app:
+        cands.append(os.path.join(eff_app, "tags", "danbooru.csv"))
+    env_csv = os.environ.get("COMFYVIEW_BUNDLED_DANBOORU_CSV", "").strip()
+    if env_csv:
+        cands.append(env_csv)
+    lex_bin = os.environ.get("COMFYVIEW_LEXICON_BIN", "").strip()
+    if lex_bin:
+        exe_dir = os.path.dirname(lex_bin)
+        cands.append(os.path.join(exe_dir, "ai-composer", "tags", "danbooru.csv"))
+        cands.append(os.path.join(exe_dir, "tags", "danbooru.csv"))
+    if eff_app:
+        cands.append(os.path.join(eff_app, "ai-composer", "tags", "danbooru.csv"))
+    tools_dir = os.environ.get("COMFYVIEW_TOOLS_DIR", "").strip() or os.path.normpath(os.path.join(HERE, "..", "..", "tools"))
+    cands.append(os.path.join(tools_dir, "v3", "kb", "danbooru.csv"))
+    for p in cands:
+        if p and os.path.isfile(p):
+            return p
+    return cands[0] if cands else ""
 
 
 def danbooru_dict():

@@ -33,6 +33,7 @@ JSONRPC_INVALID_REQUEST = -32600
 JSONRPC_METHOD_NOT_FOUND = -32601
 JSONRPC_INVALID_PARAMS = -32602
 JSONRPC_INTERNAL_ERROR = -32603
+CUDA_FALLBACK_DEVICE_LABEL = "cpu (CUDA driver fallback)"
 
 
 class InvalidParamsError(ValueError):
@@ -105,39 +106,37 @@ def _mtime_of(path):
         return None
 
 
-def _cuda_stats():
+def _cuda_stats(fallback_reason=None):
+    empty = {
+        "available": False,
+        "device_name": None,
+        "allocated_bytes": 0,
+        "allocated_mb": 0.0,
+        "reserved_bytes": 0,
+        "reserved_mb": 0.0,
+        "max_allocated_bytes": 0,
+    }
+    if fallback_reason is not None:
+        empty["fallback_reason"] = fallback_reason
     torch = sys.modules.get("torch")
     if torch is None:
         try:
             import torch  # noqa: WPS433
         except Exception:
-            return {
-                "available": False,
-                "device_name": None,
-                "allocated_bytes": 0,
-                "allocated_mb": 0.0,
-                "reserved_bytes": 0,
-                "reserved_mb": 0.0,
-                "max_allocated_bytes": 0,
-            }
-    if not torch.cuda.is_available():
-        return {
-            "available": False,
-            "device_name": None,
-            "allocated_bytes": 0,
-            "allocated_mb": 0.0,
-            "reserved_bytes": 0,
-            "reserved_mb": 0.0,
-            "max_allocated_bytes": 0,
-        }
-    alloc = int(torch.cuda.memory_allocated())
-    resv = int(torch.cuda.memory_reserved())
-    max_alloc = int(torch.cuda.max_memory_allocated())
+            return empty
+    try:
+        if not torch.cuda.is_available():
+            return empty
+        alloc = int(torch.cuda.memory_allocated())
+        resv = int(torch.cuda.memory_reserved())
+        max_alloc = int(torch.cuda.max_memory_allocated())
+    except Exception:
+        return empty
     try:
         dev_name = torch.cuda.get_device_name(0)
     except Exception:
         dev_name = None
-    return {
+    out = {
         "available": True,
         "device_name": dev_name,
         "allocated_bytes": alloc,
@@ -146,6 +145,9 @@ def _cuda_stats():
         "reserved_mb": round(resv / (1024.0 * 1024.0), 3),
         "max_allocated_bytes": max_alloc,
     }
+    if fallback_reason is not None:
+        out["fallback_reason"] = fallback_reason
+    return out
 
 
 def _split_csv_tags(val, lower_underscore=True):
@@ -267,6 +269,7 @@ class ModelManager:
         self._qwen_label = None
 
         self._loaded_labels = []
+        self._cuda_fallback_reason = None
         self._stop_event = threading.Event()
         self._watchdog = None
 
@@ -320,13 +323,33 @@ class ModelManager:
         with self._meta_lock:
             busy = self._busy_count > 0
             loaded = list(self._loaded_labels)
+            fallback_reason = self._cuda_fallback_reason
         return {
             "ok": True,
             "busy": busy,
             "idle_unload_secs": self._idle_unload_secs,
             "loaded": loaded,
-            "cuda": _cuda_stats(),
+            "cuda": _cuda_stats(fallback_reason=fallback_reason),
         }
+
+    def _get_cuda_fallback_reason(self):
+        with self._meta_lock:
+            return self._cuda_fallback_reason
+
+    def _set_cuda_fallback_reason(self, reason):
+        with self._meta_lock:
+            self._cuda_fallback_reason = str(reason) if reason else "CUDA error"
+
+    def _handle_cuda_fallback(self, exc, context):
+        reason = str(exc) or type(exc).__name__
+        print(
+            f"! CUDA failed during {context} ({reason}); clearing CUDA state and retrying on cpu",
+            file=sys.stderr,
+            flush=True,
+        )
+        self.unload_vram()
+        self._set_cuda_fallback_reason(reason)
+        return reason
 
     def _begin_busy(self):
         with self._meta_lock:
@@ -383,10 +406,14 @@ class ModelManager:
 
             gc.collect()
             torch = sys.modules.get("torch")
-            if torch is not None and torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                torch.cuda.ipc_collect()
-            after = _cuda_stats()
+            if torch is not None:
+                try:
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                        torch.cuda.ipc_collect()
+                except Exception as exc:
+                    print(f"! error clearing CUDA cache during unload_vram: {exc}", file=sys.stderr, flush=True)
+            after = _cuda_stats(fallback_reason=self._get_cuda_fallback_reason())
             return {"unloaded": True, "before_cuda": before, "after_cuda": after}
 
     def _drop_lora_producer_locked(self):
@@ -482,168 +509,227 @@ class ModelManager:
                     raw_temp = params.get("temp")
                     temp = _coerce_float(raw_temp, "temp", lo=1e-4) if raw_temp is not None else None
                     cards = bool(params.get("cards", False))
-                    device = params.get("device") or "cpu"
-                    if device not in ("auto", "cpu", "cuda"):
-                        raise InvalidParamsError(f"invalid device: {device}")
-                    if device == "auto":
-                        import torch
-                        device = "cuda" if torch.cuda.is_available() else "cpu"
+                    device_req = params.get("device") or "cpu"
+                    if device_req not in ("auto", "cpu", "cuda"):
+                        raise InvalidParamsError(f"invalid device: {device_req}")
                     model_dir = params.get("model_dir")
                     eff_state = None if no_ledger else (params.get("state_path") or BASE_STATE)
-                    key = (
-                        device,
-                        base_algo,
-                        bool(cards),
-                        temp,
-                        model_dir,
-                        eff_state,
-                        _mtime_of(os.path.join(model_dir, "best.pt")) if model_dir else None,
-                    )
-                    if self._base_producer is None or self._base_key != key:
-                        if self._base_producer is not None:
-                            old_bp, self._base_producer, self._base_key, self._base_label = (
-                                self._base_producer, None, None, None
-                            )
-                            self._refresh_labels_locked()
-                            if hasattr(old_bp, "close"):
-                                old_bp.close()
-                        self._base_producer = Producer(
-                            random.Random(rng.getrandbits(64)),
-                            state=eff_state,
-                            cards=cards,
-                            model_dir=model_dir,
-                            temp=temp,
-                            algo=base_algo,
-                            device=device,
+                    eff_must = list(dict.fromkeys(character + must)) if character else must
+
+                    def _exec_legacy(target_dev, device_label):
+                        key = (
+                            target_dev,
+                            base_algo,
+                            bool(cards),
+                            temp,
+                            model_dir,
+                            eff_state,
+                            _mtime_of(os.path.join(model_dir, "best.pt")) if model_dir else None,
                         )
-                        self._base_key = key
-                        self._base_label = f"Producer({device}:{base_algo})"
+                        if self._base_producer is None or self._base_key != key:
+                            if self._base_producer is not None:
+                                old_bp, self._base_producer, self._base_key, self._base_label = (
+                                    self._base_producer, None, None, None
+                                )
+                                self._refresh_labels_locked()
+                                if hasattr(old_bp, "close"):
+                                    old_bp.close()
+                            self._base_producer = Producer(
+                                random.Random(rng.getrandbits(64)),
+                                state=eff_state,
+                                cards=cards,
+                                model_dir=model_dir,
+                                temp=temp,
+                                algo=base_algo,
+                                device=target_dev,
+                            )
+                            self._base_key = key
+                            self._base_label = f"Producer({target_dev}:{base_algo})"
+                            self._refresh_labels_locked()
+
+                        prod = self._base_producer
+                        prod.rng = random.Random(rng.getrandbits(64))
+                        if progress_cb is not None:
+                            progress_cb(0.0, f"DEVICE {device_label}")
+                        lines = []
+                        shorts = []
+                        for k in range(n):
+                            cast = "pair" if rng.random() < pair_share else "solo"
+                            T = prod.one(cast, eff_must, ban, boost)
+                            lines.append(", ".join(T))
+                            shorts.append(list(prod.short))
+                            if not no_ledger and (k + 1) % 25 == 0:
+                                prod.save()
+                            if progress_cb is not None:
+                                progress_cb(round((k + 1) * 100.0 / n, 1), f"{k + 1}/{n}")
+                        if not no_ledger:
+                            prod.save()
+                        return {
+                            "prompts": lines,
+                            "device": str(device_label),
+                            "short": shorts,
+                            "count": len(lines),
+                            "meta": [],
+                        }
+
+                    if device_req == "auto":
+                        prior_fb = self._get_cuda_fallback_reason()
+                        if prior_fb is not None:
+                            return _exec_legacy("cpu", CUDA_FALLBACK_DEVICE_LABEL)
+                        try:
+                            import torch
+                            cand_dev = "cuda" if torch.cuda.is_available() else "cpu"
+                            return _exec_legacy(cand_dev, cand_dev)
+                        except (RuntimeError, AssertionError) as exc:
+                            self._handle_cuda_fallback(exc, "run_lora_produce(base)")
+                            return _exec_legacy("cpu", CUDA_FALLBACK_DEVICE_LABEL)
+                    return _exec_legacy(device_req, device_req)
+
+                from v3.failure_ml import MODEL_PATH as DEFAULT_CRITIC
+                from v3.lora_produce import MultiLoRAArmProducer, is_base_suite, load_policy
+                from v3.store import (
+                    _active_data_dir,
+                    connection,
+                    record_generated_prompts,
+                    resolve_active_suite_dir,
+                    resolve_kb_read_path,
+                )
+
+                explicit_suite = params.get("suite_dir")
+                if explicit_suite:
+                    suite_dir = explicit_suite
+                else:
+                    suite_dir, _ = resolve_active_suite_dir()
+                base_mode = is_base_suite(suite_dir)
+                if base_mode:
+                    critic_path = None
+                    reranker_path_arg = None
+                    qwen_req = "off"
+                else:
+                    critic_path = params.get("critic_path") or resolve_kb_read_path("failure_ml.pt", fallback_path=DEFAULT_CRITIC)
+                    reranker_path_arg = params.get("reranker_path")
+                    if params.get("no_qwen_reranker", False):
+                        qwen_req = "off"
+                    else:
+                        qwen_req = params.get("use_qwen_reranker") or "auto"
+                device_req = params.get("device") or "auto"
+                if device_req not in ("auto", "cpu", "cuda"):
+                    raise InvalidParamsError(f"invalid device: {device_req}")
+                if qwen_req not in ("auto", "on", "off"):
+                    raise InvalidParamsError(f"invalid use_qwen_reranker: {qwen_req}")
+
+                eff_state = (
+                    None
+                    if no_ledger
+                    else (params.get("state_path") or os.path.join(_active_data_dir(), "lora_produce_state.json"))
+                )
+                eff_db_path = os.environ.get("COMFYVIEW_V3_DB") or os.path.join(_active_data_dir(), "v3.sqlite")
+
+                def _exec_lora(resolved_dev, qwen_active, rp, device_label_override=None):
+                    model_mtimes = (
+                        _mtime_of(os.path.join(suite_dir, "best.pt")),
+                        _mtime_of(os.path.join(suite_dir, "corpus.json")),
+                        _mtime_of(os.path.join(suite_dir, "policy.json")),
+                        _mtime_of(os.path.join(suite_dir, "active_meta.json")),
+                        _mtime_of(critic_path),
+                        _mtime_of(rp) if qwen_active else None,
+                    )
+                    key = (resolved_dev, qwen_active, suite_dir, critic_path, rp if qwen_active else None, model_mtimes, eff_state)
+                    if self._lora_producer is None or self._lora_key != key:
+                        self._drop_lora_producer_locked()
+                        pol = load_policy(suite_dir)
+                        ex = pol["exploit"]
+                        self._lora_producer = MultiLoRAArmProducer(
+                            random.Random(rng.getrandbits(64)),
+                            w_ts=ex["w_ts"],
+                            w_keep=ex["w_keep"],
+                            w_fail=ex["w_fail"],
+                            w_ml_step=0.0 if base_mode else ex["w_ml_step"],
+                            use_ml_selector=True,
+                            novel_bonus=ex["novel_bonus"],
+                            device=resolved_dev,
+                            suite_dir=suite_dir,
+                            critic_path=critic_path,
+                            state_path=eff_state,
+                            policy=pol,
+                            reranker_path=rp,
+                            use_qwen_reranker="on" if qwen_active else "off",
+                        )
+                        self._lora_key = key
+                        mode_lbl = f"{self._lora_producer.dev}+qwen3" if self._lora_producer.qwen_reranker is not None else str(self._lora_producer.dev)
+                        self._lora_label = f"MultiLoRAArmProducer({mode_lbl})"
                         self._refresh_labels_locked()
 
-                    prod = self._base_producer
+                    prod = self._lora_producer
                     prod.rng = random.Random(rng.getrandbits(64))
-                    eff_must = list(dict.fromkeys(character + must)) if character else must
+                    if device_label_override is not None:
+                        mode = device_label_override
+                    else:
+                        mode = f"{prod.dev}+qwen3" if getattr(prod, "qwen_reranker", None) is not None else str(getattr(prod, "dev", "cpu"))
                     if progress_cb is not None:
-                        progress_cb(0.0, f"DEVICE {device}")
+                        progress_cb(0.0, f"DEVICE {mode}")
+
+                    casts = ["pair" if rng.random() < pair_share else "solo" for _ in range(n)]
                     lines = []
                     shorts = []
-                    for k in range(n):
-                        cast = "pair" if rng.random() < pair_share else "solo"
-                        T = prod.one(cast, eff_must, ban, boost)
-                        lines.append(", ".join(T))
-                        shorts.append(list(prod.short))
-                        if not no_ledger and (k + 1) % 25 == 0:
-                            prod.save()
+                    metas = []
+                    ledger_entries = []
+                    now = time.time()
+                    batch_iter = prod.produce_batch(
+                        casts,
+                        must=must,
+                        ban=ban,
+                        boost=boost,
+                        character=character,
+                        explore=explore,
+                        anti_near=anti_near,
+                        chunk_size=chunk_size,
+                    )
+                    for k, (T, meta, short) in enumerate(batch_iter):
+                        text = ", ".join(T)
+                        lines.append(text)
+                        shorts.append(list(short))
+                        metas.append(meta)
+                        if not no_ledger:
+                            entry = dict(meta)
+                            entry["text"] = text
+                            entry["cast"] = casts[k]
+                            entry["made"] = now + k * 1e-4
+                            ledger_entries.append(entry)
+                            if (k + 1) % 25 == 0:
+                                prod.save()
                         if progress_cb is not None:
                             progress_cb(round((k + 1) * 100.0 / n, 1), f"{k + 1}/{n}")
                     if not no_ledger:
                         prod.save()
+                        if ledger_entries:
+                            with connection(eff_db_path) as con:
+                                record_generated_prompts(con, ledger_entries)
                     return {
                         "prompts": lines,
-                        "device": str(device),
+                        "device": mode,
                         "short": shorts,
                         "count": len(lines),
-                        "meta": [],
+                        "meta": metas,
                     }
 
-                from v3.failure_ml import MODEL_PATH as DEFAULT_CRITIC
-                from v3.lora_lm import SUITE_DIR as DEFAULT_SUITE
-                from v3.lora_produce import STATE_PATH as DEFAULT_STATE, MultiLoRAArmProducer, load_policy
-                from v3.store import connection, record_generated_prompts, resolve_kb_read_path
-
-                suite_dir = params.get("suite_dir") or DEFAULT_SUITE
-                critic_path = params.get("critic_path") or resolve_kb_read_path("failure_ml.pt", fallback_path=DEFAULT_CRITIC)
-                reranker_path_arg = params.get("reranker_path")
-                device_req = params.get("device") or "auto"
-                if params.get("no_qwen_reranker", False):
-                    qwen_req = "off"
-                else:
-                    qwen_req = params.get("use_qwen_reranker") or "auto"
+                if device_req == "auto":
+                    if self._get_cuda_fallback_reason() is not None:
+                        _, _, rp = self._resolve_lora_mode("cpu", "off", reranker_path_arg)
+                        return _exec_lora("cpu", False, rp, device_label_override=CUDA_FALLBACK_DEVICE_LABEL)
+                    resolved_dev = "cpu"
+                    try:
+                        resolved_dev, qwen_active, rp = self._resolve_lora_mode(device_req, qwen_req, reranker_path_arg)
+                        return _exec_lora(resolved_dev, qwen_active, rp)
+                    except (RuntimeError, AssertionError) as exc:
+                        if resolved_dev != "cuda" and "cuda" not in (str(exc) or "").lower():
+                            raise
+                        self._handle_cuda_fallback(exc, "run_lora_produce")
+                        _, _, rp_cpu = self._resolve_lora_mode("cpu", "off", reranker_path_arg)
+                        return _exec_lora("cpu", False, rp_cpu, device_label_override=CUDA_FALLBACK_DEVICE_LABEL)
 
                 resolved_dev, qwen_active, rp = self._resolve_lora_mode(device_req, qwen_req, reranker_path_arg)
-                eff_state = None if no_ledger else (params.get("state_path") or DEFAULT_STATE)
-                model_mtimes = (
-                    _mtime_of(os.path.join(suite_dir, "best.pt")),
-                    _mtime_of(os.path.join(suite_dir, "corpus.json")),
-                    _mtime_of(os.path.join(suite_dir, "policy.json")),
-                    _mtime_of(critic_path),
-                    _mtime_of(rp) if qwen_active else None,
-                )
-                key = (resolved_dev, qwen_active, suite_dir, critic_path, rp if qwen_active else None, model_mtimes, eff_state)
-                if self._lora_producer is None or self._lora_key != key:
-                    self._drop_lora_producer_locked()
-                    pol = load_policy(suite_dir)
-                    ex = pol["exploit"]
-                    self._lora_producer = MultiLoRAArmProducer(
-                        random.Random(rng.getrandbits(64)),
-                        w_ts=ex["w_ts"],
-                        w_keep=ex["w_keep"],
-                        w_fail=ex["w_fail"],
-                        w_ml_step=ex["w_ml_step"],
-                        use_ml_selector=True,
-                        novel_bonus=ex["novel_bonus"],
-                        device=resolved_dev,
-                        suite_dir=suite_dir,
-                        critic_path=critic_path,
-                        state_path=eff_state,
-                        policy=pol,
-                        reranker_path=rp,
-                        use_qwen_reranker="on" if qwen_active else "off",
-                    )
-                    self._lora_key = key
-                    mode_lbl = f"{self._lora_producer.dev}+qwen3" if self._lora_producer.qwen_reranker is not None else str(self._lora_producer.dev)
-                    self._lora_label = f"MultiLoRAArmProducer({mode_lbl})"
-                    self._refresh_labels_locked()
-
-                prod = self._lora_producer
-                prod.rng = random.Random(rng.getrandbits(64))
-                mode = f"{prod.dev}+qwen3" if getattr(prod, "qwen_reranker", None) is not None else str(getattr(prod, "dev", "cpu"))
-                if progress_cb is not None:
-                    progress_cb(0.0, f"DEVICE {mode}")
-
-                casts = ["pair" if rng.random() < pair_share else "solo" for _ in range(n)]
-                lines = []
-                shorts = []
-                metas = []
-                ledger_entries = []
-                now = time.time()
-                batch_iter = prod.produce_batch(
-                    casts,
-                    must=must,
-                    ban=ban,
-                    boost=boost,
-                    character=character,
-                    explore=explore,
-                    anti_near=anti_near,
-                    chunk_size=chunk_size,
-                )
-                for k, (T, meta, short) in enumerate(batch_iter):
-                    text = ", ".join(T)
-                    lines.append(text)
-                    shorts.append(list(short))
-                    metas.append(meta)
-                    if not no_ledger:
-                        entry = dict(meta)
-                        entry["text"] = text
-                        entry["cast"] = casts[k]
-                        entry["made"] = now + k * 1e-4
-                        ledger_entries.append(entry)
-                        if (k + 1) % 25 == 0:
-                            prod.save()
-                    if progress_cb is not None:
-                        progress_cb(round((k + 1) * 100.0 / n, 1), f"{k + 1}/{n}")
-                if not no_ledger:
-                    prod.save()
-                    if ledger_entries:
-                        with connection() as con:
-                            record_generated_prompts(con, ledger_entries)
-                return {
-                    "prompts": lines,
-                    "device": mode,
-                    "short": shorts,
-                    "count": len(lines),
-                    "meta": metas,
-                }
+                return _exec_lora(resolved_dev, qwen_active, rp)
         finally:
             self._end_busy()
 
@@ -651,35 +737,41 @@ class ModelManager:
         from v3 import lora_retrain
 
         action = params.get("action")
-        if action not in ("folders", "mark", "scan", "train", "rollback"):
+        if action not in ("folders", "mark", "scan", "train", "rollback", "reset_to_base"):
             raise InvalidParamsError(f"invalid lora_retrain action: {action}")
 
         self._begin_busy()
         try:
             with self._lock:
                 if action == "folders":
-                    return lora_retrain.folders_data()
+                    return lora_retrain.folders_data(scan_roots=params.get("scan_roots"))
                 if action == "mark":
                     folder = params.get("folder")
                     if not folder or "done" not in params:
                         raise InvalidParamsError("`mark` requires `folder` and `done`")
-                    return lora_retrain.mark_folder(folder, bool(params["done"]))
+                    return lora_retrain.mark_folder(
+                        folder,
+                        bool(params["done"]),
+                        scan_roots=params.get("scan_roots"),
+                    )
                 if action == "scan":
                     return lora_retrain.scan_data(
-                        export=bool(params.get("export", False)),
                         no_near_copies=bool(params.get("no_near_copies", False)),
+                        scan_roots=params.get("scan_roots"),
+                        comfy_db=params.get("comfy_db"),
+                        extra_prompts=params.get("extra_prompts"),
                     )
                 if action == "rollback":
                     snapshot = params.get("snapshot")
                     if not snapshot:
                         raise InvalidParamsError("`rollback` requires `snapshot`")
-                    from v3.lora_lm import SUITE_DIR
+                    self.unload_vram()
                     from v3.store import connection
                     default_critic, default_reranker = lora_retrain._default_kb_paths()
-                    suite_dir = params.get("suite_dir") or SUITE_DIR
+                    suite_dir = params.get("suite_dir") or lora_retrain._active_user_suite_dir()
                     critic_path = params.get("critic_path") or default_critic
                     reranker_path = params.get("reranker_path") or default_reranker
-                    with connection() as con:
+                    with connection(lora_retrain._active_v3_db_path()) as con:
                         try:
                             res = lora_retrain.rollback_snapshot(
                                 snapshot,
@@ -690,7 +782,25 @@ class ModelManager:
                             )
                         except ValueError as exc:
                             raise InvalidParamsError(str(exc)) from exc
+                    return res
+                if action == "reset_to_base":
                     self.unload_vram()
+                    from v3.store import connection
+                    default_critic, default_reranker = lora_retrain._default_kb_paths()
+                    suite_dir = params.get("suite_dir") or lora_retrain._active_user_suite_dir()
+                    critic_path = params.get("critic_path") or default_critic
+                    reranker_path = params.get("reranker_path") or default_reranker
+                    with connection(lora_retrain._active_v3_db_path()) as con:
+                        try:
+                            res = lora_retrain.reset_to_base(
+                                suite_dir=suite_dir,
+                                critic_path=critic_path,
+                                reranker_path=reranker_path,
+                                base_suite_dir=params.get("base_suite_dir"),
+                                con=con,
+                            )
+                        except ValueError as exc:
+                            raise InvalidParamsError(str(exc)) from exc
                     return res
 
                 # action == "train"
@@ -701,18 +811,59 @@ class ModelManager:
                 if only is not None and only not in tuple(lora_retrain.TASKS):
                     raise InvalidParamsError(f"invalid only: {only!r}")
                 self.unload_vram()
+                train_kwargs = dict(
+                    no_near_copies=bool(params.get("no_near_copies", False)),
+                    fresh=bool(params.get("fresh", False)),
+                    only=only,
+                    skip_dpo=bool(params.get("skip_dpo", False)),
+                    force=bool(params.get("force", False)),
+                    json_progress=False,
+                    progress_cb=progress_cb,
+                    scan_roots=params.get("scan_roots"),
+                    comfy_db=params.get("comfy_db"),
+                    extra_prompts=params.get("extra_prompts"),
+                    suite_dir=params.get("suite_dir"),
+                )
+                for int_key in (
+                    "sim_n",
+                    "min_split_rows",
+                    "min_dpo_pairs",
+                    "min_critic_keep",
+                    "min_critic_trash",
+                    "min_critic_total",
+                ):
+                    if params.get(int_key) is not None:
+                        train_kwargs[int_key] = _coerce_int(params.get(int_key), int_key, min_val=1)
                 try:
-                    return lora_retrain.train_run(
-                        device=device,
-                        export=bool(params.get("export", False)),
-                        no_near_copies=bool(params.get("no_near_copies", False)),
-                        fresh=bool(params.get("fresh", False)),
-                        only=only,
-                        skip_dpo=bool(params.get("skip_dpo", False)),
-                        force=bool(params.get("force", False)),
-                        json_progress=False,
-                        progress_cb=progress_cb,
-                    )
+                    if device == "auto":
+                        prior_fb = self._get_cuda_fallback_reason()
+                        if prior_fb is not None:
+                            if progress_cb is not None:
+                                progress_cb(0.0, f"DEVICE {CUDA_FALLBACK_DEVICE_LABEL}")
+                            res = lora_retrain.train_run(device="cpu", **train_kwargs)
+                            if isinstance(res, dict):
+                                res["device"] = CUDA_FALLBACK_DEVICE_LABEL
+                                if isinstance(res.get("metrics"), dict):
+                                    res["metrics"]["device"] = CUDA_FALLBACK_DEVICE_LABEL
+                            return res
+                        try:
+                            res = lora_retrain.train_run(device="auto", **train_kwargs)
+                            if isinstance(res, dict) and res.get("cuda_fallback_reason"):
+                                self._set_cuda_fallback_reason(res["cuda_fallback_reason"])
+                            return res
+                        except (RuntimeError, AssertionError) as exc:
+                            self._handle_cuda_fallback(exc, "run_lora_retrain")
+                            if progress_cb is not None:
+                                progress_cb(0.0, f"DEVICE {CUDA_FALLBACK_DEVICE_LABEL}")
+                            res = lora_retrain.train_run(device="cpu", **train_kwargs)
+                            if isinstance(res, dict):
+                                res["device"] = CUDA_FALLBACK_DEVICE_LABEL
+                                if isinstance(res.get("metrics"), dict):
+                                    res["metrics"]["device"] = CUDA_FALLBACK_DEVICE_LABEL
+                            return res
+                    return lora_retrain.train_run(device=device, **train_kwargs)
+                except ValueError as exc:
+                    raise InvalidParamsError(str(exc)) from exc
                 finally:
                     self.unload_vram()
         finally:
@@ -894,39 +1045,63 @@ class ModelManager:
         if algo not in ("base", "r8"):
             raise InvalidParamsError(f"invalid gen algo: {algo}")
         model_dir = params.get("model_dir")
-        device = params.get("device") or ("cuda" if torch.cuda.is_available() else "cpu")
-        if device not in ("cpu", "cuda"):
-            raise InvalidParamsError(f"invalid device: {device!r}")
+        device_req = params.get("device") or "auto"
+        if device_req not in ("auto", "cpu", "cuda"):
+            raise InvalidParamsError(f"invalid device: {device_req!r}")
 
         self._begin_busy()
         try:
             with self._lock:
                 from v3.lm import OUT as DEFAULT_LM_DIR
                 eff_dir = model_dir or DEFAULT_LM_DIR
-                key = (device, eff_dir, _mtime_of(os.path.join(eff_dir, "best.pt")))
-                if self._gen is None or self._gen_key != key:
-                    if self._gen is not None:
-                        old_gn, self._gen, self._gen_key, self._gen_label = (
-                            self._gen, None, None, None
-                        )
-                        self._refresh_labels_locked()
-                        if hasattr(old_gn, "close"):
-                            old_gn.close()
-                    self._gen = Gen(random.Random(seed), device=device, model_dir=model_dir)
-                    self._gen_key = key
-                    self._gen_label = f"Gen({self._gen.dev})"
-                    self._refresh_labels_locked()
 
-                g = self._gen
-                g.rng = random.Random(seed)
-                g.set_algo(algo)
-                prompts = []
-                plans = []
-                for _ in range(n):
-                    T = g.one(cast)
-                    prompts.append(", ".join(T))
-                    plans.append(dict(g.last.get("plan") or {}))
-                return {"prompts": prompts, "plans": plans, "device": str(g.dev), "algo": algo}
+                def _exec_gen(target_dev, device_label_override=None):
+                    key = (target_dev, eff_dir, _mtime_of(os.path.join(eff_dir, "best.pt")))
+                    if self._gen is None or self._gen_key != key:
+                        if self._gen is not None:
+                            old_gn, self._gen, self._gen_key, self._gen_label = (
+                                self._gen, None, None, None
+                            )
+                            self._refresh_labels_locked()
+                            if hasattr(old_gn, "close"):
+                                old_gn.close()
+                        self._gen = Gen(random.Random(seed), device=target_dev, model_dir=model_dir)
+                        self._gen_key = key
+                        self._gen_label = f"Gen({self._gen.dev})"
+                        self._refresh_labels_locked()
+
+                    g = self._gen
+                    g.rng = random.Random(seed)
+                    g.set_algo(algo)
+                    prompts = []
+                    plans = []
+                    for _ in range(n):
+                        T = g.one(cast)
+                        prompts.append(", ".join(T))
+                        plans.append(dict(g.last.get("plan") or {}))
+                    return {
+                        "prompts": prompts,
+                        "plans": plans,
+                        "device": device_label_override or str(g.dev),
+                        "algo": algo,
+                    }
+
+                if device_req == "auto":
+                    if self._get_cuda_fallback_reason() is not None:
+                        return _exec_gen("cpu", device_label_override=CUDA_FALLBACK_DEVICE_LABEL)
+                    cand_dev = "cpu"
+                    try:
+                        cand_dev = "cuda" if torch.cuda.is_available() else "cpu"
+                        return _exec_gen(cand_dev)
+                    except (RuntimeError, AssertionError) as exc:
+                        if cand_dev != "cuda" and "cuda" not in (str(exc) or "").lower():
+                            raise
+                        self._handle_cuda_fallback(exc, "run_gen")
+                        return _exec_gen("cpu", device_label_override=CUDA_FALLBACK_DEVICE_LABEL)
+
+                if device_req == "cuda" and not torch.cuda.is_available():
+                    raise RuntimeError("CUDA requested, but PyTorch CUDA is unavailable")
+                return _exec_gen(device_req)
         finally:
             self._end_busy()
 
@@ -935,7 +1110,7 @@ _NATIVE_PREIMPORTED = False
 
 
 def _preimport_native_libs():
-    """Import heavy native extensions (torch/scipy/sklearn/safetensors) and v3 submodules
+    """Import heavy native extensions (numpy/torch/safetensors/tokenizers) and v3 submodules
     on the main thread before ThreadPoolExecutor executes ML tasks so Windows DllMain /
     OpenBLAS / Python import locks never deadlock inside a background worker thread."""
     global _NATIVE_PREIMPORTED
@@ -945,11 +1120,6 @@ def _preimport_native_libs():
     for mod in (
         "numpy",
         "torch",
-        "scipy.linalg",
-        "scipy.sparse",
-        "scipy.special",
-        "sklearn.linear_model",
-        "sklearn.metrics",
         "safetensors",
         "safetensors.torch",
         "tokenizers",

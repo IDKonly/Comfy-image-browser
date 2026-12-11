@@ -1560,26 +1560,19 @@ async fn bench_ai_composer_gpui(
     let baseline_py = count_ml_worker_python_processes();
 
     let ml_cfg = MlWorkerConfig {
-        python: None,
-        tools_dir: None,
         idle_unload: Some(Duration::from_secs_f64(5.0)),
         request_timeout: Duration::from_secs(600),
-        custom_args: None,
+        ..Default::default()
     };
     let ml_client = Arc::new(MlWorkerClient::new(ml_cfg));
 
     let composer_cfg = ComposerConfig {
         app_data_dir: temp_app_data.to_path_buf(),
-        data_dir: None, // read-only %APPDATA%\com.kill9.comfyview\preference-lab\v3\lm_lora_suite
-        kb_dir: None,
-        tools_dir: None,
-        python_override: None,
-        comfy_output_dir: None,
         idle_unload_secs: Some(5.0),
-        default_template_dir: None,
         unload_ml_vram_before_comfy: true,
         query_gpu_in_monitor: true,
         ml_request_timeout: Some(Duration::from_secs(600)),
+        ..Default::default()
     };
     let service = Arc::new(AiComposerService::with_ml_client(
         composer_cfg.clone(),

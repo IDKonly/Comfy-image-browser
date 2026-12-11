@@ -21,8 +21,12 @@ use serde_json::{json, Value};
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
+use crate::bootstrap::{
+    inspect_environment, BootstrapInstallResult, BootstrapInstaller, ComposerEnvironmentStatus,
+    InstallTarget, RuntimeTier,
+};
 use crate::comfy_http::{self, ComfySendOptions, ComfySendResult, ComfyStatus};
-use crate::ml_bridge::{tools_dir as default_tools_dir, MlWorkerClient, MlWorkerConfig};
+use crate::ml_bridge::{resolve_tools_dir, MlWorkerClient, MlWorkerConfig};
 use crate::post_process::{post_process_prompts, ComposerPostProcessOptions};
 use crate::recombine::boilerplate::Boilerplate;
 use crate::recombine::conflicts::{self, Edit, ResolveOptions};
@@ -33,6 +37,7 @@ use crate::recombine::solo;
 use crate::tagdict::{self, normalize_tag, TagDict};
 use crate::traits::{EngineError, NoopProgress, ProgressSink};
 use crate::v3_monitor::{self, MonitorSnapshot};
+pub use crate::v3_store::ResetToBaseResult;
 use crate::v3_store::{self, MarkFolderResult, RetrainStatus};
 use crate::workshop::filter::{effective_exact_bans, effective_partial_bans};
 use crate::workshop::types::WildcardFilter;
@@ -74,9 +79,15 @@ pub struct ComposerConfig {
     /// Optional Python executable or virtualenv directory override.
     #[serde(default)]
     pub python_override: Option<String>,
-    /// Optional ComfyUI output root directory.
+    /// Optional ComfyUI / training output root directory.
     #[serde(default)]
     pub comfy_output_dir: Option<PathBuf>,
+    /// Registered ComfyView Authorized Library Folders automatically included in retraining scan discovery.
+    #[serde(default)]
+    pub authorized_folders: Vec<PathBuf>,
+    /// Optional explicit ComfyView SQLite library DB path (overrides `<app_data_dir>/.image_manager_v3.db`).
+    #[serde(default)]
+    pub comfyview_db_path: Option<PathBuf>,
     /// Idle seconds before ML worker automatically unloads GPU VRAM (`None` = 120s, `<= 0` disables).
     #[serde(default)]
     pub idle_unload_secs: Option<f64>,
@@ -92,6 +103,27 @@ pub struct ComposerConfig {
     /// Request timeout for ML worker RPC calls (`None` uses 600s).
     #[serde(default)]
     pub ml_request_timeout: Option<Duration>,
+    /// Optional executable directory override (for deterministic beside-exe path resolution in tests).
+    #[serde(default)]
+    pub exe_dir_override: Option<PathBuf>,
+    /// Optional explicit read-only Danbooru Base Suite directory.
+    #[serde(default)]
+    pub base_suite_dir: Option<PathBuf>,
+    /// Optional explicit read-only bundled `danbooru.csv` fallback path.
+    #[serde(default)]
+    pub bundled_danbooru_csv: Option<PathBuf>,
+    /// Optional GitHub Releases asset base URL override (defaults to `v<CARGO_PKG_VERSION>`).
+    #[serde(default)]
+    pub release_base_url: Option<String>,
+    /// Optional local JSON manifest path override (for loopback HTTP / offline tests).
+    #[serde(default)]
+    pub bootstrap_manifest_path: Option<PathBuf>,
+    /// Optional NVIDIA GPU detection override (for deterministic CUDA/CPU tier recommendation).
+    #[serde(default)]
+    pub nvidia_gpu_override: Option<bool>,
+    /// Disable local dev workspace Python/tools fallback (also honors `COMFYVIEW_DISABLE_DEV_FALLBACK=1`).
+    #[serde(default)]
+    pub disable_dev_fallback: bool,
 }
 
 fn default_true() -> bool {
@@ -107,11 +139,20 @@ impl Default for ComposerConfig {
             tools_dir: None,
             python_override: None,
             comfy_output_dir: None,
+            authorized_folders: Vec::new(),
+            comfyview_db_path: None,
             idle_unload_secs: Some(120.0),
             default_template_dir: None,
             unload_ml_vram_before_comfy: true,
             query_gpu_in_monitor: true,
             ml_request_timeout: None,
+            exe_dir_override: None,
+            base_suite_dir: None,
+            bundled_danbooru_csv: None,
+            release_base_url: None,
+            bootstrap_manifest_path: None,
+            nvidia_gpu_override: None,
+            disable_dev_fallback: false,
         }
     }
 }
@@ -419,6 +460,7 @@ pub fn screen_prompt_tags_with_dict(
 pub struct AiComposerService {
     config: ComposerConfig,
     ml_client: OnceCell<Arc<MlWorkerClient>>,
+    injected_ml_client: bool,
     http_client: reqwest::Client,
 }
 
@@ -433,6 +475,7 @@ impl AiComposerService {
         Self {
             config,
             ml_client: OnceCell::new(),
+            injected_ml_client: false,
             http_client,
         }
     }
@@ -448,8 +491,48 @@ impl AiComposerService {
         Self {
             config,
             ml_client: cell,
+            injected_ml_client: true,
             http_client,
         }
+    }
+
+    /// Returns `true` when constructed via [`Self::with_ml_client`] (pre-injected test/mock worker).
+    pub fn has_injected_ml_client(&self) -> bool {
+        self.injected_ml_client
+    }
+
+    /// Inspect local AI Composer runtime & base pack environment with ZERO network calls and ZERO Python spawns.
+    pub fn environment_status(&self) -> ComposerEnvironmentStatus {
+        inspect_environment(&self.config)
+    }
+
+    /// Download, SHA-256 verify, extract, health-check, and atomically install required AI Composer
+    /// packs from GitHub Releases (or configured `release_base_url`).
+    pub async fn bootstrap_from_release(
+        &self,
+        tier: RuntimeTier,
+        target: InstallTarget,
+        progress: Option<&dyn ProgressSink>,
+        cancel: CancellationToken,
+    ) -> Result<BootstrapInstallResult, EngineError> {
+        let installer = BootstrapInstaller::with_default_http(self.config.clone());
+        installer
+            .install_from_release(tier, target, progress, cancel)
+            .await
+    }
+
+    /// SHA-256 verify, extract, health-check, and atomically install locally transferred offline `.zip` packs.
+    pub async fn import_offline_packs(
+        &self,
+        zip_paths: Vec<PathBuf>,
+        target: InstallTarget,
+        progress: Option<&dyn ProgressSink>,
+        cancel: CancellationToken,
+    ) -> Result<BootstrapInstallResult, EngineError> {
+        let installer = BootstrapInstaller::with_default_http(self.config.clone());
+        installer
+            .import_offline_packs(&zip_paths, target, progress, cancel)
+            .await
     }
 
     /// Access service configuration.
@@ -470,20 +553,56 @@ impl AiComposerService {
             .unwrap_or_else(|| v3_store::v3_data_dir(Some(&self.config.app_data_dir)))
     }
 
-    /// Resolve effective ComfyUI output root directory.
+    /// Resolve effective ComfyUI / training output root directory (empty if unconfigured).
     pub fn resolved_output_dir(&self) -> PathBuf {
         v3_store::comfy_output_dir(self.config.comfy_output_dir.as_deref())
     }
 
-    /// Resolve effective `tools/` directory.
-    pub fn resolved_tools_dir(&self) -> PathBuf {
-        self.config
-            .tools_dir
-            .clone()
-            .unwrap_or_else(default_tools_dir)
+    /// Resolve deduplicated candidate scan roots (`training_output_dir` + `authorized_folders`).
+    pub fn resolved_scan_roots(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push_root = |p: PathBuf| {
+            let trimmed = p.to_string_lossy().trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            let key = comfy_core::normalize_path(&trimmed)
+                .trim_end_matches('/')
+                .to_lowercase();
+            if !key.is_empty() && seen.insert(key) {
+                out.push(PathBuf::from(trimmed));
+            }
+        };
+        let output_dir = self.resolved_output_dir();
+        if !output_dir.as_os_str().is_empty() {
+            push_root(output_dir);
+        }
+        for folder in &self.config.authorized_folders {
+            push_root(folder.clone());
+        }
+        out
     }
 
-    /// Resolve effective KB directory (`failure_ml.pt`, `qwen_reranker.pt`).
+    /// Resolve ComfyView SQLite library DB path (`.image_manager_v3.db` with fallback to `.image_manager_v2.db`).
+    pub fn resolved_comfyview_db_path(&self) -> PathBuf {
+        self.config
+            .comfyview_db_path
+            .clone()
+            .unwrap_or_else(|| v3_store::comfyview_db_path(Some(&self.config.app_data_dir)))
+    }
+
+    /// Resolve effective `tools/` directory.
+    pub fn resolved_tools_dir(&self) -> PathBuf {
+        resolve_tools_dir(
+            self.config.tools_dir.as_deref(),
+            self.config.exe_dir_override.as_deref(),
+            Some(&self.config.app_data_dir),
+        )
+    }
+
+    /// Resolve effective mutable KB directory (`failure_ml.pt`, `qwen_reranker.pt`).
+    /// Always routes mutable KB writes to `<data_dir>/kb` under `%APPDATA%` unless overridden.
     pub fn resolved_kb_dir(&self) -> PathBuf {
         if let Some(dir) = &self.config.kb_dir {
             return dir.clone();
@@ -491,11 +610,32 @@ impl AiComposerService {
         if let Some(env_kb) = std::env::var_os("COMFYVIEW_V3_KB").filter(|p| !p.is_empty()) {
             return PathBuf::from(env_kb);
         }
-        let data_kb = self.resolved_data_dir().join("kb");
-        if self.config.data_dir.is_some() || data_kb.is_dir() {
-            return data_kb;
-        }
-        self.resolved_tools_dir().join("v3").join("kb")
+        self.resolved_data_dir().join("kb")
+    }
+
+    /// Resolve read-only Danbooru `base_suite` fallback directory if present.
+    pub fn resolved_base_suite_dir(&self) -> Option<PathBuf> {
+        let tools = self.resolved_tools_dir();
+        v3_store::resolve_base_suite_dir(
+            self.config.base_suite_dir.as_deref(),
+            self.config.exe_dir_override.as_deref(),
+            Some(&self.config.app_data_dir),
+            Some(&tools),
+        )
+    }
+
+    /// Resolve active Multi-LoRA suite directory: user `<data_dir>/lm_lora_suite` first,
+    /// falling back read-only to `base_suite`.
+    pub fn resolved_active_suite(&self) -> Option<(PathBuf, v3_store::SuiteSource)> {
+        let data_dir = self.resolved_data_dir();
+        let tools = self.resolved_tools_dir();
+        v3_store::resolve_active_suite_dir(
+            &data_dir,
+            self.config.base_suite_dir.as_deref(),
+            self.config.exe_dir_override.as_deref(),
+            Some(&self.config.app_data_dir),
+            Some(&tools),
+        )
     }
 
     fn build_ml_config(&self) -> MlWorkerConfig {
@@ -508,6 +648,11 @@ impl AiComposerService {
         MlWorkerConfig {
             python: self.config.python_override.clone(),
             tools_dir: self.config.tools_dir.clone(),
+            app_data_dir: Some(self.config.app_data_dir.clone()),
+            data_dir: Some(self.resolved_data_dir()),
+            exe_dir_override: self.config.exe_dir_override.clone(),
+            base_suite_dir: self.resolved_base_suite_dir(),
+            bundled_danbooru_csv: self.config.bundled_danbooru_csv.clone(),
             idle_unload,
             request_timeout: self
                 .config
@@ -536,13 +681,16 @@ impl AiComposerService {
         resolve_effective_bans(workshop, explicit_ban)
     }
 
-    /// Pure-Rust non-ML prompt tag screening using `recombine` SSOT + `app_data_dir` dictionary (if installed).
+    /// Pure-Rust non-ML prompt tag screening using `recombine` SSOT + `app_data_dir` dictionary (or bundled read-only fallback).
     pub fn screen_prompt_tags(
         &self,
         tags: &[String],
         workshop: Option<&WildcardFilter>,
     ) -> PromptScreenResult {
-        let dict = tagdict::load(&self.config.app_data_dir);
+        let dict = tagdict::load_with_fallback(
+            &self.config.app_data_dir,
+            self.config.bundled_danbooru_csv.as_deref(),
+        );
         screen_prompt_tags_with_dict(tags, workshop, dict.as_deref())
     }
 
@@ -568,15 +716,44 @@ impl AiComposerService {
         params.insert("ban".into(), json!(effective_bans));
         params.insert("boost".into(), json!(req.boost));
 
-        if self.config.data_dir.is_some() {
-            let data_dir = self.resolved_data_dir();
-            params.insert("suite_dir".into(), json!(v3_store::suite_dir(&data_dir)));
-            params.insert("state_path".into(), json!(v3_store::v3_db_path(&data_dir)));
-        }
-        if self.config.kb_dir.is_some() || self.config.data_dir.is_some() {
-            let kb = self.resolved_kb_dir();
-            params.insert("critic_path".into(), json!(kb.join("failure_ml.pt")));
-            params.insert("reranker_path".into(), json!(kb.join("qwen_reranker.pt")));
+        let data_dir = self.resolved_data_dir();
+        params.insert(
+            "state_path".into(),
+            json!(data_dir.join("lora_produce_state.json")),
+        );
+
+        let active_suite = self.resolved_active_suite();
+        match active_suite {
+            Some((suite_path, v3_store::SuiteSource::UserPersonalized)) => {
+                params.insert("suite_dir".into(), json!(suite_path));
+                let kb = self.resolved_kb_dir();
+                let critic_file = kb.join("failure_ml.pt");
+                if critic_file.is_file() {
+                    params.insert("critic_path".into(), json!(critic_file));
+                }
+                let reranker_file = kb.join("qwen_reranker.pt");
+                if reranker_file.is_file() {
+                    params.insert("reranker_path".into(), json!(reranker_file));
+                }
+            }
+            Some((suite_path, v3_store::SuiteSource::BundledBase)) => {
+                // Taste-Free Base Mode: read-only base_suite, NEVER point at author critic/reranker.
+                params.insert("suite_dir".into(), json!(suite_path));
+            }
+            None => {
+                if self.config.data_dir.is_some() {
+                    params.insert("suite_dir".into(), json!(v3_store::suite_dir(&data_dir)));
+                }
+                let kb = self.resolved_kb_dir();
+                let critic_file = kb.join("failure_ml.pt");
+                if critic_file.is_file() {
+                    params.insert("critic_path".into(), json!(critic_file));
+                }
+                let reranker_file = kb.join("qwen_reranker.pt");
+                if reranker_file.is_file() {
+                    params.insert("reranker_path".into(), json!(reranker_file));
+                }
+            }
         }
         if let Some(dev) = req
             .device
@@ -662,8 +839,14 @@ impl AiComposerService {
         metas: Vec<Value>,
     ) -> Result<usize, EngineError> {
         let data_dir = self.resolved_data_dir();
+        let active_suite = self.resolved_active_suite().map(|(p, _)| p);
         tokio::task::spawn_blocking(move || {
-            v3_store::record_postprocessed_prompts(&data_dir, &prompts, &metas)
+            v3_store::record_postprocessed_prompts_with_suite(
+                &data_dir,
+                active_suite.as_deref(),
+                &prompts,
+                &metas,
+            )
         })
         .await
         .map_err(|e| EngineError::Metadata(format!("record_postprocessed_prompts failed: {e}")))?
@@ -672,10 +855,13 @@ impl AiComposerService {
     /// Read active model metadata, snapshots, policy, sorted folders, and history in pure Rust (zero Python).
     pub async fn retrain_status(&self) -> Result<RetrainStatus, EngineError> {
         let data_dir = self.resolved_data_dir();
-        let output_dir = self.resolved_output_dir();
-        tokio::task::spawn_blocking(move || v3_store::get_retrain_status(&data_dir, &output_dir))
-            .await
-            .map_err(|e| EngineError::Metadata(format!("retrain_status task failed: {e}")))?
+        let scan_roots = self.resolved_scan_roots();
+        let base_suite = self.resolved_base_suite_dir();
+        tokio::task::spawn_blocking(move || {
+            v3_store::get_retrain_status_with_roots(&data_dir, &scan_roots, base_suite.as_deref())
+        })
+        .await
+        .map_err(|e| EngineError::Metadata(format!("retrain_status task failed: {e}")))?
     }
 
     /// Mark or unmark a sorted folder as done in `v3.sqlite` in pure Rust (zero Python).
@@ -692,11 +878,11 @@ impl AiComposerService {
         }
         let folder_buf = PathBuf::from(trimmed);
         let data_dir = self.resolved_data_dir();
-        let output_dir = self.resolved_output_dir();
+        let scan_roots = self.resolved_scan_roots();
         tokio::task::spawn_blocking(move || {
             let db_path = v3_store::v3_db_path(&data_dir);
             let con = v3_store::open_v3_db(&db_path)?;
-            v3_store::mark_sorted_folder(&con, &output_dir, &folder_buf, done)
+            v3_store::mark_sorted_folder_multi(&con, &scan_roots, &folder_buf, done)
         })
         .await
         .map_err(|e| EngineError::Metadata(format!("mark_sorted_folder task failed: {e}")))?
@@ -719,12 +905,37 @@ impl AiComposerService {
                 )));
             }
         };
+        let data_dir = self.resolved_data_dir();
+        let scan_roots = self.resolved_scan_roots();
+        let comfy_db = self.resolved_comfyview_db_path();
+        let scan_roots_for_collect = scan_roots.clone();
+        let comfy_db_for_collect = comfy_db.clone();
+        let extra_prompts = tokio::task::spawn_blocking(move || {
+            let db_path = v3_store::v3_db_path(&data_dir);
+            let con = v3_store::open_v3_db(&db_path)?;
+            v3_store::collect_curated_prompts(
+                &con,
+                &scan_roots_for_collect,
+                Some(&comfy_db_for_collect),
+            )
+        })
+        .await
+        .map_err(|e| EngineError::Metadata(format!("collect_curated_prompts failed: {e}")))??;
+
+        let scan_roots_str: Vec<String> = scan_roots
+            .iter()
+            .map(|p| comfy_core::normalize_path(&p.to_string_lossy()))
+            .collect();
+
         let client = self.ml_client().await;
         client
             .lora_retrain(
                 json!({
                     "action": "train",
                     "device": dev,
+                    "scan_roots": scan_roots_str,
+                    "comfy_db": comfy_core::normalize_path(&comfy_db.to_string_lossy()),
+                    "extra_prompts": extra_prompts,
                 }),
                 progress,
                 &cancel,
@@ -781,6 +992,27 @@ impl AiComposerService {
         })
         .await
         .map_err(|e| EngineError::Metadata(format!("retrain_rollback task failed: {e}")))?
+    }
+
+    /// Orchestrate VRAM-safe atomic reset back to the read-only Danbooru Base Model:
+    /// 1) If the resident ML worker is active, send `unload_vram` BEFORE touching any files on disk.
+    /// 2) Archive the active user suite and user `kb` checkpoints into a recoverable
+    ///    `prev_before_reset_*` snapshot via `v3_store::reset_to_base`, remove active overrides so
+    ///    suite resolution reverts immediately to `base_suite`, and record `reset_to_base` history.
+    pub async fn reset_to_base(&self) -> Result<ResetToBaseResult, EngineError> {
+        if let Some(client) = self.existing_ml_client() {
+            client.unload_vram().await?;
+        }
+
+        let data_dir = self.resolved_data_dir();
+        let kb_dir = self.resolved_kb_dir();
+        let base_suite_dir = self.resolved_base_suite_dir();
+
+        tokio::task::spawn_blocking(move || {
+            v3_store::reset_to_base(&data_dir, &kb_dir, base_suite_dir.as_deref())
+        })
+        .await
+        .map_err(|e| EngineError::Metadata(format!("reset_to_base task failed: {e}")))?
     }
 
     /// Query ComfyUI reachability, queue depth, and default template readiness in pure Rust (zero Python).
@@ -1135,11 +1367,15 @@ mod tests {
             tools_dir: None,
             python_override: Some(r"Z:\nonexistent\python.exe".into()),
             comfy_output_dir: Some(out_dir),
+            authorized_folders: Vec::new(),
+            comfyview_db_path: None,
             idle_unload_secs: None,
             default_template_dir: Some(tpl_dir),
             unload_ml_vram_before_comfy: true,
             query_gpu_in_monitor: false,
             ml_request_timeout: None,
+            exe_dir_override: None,
+            ..Default::default()
         });
 
         let st = service.retrain_status().await.unwrap();
@@ -1240,7 +1476,6 @@ for line in sys.stdin:
 
         let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(10),
             custom_args: Some(vec![
@@ -1250,6 +1485,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script,
             ]),
+            ..Default::default()
         }));
 
         let service = AiComposerService::with_ml_client(
@@ -1260,11 +1496,15 @@ for line in sys.stdin:
                 tools_dir: None,
                 python_override: None,
                 comfy_output_dir: None,
+                authorized_folders: Vec::new(),
+                comfyview_db_path: None,
                 idle_unload_secs: None,
                 default_template_dir: None,
                 unload_ml_vram_before_comfy: true,
                 query_gpu_in_monitor: false,
                 ml_request_timeout: None,
+                exe_dir_override: None,
+                ..Default::default()
             },
             Arc::clone(&ml_client),
         );
@@ -1432,7 +1672,6 @@ for line in sys.stdin:
 
         let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(10),
             custom_args: Some(vec![
@@ -1442,6 +1681,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script,
             ]),
+            ..Default::default()
         }));
 
         let service = AiComposerService::with_ml_client(
@@ -1522,7 +1762,6 @@ for line in sys.stdin:
 
         let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(15),
             custom_args: Some(vec![
@@ -1532,6 +1771,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script,
             ]),
+            ..Default::default()
         }));
         let service = AiComposerService::with_ml_client(
             ComposerConfig {
@@ -1589,6 +1829,500 @@ for line in sys.stdin:
             .unwrap();
         assert_eq!(vh, expected_vh);
         assert_eq!(arm, "explore_ts");
+
+        let _ = service.shutdown_ml().await;
+    }
+
+    #[test]
+    fn composer_routes_kb_and_ml_config_to_app_data_and_exe_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("appdata");
+        let exe_dir = dir.path().join("install");
+        let exe_tools = exe_dir.join("ai-composer").join("tools");
+        fs::create_dir_all(exe_tools.join("v3")).unwrap();
+        fs::write(exe_tools.join("v3").join("ml_worker.py"), b"# stub").unwrap();
+
+        let svc = AiComposerService::new(ComposerConfig {
+            app_data_dir: app_data.clone(),
+            exe_dir_override: Some(exe_dir.clone()),
+            ..Default::default()
+        });
+
+        let ml_cfg = svc.build_ml_config();
+        assert_eq!(ml_cfg.app_data_dir.as_deref(), Some(app_data.as_path()));
+        assert_eq!(
+            ml_cfg.data_dir.as_deref(),
+            Some(svc.resolved_data_dir().as_path())
+        );
+        assert_eq!(ml_cfg.exe_dir_override.as_deref(), Some(exe_dir.as_path()));
+
+        if std::env::var_os("COMFYVIEW_V3_KB").is_none() {
+            assert_eq!(svc.resolved_kb_dir(), svc.resolved_data_dir().join("kb"));
+        }
+        if std::env::var_os("COMFYVIEW_TOOLS_DIR").is_none() {
+            assert_eq!(svc.resolved_tools_dir(), exe_tools);
+        }
+    }
+
+    #[tokio::test]
+    async fn produce_and_retrain_status_use_readonly_base_suite_and_appdata_state_without_author_critic(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = dir.path().join("v3_data");
+        let base_suite = dir.path().join("base_suite_ro");
+        let bundled_csv = dir.path().join("bundled_danbooru.csv");
+        let captured_params = dir.path().join("captured_params.jsonl");
+
+        fs::create_dir_all(&base_suite).unwrap();
+        fs::write(base_suite.join("best.pt"), b"base").unwrap();
+        fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+        fs::write(
+            &bundled_csv,
+            "1girl,0,6000000,\nyuuka_(blue_archive),4,20000,\nblue_archive,3,300000,\n",
+        )
+        .unwrap();
+
+        let script = format!(
+            r#"
+import json, pathlib, sys
+cap = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "lora_produce":
+        with cap.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(req.get("params", {{}})) + "\n")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"prompts": ["1girl, solo, smile"], "device": "cpu", "short": [[]], "count": 1, "meta": []}}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#,
+            captured_params.display()
+        );
+
+        let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            idle_unload: None,
+            request_timeout: Duration::from_secs(15),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                script,
+            ]),
+            ..Default::default()
+        }));
+
+        let service = AiComposerService::with_ml_client(
+            ComposerConfig {
+                app_data_dir: app_data.clone(),
+                data_dir: Some(data_dir.clone()),
+                base_suite_dir: Some(base_suite.clone()),
+                bundled_danbooru_csv: Some(bundled_csv.clone()),
+                query_gpu_in_monitor: false,
+                ..Default::default()
+            },
+            Arc::clone(&ml_client),
+        );
+
+        // 1. Retrain status reports Taste-Free Base Mode
+        let st = service.retrain_status().await.unwrap();
+        assert_eq!(st.active_model.mode.as_deref(), Some("base"));
+        assert_eq!(
+            st.active_model.label.as_deref(),
+            Some("Danbooru Base (Taste-Free)")
+        );
+        assert_eq!(st.policy.exploit.w_keep, 0.0);
+        assert!(st.policy.explore_arms.is_empty());
+
+        // 2. Screening uses bundled_danbooru_csv read-only fallback
+        let screened = service.screen_prompt_tags(&["yuuka \\(blue archive\\)".into()], None);
+        assert!(screened
+            .named_tags
+            .contains(&"yuuka (blue archive)".to_string()));
+
+        // 3. Base Mode produce routes suite_dir to base_suite, state_path to <data_dir>/lora_produce_state.json,
+        //    and omits critic_path / reranker_path.
+        service
+            .produce(
+                ProduceRequest {
+                    count: 1,
+                    ..Default::default()
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        // 4. Once user suite + user critic exist under data_dir, produce switches to user suite + user critic.
+        let user_suite = v3_store::suite_dir(&data_dir);
+        let user_kb = data_dir.join("kb");
+        fs::create_dir_all(&user_suite).unwrap();
+        fs::create_dir_all(&user_kb).unwrap();
+        fs::write(user_suite.join("best.pt"), b"user").unwrap();
+        fs::write(user_suite.join("corpus.json"), r#"{"vocab":["1girl"]}"#).unwrap();
+        fs::write(user_kb.join("failure_ml.pt"), b"user_critic").unwrap();
+
+        service
+            .produce(
+                ProduceRequest {
+                    count: 1,
+                    ..Default::default()
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let _ = service.shutdown_ml().await;
+
+        let calls: Vec<Value> = fs::read_to_string(&captured_params)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(calls.len(), 2);
+
+        // First call: Base Mode
+        assert_eq!(
+            PathBuf::from(calls[0]["suite_dir"].as_str().unwrap()),
+            base_suite
+        );
+        assert_eq!(
+            PathBuf::from(calls[0]["state_path"].as_str().unwrap()),
+            data_dir.join("lora_produce_state.json")
+        );
+        assert!(calls[0].get("critic_path").is_none());
+        assert!(calls[0].get("reranker_path").is_none());
+
+        // Second call: User Personalized Mode
+        assert_eq!(
+            PathBuf::from(calls[1]["suite_dir"].as_str().unwrap()),
+            user_suite
+        );
+        assert_eq!(
+            PathBuf::from(calls[1]["state_path"].as_str().unwrap()),
+            data_dir.join("lora_produce_state.json")
+        );
+        assert_eq!(
+            PathBuf::from(calls[1]["critic_path"].as_str().unwrap()),
+            user_kb.join("failure_ml.pt")
+        );
+        assert!(calls[1].get("reranker_path").is_none());
+    }
+
+    #[tokio::test]
+    async fn retrain_status_and_retrain_run_discover_authorized_folders_and_forward_curated_prompts(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = dir.path().join("v3_data");
+        let train_root = dir.path().join("training_root");
+        let auth_dir = dir.path().join("authorized_lib");
+        let batch_dir = train_root.join("curated_batch");
+        fs::create_dir_all(batch_dir.join("_Keep")).unwrap();
+        fs::create_dir_all(auth_dir.join("_Keep")).unwrap();
+
+        let keep_img = auth_dir.join("_Keep").join("fav_img.webp");
+        fs::write(&keep_img, b"webp-placeholder").unwrap();
+        fs::write(batch_dir.join("_Keep").join("b1.jpg"), b"jpg-placeholder").unwrap();
+
+        // Populate `.image_manager_v3.db` with the prompt for `fav_img.webp`
+        let comfy_db = app_data.join(comfy_core::db::DB_FILE_NAME);
+        fs::create_dir_all(&app_data).unwrap();
+        {
+            let mut db = comfy_core::db::DB::open(&comfy_db).unwrap();
+            let info = comfy_core::types::ImageInfo {
+                path: keep_img.to_string_lossy().into_owned(),
+                name: "fav_img.webp".into(),
+                mtime: 100,
+                size: 16,
+            };
+            let meta = comfy_core::types::ImageMetadata {
+                prompt: Some("1girl, solo, silver_hair, blue_eyes, smile, dress".into()),
+                ..Default::default()
+            };
+            db.insert_image(&info, &meta).unwrap();
+        }
+
+        let captured = dir.path().join("retrain_params.json");
+        let script = format!(
+            r#"
+import json, pathlib, sys
+cap = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "lora_retrain":
+        cap.write_text(json.dumps(req.get("params", {{}})), encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"status": "promoted", "reasons": [], "metrics": {{}}}}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#,
+            captured.display()
+        );
+
+        let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            idle_unload: None,
+            request_timeout: Duration::from_secs(15),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                script,
+            ]),
+            ..Default::default()
+        }));
+
+        let service = AiComposerService::with_ml_client(
+            ComposerConfig {
+                app_data_dir: app_data,
+                data_dir: Some(data_dir),
+                comfy_output_dir: Some(train_root),
+                authorized_folders: vec![auth_dir.clone()],
+                comfyview_db_path: Some(comfy_db.clone()),
+                query_gpu_in_monitor: false,
+                ..Default::default()
+            },
+            Arc::clone(&ml_client),
+        );
+
+        let st = service.retrain_status().await.unwrap();
+        assert_eq!(
+            st.folders.len(),
+            2,
+            "expected both training_root child and authorized_dir: {:?}",
+            st.folders
+        );
+
+        let auth_str = auth_dir.to_string_lossy().into_owned();
+        let marked = service.mark_sorted_folder(&auth_str, true).await.unwrap();
+        assert!(marked.done);
+        assert_eq!(marked.n_keep, 1);
+
+        let res = service
+            .retrain_run("cpu", None, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(res["status"], json!("promoted"));
+
+        let _ = service.shutdown_ml().await;
+
+        let params: Value = serde_json::from_str(&fs::read_to_string(&captured).unwrap()).unwrap();
+        let scan_roots = params["scan_roots"].as_array().expect("scan_roots passed");
+        assert_eq!(scan_roots.len(), 2);
+        assert_eq!(
+            PathBuf::from(params["comfy_db"].as_str().unwrap()),
+            comfy_db
+        );
+        let extra = params["extra_prompts"]
+            .as_object()
+            .expect("extra_prompts passed");
+        let keep_key = comfy_core::normalize_path(&keep_img.to_string_lossy()).to_lowercase();
+        let tags = extra
+            .get(&keep_key)
+            .expect("curated prompt extracted from v3 DB");
+        assert!(tags.as_array().unwrap().iter().any(|t| t == "silver hair"));
+    }
+
+    #[tokio::test]
+    async fn reset_to_base_unloads_vram_strictly_before_file_deletion_reverts_to_base_and_supports_rollback(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = dir.path().join("v3_data");
+        let kb_dir = dir.path().join("kb");
+        let base_suite = dir.path().join("base_suite");
+        let suite = v3_store::suite_dir(&data_dir);
+        let events_log = dir.path().join("reset_events.log");
+
+        fs::create_dir_all(&base_suite).unwrap();
+        fs::write(base_suite.join("best.pt"), "base_best").unwrap();
+        fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo"],"corpus":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+
+        fs::create_dir_all(&suite).unwrap();
+        fs::create_dir_all(&kb_dir).unwrap();
+        for (name, val) in [
+            ("best.pt", "user_best"),
+            ("corpus.json", r#"{"vocab":["1girl"],"v":2}"#),
+            ("lora_keep.pt", "user_keep"),
+            ("lora_fail.pt", "user_fail"),
+            ("policy.json", r#"{"exploit":{"w_keep":0.7,"w_fail":0.6}}"#),
+            (
+                "active_meta.json",
+                r#"{"mode":"personalized","schema_version":1,"at":"2026-12-11 11:00","loras":["keep","fail"]}"#,
+            ),
+        ] {
+            fs::write(suite.join(name), val).unwrap();
+        }
+        fs::write(kb_dir.join("failure_ml.pt"), "user_critic").unwrap();
+        fs::write(kb_dir.join("qwen_reranker.pt"), "user_reranker").unwrap();
+        fs::write(data_dir.join("lora_produce_state.json"), r#"{"recent":[]}"#).unwrap();
+
+        // Mock Python JSON-RPC worker verifying `unload_vram` fires STRICTLY BEFORE best.pt or critic is deleted.
+        let script = format!(
+            r#"
+import json, pathlib, sys
+log_path = pathlib.Path(r"{}")
+best_path = pathlib.Path(r"{}")
+critic_path = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "lora_produce":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"prompts": ["1girl, solo"], "device": "cpu", "short": [[]], "count": 1, "meta": []}}}}), flush=True)
+    elif m == "unload_vram":
+        best_val = best_path.read_text(encoding="utf-8") if best_path.exists() else "<missing>"
+        critic_exists = critic_path.exists()
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"unload_vram:best={{best_val}}:critic={{critic_exists}}\n")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"unloaded": True}}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#,
+            events_log.display(),
+            suite.join("best.pt").display(),
+            kb_dir.join("failure_ml.pt").display(),
+        );
+
+        let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            idle_unload: None,
+            request_timeout: Duration::from_secs(10),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                script,
+            ]),
+            ..Default::default()
+        }));
+
+        let service = AiComposerService::with_ml_client(
+            ComposerConfig {
+                app_data_dir: app_data,
+                data_dir: Some(data_dir.clone()),
+                kb_dir: Some(kb_dir.clone()),
+                base_suite_dir: Some(base_suite),
+                query_gpu_in_monitor: false,
+                ..Default::default()
+            },
+            Arc::clone(&ml_client),
+        );
+
+        // Activate resident worker first.
+        let prod = service
+            .produce(
+                ProduceRequest {
+                    count: 1,
+                    ..Default::default()
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prod.count, 1);
+
+        // Reset to Base: must unload VRAM BEFORE touching any files on disk.
+        let res: ResetToBaseResult = service.reset_to_base().await.unwrap();
+        assert_eq!(res.status, "reset_to_base");
+        assert!(res.snapshot.starts_with("prev_before_reset_"));
+
+        let log_txt = fs::read_to_string(&events_log).unwrap();
+        assert!(
+            log_txt.contains("unload_vram:best=user_best:critic=True"),
+            "unload_vram must run STRICTLY BEFORE files are deleted; got: {log_txt}"
+        );
+        assert!(!suite.join("best.pt").exists());
+        assert!(!kb_dir.join("failure_ml.pt").exists());
+        assert!(!kb_dir.join("qwen_reranker.pt").exists());
+        assert!(!data_dir.join("lora_produce_state.json").exists());
+
+        // Retrain status immediately reports Base Mode with recoverable prev_before_reset_* snapshot.
+        let st_base = service.retrain_status().await.unwrap();
+        assert_eq!(st_base.active_model.mode.as_deref(), Some("base"));
+        assert_eq!(
+            st_base.active_model.label.as_deref(),
+            Some("Danbooru Base (Taste-Free)")
+        );
+        assert!(st_base.snapshots.iter().any(|s| s.name == res.snapshot));
+        assert_eq!(st_base.history[0].status, "reset_to_base");
+
+        // Second reset in pure Base Mode is rejected cleanly.
+        assert!(service.reset_to_base().await.is_err());
+
+        // 1-click rollback restores personalized suite + critic + reranker without creating empty orphan backup dir.
+        let rb = service.retrain_rollback(&res.snapshot).await.unwrap();
+        assert_eq!(rb.status, "rolled_back");
+        assert_eq!(rb.restored, res.snapshot);
+        assert!(rb.backup.is_empty());
+        assert_eq!(
+            fs::read_to_string(suite.join("best.pt")).unwrap(),
+            "user_best"
+        );
+        assert_eq!(
+            fs::read_to_string(kb_dir.join("failure_ml.pt")).unwrap(),
+            "user_critic"
+        );
+        assert_eq!(
+            fs::read_to_string(kb_dir.join("qwen_reranker.pt")).unwrap(),
+            "user_reranker"
+        );
+        let st_restored = service.retrain_status().await.unwrap();
+        assert_eq!(
+            st_restored.active_model.mode.as_deref(),
+            Some("personalized")
+        );
 
         let _ = service.shutdown_ml().await;
     }

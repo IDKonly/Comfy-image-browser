@@ -1,5 +1,6 @@
 //! Prompt wildcard, recombination, taxonomy, ComfyUI HTTP, and ML worker bridge.
 
+pub mod bootstrap;
 pub mod comfy_http;
 pub mod composer;
 pub mod ml_bridge;
@@ -16,12 +17,19 @@ pub mod workshop;
 
 pub use comfy_core::normalize_path;
 
+pub use bootstrap::{
+    crc32, extract_zip_to_dir, format_bytes, inspect_environment, load_manifest,
+    probe_dir_writable, resolve_python_runtime, resolve_release_base_url, sha256_bytes,
+    sha256_file, validate_zip_entry_path, BootstrapInstallResult, BootstrapInstaller,
+    ComposerEnvironmentStatus, Crc32Hasher, InstallTarget, PackDescriptor, PackShard,
+    ReleasePackManifest, ResolvedPython, RuntimeProvenance, RuntimeTier, Sha256Hasher,
+};
 pub use comfy_http::{comfy_send, comfy_status, ComfySendOptions, ComfySendResult, ComfyStatus};
 pub use composer::{
     resolve_effective_bans, screen_prompt_tags, screen_prompt_tags_with_dict, AiComposerService,
     ComfySendRequest, ComposerConfig, ComposerMonitorSnapshot, PostProcessedProduceResponse,
-    ProduceRequest, ProduceResponse, PromptScreenResult, RollbackResult, ScreenedOutfit,
-    SortedFolderMarkResult,
+    ProduceRequest, ProduceResponse, PromptScreenResult, ResetToBaseResult, RollbackResult,
+    ScreenedOutfit, SortedFolderMarkResult,
 };
 pub use ml_bridge::{MlProgressEvent, MlWorkerClient, MlWorkerConfig};
 pub use pipeline::{
