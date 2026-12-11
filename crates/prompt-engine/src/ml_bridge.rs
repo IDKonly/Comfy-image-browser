@@ -59,6 +59,10 @@ pub struct MlWorkerConfig {
     pub data_dir: Option<PathBuf>,
     /// Optional executable directory override (for deterministic beside-exe path tests).
     pub exe_dir_override: Option<PathBuf>,
+    /// Optional explicit read-only Danbooru Base Suite directory (`COMFYVIEW_BASE_SUITE_DIR`).
+    pub base_suite_dir: Option<PathBuf>,
+    /// Optional explicit read-only bundled `danbooru.csv` fallback (`COMFYVIEW_BUNDLED_DANBOORU_CSV`).
+    pub bundled_danbooru_csv: Option<PathBuf>,
     /// Seconds of inactivity before automatically sending `unload_vram` (`None` uses 120s, `Some(0)` disables).
     pub idle_unload: Option<Duration>,
     /// Default timeout for heavy ML requests.
@@ -75,6 +79,8 @@ impl Default for MlWorkerConfig {
             app_data_dir: None,
             data_dir: None,
             exe_dir_override: None,
+            base_suite_dir: None,
+            bundled_danbooru_csv: None,
             idle_unload: Some(Duration::from_secs_f64(DEFAULT_IDLE_UNLOAD_SECS)),
             request_timeout: Duration::from_secs(600),
             custom_args: None,
@@ -671,6 +677,12 @@ impl SharedState {
         }
         if let Some(ref data_dir) = self.config.data_dir {
             cmd.env("COMFYVIEW_V3_DATA", data_dir);
+        }
+        if let Some(ref base_suite_dir) = self.config.base_suite_dir {
+            cmd.env("COMFYVIEW_BASE_SUITE_DIR", base_suite_dir);
+        }
+        if let Some(ref bundled_csv) = self.config.bundled_danbooru_csv {
+            cmd.env("COMFYVIEW_BUNDLED_DANBOORU_CSV", bundled_csv);
         }
         if let Some(ref args) = self.config.custom_args {
             cmd.args(args);
@@ -1992,6 +2004,8 @@ for line in sys.stdin:
             app_data_dir: Some(app_data.clone()),
             data_dir: Some(v3_data.clone()),
             exe_dir_override: Some(exe_dir.clone()),
+            base_suite_dir: None,
+            bundled_danbooru_csv: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(10),
             custom_args: Some(vec![

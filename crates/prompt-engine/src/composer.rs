@@ -95,6 +95,12 @@ pub struct ComposerConfig {
     /// Optional executable directory override (for deterministic beside-exe path resolution in tests).
     #[serde(default)]
     pub exe_dir_override: Option<PathBuf>,
+    /// Optional explicit read-only Danbooru Base Suite directory.
+    #[serde(default)]
+    pub base_suite_dir: Option<PathBuf>,
+    /// Optional explicit read-only bundled `danbooru.csv` fallback path.
+    #[serde(default)]
+    pub bundled_danbooru_csv: Option<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -116,6 +122,8 @@ impl Default for ComposerConfig {
             query_gpu_in_monitor: true,
             ml_request_timeout: None,
             exe_dir_override: None,
+            base_suite_dir: None,
+            bundled_danbooru_csv: None,
         }
     }
 }
@@ -500,6 +508,31 @@ impl AiComposerService {
         self.resolved_data_dir().join("kb")
     }
 
+    /// Resolve read-only Danbooru `base_suite` fallback directory if present.
+    pub fn resolved_base_suite_dir(&self) -> Option<PathBuf> {
+        let tools = self.resolved_tools_dir();
+        v3_store::resolve_base_suite_dir(
+            self.config.base_suite_dir.as_deref(),
+            self.config.exe_dir_override.as_deref(),
+            Some(&self.config.app_data_dir),
+            Some(&tools),
+        )
+    }
+
+    /// Resolve active Multi-LoRA suite directory: user `<data_dir>/lm_lora_suite` first,
+    /// falling back read-only to `base_suite`.
+    pub fn resolved_active_suite(&self) -> Option<(PathBuf, v3_store::SuiteSource)> {
+        let data_dir = self.resolved_data_dir();
+        let tools = self.resolved_tools_dir();
+        v3_store::resolve_active_suite_dir(
+            &data_dir,
+            self.config.base_suite_dir.as_deref(),
+            self.config.exe_dir_override.as_deref(),
+            Some(&self.config.app_data_dir),
+            Some(&tools),
+        )
+    }
+
     fn build_ml_config(&self) -> MlWorkerConfig {
         let defaults = MlWorkerConfig::default();
         let idle_unload = match self.config.idle_unload_secs {
@@ -513,6 +546,8 @@ impl AiComposerService {
             app_data_dir: Some(self.config.app_data_dir.clone()),
             data_dir: Some(self.resolved_data_dir()),
             exe_dir_override: self.config.exe_dir_override.clone(),
+            base_suite_dir: self.resolved_base_suite_dir(),
+            bundled_danbooru_csv: self.config.bundled_danbooru_csv.clone(),
             idle_unload,
             request_timeout: self
                 .config
@@ -541,13 +576,16 @@ impl AiComposerService {
         resolve_effective_bans(workshop, explicit_ban)
     }
 
-    /// Pure-Rust non-ML prompt tag screening using `recombine` SSOT + `app_data_dir` dictionary (if installed).
+    /// Pure-Rust non-ML prompt tag screening using `recombine` SSOT + `app_data_dir` dictionary (or bundled read-only fallback).
     pub fn screen_prompt_tags(
         &self,
         tags: &[String],
         workshop: Option<&WildcardFilter>,
     ) -> PromptScreenResult {
-        let dict = tagdict::load(&self.config.app_data_dir);
+        let dict = tagdict::load_with_fallback(
+            &self.config.app_data_dir,
+            self.config.bundled_danbooru_csv.as_deref(),
+        );
         screen_prompt_tags_with_dict(tags, workshop, dict.as_deref())
     }
 
@@ -573,15 +611,44 @@ impl AiComposerService {
         params.insert("ban".into(), json!(effective_bans));
         params.insert("boost".into(), json!(req.boost));
 
-        if self.config.data_dir.is_some() {
-            let data_dir = self.resolved_data_dir();
-            params.insert("suite_dir".into(), json!(v3_store::suite_dir(&data_dir)));
-            params.insert("state_path".into(), json!(v3_store::v3_db_path(&data_dir)));
-        }
-        if self.config.kb_dir.is_some() || self.config.data_dir.is_some() {
-            let kb = self.resolved_kb_dir();
-            params.insert("critic_path".into(), json!(kb.join("failure_ml.pt")));
-            params.insert("reranker_path".into(), json!(kb.join("qwen_reranker.pt")));
+        let data_dir = self.resolved_data_dir();
+        params.insert(
+            "state_path".into(),
+            json!(data_dir.join("lora_produce_state.json")),
+        );
+
+        let active_suite = self.resolved_active_suite();
+        match active_suite {
+            Some((suite_path, v3_store::SuiteSource::UserPersonalized)) => {
+                params.insert("suite_dir".into(), json!(suite_path));
+                let kb = self.resolved_kb_dir();
+                let critic_file = kb.join("failure_ml.pt");
+                if critic_file.is_file() {
+                    params.insert("critic_path".into(), json!(critic_file));
+                }
+                let reranker_file = kb.join("qwen_reranker.pt");
+                if reranker_file.is_file() {
+                    params.insert("reranker_path".into(), json!(reranker_file));
+                }
+            }
+            Some((suite_path, v3_store::SuiteSource::BundledBase)) => {
+                // Taste-Free Base Mode: read-only base_suite, NEVER point at author critic/reranker.
+                params.insert("suite_dir".into(), json!(suite_path));
+            }
+            None => {
+                if self.config.data_dir.is_some() {
+                    params.insert("suite_dir".into(), json!(v3_store::suite_dir(&data_dir)));
+                }
+                let kb = self.resolved_kb_dir();
+                let critic_file = kb.join("failure_ml.pt");
+                if critic_file.is_file() {
+                    params.insert("critic_path".into(), json!(critic_file));
+                }
+                let reranker_file = kb.join("qwen_reranker.pt");
+                if reranker_file.is_file() {
+                    params.insert("reranker_path".into(), json!(reranker_file));
+                }
+            }
         }
         if let Some(dev) = req
             .device
@@ -667,8 +734,14 @@ impl AiComposerService {
         metas: Vec<Value>,
     ) -> Result<usize, EngineError> {
         let data_dir = self.resolved_data_dir();
+        let active_suite = self.resolved_active_suite().map(|(p, _)| p);
         tokio::task::spawn_blocking(move || {
-            v3_store::record_postprocessed_prompts(&data_dir, &prompts, &metas)
+            v3_store::record_postprocessed_prompts_with_suite(
+                &data_dir,
+                active_suite.as_deref(),
+                &prompts,
+                &metas,
+            )
         })
         .await
         .map_err(|e| EngineError::Metadata(format!("record_postprocessed_prompts failed: {e}")))?
@@ -678,9 +751,12 @@ impl AiComposerService {
     pub async fn retrain_status(&self) -> Result<RetrainStatus, EngineError> {
         let data_dir = self.resolved_data_dir();
         let output_dir = self.resolved_output_dir();
-        tokio::task::spawn_blocking(move || v3_store::get_retrain_status(&data_dir, &output_dir))
-            .await
-            .map_err(|e| EngineError::Metadata(format!("retrain_status task failed: {e}")))?
+        let base_suite = self.resolved_base_suite_dir();
+        tokio::task::spawn_blocking(move || {
+            v3_store::get_retrain_status_with_base(&data_dir, &output_dir, base_suite.as_deref())
+        })
+        .await
+        .map_err(|e| EngineError::Metadata(format!("retrain_status task failed: {e}")))?
     }
 
     /// Mark or unmark a sorted folder as done in `v3.sqlite` in pure Rust (zero Python).
@@ -1146,6 +1222,8 @@ mod tests {
             query_gpu_in_monitor: false,
             ml_request_timeout: None,
             exe_dir_override: None,
+            base_suite_dir: None,
+            bundled_danbooru_csv: None,
         });
 
         let st = service.retrain_status().await.unwrap();
@@ -1272,6 +1350,8 @@ for line in sys.stdin:
                 query_gpu_in_monitor: false,
                 ml_request_timeout: None,
                 exe_dir_override: None,
+                base_suite_dir: None,
+                bundled_danbooru_csv: None,
             },
             Arc::clone(&ml_client),
         );
@@ -1629,5 +1709,174 @@ for line in sys.stdin:
         if std::env::var_os("COMFYVIEW_TOOLS_DIR").is_none() {
             assert_eq!(svc.resolved_tools_dir(), exe_tools);
         }
+    }
+
+    #[tokio::test]
+    async fn produce_and_retrain_status_use_readonly_base_suite_and_appdata_state_without_author_critic(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = dir.path().join("v3_data");
+        let base_suite = dir.path().join("base_suite_ro");
+        let bundled_csv = dir.path().join("bundled_danbooru.csv");
+        let captured_params = dir.path().join("captured_params.jsonl");
+
+        fs::create_dir_all(&base_suite).unwrap();
+        fs::write(base_suite.join("best.pt"), b"base").unwrap();
+        fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+        fs::write(
+            &bundled_csv,
+            "1girl,0,6000000,\nyuuka_(blue_archive),4,20000,\nblue_archive,3,300000,\n",
+        )
+        .unwrap();
+
+        let script = format!(
+            r#"
+import json, pathlib, sys
+cap = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "lora_produce":
+        with cap.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(req.get("params", {{}})) + "\n")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"prompts": ["1girl, solo, smile"], "device": "cpu", "short": [[]], "count": 1, "meta": []}}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#,
+            captured_params.display()
+        );
+
+        let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            idle_unload: None,
+            request_timeout: Duration::from_secs(15),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                script,
+            ]),
+            ..Default::default()
+        }));
+
+        let service = AiComposerService::with_ml_client(
+            ComposerConfig {
+                app_data_dir: app_data.clone(),
+                data_dir: Some(data_dir.clone()),
+                base_suite_dir: Some(base_suite.clone()),
+                bundled_danbooru_csv: Some(bundled_csv.clone()),
+                query_gpu_in_monitor: false,
+                ..Default::default()
+            },
+            Arc::clone(&ml_client),
+        );
+
+        // 1. Retrain status reports Taste-Free Base Mode
+        let st = service.retrain_status().await.unwrap();
+        assert_eq!(st.active_model.mode.as_deref(), Some("base"));
+        assert_eq!(
+            st.active_model.label.as_deref(),
+            Some("Danbooru Base (Taste-Free)")
+        );
+        assert_eq!(st.policy.exploit.w_keep, 0.0);
+        assert!(st.policy.explore_arms.is_empty());
+
+        // 2. Screening uses bundled_danbooru_csv read-only fallback
+        let screened = service.screen_prompt_tags(&["yuuka \\(blue archive\\)".into()], None);
+        assert!(screened
+            .named_tags
+            .contains(&"yuuka (blue archive)".to_string()));
+
+        // 3. Base Mode produce routes suite_dir to base_suite, state_path to <data_dir>/lora_produce_state.json,
+        //    and omits critic_path / reranker_path.
+        service
+            .produce(
+                ProduceRequest {
+                    count: 1,
+                    ..Default::default()
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        // 4. Once user suite + user critic exist under data_dir, produce switches to user suite + user critic.
+        let user_suite = v3_store::suite_dir(&data_dir);
+        let user_kb = data_dir.join("kb");
+        fs::create_dir_all(&user_suite).unwrap();
+        fs::create_dir_all(&user_kb).unwrap();
+        fs::write(user_suite.join("best.pt"), b"user").unwrap();
+        fs::write(user_suite.join("corpus.json"), r#"{"vocab":["1girl"]}"#).unwrap();
+        fs::write(user_kb.join("failure_ml.pt"), b"user_critic").unwrap();
+
+        service
+            .produce(
+                ProduceRequest {
+                    count: 1,
+                    ..Default::default()
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let _ = service.shutdown_ml().await;
+
+        let calls: Vec<Value> = fs::read_to_string(&captured_params)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(calls.len(), 2);
+
+        // First call: Base Mode
+        assert_eq!(
+            PathBuf::from(calls[0]["suite_dir"].as_str().unwrap()),
+            base_suite
+        );
+        assert_eq!(
+            PathBuf::from(calls[0]["state_path"].as_str().unwrap()),
+            data_dir.join("lora_produce_state.json")
+        );
+        assert!(calls[0].get("critic_path").is_none());
+        assert!(calls[0].get("reranker_path").is_none());
+
+        // Second call: User Personalized Mode
+        assert_eq!(
+            PathBuf::from(calls[1]["suite_dir"].as_str().unwrap()),
+            user_suite
+        );
+        assert_eq!(
+            PathBuf::from(calls[1]["state_path"].as_str().unwrap()),
+            data_dir.join("lora_produce_state.json")
+        );
+        assert_eq!(
+            PathBuf::from(calls[1]["critic_path"].as_str().unwrap()),
+            user_kb.join("failure_ml.pt")
+        );
+        assert!(calls[1].get("reranker_path").is_none());
     }
 }

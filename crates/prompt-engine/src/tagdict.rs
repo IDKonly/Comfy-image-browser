@@ -399,14 +399,86 @@ pub fn dict_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("tags").join("danbooru.csv")
 }
 
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+}
+
+/// Resolve `danbooru.csv` read-only with user copy winning over bundled fallbacks:
+/// `<app_data_dir>/tags/danbooru.csv` -> explicit `fallback_csv` -> `COMFYVIEW_BUNDLED_DANBOORU_CSV`
+/// -> `<exe_dir>/ai-composer/tags/danbooru.csv` -> `<exe_dir>/tags/danbooru.csv`
+/// -> `<app_data_dir>/ai-composer/tags/danbooru.csv` -> `<tools_dir>/v3/kb/danbooru.csv`.
+pub fn resolve_dict_path_with_dirs(
+    app_data_dir: &Path,
+    fallback_csv: Option<&Path>,
+    exe_dir_override: Option<&Path>,
+    tools_dir_override: Option<&Path>,
+) -> Option<PathBuf> {
+    let user_copy = dict_path(app_data_dir);
+    if user_copy.is_file() {
+        return Some(user_copy);
+    }
+    if let Some(p) = fallback_csv.filter(|p| p.is_file()) {
+        return Some(p.to_path_buf());
+    }
+    if let Some(env_p) =
+        std::env::var_os("COMFYVIEW_BUNDLED_DANBOORU_CSV").filter(|p| !p.is_empty())
+    {
+        let cand = PathBuf::from(env_p);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let exe_dir = exe_dir_override
+        .map(Path::to_path_buf)
+        .or_else(current_exe_dir);
+    if let Some(dir) = exe_dir {
+        for cand in [
+            dir.join("ai-composer").join("tags").join("danbooru.csv"),
+            dir.join("tags").join("danbooru.csv"),
+        ] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let app_bundled = app_data_dir
+        .join("ai-composer")
+        .join("tags")
+        .join("danbooru.csv");
+    if app_bundled.is_file() {
+        return Some(app_bundled);
+    }
+    let tools = tools_dir_override
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| {
+            crate::ml_bridge::resolve_tools_dir(None, exe_dir_override, Some(app_data_dir))
+        });
+    let tools_kb = tools.join("v3").join("kb").join("danbooru.csv");
+    if tools_kb.is_file() {
+        return Some(tools_kb);
+    }
+    None
+}
+
+/// Resolve `danbooru.csv` read-only (`<app_data_dir>/tags/danbooru.csv` first, then bundled fallbacks).
+pub fn resolve_dict_path(app_data_dir: &Path, fallback_csv: Option<&Path>) -> Option<PathBuf> {
+    resolve_dict_path_with_dirs(app_data_dir, fallback_csv, None, None)
+}
+
 fn mtime_of(path: &Path) -> Option<u64> {
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
-/// Load the installed dictionary from `app_data_dir/tags/danbooru.csv`, cached by path + mtime.
-pub fn load(app_data_dir: &Path) -> Option<Arc<TagDict>> {
-    let path = dict_path(app_data_dir);
+/// Load the tag dictionary from `<app_data_dir>/tags/danbooru.csv` or read-only bundled fallback,
+/// cached by resolved path + mtime.
+pub fn load_with_fallback(
+    app_data_dir: &Path,
+    fallback_csv: Option<&Path>,
+) -> Option<Arc<TagDict>> {
+    let path = resolve_dict_path(app_data_dir, fallback_csv)?;
     let mtime = mtime_of(&path)?;
 
     let mut cache = CACHE.lock().ok()?;
@@ -420,6 +492,12 @@ pub fn load(app_data_dir: &Path) -> Option<Arc<TagDict>> {
     let dict = Arc::new(TagDict::parse(&csv));
     *cache = Some((path, mtime, Arc::clone(&dict)));
     Some(dict)
+}
+
+/// Load the installed dictionary from `app_data_dir/tags/danbooru.csv` (or bundled read-only fallback),
+/// cached by path + mtime.
+pub fn load(app_data_dir: &Path) -> Option<Arc<TagDict>> {
+    load_with_fallback(app_data_dir, None)
 }
 
 /// Clear the in-memory cached dictionary (primarily after installing/updating CSV).
@@ -440,17 +518,25 @@ pub struct TagDictStatus {
     pub source_url: String,
 }
 
-pub fn tag_dict_status(app_data_dir: &Path) -> TagDictStatus {
-    let path = dict_path(app_data_dir);
-    let dict = load(app_data_dir);
+pub fn tag_dict_status_with_fallback(
+    app_data_dir: &Path,
+    fallback_csv: Option<&Path>,
+) -> TagDictStatus {
+    let resolved = resolve_dict_path(app_data_dir, fallback_csv);
+    let dict = load_with_fallback(app_data_dir, fallback_csv);
+    let display_path = resolved.clone().unwrap_or_else(|| dict_path(app_data_dir));
     TagDictStatus {
         installed: dict.is_some(),
-        path: path.to_string_lossy().to_string(),
+        path: display_path.to_string_lossy().to_string(),
         tag_count: dict.as_ref().map_or(0, |d| d.len()),
         alias_count: dict.as_ref().map_or(0, |d| d.alias_count()),
-        updated_at: mtime_of(&path),
+        updated_at: resolved.as_deref().and_then(mtime_of),
         source_url: DANBOORU_CSV_URL.to_string(),
     }
+}
+
+pub fn tag_dict_status(app_data_dir: &Path) -> TagDictStatus {
+    tag_dict_status_with_fallback(app_data_dir, None)
 }
 
 /// Install a validated CSV body atomically into `app_data_dir/tags/danbooru.csv`.
@@ -769,5 +855,105 @@ mod tests {
         );
         assert_eq!(facts[0].category, TagCategory::Character);
         assert_eq!(facts[1].facet.as_deref(), Some("color:hair"));
+    }
+
+    #[test]
+    fn bundled_danbooru_csv_fallback_is_readonly_and_user_copy_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let exe_dir = dir.path().join("install_exe");
+        let tools_dir = dir.path().join("tools");
+        let explicit_csv = dir.path().join("explicit_danbooru.csv");
+        let exe_ai_csv = exe_dir
+            .join("ai-composer")
+            .join("tags")
+            .join("danbooru.csv");
+        let exe_tags_csv = exe_dir.join("tags").join("danbooru.csv");
+        let app_ai_csv = app_data
+            .join("ai-composer")
+            .join("tags")
+            .join("danbooru.csv");
+        let tools_kb_csv = tools_dir.join("v3").join("kb").join("danbooru.csv");
+
+        for p in [
+            &explicit_csv,
+            &exe_ai_csv,
+            &exe_tags_csv,
+            &app_ai_csv,
+            &tools_kb_csv,
+        ] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, SAMPLE).unwrap();
+        }
+
+        // Precedence: tools_kb -> app_ai -> exe_tags -> exe_ai -> explicit -> user copy
+        assert_eq!(
+            resolve_dict_path_with_dirs(
+                &app_data,
+                Some(&explicit_csv),
+                Some(&exe_dir),
+                Some(&tools_dir),
+            ),
+            Some(explicit_csv.clone())
+        );
+        assert_eq!(
+            resolve_dict_path_with_dirs(&app_data, None, Some(&exe_dir), Some(&tools_dir)),
+            Some(exe_ai_csv.clone())
+        );
+        std::fs::remove_file(&exe_ai_csv).unwrap();
+        assert_eq!(
+            resolve_dict_path_with_dirs(&app_data, None, Some(&exe_dir), Some(&tools_dir)),
+            Some(exe_tags_csv.clone())
+        );
+        std::fs::remove_file(&exe_tags_csv).unwrap();
+        assert_eq!(
+            resolve_dict_path_with_dirs(&app_data, None, Some(&exe_dir), Some(&tools_dir)),
+            Some(app_ai_csv.clone())
+        );
+        std::fs::remove_file(&app_ai_csv).unwrap();
+        assert_eq!(
+            resolve_dict_path_with_dirs(&app_data, None, Some(&exe_dir), Some(&tools_dir)),
+            Some(tools_kb_csv.clone())
+        );
+
+        // `load_with_fallback` reads the bundled CSV when user copy is absent
+        clear_cache();
+        let bundled = load_with_fallback(&app_data, Some(&explicit_csv)).unwrap();
+        assert_eq!(
+            bundled.classify("yuuka \\(blue archive\\)").category,
+            TagCategory::Character
+        );
+        assert_eq!(
+            bundled.classify("blue archive").category,
+            TagCategory::Copyright
+        );
+
+        // `load` and `tag_dict_status` pick up `<app_data>/ai-composer/tags/danbooru.csv`
+        std::fs::write(&app_ai_csv, SAMPLE).unwrap();
+        clear_cache();
+        let st_fallback = tag_dict_status(&app_data);
+        assert!(st_fallback.installed);
+        assert_eq!(st_fallback.tag_count, 14);
+        assert_eq!(PathBuf::from(&st_fallback.path), app_ai_csv);
+
+        // `install_csv` always writes strictly to `<app_data>/tags/danbooru.csv` and never mutates bundled copy
+        let mut big_csv = String::from(SAMPLE);
+        for i in 0..10_010 {
+            big_csv.push_str(&format!("custom_tag_{i},0,10,\n"));
+        }
+        let installed = install_csv(&app_data, &big_csv).unwrap();
+        assert!(installed.installed);
+        assert_eq!(PathBuf::from(&installed.path), dict_path(&app_data));
+        assert!(dict_path(&app_data).is_file());
+        assert_eq!(
+            std::fs::read_to_string(&app_ai_csv).unwrap(),
+            SAMPLE,
+            "bundled fallback CSV must never be mutated by install_csv"
+        );
+        assert_eq!(
+            resolve_dict_path(&app_data, Some(&explicit_csv)),
+            Some(dict_path(&app_data)),
+            "user copy under app_data_dir/tags/danbooru.csv must take precedence"
+        );
     }
 }

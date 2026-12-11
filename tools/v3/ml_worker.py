@@ -586,30 +586,51 @@ class ModelManager:
                     return _exec_legacy(device_req, device_req)
 
                 from v3.failure_ml import MODEL_PATH as DEFAULT_CRITIC
-                from v3.lora_lm import SUITE_DIR as DEFAULT_SUITE
-                from v3.lora_produce import STATE_PATH as DEFAULT_STATE, MultiLoRAArmProducer, load_policy
-                from v3.store import connection, record_generated_prompts, resolve_kb_read_path
+                from v3.lora_produce import MultiLoRAArmProducer, is_base_suite, load_policy
+                from v3.store import (
+                    _active_data_dir,
+                    connection,
+                    record_generated_prompts,
+                    resolve_active_suite_dir,
+                    resolve_kb_read_path,
+                )
 
-                suite_dir = params.get("suite_dir") or DEFAULT_SUITE
-                critic_path = params.get("critic_path") or resolve_kb_read_path("failure_ml.pt", fallback_path=DEFAULT_CRITIC)
-                reranker_path_arg = params.get("reranker_path")
+                explicit_suite = params.get("suite_dir")
+                if explicit_suite:
+                    suite_dir = explicit_suite
+                else:
+                    suite_dir, _ = resolve_active_suite_dir()
+                base_mode = is_base_suite(suite_dir)
+                if base_mode:
+                    critic_path = None
+                    reranker_path_arg = None
+                    qwen_req = "off"
+                else:
+                    critic_path = params.get("critic_path") or resolve_kb_read_path("failure_ml.pt", fallback_path=DEFAULT_CRITIC)
+                    reranker_path_arg = params.get("reranker_path")
+                    if params.get("no_qwen_reranker", False):
+                        qwen_req = "off"
+                    else:
+                        qwen_req = params.get("use_qwen_reranker") or "auto"
                 device_req = params.get("device") or "auto"
                 if device_req not in ("auto", "cpu", "cuda"):
                     raise InvalidParamsError(f"invalid device: {device_req}")
-                if params.get("no_qwen_reranker", False):
-                    qwen_req = "off"
-                else:
-                    qwen_req = params.get("use_qwen_reranker") or "auto"
                 if qwen_req not in ("auto", "on", "off"):
                     raise InvalidParamsError(f"invalid use_qwen_reranker: {qwen_req}")
 
-                eff_state = None if no_ledger else (params.get("state_path") or DEFAULT_STATE)
+                eff_state = (
+                    None
+                    if no_ledger
+                    else (params.get("state_path") or os.path.join(_active_data_dir(), "lora_produce_state.json"))
+                )
+                eff_db_path = os.environ.get("COMFYVIEW_V3_DB") or os.path.join(_active_data_dir(), "v3.sqlite")
 
                 def _exec_lora(resolved_dev, qwen_active, rp, device_label_override=None):
                     model_mtimes = (
                         _mtime_of(os.path.join(suite_dir, "best.pt")),
                         _mtime_of(os.path.join(suite_dir, "corpus.json")),
                         _mtime_of(os.path.join(suite_dir, "policy.json")),
+                        _mtime_of(os.path.join(suite_dir, "active_meta.json")),
                         _mtime_of(critic_path),
                         _mtime_of(rp) if qwen_active else None,
                     )
@@ -623,7 +644,7 @@ class ModelManager:
                             w_ts=ex["w_ts"],
                             w_keep=ex["w_keep"],
                             w_fail=ex["w_fail"],
-                            w_ml_step=ex["w_ml_step"],
+                            w_ml_step=0.0 if base_mode else ex["w_ml_step"],
                             use_ml_selector=True,
                             novel_bonus=ex["novel_bonus"],
                             device=resolved_dev,
@@ -682,7 +703,7 @@ class ModelManager:
                     if not no_ledger:
                         prod.save()
                         if ledger_entries:
-                            with connection() as con:
+                            with connection(eff_db_path) as con:
                                 record_generated_prompts(con, ledger_entries)
                     return {
                         "prompts": lines,

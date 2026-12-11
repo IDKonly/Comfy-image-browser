@@ -2608,5 +2608,436 @@ class TestReadonlyRuntimeIsolation(unittest.TestCase):
                             pass
 
 
+class TestBundledFallbacksAndBaseSuite(unittest.TestCase):
+    def test_danbooru_csv_and_base_suite_fallback_precedence(self):
+        import genders
+        from v3 import store as v3_store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            exe_dir = os.path.join(tmp, "install_exe")
+            tools_dir = os.path.join(tmp, "tools")
+            explicit_csv = os.path.join(tmp, "explicit.csv")
+            env_csv = os.path.join(tmp, "env_bundled.csv")
+            exe_ai_csv = os.path.join(exe_dir, "ai-composer", "tags", "danbooru.csv")
+            exe_tags_csv = os.path.join(exe_dir, "tags", "danbooru.csv")
+            app_ai_csv = os.path.join(app_data, "ai-composer", "tags", "danbooru.csv")
+            tools_kb_csv = os.path.join(tools_dir, "v3", "kb", "danbooru.csv")
+            user_csv = os.path.join(app_data, "tags", "danbooru.csv")
+
+            sample_csv = "1girl,0,6000000,\nyuuka_(blue_archive),4,20000,\nblue_archive,3,300000,\n"
+            for p in (explicit_csv, env_csv, exe_ai_csv, exe_tags_csv, app_ai_csv, tools_kb_csv):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w", encoding="utf-8") as fh:
+                    fh.write(sample_csv)
+            fake_exe = os.path.join(exe_dir, "comfyview-gpui.exe")
+            os.makedirs(exe_dir, exist_ok=True)
+            with open(fake_exe, "w", encoding="utf-8") as fh:
+                fh.write("stub")
+
+            base_env = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_LEXICON_BIN": fake_exe,
+                "COMFYVIEW_TOOLS_DIR": tools_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": env_csv,
+            }
+            with mock.patch.dict(os.environ, base_env, clear=False):
+                # Explicit fallback beats env when user copy is absent
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(explicit_csv), explicit_csv)
+                # Env fallback beats exe_dir
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), env_csv)
+                os.remove(env_csv)
+                # <exe_dir>/ai-composer/tags/danbooru.csv
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), exe_ai_csv)
+                # genders.danbooru_dict() transparently uses the fallback!
+                cat, _ = genders.danbooru_dict()
+                self.assertEqual(cat.get("yuuka (blue archive)"), 4)
+                self.assertEqual(cat.get("blue archive"), 3)
+                os.remove(exe_ai_csv)
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), exe_tags_csv)
+                os.remove(exe_tags_csv)
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), app_ai_csv)
+                os.remove(app_ai_csv)
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(), tools_kb_csv)
+                # User copy under <app_data>/tags/danbooru.csv always wins
+                os.makedirs(os.path.dirname(user_csv), exist_ok=True)
+                with open(user_csv, "w", encoding="utf-8") as fh:
+                    fh.write(sample_csv)
+                self.assertEqual(v3_store.resolve_danbooru_csv_path(explicit_csv), user_csv)
+
+            # Active suite resolution: user suite beats base_suite; falls back read-only to base_suite
+            base_suite = os.path.join(exe_dir, "ai-composer", "base_suite")
+            os.makedirs(base_suite, exist_ok=True)
+            for fn in ("best.pt", "corpus.json"):
+                with open(os.path.join(base_suite, fn), "w", encoding="utf-8") as fh:
+                    fh.write("{}")
+            with mock.patch.dict(os.environ, base_env, clear=False):
+                resolved, is_base = v3_store.resolve_active_suite_dir()
+                self.assertEqual(resolved, base_suite)
+                self.assertTrue(is_base)
+
+                user_suite = os.path.join(v3_data, "lm_lora_suite")
+                os.makedirs(user_suite, exist_ok=True)
+                for fn in ("best.pt", "corpus.json"):
+                    with open(os.path.join(user_suite, fn), "w", encoding="utf-8") as fh:
+                        fh.write("{}")
+                resolved2, is_base2 = v3_store.resolve_active_suite_dir()
+                self.assertEqual(resolved2, user_suite)
+                self.assertFalse(is_base2)
+
+    def test_base_suite_build_verify_and_tamper_rejection(self):
+        from v3 import base_suite
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            csv_rows = [
+                "1girl,0,6000000,",
+                "1boy,0,2000000,",
+                "solo,0,5000000,",
+                "hetero,0,1000000,",
+                "blue_eyes,0,500000,",
+                "silver_hair,0,400000,",
+                "long_hair,0,800000,",
+                "smile,0,700000,",
+                "school_uniform,0,600000,",
+                "classroom,0,300000,",
+                "outdoors,0,500000,",
+                "standing,0,500000,",
+                "indoors,0,500000,",
+                "looking_at_viewer,0,700000,",
+                "beard,0,50000,",
+                "pubic_hair,0,100000,",
+                "nude,0,200000,",
+                "pussy,0,200000,",
+                "bad_anatomy,0,10000,",
+                "yuuka_(blue_archive),4,20000,",
+                "blue_archive,3,300000,",
+            ]
+            with open(csv_path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(csv_rows) + "\n")
+
+            pool_path = os.path.join(tmp, "pool.jsonl")
+            posts = []
+            for i in range(12):
+                posts.append({
+                    "id": 100 + i,
+                    "score": 100 - i,
+                    "rating": "g" if i % 2 == 0 else "e",
+                    "general": [
+                        "1girl", "solo", "silver_hair", "blue_eyes", "long_hair", "smile",
+                        "school_uniform" if i % 2 == 0 else "nude",
+                        "classroom" if i % 2 == 0 else "pussy",
+                        "pubic_hair" if i % 2 == 1 else "outdoors",
+                        "bad_anatomy",  # objective defect must be stripped
+                        "yuuka_(blue_archive)",  # category 4 must be stripped
+                        "blue_archive",  # category 3 must be stripped
+                    ],
+                })
+                posts.append({
+                    "id": 200 + i,
+                    "score": 90 - i,
+                    "rating": "g" if i % 2 == 0 else "e",
+                    "general": [
+                        "1girl", "1boy", "hetero", "silver_hair", "blue_eyes", "beard",
+                        "standing", "indoors", "looking_at_viewer", "smile",
+                        "outdoors" if i % 2 == 0 else "nude",
+                        "classroom" if i % 2 == 0 else "pussy",
+                    ],
+                })
+            with open(pool_path, "w", encoding="utf-8") as fh:
+                for p in posts:
+                    fh.write(json.dumps(p) + "\n")
+
+            out_dir = os.path.join(tmp, "base_suite")
+            summary = base_suite.build_base_suite(
+                out_dir=out_dir,
+                pool_path=pool_path,
+                danbooru_csv=csv_path,
+                device="cpu",
+                epochs=1,
+                dim=24,
+                layers=2,
+                heads=2,
+                rank=4,
+                min_tag=1,
+                min_danbooru=200,
+            )
+            self.assertEqual(summary["mode"], "base")
+
+            # Verify passes cleanly
+            v_report = base_suite.verify_base_suite(out_dir, danbooru_csv=csv_path)
+            self.assertTrue(v_report["ok"])
+
+            # Check vocab & corpus purity: objective defects and category 3/4 stripped, subjective tags kept
+            with open(os.path.join(out_dir, "corpus.json"), encoding="utf-8") as fh:
+                cdata = json.load(fh)
+            self.assertNotIn("bad anatomy", cdata["vocab"])
+            self.assertNotIn("yuuka (blue archive)", cdata["vocab"])
+            self.assertNotIn("blue archive", cdata["vocab"])
+            self.assertIn("beard", cdata["vocab"])
+            self.assertIn("pubic hair", cdata["vocab"])
+            splits = {L["split"] for L in cdata["corpus"]}
+            self.assertEqual(splits, {"danbooru_plan"})
+            casts = {L["cast"] for L in cdata["corpus"]}
+            self.assertEqual(casts, {"solo", "pair"})
+
+            # CLI verify succeeds
+            proc_ok = subprocess.run(
+                [sys.executable, "-X", "utf8", "-m", "v3.base_suite", "verify", "--suite", out_dir, "--danbooru-csv", csv_path],
+                cwd=TOOLS,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_ok.returncode, 0, f"stderr={proc_ok.stderr}")
+
+            # Tamper 1: non-zero LoRA tensor
+            tampered1 = os.path.join(tmp, "tamper_lora")
+            shutil.copytree(out_dir, tampered1)
+            ckpt = torch.load(os.path.join(tampered1, "best.pt"), map_location="cpu", weights_only=False)
+            ckpt["model"]["loras.keep.out_B"].fill_(0.01)
+            torch.save(ckpt, os.path.join(tampered1, "best.pt"))
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered1, danbooru_csv=csv_path)
+
+            # Tamper 2: leaked personal split row
+            tampered2 = os.path.join(tmp, "tamper_split")
+            shutil.copytree(out_dir, tampered2)
+            with open(os.path.join(tampered2, "corpus.json"), encoding="utf-8") as fh:
+                c2 = json.load(fh)
+            c2["corpus"].append({**c2["corpus"][0], "split": "keep"})
+            with open(os.path.join(tampered2, "corpus.json"), "w", encoding="utf-8") as fh:
+                json.dump(c2, fh)
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered2, danbooru_csv=csv_path)
+
+            # Tamper 3: leaked character tag in danbooru_plan
+            tampered3 = os.path.join(tmp, "tamper_char")
+            shutil.copytree(out_dir, tampered3)
+            with open(os.path.join(tampered3, "corpus.json"), encoding="utf-8") as fh:
+                c3 = json.load(fh)
+            c3["corpus"][0]["tags"].append("yuuka (blue archive)")
+            with open(os.path.join(tampered3, "corpus.json"), "w", encoding="utf-8") as fh:
+                json.dump(c3, fh)
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered3, danbooru_csv=csv_path)
+
+            # Tamper 4: non-zero policy weight
+            tampered4 = os.path.join(tmp, "tamper_policy")
+            shutil.copytree(out_dir, tampered4)
+            with open(os.path.join(tampered4, "policy.json"), encoding="utf-8") as fh:
+                p4 = json.load(fh)
+            p4["exploit"]["w_keep"] = 0.25
+            with open(os.path.join(tampered4, "policy.json"), "w", encoding="utf-8") as fh:
+                json.dump(p4, fh)
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered4, danbooru_csv=csv_path)
+
+            # Tamper 5: wrong active_meta mode
+            tampered5 = os.path.join(tmp, "tamper_meta")
+            shutil.copytree(out_dir, tampered5)
+            with open(os.path.join(tampered5, "active_meta.json"), "w", encoding="utf-8") as fh:
+                json.dump({"mode": "personalized", "schema_version": 1}, fh)
+            with self.assertRaises(ValueError):
+                base_suite.verify_base_suite(tampered5, danbooru_csv=csv_path)
+
+    def test_base_mode_cold_start_generation_and_readonly_isolation(self):
+        import stat
+        from v3 import base_suite, ml_worker, store as v3_store
+        from v3.lora_produce import load_policy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            tags_ro = os.path.join(tmp, "bundled_tags")
+            os.makedirs(tags_ro, exist_ok=True)
+            csv_path = os.path.join(tags_ro, "danbooru.csv")
+            csv_rows = [
+                "1girl,0,6000000,",
+                "1boy,0,2000000,",
+                "solo,0,5000000,",
+                "hetero,0,1000000,",
+                "blue_eyes,0,500000,",
+                "silver_hair,0,400000,",
+                "long_hair,0,800000,",
+                "smile,0,700000,",
+                "school_uniform,0,600000,",
+                "classroom,0,300000,",
+                "outdoors,0,500000,",
+                "standing,0,500000,",
+                "indoors,0,500000,",
+                "looking_at_viewer,0,700000,",
+                "dress,0,600000,",
+                "skirt,0,600000,",
+                "hat,0,200000,",
+                "beard,0,50000,",
+                "pubic_hair,0,100000,",
+                "bad_anatomy,0,10000,",
+                "yuuka_(blue_archive),4,20000,",
+                "blue_archive,3,300000,",
+            ]
+            with open(csv_path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(csv_rows) + "\n")
+
+            pool_path = os.path.join(tmp, "pool.jsonl")
+            posts = []
+            for i in range(10):
+                posts.append({
+                    "id": 300 + i,
+                    "score": 100 - i,
+                    "rating": "g",
+                    "general": [
+                        "1girl", "solo", "silver_hair", "blue_eyes", "long_hair",
+                        "smile", "school_uniform", "classroom", "outdoors", "standing", "hat", "dress",
+                    ],
+                })
+                posts.append({
+                    "id": 400 + i,
+                    "score": 90 - i,
+                    "rating": "g",
+                    "general": [
+                        "1girl", "1boy", "hetero", "silver_hair", "blue_eyes", "beard",
+                        "standing", "indoors", "looking_at_viewer", "smile", "skirt", "outdoors",
+                    ],
+                })
+            with open(pool_path, "w", encoding="utf-8") as fh:
+                for p in posts:
+                    fh.write(json.dumps(p) + "\n")
+
+            base_dir = os.path.join(tmp, "base_suite_ro")
+            base_suite.build_base_suite(
+                out_dir=base_dir,
+                pool_path=pool_path,
+                danbooru_csv=csv_path,
+                device="cpu",
+                epochs=1,
+                dim=24,
+                layers=2,
+                heads=2,
+                rank=4,
+                min_tag=1,
+                min_danbooru=200,
+            )
+
+            # Snapshot & mark base_suite read-only
+            def _snap(root):
+                out = {}
+                for dp, _, fns in os.walk(root):
+                    for fn in fns:
+                        p = os.path.join(dp, fn)
+                        st = os.stat(p)
+                        out[os.path.relpath(p, root)] = (st.st_size, st.st_mtime_ns)
+                return out
+
+            for dp, _, fns in os.walk(base_dir):
+                for fn in fns:
+                    os.chmod(os.path.join(dp, fn), stat.S_IREAD)
+            before_snap = _snap(base_dir)
+
+            env_patch = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": os.path.join(v3_data, "v3.sqlite"),
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path,
+            }
+            try:
+                with mock.patch.dict(os.environ, env_patch, clear=False), \
+                     mock.patch.object(v3_store, "DB", os.path.join(v3_data, "v3.sqlite")):
+                    # Direct MultiLoRAArmProducer check: no critic loaded, no author dislike bans, >2 tags
+                    pol = load_policy(base_dir)
+                    self.assertEqual(pol["explore_arms"], {})
+                    prod = MultiLoRAArmProducer(
+                        random.Random(7),
+                        w_ts=0.0, w_keep=0.0, w_fail=0.0, w_ml_step=0.0,
+                        use_ml_selector=True,
+                        novel_bonus=0.0,
+                        device="cpu",
+                        suite_dir=base_dir,
+                        critic_path=None,
+                        state_path=os.path.join(v3_data, "lora_produce_state.json"),
+                        policy=pol,
+                        use_qwen_reranker="off",
+                    )
+                    self.assertTrue(prod.is_base_mode)
+                    self.assertIsNone(prod.critic)
+                    self.assertFalse(bool(prod.outside_mask.any()), "outside_mask must be all-False when mine_tags is empty")
+
+                    solo_t = prod.one("solo", must=["pubic hair"], ban=[], anti_near=False)
+                    self.assertIn("1girl", solo_t)
+                    self.assertIn("solo", solo_t)
+                    self.assertIn("pubic hair", solo_t, f"pubic hair must NOT be blocked by author is_disliked: {solo_t}")
+                    self.assertGreater(len(solo_t), 4, f"Base Mode prompt truncated unexpectedly: {solo_t}")
+
+                    pair_t = prod.one("pair", must=["beard", "bad anatomy"], ban=[], anti_near=False)
+                    self.assertIn("1boy", pair_t)
+                    self.assertIn("beard", pair_t, f"beard must NOT be blocked by author is_disliked: {pair_t}")
+                    self.assertNotIn("bad anatomy", pair_t, f"objective defect must stay blocked: {pair_t}")
+                    self.assertGreater(len(pair_t), 4, f"Base Mode pair prompt truncated: {pair_t}")
+
+                    # User explicit ban STILL blocks subjective tags cleanly
+                    banned_t = prod.one("pair", must=["beard"], ban=["beard"], anti_near=False)
+                    self.assertNotIn("beard", banned_t)
+
+                    # Named character tag in a skeleton must be stripped when character lock is absent
+                    prod.by_cast["solo"][0]["tags"] = ["yuuka (blue archive)"] + list(prod.by_cast["solo"][0]["tags"])
+                    prod.by_cast["solo"][0]["steps"] = [0] + list(prod.by_cast["solo"][0]["steps"])
+                    prod._pool_cache.clear()
+                    no_char_t = prod.one("solo", anti_near=False)
+                    self.assertNotIn("yuuka (blue archive)", no_char_t)
+                    prod.close()
+
+                    # Resident ml_worker cold-start fallback (no suite_dir or critic_path passed!)
+                    mgr = ml_worker.ModelManager(idle_unload_secs=0)
+                    res = mgr.run_lora_produce({
+                        "count": 4,
+                        "pair_share": 0.5,
+                        "explore": 0.25,
+                        "device": "cpu",
+                        "seed": 42,
+                        "no_ledger": False,
+                    })
+                    self.assertEqual(res["count"], 4)
+                    self.assertIsNone(mgr._lora_producer.critic)
+                    for prompt in res["prompts"]:
+                        tags = [t.strip() for t in prompt.split(",") if t.strip()]
+                        self.assertGreater(len(tags), 4, f"Truncated ml_worker base prompt: {prompt}")
+                        self.assertNotIn("yuuka (blue archive)", tags)
+                    mgr.unload_vram()
+
+                    # Mutable state written strictly under isolated %APPDATA%
+                    self.assertTrue(os.path.isfile(os.path.join(v3_data, "lora_produce_state.json")))
+
+                # Read-only base_suite untouched
+                self.assertEqual(_snap(base_dir), before_snap)
+
+                # Also smoke-test building from default bundled danbooru_base_seed.jsonl.gz
+                seed_out = os.path.join(tmp, "seed_suite")
+                seed_summary = base_suite.build_base_suite(
+                    out_dir=seed_out,
+                    danbooru_csv=csv_path,
+                    device="cpu",
+                    epochs=1,
+                    max_posts=80,
+                    dim=24,
+                    layers=2,
+                    heads=2,
+                    rank=4,
+                    min_tag=1,
+                    min_danbooru=0,
+                )
+                self.assertTrue(seed_summary["verified"]["ok"])
+            finally:
+                for dp, _, fns in os.walk(base_dir):
+                    for fn in fns:
+                        try:
+                            os.chmod(os.path.join(dp, fn), stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

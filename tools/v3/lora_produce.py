@@ -22,7 +22,7 @@ TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
 
 from finalize import finalize  # noqa: E402
-from tag_policy import is_defect, is_disliked  # noqa: E402
+from tag_policy import is_defect  # noqa: E402
 from v3 import scene  # noqa: E402
 from v3.evalround import her  # noqa: E402
 from v3.failure_ml import MODEL_PATH as CRITIC_PATH, FailurePreferenceCritic  # noqa: E402
@@ -31,7 +31,13 @@ from v3.lm import GIVEN, SPECIAL, refine_facets  # noqa: E402
 from v3.lora_lm import CTX, SUITE_DIR, MultiLoRAGPT, len_token  # noqa: E402
 from v3.r10_round import CAST_TAGS, Near  # noqa: E402
 from v3.risk import PairRisk, Risk  # noqa: E402
-from v3.store import DATA, resolve_kb_read_path, vocab_hash_of  # noqa: E402
+from v3.store import (  # noqa: E402
+    DATA,
+    _active_data_dir,
+    resolve_active_suite_dir,
+    resolve_kb_read_path,
+    vocab_hash_of,
+)
 
 POLICY_PATH = os.path.join(SUITE_DIR, "policy.json")
 STATE_PATH = os.path.join(DATA, "lora_produce_state.json")
@@ -53,8 +59,24 @@ def default_policy():
     }
 
 
+def is_base_suite(suite_dir):
+    """Return True when `suite_dir/active_meta.json` declares Taste-Free Base Mode (`mode == 'base'`)."""
+    if not suite_dir:
+        return False
+    meta_path = os.path.join(suite_dir, "active_meta.json")
+    if not os.path.isfile(meta_path):
+        return False
+    try:
+        with open(meta_path, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        return isinstance(meta, dict) and meta.get("mode") == "base"
+    except Exception:
+        return False
+
+
 def load_policy(suite_dir=SUITE_DIR):
-    """Load explore/exploit weights and arm stats from `policy.json`, falling back to measured defaults."""
+    """Load explore/exploit weights and arm stats from `policy.json`, falling back to measured defaults.
+    Explicit `explore_arms` / `arm_stats` objects (including `{}` in Base Mode) replace defaults."""
     base = default_policy()
     p = os.path.join(suite_dir, "policy.json")
     if not os.path.exists(p):
@@ -62,14 +84,20 @@ def load_policy(suite_dir=SUITE_DIR):
     try:
         with open(p, encoding="utf-8") as f:
             raw = json.load(f)
-        for section in ("exploit", "explore_arms", "arm_stats"):
-            if isinstance(raw.get(section), dict):
-                if section == "exploit":
-                    base["exploit"].update(raw["exploit"])
-                else:
-                    for k, v in raw[section].items():
-                        if isinstance(v, dict):
-                            base[section].setdefault(k, {}).update(v)
+        if isinstance(raw.get("exploit"), dict):
+            base["exploit"].update(raw["exploit"])
+        if isinstance(raw.get("explore_arms"), dict):
+            base["explore_arms"] = {
+                k: {**base["exploit"], **v}
+                for k, v in raw["explore_arms"].items()
+                if isinstance(v, dict)
+            }
+        if isinstance(raw.get("arm_stats"), dict):
+            base["arm_stats"] = {
+                k: dict(v)
+                for k, v in raw["arm_stats"].items()
+                if isinstance(v, dict)
+            }
     except Exception as exc:
         print(f"! load_policy failed ({p}), using defaults: {exc}", file=sys.stderr, flush=True)
     return base
@@ -130,11 +158,13 @@ class MultiLoRAArmProducer:
                  suite_dir=SUITE_DIR, critic_path=CRITIC_PATH, state_path=None, policy=None,
                  reranker_path=None, use_qwen_reranker="off"):
         self.rng = rng
+        self.is_base_mode = is_base_suite(suite_dir)
         requested_device = device
+        eff_qwen_req = "off" if self.is_base_mode else use_qwen_reranker
         self.cuda_fallback_reason = None
         try:
             resolved_dev, resolved_qwen = _resolve_device_and_qwen(
-                device, use_qwen_reranker, use_ml_selector, reranker_path
+                device, eff_qwen_req, use_ml_selector, None if self.is_base_mode else reranker_path
             )
         except (RuntimeError, AssertionError) as exc:
             if requested_device != "auto":
@@ -147,16 +177,20 @@ class MultiLoRAArmProducer:
         self.w_ts = w_ts
         self.w_keep = w_keep
         self.w_fail = w_fail
-        self.w_ml_step = w_ml_step
+        self.w_ml_step = 0.0 if self.is_base_mode else w_ml_step
         self.use_ml_selector = use_ml_selector
         self.novel_bonus = novel_bonus
         self.suite_dir = suite_dir
         self.state_path = state_path
         self.policy = policy or default_policy()
         self.policy["exploit"] = {
-            "w_ts": w_ts, "w_keep": w_keep, "w_fail": w_fail, "w_ml_step": w_ml_step, "novel_bonus": novel_bonus,
+            "w_ts": self.w_ts,
+            "w_keep": self.w_keep,
+            "w_fail": self.w_fail,
+            "w_ml_step": self.w_ml_step,
+            "novel_bonus": self.novel_bonus,
         }
-        self.qwen_reranker = resolved_qwen
+        self.qwen_reranker = None if self.is_base_mode else resolved_qwen
 
         with open(os.path.join(suite_dir, "corpus.json"), encoding="utf-8") as f:
             data = json.load(f)
@@ -168,8 +202,19 @@ class MultiLoRAArmProducer:
         self._eos_id = self.ix["<eos>"]
         self._pad_id = self.ix["<pad>"]
 
-        self.critic = FailurePreferenceCritic(critic_path)
-        self.critic_map = self.critic.map_to_target_vocab(self.vocab)
+        should_load_critic = (
+            not self.is_base_mode
+            and bool(critic_path)
+            and (os.path.exists(critic_path) or float(self.w_ml_step) > 0.0)
+        )
+        if should_load_critic:
+            self.critic = FailurePreferenceCritic(critic_path)
+            self.critic_map = self.critic.map_to_target_vocab(self.vocab)
+        else:
+            self.critic = None
+            self.critic_map = None
+            self.w_ml_step = 0.0
+            self.policy["exploit"]["w_ml_step"] = 0.0
         self._frozen_cache = {}
         try:
             self._load_net_and_step_tables(suite_dir, self.dev)
@@ -196,10 +241,26 @@ class MultiLoRAArmProducer:
             self.device_label = CUDA_FALLBACK_DEVICE_LABEL
             self._load_net_and_step_tables(suite_dir, "cpu")
 
-        self.by_cast = {"solo": [], "pair": []}
+        user_by_cast = {"solo": [], "pair": []}
+        base_plan_by_cast = {"solo": [], "pair": []}
         for L in self.corpus:
-            if L["split"] in ("ts", "keep"):
-                self.by_cast[L["cast"]].append(L)
+            cast_key = L.get("cast")
+            if cast_key not in user_by_cast:
+                continue
+            sp = L.get("split")
+            if sp in ("ts", "keep"):
+                user_by_cast[cast_key].append(L)
+            elif sp in ("danbooru_plan", "danbooru"):
+                base_plan_by_cast[cast_key].append(L)
+
+        self.by_cast = {}
+        for cast_key in ("solo", "pair"):
+            if len(user_by_cast[cast_key]) >= 8:
+                self.by_cast[cast_key] = user_by_cast[cast_key]
+            elif user_by_cast[cast_key] and base_plan_by_cast[cast_key]:
+                self.by_cast[cast_key] = user_by_cast[cast_key] + base_plan_by_cast[cast_key]
+            else:
+                self.by_cast[cast_key] = user_by_cast[cast_key] or base_plan_by_cast[cast_key]
 
         self.mine_tags = {t for L in self.corpus if L["split"] in ("ts", "keep") for t in L["tags"]}
         self.near = Near([(L["cast"], L["tags"]) for L in self.corpus if L["split"] in ("ts", "keep")])
@@ -208,6 +269,7 @@ class MultiLoRAArmProducer:
         from genders import danbooru_dict
         from treegen import Facets, step_of
         cat, _ = danbooru_dict()
+        self._tag_cat = cat
         banned = set()
         for p in program():
             if p["tree"].get("do") == "drop" and p["site"][0] == p["site"][1]:
@@ -233,13 +295,20 @@ class MultiLoRAArmProducer:
 
         self.never_mask = np.array([
             t.startswith("<") or cat.get(t.replace(" ", "_"), cat.get(t)) in (3, 4)
-            or "(cosplay)" in t or is_defect(t) or is_disliked(t) or t in banned
+            or "(cosplay)" in t or is_defect(t) or t in banned
             for t in self.vocab
-        ])
+        ], dtype=bool)
         self.never_mask[self._eos_id] = False
-        self.outside_mask = np.array([not t.startswith("<") and t not in self.mine_tags for t in self.vocab])
-        self.outside_other = self.outside_mask & np.array([bool("another" in t or "other's" in t or "partner" in t) for t in self.vocab])
-        self.cum_mask = np.array([bool(CUM.search(t)) and t != "cum on penis" for t in self.vocab])
+        if self.mine_tags:
+            self.outside_mask = np.array([not t.startswith("<") and t not in self.mine_tags for t in self.vocab], dtype=bool)
+            self.outside_other = self.outside_mask & np.array([bool("another" in t or "other's" in t or "partner" in t) for t in self.vocab], dtype=bool)
+        else:
+            self.outside_mask = np.zeros(len(self.vocab), dtype=bool)
+            self.outside_other = np.array([
+                not t.startswith("<") and ("another" in t or "other's" in t or "partner" in t)
+                for t in self.vocab
+            ], dtype=bool)
+        self.cum_mask = np.array([bool(CUM.search(t)) and t != "cum on penis" for t in self.vocab], dtype=bool)
 
         self._never_t = torch.from_numpy(self.never_mask).to(self.dev)
         self._her_t = torch.from_numpy(self.her_mask).to(self.dev)
@@ -249,8 +318,8 @@ class MultiLoRAArmProducer:
         self._cum_t = torch.from_numpy(self.cum_mask).to(self.dev)
         self._pool_cache = {}
 
-        self.leg_risk = Risk()
-        self.leg_pair_risk = PairRisk()
+        self.leg_risk = None if self.is_base_mode else Risk()
+        self.leg_pair_risk = None if self.is_base_mode else PairRisk()
         self.short = []
         self.last_meta = {}
 
@@ -274,12 +343,22 @@ class MultiLoRAArmProducer:
             else torch.float32
         )
         st = torch.load(os.path.join(suite_dir, "best.pt"), map_location=target_dev, weights_only=False)
-        self.net = MultiLoRAGPT(len(self.vocab), self.comp_meta).to(device=target_dev, dtype=self._net_dtype)
+        model_cfg = st.get("model_cfg") if isinstance(st, dict) else None
+        net_kwargs = {}
+        if isinstance(model_cfg, dict):
+            for k in ("dim", "layers", "heads", "r"):
+                if k in model_cfg and model_cfg[k] is not None:
+                    net_kwargs[k] = int(model_cfg[k])
+        self.net = MultiLoRAGPT(len(self.vocab), self.comp_meta, **net_kwargs).to(device=target_dev, dtype=self._net_dtype)
         self.net.load_state_dict(st["model"])
         self.net.eval()
         self._frozen_cache = {}
         self._apply_weights(self.w_ts, self.w_keep, self.w_fail, self.w_ml_step, self.novel_bonus)
-        self.step_tables = self.critic.build_step_tables(self.vocab, device=target_dev)
+        self.step_tables = (
+            self.critic.build_step_tables(self.vocab, device=target_dev)
+            if self.critic is not None
+            else None
+        )
 
     def _apply_weights(self, w_ts, w_keep, w_fail, w_ml_step, novel_bonus):
         self.w_ts = float(w_ts)
@@ -407,7 +486,7 @@ class MultiLoRAArmProducer:
             if early_stage and self.cum_mask[k]:
                 return False
             return True
-        if is_defect(t) or is_disliked(t):
+        if is_defect(t):
             return False
         if cast == "solo" and ("another" in t or "other's" in t or "partner" in t):
             return False
@@ -426,9 +505,10 @@ class MultiLoRAArmProducer:
         V = len(self.vocab)
         dev = self.dev
         tbl = self.step_tables
-        has_cid = tbl["has_cid"]
-        tox_adj = tbl["toxic_adj_target"]
+        has_cid = tbl["has_cid"] if tbl is not None else None
+        tox_adj = tbl["toxic_adj_target"] if tbl is not None else {}
         outside_np = self.outside_mask
+        tag_cat = getattr(self, "_tag_cat", {})
 
         sc_list = []
         chosen_list = []
@@ -468,7 +548,14 @@ class MultiLoRAArmProducer:
                 if char_tags:
                     her_tags = [t for t in char_tags if t not in ban_set]
                 else:
-                    her_tags = [t for t, s in zip(L["tags"], L["steps"]) if s == 0 and not is_disliked(t) and t not in ban_set]
+                    her_tags = [
+                        t
+                        for t, s in zip(L["tags"], L["steps"])
+                        if s == 0
+                        and not is_defect(t)
+                        and t not in ban_set
+                        and tag_cat.get(t, tag_cat.get(t.replace(" ", "_"))) not in (3, 4)
+                    ]
                 head = [
                     "<bos>", f"<cast={cast}>", f"<rating={L['rating']}>",
                     "<stage=none>" if L["stage"] is None else f"<stage={L['stage']}>",
@@ -495,7 +582,7 @@ class MultiLoRAArmProducer:
                     chosen_ids.add(k)
                     mask_true_r.append(b)
                     mask_true_c.append(k)
-                    if has_cid[k]:
+                    if has_cid is not None and has_cid[k]:
                         init_r.append(b)
                         init_tok.append(k)
 
@@ -542,29 +629,33 @@ class MultiLoRAArmProducer:
                 torch.tensor(mask_true_c, dtype=torch.long, device=dev),
             ] = True
 
-        dim = tbl["dim"]
-        sum_v_tr = torch.zeros((B, dim), device=dev, dtype=torch.float32)
-        sum_v_kp = torch.zeros((B, dim), device=dev, dtype=torch.float32)
-        c_cnt = torch.zeros((B, 1), device=dev, dtype=torch.float32)
+        sum_v_tr = None
+        sum_v_kp = None
+        c_cnt = None
         tox_bias = None
-        if init_r:
-            rt = torch.tensor(init_r, dtype=torch.long, device=dev)
-            kt = torch.tensor(init_tok, dtype=torch.long, device=dev)
-            sum_v_tr.index_add_(0, rt, tbl["v_mat_tr"][kt])
-            sum_v_kp.index_add_(0, rt, tbl["v_mat_kp"][kt])
-            c_cnt.index_add_(0, rt, torch.ones((len(init_r), 1), device=dev, dtype=torch.float32))
-            tx_r, tx_c, tx_v = [], [], []
-            for rb, kb in zip(init_r, init_tok):
-                for sib_ti, val in tox_adj.get(kb, ()):
-                    tx_r.append(rb); tx_c.append(sib_ti); tx_v.append(val)
-            if tx_r:
-                tox_bias = torch.zeros((B, V), device=dev, dtype=torch.float32)
-                tox_bias.index_put_(
-                    (torch.tensor(tx_r, dtype=torch.long, device=dev),
-                     torch.tensor(tx_c, dtype=torch.long, device=dev)),
-                    torch.tensor(tx_v, dtype=torch.float32, device=dev),
-                    accumulate=True,
-                )
+        if tbl is not None:
+            dim = tbl["dim"]
+            sum_v_tr = torch.zeros((B, dim), device=dev, dtype=torch.float32)
+            sum_v_kp = torch.zeros((B, dim), device=dev, dtype=torch.float32)
+            c_cnt = torch.zeros((B, 1), device=dev, dtype=torch.float32)
+            if init_r:
+                rt = torch.tensor(init_r, dtype=torch.long, device=dev)
+                kt = torch.tensor(init_tok, dtype=torch.long, device=dev)
+                sum_v_tr.index_add_(0, rt, tbl["v_mat_tr"][kt])
+                sum_v_kp.index_add_(0, rt, tbl["v_mat_kp"][kt])
+                c_cnt.index_add_(0, rt, torch.ones((len(init_r), 1), device=dev, dtype=torch.float32))
+                tx_r, tx_c, tx_v = [], [], []
+                for rb, kb in zip(init_r, init_tok):
+                    for sib_ti, val in tox_adj.get(kb, ()):
+                        tx_r.append(rb); tx_c.append(sib_ti); tx_v.append(val)
+                if tx_r:
+                    tox_bias = torch.zeros((B, V), device=dev, dtype=torch.float32)
+                    tox_bias.index_put_(
+                        (torch.tensor(tx_r, dtype=torch.long, device=dev),
+                         torch.tensor(tx_c, dtype=torch.long, device=dev)),
+                        torch.tensor(tx_v, dtype=torch.float32, device=dev),
+                        accumulate=True,
+                    )
 
         cast_idx_t = torch.tensor(cast_idx_list, dtype=torch.long, device=dev)
 
@@ -592,7 +683,7 @@ class MultiLoRAArmProducer:
                 is_pair_row = (cast_idx_t == 1).unsqueeze(1)
                 while True:
                     B_cur = len(active_orig)
-                    if self.w_ml_step > 0.0:
+                    if self.w_ml_step > 0.0 and tbl is not None:
                         d_tr = tbl["w_tr"][cast_idx_t]
                         if tox_bias is not None:
                             d_tr = d_tr + tox_bias
@@ -680,8 +771,8 @@ class MultiLoRAArmProducer:
                         rt = torch.tensor(acc_r, dtype=torch.long, device=dev)
                         kt = torch.tensor(acc_k, dtype=torch.long, device=dev)
                         mask_t[rt, kt] = True
-                        cid_pairs = [(rb, kb) for rb, kb in zip(acc_r, acc_k) if has_cid[kb]]
-                        if cid_pairs:
+                        cid_pairs = [(rb, kb) for rb, kb in zip(acc_r, acc_k) if has_cid is not None and has_cid[kb]]
+                        if cid_pairs and tbl is not None:
                             crt = torch.tensor([x[0] for x in cid_pairs], dtype=torch.long, device=dev)
                             ckt = torch.tensor([x[1] for x in cid_pairs], dtype=torch.long, device=dev)
                             sum_v_tr.index_add_(0, crt, tbl["v_mat_tr"][ckt])
@@ -708,9 +799,10 @@ class MultiLoRAArmProducer:
                         kv_state = ([kc[keep_t] for kc in k_cache], [vc[keep_t] for vc in v_cache], cur_col)
                         valid_mask = valid_mask[keep_t]
                         mask_t = mask_t[keep_t]
-                        sum_v_tr = sum_v_tr[keep_t]
-                        sum_v_kp = sum_v_kp[keep_t]
-                        c_cnt = c_cnt[keep_t]
+                        if sum_v_tr is not None:
+                            sum_v_tr = sum_v_tr[keep_t]
+                            sum_v_kp = sum_v_kp[keep_t]
+                            c_cnt = c_cnt[keep_t]
                         cast_idx_t = cast_idx_t[keep_t]
                         is_pair_row = is_pair_row[keep_t]
                         if tox_bias is not None:
@@ -844,10 +936,11 @@ class MultiLoRAArmProducer:
                 shorts.append(short)
                 ranges.append((start, len(flat_fin)))
 
-            c_scores = self.critic.score_batch(flat_fin) if self.use_ml_selector else None
+            critic = getattr(self, "critic", None)
+            c_scores = critic.score_batch(flat_fin) if (self.use_ml_selector and critic is not None) else None
             q_scores = (
                 self.qwen_reranker.score_batch(flat_fin, batch_size=32)
-                if (self.use_ml_selector and self.qwen_reranker is not None)
+                if (self.use_ml_selector and critic is not None and self.qwen_reranker is not None)
                 else None
             )
 
@@ -868,7 +961,7 @@ class MultiLoRAArmProducer:
             for ci, cast in enumerate(ch_casts):
                 drafts = surviving[ci]
                 s0, s1 = ranges[ci]
-                if self.use_ml_selector:
+                if self.use_ml_selector and c_scores is not None:
                     best_idx = 0
                     best_u = -1e18
                     for idx, (_, fin_T) in enumerate(drafts):
@@ -886,6 +979,18 @@ class MultiLoRAArmProducer:
                         else:
                             base_u = cs["logit_keep"] - 1.4 * cs["logit_trash"] - 0.6 * math.log(max(cs["fail"], 1e-4))
                         u = base_u - self._diversity_penalty(
+                            cast, fin_T, char_tags, char_set, anti_near, pre_near_j=near_vals[fi]
+                        )
+                        if u > best_u:
+                            best_u = u
+                            best_idx = idx
+                    chosen_T = drafts[best_idx][1]
+                elif self.use_ml_selector or getattr(self, "is_base_mode", False) or getattr(self, "leg_risk", None) is None:
+                    best_idx = 0
+                    best_u = -1e18
+                    for idx, (_, fin_T) in enumerate(drafts):
+                        fi = s0 + idx
+                        u = -self._diversity_penalty(
                             cast, fin_T, char_tags, char_set, anti_near, pre_near_j=near_vals[fi]
                         )
                         if u > best_u:
@@ -981,11 +1086,21 @@ class MultiLoRAArmProducer:
         os.replace(tmp, self.state_path)
 
 
-def production(rng=None, device="auto", state_path=STATE_PATH, suite_dir=SUITE_DIR, critic_path=None,
+def production(rng=None, device="auto", state_path=None, suite_dir=None, critic_path=None,
                reranker_path=None, use_qwen_reranker="auto"):
     """The production generator: Multi-LoRA (`policy.json` defaults) with automatic GPU acceleration + Qwen3
-    2-stage reranking when ComfyUI is idle/unreachable, falling back to 0-VRAM CPU when ComfyUI is active."""
-    if critic_path is None:
+    2-stage reranking when ComfyUI is idle/unreachable, falling back to 0-VRAM CPU when ComfyUI is active,
+    and falling back read-only to Taste-Free Danbooru `base_suite` when user suite is absent."""
+    if suite_dir is None or not os.path.isfile(os.path.join(suite_dir, "best.pt")):
+        suite_dir, _ = resolve_active_suite_dir(user_suite_dir=suite_dir)
+    if state_path is None:
+        state_path = os.path.join(_active_data_dir(), "lora_produce_state.json")
+    base_mode = is_base_suite(suite_dir)
+    if base_mode:
+        critic_path = None
+        reranker_path = None
+        use_qwen_reranker = "off"
+    elif critic_path is None:
         critic_path = resolve_kb_read_path("failure_ml.pt", fallback_path=CRITIC_PATH)
     pol = load_policy(suite_dir)
     ex = pol["exploit"]
@@ -994,7 +1109,7 @@ def production(rng=None, device="auto", state_path=STATE_PATH, suite_dir=SUITE_D
         w_ts=ex["w_ts"],
         w_keep=ex["w_keep"],
         w_fail=ex["w_fail"],
-        w_ml_step=ex["w_ml_step"],
+        w_ml_step=0.0 if base_mode else ex["w_ml_step"],
         use_ml_selector=True,
         novel_bonus=ex["novel_bonus"],
         device=device,
