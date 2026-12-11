@@ -399,12 +399,6 @@ pub fn dict_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("tags").join("danbooru.csv")
 }
 
-fn current_exe_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-}
-
 /// Resolve `danbooru.csv` read-only with user copy winning over bundled fallbacks:
 /// `<app_data_dir>/tags/danbooru.csv` -> explicit `fallback_csv` -> `COMFYVIEW_BUNDLED_DANBOORU_CSV`
 /// -> `<exe_dir>/ai-composer/tags/danbooru.csv` -> `<exe_dir>/tags/danbooru.csv`
@@ -432,7 +426,7 @@ pub fn resolve_dict_path_with_dirs(
     }
     let exe_dir = exe_dir_override
         .map(Path::to_path_buf)
-        .or_else(current_exe_dir);
+        .or_else(crate::ml_bridge::current_exe_dir);
     if let Some(dir) = exe_dir {
         for cand in [
             dir.join("ai-composer").join("tags").join("danbooru.csv"),

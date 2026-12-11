@@ -709,6 +709,8 @@ enum SizePresetAddState {
 struct BootstrapDialogState {
     tier: RuntimeTier,
     target: InstallTarget,
+    user_picked_tier: bool,
+    user_picked_target: bool,
 }
 
 fn normalize_camera_shots(shots: &[String]) -> Vec<String> {
@@ -1710,6 +1712,52 @@ impl AiComposerController {
             .and_then(|st| st.custom_python_error.as_deref())
     }
 
+    fn default_unprobed_env_status(&self) -> ComposerEnvironmentStatus {
+        let cfg = &self.shared_service.base_config;
+        ComposerEnvironmentStatus {
+            ready: false,
+            missing_runtime: true,
+            missing_base_pack: true,
+            missing_worker_scripts: true,
+            python_path: None,
+            runtime_provenance: None,
+            installed_runtime_tier: None,
+            custom_python_error: None,
+            tools_dir: None,
+            active_suite_dir: None,
+            nvidia_gpu_detected: false,
+            recommended_tier: RuntimeTier::Cpu,
+            beside_exe_writable: false,
+            default_install_target: InstallTarget::AppData,
+            app_data_pack_root: cfg.app_data_dir.join("ai-composer"),
+            beside_exe_pack_root: None,
+            release_base_url: prompt_engine::bootstrap::resolve_release_base_url(cfg),
+            manifest: prompt_engine::bootstrap::ReleasePackManifest::embedded_default(),
+            manifest_error: None,
+        }
+    }
+
+    fn apply_env_status(&mut self, status: ComposerEnvironmentStatus, cx: &mut Context<Self>) {
+        if let Some(dialog_state) = &self.active_bootstrap_dialog {
+            let rec_tier = status.recommended_tier;
+            let rec_target = if status.beside_exe_writable {
+                status.default_install_target
+            } else {
+                InstallTarget::AppData
+            };
+            dialog_state.update(cx, |s, cx| {
+                if !s.user_picked_tier {
+                    s.tier = rec_tier;
+                }
+                if !s.user_picked_target || !status.beside_exe_writable {
+                    s.target = rec_target;
+                }
+                cx.notify();
+            });
+        }
+        self.env_status = Some(status);
+    }
+
     /// Lazily inspect local runtime & base-pack availability off the UI thread
     /// with ZERO network requests and ZERO Python spawns.
     pub fn refresh_env_status(&mut self, cx: &mut Context<Self>) {
@@ -1730,6 +1778,12 @@ impl AiComposerController {
 
         cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
             let Ok(Some(status)) = rx.recv().await else {
+                let _ = weak.update(async_cx, |this, cx| {
+                    if this.env_status_token == token {
+                        this.env_checking = false;
+                        cx.notify();
+                    }
+                });
                 return;
             };
             let _ = weak.update(async_cx, |this, cx| {
@@ -1737,8 +1791,60 @@ impl AiComposerController {
                     return;
                 }
                 this.env_checking = false;
-                this.env_status = Some(status);
+                this.apply_env_status(status, cx);
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Probe `environment_status()` asynchronously via Tokio `spawn_blocking` when the cached
+    /// snapshot is not yet populated, then invoke `on_ready` back on the GPUI foreground thread.
+    fn probe_env_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_ready: fn(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        self.env_status_token = self.env_status_token.wrapping_add(1);
+        let token = self.env_status_token;
+        self.env_checking = true;
+        cx.notify();
+
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            tokio::task::spawn_blocking(move || service.environment_status())
+                .await
+                .ok()
+        }) else {
+            self.env_checking = false;
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let Ok(Some(status)) = rx.recv().await else {
+                let _ = async_cx.update(|_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.env_status_token == token {
+                            this.env_checking = false;
+                            cx.notify();
+                        }
+                    });
+                });
+                return;
+            };
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.env_status_token != token {
+                        return;
+                    }
+                    this.env_checking = false;
+                    this.apply_env_status(status, cx);
+                    cx.notify();
+                    on_ready(this, window, cx);
+                });
             });
         })
         .detach();
@@ -1750,13 +1856,16 @@ impl AiComposerController {
         if self.bootstrapping {
             return;
         }
-        let env = self
-            .env_status
-            .clone()
-            .unwrap_or_else(|| self.current_service().environment_status());
-        self.env_status = Some(env.clone());
+        let fallback_env = if let Some(cached) = self.env_status.clone() {
+            cached
+        } else {
+            if !self.env_checking {
+                self.refresh_env_status(cx);
+            }
+            self.default_unprobed_env_status()
+        };
 
-        if let Some(err) = env.custom_python_error.clone() {
+        if let Some(err) = fallback_env.custom_python_error.clone() {
             self.error = Some(err.clone());
             self.emit_toast(err, ToastLevel::Error, window, cx);
             cx.notify();
@@ -1765,13 +1874,19 @@ impl AiComposerController {
 
         // Constructed ONCE outside `window.open_alert_dialog`'s per-frame render closure.
         let dialog_state = cx.new(|_| BootstrapDialogState {
-            tier: env.recommended_tier,
-            target: env.default_install_target,
+            tier: fallback_env.recommended_tier,
+            target: fallback_env.default_install_target,
+            user_picked_tier: false,
+            user_picked_target: false,
         });
         self.active_bootstrap_dialog = Some(dialog_state.clone());
 
         let ctrl = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let env = ctrl
+                .upgrade()
+                .and_then(|c| c.read(cx).env_status.clone())
+                .unwrap_or_else(|| fallback_env.clone());
             let sel = dialog_state.read(cx).clone();
             let selected_tier = sel.tier;
             let selected_target = if env.beside_exe_writable {
@@ -1789,6 +1904,19 @@ impl AiComposerController {
             let state_ok = dialog_state.clone();
             let ctrl_ok = ctrl.clone();
             let ctrl_offline = ctrl.clone();
+
+            let style_selected_toggle = |btn: Button, selected: bool| {
+                if selected {
+                    btn.secondary()
+                        .icon(Icon::new(IconName::Check))
+                        .bg(rgb(theme::TINT_INFO))
+                        .border_1()
+                        .border_color(rgb(theme::ACCENT_BLUE))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                } else {
+                    btn.secondary()
+                }
+            };
 
             let dest_preview = match selected_target {
                 InstallTarget::AppData => env.app_data_pack_root.display().to_string(),
@@ -1895,38 +2023,24 @@ impl AiComposerController {
             );
             body = body.child(comps);
 
-            // Runtime tier selector
+            // Runtime tier selector (active toggles use TINT_INFO + ACCENT_BLUE border, never Primary)
             if env.missing_runtime {
-                let cuda_btn = if selected_tier == RuntimeTier::Cuda {
+                let cuda_btn = style_selected_toggle(
                     Button::new("ai-bootstrap-tier-cuda-btn")
                         .small()
-                        .primary()
                         .h(px(30.))
                         .w_full()
-                        .label(cuda_label)
-                } else {
-                    Button::new("ai-bootstrap-tier-cuda-btn")
-                        .small()
-                        .secondary()
-                        .h(px(30.))
-                        .w_full()
-                        .label(cuda_label)
-                };
-                let cpu_btn = if selected_tier == RuntimeTier::Cpu {
+                        .label(cuda_label),
+                    selected_tier == RuntimeTier::Cuda,
+                );
+                let cpu_btn = style_selected_toggle(
                     Button::new("ai-bootstrap-tier-cpu-btn")
                         .small()
-                        .primary()
                         .h(px(30.))
                         .w_full()
-                        .label(cpu_label)
-                } else {
-                    Button::new("ai-bootstrap-tier-cpu-btn")
-                        .small()
-                        .secondary()
-                        .h(px(30.))
-                        .w_full()
-                        .label(cpu_label)
-                };
+                        .label(cpu_label),
+                    selected_tier == RuntimeTier::Cpu,
+                );
 
                 body = body.child(
                     div()
@@ -1955,6 +2069,7 @@ impl AiComposerController {
                                         .child(cuda_btn.on_click(move |_, window, cx| {
                                             state_cuda.update(cx, |s, cx| {
                                                 s.tier = RuntimeTier::Cuda;
+                                                s.user_picked_tier = true;
                                                 cx.notify();
                                             });
                                             window.refresh();
@@ -1966,6 +2081,7 @@ impl AiComposerController {
                                         .child(cpu_btn.on_click(move |_, window, cx| {
                                             state_cpu.update(cx, |s, cx| {
                                                 s.tier = RuntimeTier::Cpu;
+                                                s.user_picked_tier = true;
                                                 cx.notify();
                                             });
                                             window.refresh();
@@ -1975,40 +2091,27 @@ impl AiComposerController {
                 );
             }
 
-            // Storage target selector
-            let appdata_btn = if selected_target == InstallTarget::AppData {
+            // Storage target selector (active toggles use TINT_INFO + ACCENT_BLUE border, never Primary)
+            let appdata_btn = style_selected_toggle(
                 Button::new("ai-bootstrap-target-appdata-btn")
                     .small()
-                    .primary()
                     .h(px(30.))
-                    .label("%APPDATA% (Default)")
-            } else {
-                Button::new("ai-bootstrap-target-appdata-btn")
-                    .small()
-                    .secondary()
-                    .h(px(30.))
-                    .label("%APPDATA% (Default)")
-            };
+                    .label("%APPDATA% (Default)"),
+                selected_target == InstallTarget::AppData,
+            );
             let portable_label = if env.beside_exe_writable {
                 "Beside Executable (Portable)"
             } else {
                 "Beside Executable (Read-only)"
             };
-            let portable_btn = if selected_target == InstallTarget::BesideExe {
+            let portable_btn = style_selected_toggle(
                 Button::new("ai-bootstrap-target-portable-btn")
                     .small()
-                    .primary()
                     .h(px(30.))
                     .disabled(!env.beside_exe_writable)
-                    .label(portable_label)
-            } else {
-                Button::new("ai-bootstrap-target-portable-btn")
-                    .small()
-                    .secondary()
-                    .h(px(30.))
-                    .disabled(!env.beside_exe_writable)
-                    .label(portable_label)
-            };
+                    .label(portable_label),
+                selected_target == InstallTarget::BesideExe,
+            );
 
             body = body.child(
                 div()
@@ -2033,6 +2136,7 @@ impl AiComposerController {
                                     .child(appdata_btn.on_click(move |_, window, cx| {
                                         state_appdata.update(cx, |s, cx| {
                                             s.target = InstallTarget::AppData;
+                                            s.user_picked_target = true;
                                             cx.notify();
                                         });
                                         window.refresh();
@@ -2045,6 +2149,7 @@ impl AiComposerController {
                                         if env.beside_exe_writable {
                                             state_portable.update(cx, |s, cx| {
                                                 s.target = InstallTarget::BesideExe;
+                                                s.user_picked_target = true;
                                                 cx.notify();
                                             });
                                             window.refresh();
@@ -2155,24 +2260,27 @@ impl AiComposerController {
         .detach();
     }
 
-    /// Start downloading & installing required GitHub Release packs after explicit user confirmation.
-    pub fn start_release_bootstrap(
+    fn launch_bootstrap_task<F, Fut>(
         &mut self,
-        tier: RuntimeTier,
-        target: InstallTarget,
+        initial_pct: f64,
+        initial_stage: String,
+        success_msg: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.is_gpu_busy() {
-            return;
-        }
+        op: F,
+    ) where
+        F: FnOnce(Arc<AiComposerService>, ChannelProgressSink, CancellationToken) -> Fut,
+        Fut: std::future::Future<Output = Result<BootstrapInstallResult, prompt_engine::EngineError>>
+            + Send
+            + 'static,
+    {
         self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
         let token = self.bootstrap_token;
         let cancel = CancellationToken::new();
         self.bootstrap_cancel = Some(cancel.clone());
         self.bootstrapping = true;
-        self.bootstrap_pct = 1.0;
-        self.bootstrap_stage = format!("Preparing {} download…", tier.short_label());
+        self.bootstrap_pct = initial_pct;
+        self.bootstrap_stage = initial_stage;
         self.error = None;
         cx.notify();
 
@@ -2189,21 +2297,44 @@ impl AiComposerController {
         self._bootstrap_progress_task = Some(pump);
 
         let service = self.current_service();
-        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
-            let sink = ChannelProgressSink::new(prog_tx);
-            service
-                .bootstrap_from_release(tier, target, Some(&sink), cancel)
-                .await
-        }) else {
+        let sink = ChannelProgressSink::new(prog_tx);
+        let fut = op(service, sink, cancel);
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(fut) else {
             self.bootstrapping = false;
             self.bootstrap_cancel = None;
+            self._bootstrap_progress_task = None;
             self.error = Some("Tokio runtime unavailable".to_string());
             self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
             cx.notify();
             return;
         };
 
-        self.attach_bootstrap_completion(token, rx, "AI Composer setup complete", window, cx);
+        self.attach_bootstrap_completion(token, rx, success_msg, window, cx);
+    }
+
+    /// Start downloading & installing required GitHub Release packs after explicit user confirmation.
+    pub fn start_release_bootstrap(
+        &mut self,
+        tier: RuntimeTier,
+        target: InstallTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_gpu_busy() {
+            return;
+        }
+        self.launch_bootstrap_task(
+            1.0,
+            format!("Preparing {} download…", tier.short_label()),
+            "AI Composer setup complete",
+            window,
+            cx,
+            move |service, sink, cancel| async move {
+                service
+                    .bootstrap_from_release(tier, target, Some(&sink), cancel)
+                    .await
+            },
+        );
     }
 
     /// Verify SHA-256 integrity and install locally supplied offline `.zip` pack archives.
@@ -2217,49 +2348,17 @@ impl AiComposerController {
         if self.is_gpu_busy() || zip_paths.is_empty() {
             return;
         }
-        self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
-        let token = self.bootstrap_token;
-        let cancel = CancellationToken::new();
-        self.bootstrap_cancel = Some(cancel.clone());
-        self.bootstrapping = true;
-        self.bootstrap_pct = 5.0;
-        self.bootstrap_stage = "Verifying offline pack SHA-256 digests…".to_string();
-        self.error = None;
-        cx.notify();
-
-        let (prog_tx, prog_rx) = self.tokio_rt.bridge_stream::<ProgressUpdate>(64);
-        let pump = spawn_gpui_event_pump(prog_rx, &cx.entity(), cx, move |upd, this, cx| {
-            if this.bootstrap_token == token && this.bootstrapping {
-                this.bootstrap_pct = upd.pct.clamp(0.0, 100.0);
-                if !upd.stage.trim().is_empty() {
-                    this.bootstrap_stage = upd.stage;
-                }
-                cx.notify();
-            }
-        });
-        self._bootstrap_progress_task = Some(pump);
-
-        let service = self.current_service();
-        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
-            let sink = ChannelProgressSink::new(prog_tx);
-            service
-                .import_offline_packs(zip_paths, target, Some(&sink), cancel)
-                .await
-        }) else {
-            self.bootstrapping = false;
-            self.bootstrap_cancel = None;
-            self.error = Some("Tokio runtime unavailable".to_string());
-            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
-            cx.notify();
-            return;
-        };
-
-        self.attach_bootstrap_completion(
-            token,
-            rx,
+        self.launch_bootstrap_task(
+            5.0,
+            "Verifying offline pack SHA-256 digests…".to_string(),
             "Imported offline AI Composer pack",
             window,
             cx,
+            move |service, sink, cancel| async move {
+                service
+                    .import_offline_packs(zip_paths, target, Some(&sink), cancel)
+                    .await
+            },
         );
     }
 
@@ -2361,7 +2460,8 @@ impl AiComposerController {
         )
     }
 
-    /// Update `aiComposer.trainingOutputDir`, persist immediately, and refresh `Self-Improve` folders.
+    /// Update `aiComposer.trainingOutputDir`, schedule non-blocking debounced persistence,
+    /// and refresh `Self-Improve` folders.
     pub fn set_training_output_dir(&mut self, dir: String, cx: &mut Context<Self>) {
         let trimmed = dir.trim();
         let next = if trimmed.is_empty() {
@@ -2371,7 +2471,7 @@ impl AiComposerController {
         };
         if self.cfg.training_output_dir != next {
             self.cfg.training_output_dir = next;
-            self.persist_settings_immediate();
+            self.schedule_settings_patch(cx);
             self.refresh_self_improve(cx);
             cx.notify();
         }
@@ -2674,7 +2774,8 @@ impl AiComposerController {
         }
         if !self.current_service().has_injected_ml_client() {
             if self.env_status.is_none() {
-                self.env_status = Some(self.current_service().environment_status());
+                self.probe_env_then(window, cx, Self::run_produce);
+                return;
             }
             if let Some(err) = self.custom_python_error().map(str::to_string) {
                 self.error = Some(err.clone());
@@ -3276,7 +3377,8 @@ impl AiComposerController {
         }
         if !self.current_service().has_injected_ml_client() {
             if self.env_status.is_none() {
-                self.env_status = Some(self.current_service().environment_status());
+                self.probe_env_then(window, cx, Self::run_retrain);
+                return;
             }
             if let Some(err) = self.custom_python_error().map(str::to_string) {
                 self.status_error = Some(err.clone());
@@ -4913,7 +5015,7 @@ impl AiComposerController {
                         d.child(
                             Button::new("ai-composer-setup-inline")
                                 .xsmall()
-                                .primary()
+                                .secondary()
                                 .disabled(busy)
                                 .label("Set Up")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -5064,20 +5166,22 @@ impl AiComposerController {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Button::new("ai-composer-generate")
-                                .small()
-                                .primary()
-                                .w_full()
-                                .disabled(busy)
-                                .icon(Icon::new(AssetIconName::WandSparkles))
-                                .label(run_label)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.run_produce(window, cx);
-                                })),
-                        ),
-                    )
+                    .child(div().flex_1().min_w_0().child({
+                        let gen_btn = Button::new("ai-composer-generate")
+                            .small()
+                            .w_full()
+                            .disabled(busy)
+                            .icon(Icon::new(AssetIconName::WandSparkles))
+                            .label(run_label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_produce(window, cx);
+                            }));
+                        if self.needs_bootstrap_setup() {
+                            gen_btn.secondary()
+                        } else {
+                            gen_btn.primary()
+                        }
+                    }))
                     .when(left_job_active, |this| {
                         this.child(
                             Button::new("ai-composer-cancel")
@@ -6232,26 +6336,26 @@ impl Render for AiComposerController {
                                 })),
                         ),
                 )
-                .child(
-                    div()
-                        .debug_selector(|| "ai-composer-send-all-btn".to_string())
-                        .child(
-                            Button::new("ai-composer-send-all")
-                                .xsmall()
-                                .primary()
-                                .disabled(self.lines.is_empty() || busy)
-                                .icon(Icon::new(AssetIconName::Send))
-                                .label(if self.sending {
-                                    format!("Sending… {}%", self.comfy_pct.round() as i32)
-                                } else {
-                                    "Send to ComfyUI".to_string()
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let all = this.lines.clone();
-                                    this.send_to_comfy(all, window, cx);
-                                })),
-                        ),
-                )
+                .child(div().debug_selector(|| "ai-composer-send-all-btn".to_string()).child({
+                    let send_btn = Button::new("ai-composer-send-all")
+                        .xsmall()
+                        .disabled(self.lines.is_empty() || busy)
+                        .icon(Icon::new(AssetIconName::Send))
+                        .label(if self.sending {
+                            format!("Sending… {}%", self.comfy_pct.round() as i32)
+                        } else {
+                            "Send to ComfyUI".to_string()
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let all = this.lines.clone();
+                            this.send_to_comfy(all, window, cx);
+                        }));
+                    if self.needs_bootstrap_setup() {
+                        send_btn.secondary()
+                    } else {
+                        send_btn.primary()
+                    }
+                }))
                 .child(
                     Button::new("ai-composer-copy-all")
                         .xsmall()
@@ -7450,7 +7554,8 @@ for line in sys.stdin:
             );
         });
 
-        // 2. Setting `training_output_dir` persists to SettingsStore and discovers both roots
+        // 2. Setting `training_output_dir` schedules non-blocking debounced persistence to
+        // SettingsStore and discovers both roots.
         let custom_norm = comfy_core::normalize_path(&custom_root.to_string_lossy());
         vcx.update(|_, cx| {
             ctrl.update(cx, |this, cx| {
@@ -7458,6 +7563,18 @@ for line in sys.stdin:
             });
         });
         wait_idle(&mut vcx, &ctrl);
+        vcx.executor()
+            .advance_clock(Duration::from_millis(SETTINGS_PATCH_DEBOUNCE_MS + 50));
+        vcx.run_until_parked();
+        let persist_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < persist_deadline
+            && ctrl.read_with(&vcx, |this, _| {
+                this.core.settings.get().ai_composer.training_output_dir != custom_norm
+            })
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
         ctrl.read_with(&vcx, |this, _| {
             assert_eq!(
                 this.core.settings.get().ai_composer.training_output_dir,
@@ -7472,12 +7589,30 @@ for line in sys.stdin:
             );
         });
 
-        // 3. Clicking `Clear` button clears `trainingOutputDir` and refreshes to Authorized Library Folder only
+        // 3. Clicking `Clear` button schedules debounced empty `trainingOutputDir` and refreshes to Authorized Library Folder only
         let clear_bounds = vcx
             .debug_bounds("ai-composer-clear-training-root-btn")
             .expect("Clear button bounds must exist");
         vcx.simulate_click(clear_bounds.center(), gpui_kit::Modifiers::default());
         wait_idle(&mut vcx, &ctrl);
+        vcx.executor()
+            .advance_clock(Duration::from_millis(SETTINGS_PATCH_DEBOUNCE_MS + 50));
+        vcx.run_until_parked();
+        let clear_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < clear_deadline
+            && ctrl.read_with(&vcx, |this, _| {
+                !this
+                    .core
+                    .settings
+                    .get()
+                    .ai_composer
+                    .training_output_dir
+                    .is_empty()
+            })
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
         ctrl.read_with(&vcx, |this, _| {
             assert!(
                 this.core
@@ -7752,10 +7887,34 @@ for line in sys.stdin:
         dlg_state2.read_with(&vcx2, |s, _| {
             assert_eq!(s.target, InstallTarget::AppData);
         });
-        vcx2.update(|window, cx| {
+        // Case 3: Unprobed `env_status = None` triggers non-blocking Tokio `spawn_blocking`
+        // probe in `run_produce` and opens the Confirmation Dialog asynchronously without blocking UI.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.env_status = None;
+                this.run_produce(window, cx);
+                assert!(
+                    this.env_checking,
+                    "run_produce with unprobed env_status must kick off async probe"
+                );
+                assert!(!this.running);
+            });
+        });
+        let probe_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < probe_deadline
+            && !vcx.update(|window, cx| window.has_active_dialog(cx))
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        vcx.update(|window, cx| {
+            assert!(
+                window.has_active_dialog(cx),
+                "async env probe from run_produce must open Confirmation Dialog once resolved"
+            );
             window.close_dialog(cx);
         });
-        vcx2.run_until_parked();
+        vcx.run_until_parked();
         assert_eq!(hits.load(AtOrd::SeqCst), 0);
     }
 

@@ -752,51 +752,55 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<Vec<PathBu
 
 const DEFAULT_GITHUB_RELEASE_REPO: &str = "https://github.com/IDKonly/Comfy-image-browser";
 
-/// Version-pinned default GitHub Release manifest metadata.
-/// Concrete release CI updates these digests per release tag; tests override via
+/// All-zero placeholder SHA-256 used only in unconfigured dev fallback manifests.
+pub const PLACEHOLDER_SHA256: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Version-pinned default GitHub Release manifest metadata generated at compile time by
+/// `crates/prompt-engine/build.rs`. Release builds embed the generated `ai-composer-manifest.json`
+/// via `COMFYVIEW_EMBEDDED_MANIFEST_PATH`; dev builds fall back to a `CARGO_PKG_VERSION`-pinned
+/// placeholder manifest that fails fast unless overridden via
 /// `ComposerConfig::bootstrap_manifest_path` or `COMFYVIEW_BOOTSTRAP_MANIFEST_PATH`.
-pub const DEFAULT_MANIFEST_JSON: &str = r#"{
-  "version": "0.7.0",
-  "base_pack": {
-    "id": "ai-composer-base-pack",
-    "label": "Danbooru Base Model + Tag Dictionary + Worker Scripts",
-    "total_bytes": 52428800,
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "shards": [
-      {
-        "file_name": "ai-composer-base-pack-v0.7.0.zip",
-        "size_bytes": 52428800,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-      }
-    ]
-  },
-  "runtime_cpu": {
-    "id": "ai-composer-runtime-cpu",
-    "label": "Lightweight CPU-Only Runtime",
-    "total_bytes": 157286400,
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "shards": [
-      {
-        "file_name": "ai-composer-runtime-cpu-v0.7.0.zip",
-        "size_bytes": 157286400,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-      }
-    ]
-  },
-  "runtime_cuda": {
-    "id": "ai-composer-runtime-cuda",
-    "label": "CUDA GPU + CPU Fallback Runtime",
-    "total_bytes": 1503238554,
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "shards": [
-      {
-        "file_name": "ai-composer-runtime-cuda-v0.7.0.zip",
-        "size_bytes": 1503238554,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-      }
-    ]
-  }
-}"#;
+pub const DEFAULT_MANIFEST_JSON: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/embedded_manifest.json"));
+
+/// Returns `true` when `digest` is empty or the placeholder all-zero SHA-256.
+pub fn is_placeholder_sha256(digest: &str) -> bool {
+    let trimmed = digest.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case(PLACEHOLDER_SHA256)
+}
+
+fn pack_has_placeholder_sha256(pack: &PackDescriptor) -> bool {
+    is_placeholder_sha256(&pack.sha256)
+        || pack.shards.is_empty()
+        || pack.shards.iter().any(|s| is_placeholder_sha256(&s.sha256))
+}
+
+fn validate_pack_digests(packs: &[PackDescriptor]) -> Result<(), EngineError> {
+    for pack in packs {
+        if is_placeholder_sha256(&pack.sha256) {
+            return Err(EngineError::InvalidInput(format!(
+                "Release manifest pack `{}` has a placeholder all-zero SHA-256 digest. \
+                 Provide a generated release manifest (ai-composer-manifest.json via \
+                 COMFYVIEW_BOOTSTRAP_MANIFEST_PATH) or use a release binary built with \
+                 COMFYVIEW_EMBEDDED_MANIFEST_PATH.",
+                pack.id
+            )));
+        }
+        for shard in &pack.shards {
+            if is_placeholder_sha256(&shard.sha256) {
+                return Err(EngineError::InvalidInput(format!(
+                    "Release manifest shard `{}` (pack `{}`) has a placeholder all-zero SHA-256 digest. \
+                     Provide a generated release manifest (ai-composer-manifest.json via \
+                     COMFYVIEW_BOOTSTRAP_MANIFEST_PATH) or use a release binary built with \
+                     COMFYVIEW_EMBEDDED_MANIFEST_PATH.",
+                    shard.file_name, pack.id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -944,6 +948,8 @@ pub struct ComposerEnvironmentStatus {
     pub beside_exe_pack_root: Option<PathBuf>,
     pub release_base_url: String,
     pub manifest: ReleasePackManifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_error: Option<String>,
 }
 
 impl ComposerEnvironmentStatus {
@@ -1034,16 +1040,40 @@ pub fn resolve_release_base_url(cfg: &ComposerConfig) -> String {
 
 /// Load the version-pinned release pack manifest from `cfg.bootstrap_manifest_path`,
 /// `COMFYVIEW_BOOTSTRAP_MANIFEST_PATH`, or the embedded default manifest.
+///
+/// Explicit manifest file read/parse errors are ALWAYS returned as `Err(...)` and never
+/// silently fall back to the embedded default manifest.
 pub fn load_manifest(cfg: &ComposerConfig) -> Result<ReleasePackManifest, EngineError> {
     if let Some(path) = &cfg.bootstrap_manifest_path {
-        let raw = fs::read_to_string(path)?;
-        return Ok(serde_json::from_str(&raw)?);
+        let raw = fs::read_to_string(path).map_err(|e| {
+            EngineError::InvalidInput(format!(
+                "Failed to read bootstrap manifest at {}: {e}",
+                path.display()
+            ))
+        })?;
+        return serde_json::from_str(&raw).map_err(|e| {
+            EngineError::InvalidInput(format!(
+                "Failed to parse bootstrap manifest at {}: {e}",
+                path.display()
+            ))
+        });
     }
     if let Some(env_path) =
         std::env::var_os("COMFYVIEW_BOOTSTRAP_MANIFEST_PATH").filter(|p| !p.is_empty())
     {
-        let raw = fs::read_to_string(PathBuf::from(env_path))?;
-        return Ok(serde_json::from_str(&raw)?);
+        let path = PathBuf::from(env_path);
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            EngineError::InvalidInput(format!(
+                "Failed to read COMFYVIEW_BOOTSTRAP_MANIFEST_PATH at {}: {e}",
+                path.display()
+            ))
+        })?;
+        return serde_json::from_str(&raw).map_err(|e| {
+            EngineError::InvalidInput(format!(
+                "Failed to parse COMFYVIEW_BOOTSTRAP_MANIFEST_PATH at {}: {e}",
+                path.display()
+            ))
+        });
     }
     Ok(ReleasePackManifest::embedded_default())
 }
@@ -1361,7 +1391,16 @@ pub fn inspect_environment(cfg: &ComposerConfig) -> ComposerEnvironmentStatus {
     };
 
     let release_base_url = resolve_release_base_url(cfg);
-    let manifest = load_manifest(cfg).unwrap_or_else(|_| ReleasePackManifest::embedded_default());
+    let (manifest, manifest_error) = match load_manifest(cfg) {
+        Ok(m) => (m, None),
+        Err(err) => {
+            log::warn!("[bootstrap] Failed to load explicit release manifest: {err}");
+            (
+                ReleasePackManifest::embedded_default(),
+                Some(err.to_string()),
+            )
+        }
+    };
 
     ComposerEnvironmentStatus {
         ready,
@@ -1382,6 +1421,7 @@ pub fn inspect_environment(cfg: &ComposerConfig) -> ComposerEnvironmentStatus {
         beside_exe_pack_root,
         release_base_url,
         manifest,
+        manifest_error,
     }
 }
 
@@ -1522,7 +1562,10 @@ impl BootstrapInstaller {
             return Err(EngineError::InvalidInput("Bootstrap cancelled".into()));
         }
 
-        let env = inspect_environment(&self.config);
+        let manifest = load_manifest(&self.config)?;
+        let mut env = inspect_environment(&self.config);
+        env.manifest = manifest;
+        env.manifest_error = None;
         if let Some(err) = env.custom_python_error {
             return Err(EngineError::InvalidInput(err));
         }
@@ -1558,6 +1601,8 @@ impl BootstrapInstaller {
                 already_ready: true,
             });
         }
+
+        validate_pack_digests(&required_packs)?;
 
         let staging = StagingGuard::create(&target_root)?;
         let total_download_bytes: u64 = required_packs
@@ -1749,7 +1794,24 @@ impl BootstrapInstaller {
             ));
         }
 
-        let env = inspect_environment(&self.config);
+        let manifest = load_manifest(&self.config)?;
+        if manifest
+            .all_packs()
+            .into_iter()
+            .all(pack_has_placeholder_sha256)
+        {
+            return Err(EngineError::InvalidInput(
+                "Release manifest contains only placeholder all-zero SHA-256 digests. \
+                 Provide a generated release manifest (ai-composer-manifest.json via \
+                 COMFYVIEW_BOOTSTRAP_MANIFEST_PATH) or use a release binary built with \
+                 COMFYVIEW_EMBEDDED_MANIFEST_PATH."
+                    .into(),
+            ));
+        }
+
+        let mut env = inspect_environment(&self.config);
+        env.manifest = manifest;
+        env.manifest_error = None;
         let target_root = resolve_target_root(&env, target)?;
         let staging = StagingGuard::create(&target_root)?;
 
@@ -1786,7 +1848,8 @@ impl BootstrapInstaller {
         for (path, digest, size) in &hashed_inputs {
             let mut matched = false;
             for pack in manifest.all_packs() {
-                if digest.eq_ignore_ascii_case(&pack.sha256)
+                if !is_placeholder_sha256(&pack.sha256)
+                    && digest.eq_ignore_ascii_case(&pack.sha256)
                     && (pack.total_bytes == 0 || *size == pack.total_bytes)
                 {
                     matched_full.insert(pack.id.clone(), (pack, path.clone()));
@@ -1794,7 +1857,8 @@ impl BootstrapInstaller {
                     break;
                 }
                 for (ix, shard) in pack.shards.iter().enumerate() {
-                    if digest.eq_ignore_ascii_case(&shard.sha256)
+                    if !is_placeholder_sha256(&shard.sha256)
+                        && digest.eq_ignore_ascii_case(&shard.sha256)
                         && (shard.size_bytes == 0 || *size == shard.size_bytes)
                     {
                         matched_shards
@@ -3053,5 +3117,174 @@ for line in sys.stdin:
             0,
             "pre-bundled layout must make zero network requests"
         );
+    }
+
+    #[test]
+    fn embedded_dev_manifest_reflects_cargo_pkg_version() {
+        let pkg_ver = env!("CARGO_PKG_VERSION");
+        let manifest = ReleasePackManifest::embedded_default();
+        assert_eq!(manifest.version, pkg_ver);
+        let ver_tag = format!("v{pkg_ver}.zip");
+        for pack in manifest.all_packs() {
+            assert!(
+                !pack.shards.is_empty(),
+                "pack `{}` must have at least one shard",
+                pack.id
+            );
+            assert!(
+                pack.shards[0].file_name.ends_with(&ver_tag),
+                "expected shard `{}` to reference `{ver_tag}`",
+                pack.shards[0].file_name
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn load_manifest_and_installers_reject_invalid_explicit_manifest_without_silent_fallback()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("appdata");
+        let exe_dir = dir.path().join("exe");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&exe_dir).unwrap();
+
+        let bad_manifest = dir.path().join("corrupt_manifest.json");
+        fs::write(&bad_manifest, b"{ not valid json").unwrap();
+        let missing_manifest = dir.path().join("does_not_exist.json");
+        let dummy_zip = dir.path().join("dummy.zip");
+        fs::write(&dummy_zip, build_base_pack_zip_bytes()).unwrap();
+
+        for path in [&bad_manifest, &missing_manifest] {
+            let cfg = ComposerConfig {
+                app_data_dir: app_dir.clone(),
+                exe_dir_override: Some(exe_dir.clone()),
+                bootstrap_manifest_path: Some(path.clone()),
+                disable_dev_fallback: true,
+                nvidia_gpu_override: Some(false),
+                query_gpu_in_monitor: false,
+                ..Default::default()
+            };
+
+            let err = load_manifest(&cfg).expect_err("invalid explicit manifest must return Err");
+            assert!(
+                err.to_string().contains("bootstrap manifest"),
+                "expected actionable manifest error, got: {err}"
+            );
+
+            let env = inspect_environment(&cfg);
+            assert!(
+                env.manifest_error.is_some(),
+                "inspect_environment should surface manifest_error"
+            );
+
+            let svc = crate::composer::AiComposerService::new(cfg);
+            let rel_err = svc
+                .bootstrap_from_release(
+                    RuntimeTier::Cpu,
+                    InstallTarget::AppData,
+                    None,
+                    CancellationToken::new(),
+                )
+                .await
+                .expect_err("install_from_release must not fall back on invalid explicit manifest");
+            assert!(
+                rel_err.to_string().contains("bootstrap manifest"),
+                "unexpected release error: {rel_err}"
+            );
+
+            let off_err = svc
+                .import_offline_packs(
+                    vec![dummy_zip.clone()],
+                    InstallTarget::AppData,
+                    None,
+                    CancellationToken::new(),
+                )
+                .await
+                .expect_err("import_offline_packs must not fall back on invalid explicit manifest");
+            assert!(
+                off_err.to_string().contains("bootstrap manifest"),
+                "unexpected offline error: {off_err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bootstrap_and_offline_import_fail_fast_on_placeholder_zero_sha256_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("appdata");
+        let exe_dir = dir.path().join("exe");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&exe_dir).unwrap();
+
+        let placeholder_manifest = dir.path().join("placeholder_manifest.json");
+        fs::write(
+            &placeholder_manifest,
+            serde_json::to_string_pretty(&ReleasePackManifest::embedded_default()).unwrap(),
+        )
+        .unwrap();
+
+        let dummy_zip = dir.path().join("dummy_offline.zip");
+        fs::write(&dummy_zip, build_base_pack_zip_bytes()).unwrap();
+
+        let (base_url, hits, srv) = spawn_static_http_server(HashMap::new()).await;
+        let cfg = ComposerConfig {
+            app_data_dir: app_dir.clone(),
+            exe_dir_override: Some(exe_dir),
+            release_base_url: Some(base_url),
+            bootstrap_manifest_path: Some(placeholder_manifest),
+            disable_dev_fallback: true,
+            nvidia_gpu_override: Some(false),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+
+        let svc = crate::composer::AiComposerService::new(cfg);
+
+        // 1. Release download must fail fast with 0 HTTP hits and 0 staging dirs
+        let rel_err = svc
+            .bootstrap_from_release(
+                RuntimeTier::Cpu,
+                InstallTarget::AppData,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err(
+                "placeholder all-zero SHA-256 manifest must fail fast in install_from_release",
+            );
+        srv.abort();
+
+        let rel_msg = rel_err.to_string();
+        assert!(
+            rel_msg.contains("placeholder all-zero SHA-256")
+                && rel_msg.contains("COMFYVIEW_EMBEDDED_MANIFEST_PATH"),
+            "expected actionable placeholder manifest error, got: {rel_msg}"
+        );
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "placeholder manifest fail-fast must make zero HTTP requests"
+        );
+        assert!(!app_dir.join("ai-composer").exists());
+
+        // 2. Offline import must also fail fast before staging or extracting
+        let off_err = svc
+            .import_offline_packs(
+                vec![dummy_zip],
+                InstallTarget::AppData,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err(
+                "placeholder all-zero SHA-256 manifest must fail fast in import_offline_packs",
+            );
+        let off_msg = off_err.to_string();
+        assert!(
+            off_msg.contains("placeholder all-zero SHA-256")
+                && off_msg.contains("COMFYVIEW_EMBEDDED_MANIFEST_PATH"),
+            "expected actionable placeholder manifest error, got: {off_msg}"
+        );
+        assert!(!app_dir.join("ai-composer").exists());
     }
 }
