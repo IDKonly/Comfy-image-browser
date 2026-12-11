@@ -35,6 +35,7 @@ from v3.store import DATA, resolve_kb_read_path, vocab_hash_of  # noqa: E402
 
 POLICY_PATH = os.path.join(SUITE_DIR, "policy.json")
 STATE_PATH = os.path.join(DATA, "lora_produce_state.json")
+CUDA_FALLBACK_DEVICE_LABEL = "cpu (CUDA driver fallback)"
 
 
 def default_policy():
@@ -129,10 +130,20 @@ class MultiLoRAArmProducer:
                  suite_dir=SUITE_DIR, critic_path=CRITIC_PATH, state_path=None, policy=None,
                  reranker_path=None, use_qwen_reranker="off"):
         self.rng = rng
-        resolved_dev, resolved_qwen = _resolve_device_and_qwen(
-            device, use_qwen_reranker, use_ml_selector, reranker_path
-        )
+        requested_device = device
+        self.cuda_fallback_reason = None
+        try:
+            resolved_dev, resolved_qwen = _resolve_device_and_qwen(
+                device, use_qwen_reranker, use_ml_selector, reranker_path
+            )
+        except (RuntimeError, AssertionError) as exc:
+            if requested_device != "auto":
+                raise
+            print(f"! CUDA device probe failed ({exc}); falling back to cpu", file=sys.stderr, flush=True)
+            resolved_dev, resolved_qwen = "cpu", None
+            self.cuda_fallback_reason = str(exc) or type(exc).__name__
         self.dev = resolved_dev
+        self.device_label = CUDA_FALLBACK_DEVICE_LABEL if self.cuda_fallback_reason else str(self.dev)
         self.w_ts = w_ts
         self.w_keep = w_keep
         self.w_fail = w_fail
@@ -157,21 +168,33 @@ class MultiLoRAArmProducer:
         self._eos_id = self.ix["<eos>"]
         self._pad_id = self.ix["<pad>"]
 
-        self._net_dtype = (
-            torch.bfloat16
-            if (str(self.dev).startswith("cuda") and torch.cuda.is_bf16_supported())
-            else torch.float32
-        )
-        st = torch.load(os.path.join(suite_dir, "best.pt"), map_location=self.dev, weights_only=False)
-        self.net = MultiLoRAGPT(len(self.vocab), self.comp_meta).to(device=self.dev, dtype=self._net_dtype)
-        self.net.load_state_dict(st["model"])
-        self.net.eval()
-        self._frozen_cache = {}
-        self._apply_weights(self.w_ts, self.w_keep, self.w_fail, self.w_ml_step, self.novel_bonus)
-
         self.critic = FailurePreferenceCritic(critic_path)
         self.critic_map = self.critic.map_to_target_vocab(self.vocab)
-        self.step_tables = self.critic.build_step_tables(self.vocab, device=self.dev)
+        self._frozen_cache = {}
+        try:
+            self._load_net_and_step_tables(suite_dir, self.dev)
+        except (RuntimeError, AssertionError) as exc:
+            if requested_device != "auto" or self.dev == "cpu":
+                raise
+            print(f"! CUDA model init failed ({exc}); clearing CUDA state and retrying on cpu", file=sys.stderr, flush=True)
+            if self.qwen_reranker is not None:
+                try:
+                    self.qwen_reranker.close()
+                except Exception:
+                    pass
+                self.qwen_reranker = None
+            self.net = None
+            gc.collect()
+            try:
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                    torch.cuda.ipc_collect()
+            except Exception:
+                pass
+            self.dev = "cpu"
+            self.cuda_fallback_reason = str(exc) or type(exc).__name__
+            self.device_label = CUDA_FALLBACK_DEVICE_LABEL
+            self._load_net_and_step_tables(suite_dir, "cpu")
 
         self.by_cast = {"solo": [], "pair": []}
         for L in self.corpus:
@@ -243,6 +266,20 @@ class MultiLoRAArmProducer:
         self.recent_scenes = collections.deque(
             [frozenset(s) for s in saved.get("recent_scenes", [])], maxlen=40
         )
+
+    def _load_net_and_step_tables(self, suite_dir, target_dev):
+        self._net_dtype = (
+            torch.bfloat16
+            if (str(target_dev).startswith("cuda") and torch.cuda.is_bf16_supported())
+            else torch.float32
+        )
+        st = torch.load(os.path.join(suite_dir, "best.pt"), map_location=target_dev, weights_only=False)
+        self.net = MultiLoRAGPT(len(self.vocab), self.comp_meta).to(device=target_dev, dtype=self._net_dtype)
+        self.net.load_state_dict(st["model"])
+        self.net.eval()
+        self._frozen_cache = {}
+        self._apply_weights(self.w_ts, self.w_keep, self.w_fail, self.w_ml_step, self.novel_bonus)
+        self.step_tables = self.critic.build_step_tables(self.vocab, device=target_dev)
 
     def _apply_weights(self, w_ts, w_keep, w_fail, w_ml_step, novel_bonus):
         self.w_ts = float(w_ts)

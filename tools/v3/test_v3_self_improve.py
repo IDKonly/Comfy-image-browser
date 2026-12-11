@@ -2140,5 +2140,473 @@ class TestMlWorkerTrainingRpcsAndIsolation(unittest.TestCase):
             self.assertEqual(ckpt["trained_rounds"], ["r9"])
 
 
+class TestReadonlyRuntimeIsolation(unittest.TestCase):
+    def test_store_and_retrain_always_route_data_and_kb_to_appdata_never_here(self):
+        repo_here = os.path.normcase(os.path.abspath(store.HERE))
+        repo_kb = os.path.normcase(os.path.abspath(os.path.join(store.HERE, "kb")))
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = os.path.join(tmp, "custom_app_data")
+            v3_dir = os.path.join(tmp, "explicit_v3")
+            roaming = os.path.join(tmp, "UserProf", "AppData", "Roaming")
+            user_prof = os.path.join(tmp, "UserProf")
+
+            # 1) COMFYVIEW_APP_DATA_DIR precedence when COMFYVIEW_V3_DATA unset
+            clean_env = {
+                "COMFYVIEW_V3_DATA": "",
+                "COMFYVIEW_V3_KB": "",
+                "COMFYVIEW_FAILURE_ML_PATH": "",
+                "COMFYVIEW_RERANKER_PATH": "",
+                "COMFYVIEW_APP_DATA_DIR": app_dir,
+                "APPDATA": roaming,
+                "USERPROFILE": user_prof,
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=False):
+                expected_v3 = os.path.join(app_dir, "preference-lab", "v3")
+                self.assertEqual(os.path.normcase(os.path.abspath(store._active_data_dir())),
+                                 os.path.normcase(os.path.abspath(expected_v3)))
+                c_p, r_p = store.default_kb_paths()
+                self.assertEqual(os.path.normcase(os.path.abspath(c_p)),
+                                 os.path.normcase(os.path.abspath(os.path.join(expected_v3, "kb", "failure_ml.pt"))))
+                self.assertEqual(os.path.normcase(os.path.abspath(r_p)),
+                                 os.path.normcase(os.path.abspath(os.path.join(expected_v3, "kb", "qwen_reranker.pt"))))
+
+            # 2) Non-isolated real APPDATA (APPDATA == USERPROFILE/AppData/Roaming) STILL writes kb under APPDATA, NEVER HERE/kb
+            real_profile_env = {
+                "COMFYVIEW_V3_DATA": "",
+                "COMFYVIEW_V3_KB": "",
+                "COMFYVIEW_FAILURE_ML_PATH": "",
+                "COMFYVIEW_RERANKER_PATH": "",
+                "COMFYVIEW_APP_DATA_DIR": "",
+                "APPDATA": roaming,
+                "USERPROFILE": user_prof,
+            }
+            with mock.patch.dict(os.environ, real_profile_env, clear=False):
+                expected_roaming_v3 = os.path.join(roaming, "com.kill9.comfyview", "preference-lab", "v3")
+                self.assertEqual(os.path.normcase(os.path.abspath(store._active_data_dir())),
+                                 os.path.normcase(os.path.abspath(expected_roaming_v3)))
+                c_p, r_p = store.default_kb_paths()
+                for p in (c_p, r_p):
+                    norm_p = os.path.normcase(os.path.abspath(p))
+                    self.assertFalse(norm_p.startswith(repo_kb), f"KB path leaked into HERE/kb: {p}")
+                    self.assertTrue(norm_p.startswith(os.path.normcase(os.path.abspath(expected_roaming_v3))))
+                rc_p, rr_p = lora_retrain._default_kb_paths()
+                for p in (rc_p, rr_p):
+                    norm_p = os.path.normcase(os.path.abspath(p))
+                    self.assertFalse(norm_p.startswith(repo_kb), f"retrain KB path leaked into HERE/kb: {p}")
+
+            # 3) Empty APPDATA + empty COMFYVIEW_APP_DATA_DIR falls back to tempdir, NEVER HERE
+            empty_env = {
+                "COMFYVIEW_V3_DATA": "",
+                "COMFYVIEW_APP_DATA_DIR": "",
+                "APPDATA": "",
+            }
+            with mock.patch.dict(os.environ, empty_env, clear=False):
+                d = os.path.normcase(os.path.abspath(store._active_data_dir()))
+                self.assertFalse(d.startswith(repo_here), f"_active_data_dir fell back to HERE: {d}")
+                self.assertTrue(d.startswith(os.path.normcase(os.path.abspath(tempfile.gettempdir()))))
+
+            # 4) Explicit COMFYVIEW_V3_DATA wins over COMFYVIEW_APP_DATA_DIR
+            with mock.patch.dict(os.environ, {"COMFYVIEW_V3_DATA": v3_dir, "COMFYVIEW_APP_DATA_DIR": app_dir}, clear=False):
+                self.assertEqual(os.path.normcase(os.path.abspath(store._active_data_dir())),
+                                 os.path.normcase(os.path.abspath(v3_dir)))
+
+    def test_treegen_lexicon_resolution_and_readonly_overlay_without_scipy(self):
+        import treegen
+
+        exe_name = "comfyview-gpui.exe" if os.name == "nt" else "comfyview-gpui"
+        with tempfile.TemporaryDirectory() as tmp:
+            ro_install = os.path.join(tmp, "install_ro")
+            exp_mc = os.path.join(ro_install, "ai-composer", "experiments", "multicast")
+            os.makedirs(exp_mc, exist_ok=True)
+            beside_exe = os.path.join(ro_install, exe_name)
+            with open(beside_exe, "wb") as f:
+                f.write(b"stub-exe")
+
+            env_override_exe = os.path.join(tmp, "env_override_" + exe_name)
+            with open(env_override_exe, "wb") as f:
+                f.write(b"stub-env-exe")
+
+            # Beside-exe resolution without Cargo target/ or env vars
+            clean_env = {
+                "COMFYVIEW_LEXICON_BIN": "",
+                "COMFYVIEW_LAB_BIN": "",
+                "CARGO_TARGET_DIR": "",
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=False), \
+                 mock.patch.object(treegen, "HERE", exp_mc):
+                resolved = treegen._resolve_lexicon_bin()
+                self.assertEqual(
+                    os.path.normcase(os.path.abspath(resolved)),
+                    os.path.normcase(os.path.abspath(beside_exe)),
+                )
+
+            # COMFYVIEW_LEXICON_BIN takes precedence over beside-exe
+            with mock.patch.dict(os.environ, {**clean_env, "COMFYVIEW_LEXICON_BIN": env_override_exe}, clear=False), \
+                 mock.patch.object(treegen, "HERE", exp_mc):
+                self.assertEqual(
+                    os.path.normcase(os.path.abspath(treegen._resolve_lexicon_bin())),
+                    os.path.normcase(os.path.abspath(env_override_exe)),
+                )
+
+            # Seed components.json inside read-only dir; newly classified tags write ONLY to %APPDATA% overlay
+            seed_cache = os.path.join(exp_mc, "components.json")
+            with open(seed_cache, "w", encoding="utf-8") as f:
+                json.dump({"smile": "expression"}, f)
+            with open(seed_cache, "rb") as f:
+                seed_before = f.read()
+            v3_data = os.path.join(tmp, "appdata_v3")
+
+            calls = []
+
+            def fake_run(cmd, **kw):
+                calls.append(cmd)
+                src_p, dst_p = cmd[2], cmd[3]
+                with open(src_p, encoding="utf-8") as fh:
+                    tags = [ln.strip() for ln in fh if ln.strip()]
+                with open(dst_p, "w", encoding="utf-8") as out:
+                    for t in tags:
+                        out.write(json.dumps({"tag": t, "component": "clothing"}) + "\n")
+                return SimpleNamespace(returncode=0)
+
+            blocked_mods = {
+                "scipy": None,
+                "scipy.sparse": None,
+                "sklearn": None,
+                "autoloop_real": None,
+            }
+            overlay_env = {
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_LEXICON_BIN": beside_exe,
+                "COMFYVIEW_READONLY_CACHE": "0",
+            }
+            with mock.patch.dict(os.environ, overlay_env, clear=False), \
+                 mock.patch.dict(sys.modules, blocked_mods), \
+                 mock.patch.object(treegen, "HERE", exp_mc), \
+                 mock.patch.object(treegen, "COMPONENTS_CACHE", seed_cache), \
+                 mock.patch.object(treegen.subprocess, "run", side_effect=fake_run):
+                known = treegen.components(["smile", "brand_new_garment_xyz"])
+                self.assertEqual(known["smile"], "expression")
+                self.assertEqual(known["brand_new_garment_xyz"], "clothing")
+                self.assertEqual(len(calls), 1)
+
+                # Seed file and its directory must remain completely untouched
+                with open(seed_cache, "rb") as fh:
+                    self.assertEqual(fh.read(), seed_before)
+                self.assertEqual(os.listdir(exp_mc), ["components.json"])
+
+                # Overlay file must exist under v3_data
+                overlay_file = os.path.join(v3_data, "lexicon_components.json")
+                self.assertTrue(os.path.isfile(overlay_file))
+                with open(overlay_file, encoding="utf-8") as fh:
+                    overlay_data = json.load(fh)
+                self.assertEqual(overlay_data.get("brand_new_garment_xyz"), "clothing")
+
+                # Second call must hit the overlay cache without invoking subprocess again
+                known2 = treegen.components(["smile", "brand_new_garment_xyz"])
+                self.assertEqual(known2["brand_new_garment_xyz"], "clothing")
+                self.assertEqual(len(calls), 1)
+
+    def test_roc_auc_np_matches_exact_tie_averaged_values_without_sklearn(self):
+        blocked = {
+            "sklearn": None,
+            "sklearn.metrics": None,
+            "scipy": None,
+            "scipy.sparse": None,
+        }
+        with mock.patch.dict(sys.modules, blocked):
+            self.assertAlmostEqual(failure_ml.roc_auc_np([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]), 1.0, places=12)
+            self.assertAlmostEqual(failure_ml.roc_auc_np([0, 0, 1, 1], [0.9, 0.8, 0.2, 0.1]), 0.0, places=12)
+            self.assertAlmostEqual(failure_ml.roc_auc_np([0, 1, 0, 1], [0.2, 0.5, 0.5, 0.9]), 0.875, places=12)
+            self.assertAlmostEqual(failure_ml.roc_auc_np([0, 1, 0, 1], [0.5, 0.5, 0.5, 0.5]), 0.5, places=12)
+            self.assertAlmostEqual(
+                failure_ml.roc_auc_np([0, 0, 1, 1, 0, 1], [-1.0, 0.0, 0.0, 0.0, 1.0, 2.0]),
+                2.0 / 3.0,
+                places=12,
+            )
+            self.assertAlmostEqual(failure_ml._auc([0, 1, 0, 1], [0.2, 0.5, 0.5, 0.9]), 0.875, places=12)
+            self.assertIsNone(failure_ml._auc([0, 0, 0], [0.1, 0.2, 0.3]))
+            self.assertIsNone(failure_ml._auc([], []))
+
+    def test_near_and_ml_worker_preimport_require_zero_scipy_or_sklearn(self):
+        import builtins
+        import inspect
+
+        blocked = {
+            "scipy": None,
+            "scipy.sparse": None,
+            "scipy.linalg": None,
+            "scipy.special": None,
+            "sklearn": None,
+            "sklearn.metrics": None,
+            "sklearn.linear_model": None,
+        }
+        real_import = builtins.__import__
+
+        def guarded_import(name, *args, **kwargs):
+            root = name.split(".", 1)[0]
+            if root in ("scipy", "sklearn"):
+                raise AssertionError(f"forbidden runtime import attempted: {name}")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch.dict(sys.modules, blocked), mock.patch.object(builtins, "__import__", side_effect=guarded_import):
+            near = Near([
+                ("solo", ["smile", "outdoors", "blue eyes"]),
+                ("solo", ["long hair", "classroom"]),
+                ("pair", ["smile", "indoors"]),
+            ])
+            self.assertEqual(near("solo", {"smile", "outdoors", "blue eyes"}), 1.0)
+            self.assertEqual(near("solo", {"smile", "outdoors", "red hair"}), 0.5)
+            self.assertEqual(near("solo", {"indoors"}), 0.0)
+            self.assertEqual(
+                near.max_jaccard_batch("pair", [{"smile", "indoors"}, {"smile"}, {"classroom"}]),
+                [1.0, 0.5, 0.0],
+            )
+            # Also verify _preimport_native_libs never touches scipy or sklearn
+            src = inspect.getsource(ml_worker._preimport_native_libs)
+            self.assertNotIn("scipy", src)
+            self.assertNotIn("sklearn", src)
+            with mock.patch.object(ml_worker, "_NATIVE_PREIMPORTED", False):
+                ml_worker._preimport_native_libs()
+
+    def test_ml_worker_auto_device_falls_back_to_cpu_on_cuda_init_failure_while_explicit_cuda_raises(self):
+        from v3 import gen as v3_gen, lora_produce as v3_lp
+
+        # 1) run_lora_produce: device="auto" falls back; device="cuda" still raises
+        mgr = ml_worker.ModelManager(idle_unload_secs=0.0)
+        progress_events = []
+
+        class FakeProducer:
+            def __init__(self, rng, *args, **kwargs):
+                if kwargs.get("device") == "cuda":
+                    raise RuntimeError("CUDA driver version is insufficient for CUDA runtime version")
+                self.rng = rng
+                self.dev = "cpu"
+                self.qwen_reranker = None
+
+            def produce_batch(self, casts, **kwargs):
+                for _ in casts:
+                    yield (["1girl", "solo", "smile"], {"arm": "exploit", "vocab_hash": "abc"}, [])
+
+            def save(self):
+                pass
+
+            def close(self):
+                pass
+
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+             mock.patch.object(qwen_reranker, "comfy_is_busy", return_value=False), \
+             mock.patch.object(v3_lp, "MultiLoRAArmProducer", side_effect=FakeProducer), \
+             mock.patch.object(mgr, "unload_vram", wraps=mgr.unload_vram) as m_unl:
+            res = mgr.run_lora_produce(
+                {"count": 1, "device": "auto", "no_ledger": True},
+                progress_cb=lambda pct, stage: progress_events.append((pct, stage)),
+            )
+            self.assertEqual(res["device"], "cpu (CUDA driver fallback)")
+            self.assertEqual(res["prompts"], ["1girl, solo, smile"])
+            self.assertIn((0.0, "DEVICE cpu (CUDA driver fallback)"), progress_events)
+            self.assertGreaterEqual(m_unl.call_count, 1)
+            cuda_st = mgr.status()["cuda"]
+            self.assertIn("CUDA driver version is insufficient", cuda_st.get("fallback_reason") or "")
+
+            with self.assertRaises(RuntimeError):
+                mgr.run_lora_produce({"count": 1, "device": "cuda", "no_ledger": True})
+
+        # 2) run_lora_retrain: device="auto" falls back; device="cuda" still raises
+        mgr2 = ml_worker.ModelManager(idle_unload_secs=0.0)
+        retrain_progress = []
+        seen_devs = []
+
+        def fake_train_run(**kw):
+            seen_devs.append(kw.get("device"))
+            if kw.get("device") in ("auto", "cuda"):
+                raise RuntimeError("CUDA error: no kernel image is available for execution on the device")
+            return {"status": "promoted", "reasons": [], "snapshot_dir": "prev_1", "metrics": {"device": "cpu"}}
+
+        with mock.patch.object(lora_retrain, "train_run", side_effect=fake_train_run):
+            res2 = mgr2.run_lora_retrain(
+                {"action": "train", "device": "auto"},
+                progress_cb=lambda pct, stage: retrain_progress.append((pct, stage)),
+            )
+            self.assertEqual(seen_devs, ["auto", "cpu"])
+            self.assertEqual(res2["device"], "cpu (CUDA driver fallback)")
+            self.assertEqual(res2["metrics"]["device"], "cpu (CUDA driver fallback)")
+            self.assertTrue(any(stage == "DEVICE cpu (CUDA driver fallback)" for _, stage in retrain_progress))
+            self.assertIn("no kernel image", mgr2.status()["cuda"].get("fallback_reason") or "")
+
+            with self.assertRaises(RuntimeError):
+                mgr2.run_lora_retrain({"action": "train", "device": "cuda"})
+
+        # 3) run_gen: device="auto" falls back; device="cuda" still raises
+        mgr3 = ml_worker.ModelManager(idle_unload_secs=0.0)
+
+        class FakeGen:
+            def __init__(self, rng, device="cpu", model_dir=None):
+                if device == "cuda":
+                    raise RuntimeError("CUDA initialization: driver too old")
+                self.rng = rng
+                self.dev = "cpu"
+                self.last = {"plan": {"cast": "solo"}}
+
+            def set_algo(self, algo):
+                self.algo = algo
+
+            def one(self, cast=None):
+                return ["1girl", "solo", "smile"]
+
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+             mock.patch.object(v3_gen, "Gen", side_effect=FakeGen):
+            res3 = mgr3.run_gen({"n": 1, "device": "auto"})
+            self.assertEqual(res3["device"], "cpu (CUDA driver fallback)")
+            self.assertIn("driver too old", mgr3.status()["cuda"].get("fallback_reason") or "")
+
+            with self.assertRaises(RuntimeError):
+                mgr3.run_gen({"n": 1, "device": "cuda"})
+
+    def test_lora_retrain_resolve_device_probes_cuda_and_falls_back_on_auto(self):
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+             mock.patch.object(lora_retrain, "comfy_status", return_value="unreachable"), \
+             mock.patch.object(torch, "zeros", side_effect=RuntimeError("CUDA driver too old")):
+            dev, st = lora_retrain.resolve_device("auto")
+            self.assertEqual(dev, "cpu")
+            self.assertEqual(st, "unreachable")
+
+    def test_lora_produce_direct_auto_device_cuda_fallback(self):
+        from v3 import lora_produce as v3_lp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = os.path.join(tmp, "suite")
+            os.makedirs(suite_dir, exist_ok=True)
+            scene_tags = ["blue eyes", "silver hair", "smile", "outdoors", "standing"]
+            vocab = SPECIAL + GIVEN + scene_tags
+            corpus = [
+                {
+                    "cast": "solo", "rating": "sfw", "stage": None,
+                    "tags": ["silver hair", "blue eyes", "smile", "outdoors"],
+                    "steps": [0, 0, 7, 2], "split": "keep",
+                },
+                {
+                    "cast": "pair", "rating": "sfw", "stage": None,
+                    "tags": ["silver hair", "blue eyes", "standing", "outdoors"],
+                    "steps": [0, 0, 5, 2], "split": "keep",
+                },
+            ]
+            from v3.lm import build_comp_tables
+            comp_meta = build_comp_tables(vocab, corpus)
+            with open(os.path.join(suite_dir, "corpus.json"), "w", encoding="utf-8") as fh:
+                json.dump({"vocab": vocab, "comp_meta": comp_meta, "corpus": corpus}, fh)
+            net = MultiLoRAGPT(len(vocab), comp_meta)
+            torch.save({"model": net.state_dict(), "vocab": vocab, "comp_meta": comp_meta}, os.path.join(suite_dir, "best.pt"))
+            critic_path = os.path.join(tmp, "critic.pt")
+            c_vocab = ["<pad>"] + scene_tags
+            c_meta = build_comp_tables(c_vocab)
+            failure_ml._save_critic_checkpoint(
+                failure_ml.InteractionCriticNet(len(c_vocab), c_meta),
+                c_vocab, c_meta, {}, 2, critic_path,
+            )
+
+            orig_to = MultiLoRAGPT.to
+
+            def fail_cuda_to(self_mod, *args, **kwargs):
+                dev_arg = kwargs.get("device", args[0] if args else None)
+                if str(dev_arg).startswith("cuda"):
+                    raise RuntimeError("CUDA driver version is insufficient for CUDA runtime version")
+                return orig_to(self_mod, *args, **kwargs)
+
+            with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+                 mock.patch.object(torch.cuda, "is_bf16_supported", return_value=False), \
+                 mock.patch.object(qwen_reranker, "comfy_is_busy", return_value=False), \
+                 mock.patch.object(MultiLoRAGPT, "to", autospec=True, side_effect=fail_cuda_to):
+                prod = MultiLoRAArmProducer(
+                    random.Random(1), 0.3, 0.7, 0.6, 0.0, False,
+                    device="auto", suite_dir=suite_dir, critic_path=critic_path,
+                )
+                self.assertEqual(prod.dev, "cpu")
+                self.assertEqual(prod.device_label, v3_lp.CUDA_FALLBACK_DEVICE_LABEL)
+                self.assertIn("CUDA driver version", prod.cuda_fallback_reason or "")
+
+                with self.assertRaises(RuntimeError):
+                    MultiLoRAArmProducer(
+                        random.Random(1), 0.3, 0.7, 0.6, 0.0, False,
+                        device="cuda", suite_dir=suite_dir, critic_path=critic_path,
+                    )
+
+    def test_readonly_copied_scripts_and_arbitrary_cwd_produce_zero_pyc(self):
+        import stat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ro_root = os.path.join(tmp, "ro_install")
+            ro_tools = os.path.join(ro_root, "tools")
+            ro_exp = os.path.join(ro_root, "experiments")
+            unrelated_cwd = os.path.join(tmp, "unrelated_cwd")
+            app_data = os.path.join(tmp, "appdata")
+            os.makedirs(unrelated_cwd, exist_ok=True)
+
+            ignore_pyc = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "poc")
+            shutil.copytree(os.path.join(TOOLS, "v3"), os.path.join(ro_tools, "v3"), ignore=ignore_pyc)
+            repo_exp = os.path.normpath(os.path.join(TOOLS, "..", "experiments"))
+            for sub in ("multicast", "autoloop", "py"):
+                src_sub = os.path.join(repo_exp, sub)
+                if os.path.isdir(src_sub):
+                    shutil.copytree(src_sub, os.path.join(ro_exp, sub), ignore=ignore_pyc)
+
+            # Mark all files inside ro_root read-only
+            for dirpath, _, filenames in os.walk(ro_root):
+                for fn in filenames:
+                    os.chmod(os.path.join(dirpath, fn), stat.S_IREAD)
+
+            try:
+                env = os.environ.copy()
+                env.update({
+                    "PYTHONNOUSERSITE": "1",
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                    "PYTHONUTF8": "1",
+                    "PYTHONPATH": os.pathsep.join([
+                        ro_tools,
+                        os.path.join(ro_exp, "multicast"),
+                        os.path.join(ro_exp, "autoloop"),
+                        os.path.join(ro_exp, "py"),
+                    ]),
+                    "COMFYVIEW_APP_DATA_DIR": app_data,
+                    "COMFYVIEW_V3_DATA": os.path.join(app_data, "preference-lab", "v3"),
+                })
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", "-X", "utf8", "-u", "-W", "ignore", "-m", "v3.ml_worker", "--idle-unload-secs", "0"],
+                    cwd=unrelated_cwd,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                )
+                reqs = "\n".join([
+                    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "status"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}),
+                ]) + "\n"
+                out, err = proc.communicate(reqs, timeout=30)
+                self.assertEqual(proc.returncode, 0, f"stderr={err}")
+                frames = {f["id"]: f["result"] for f in (json.loads(ln) for ln in out.splitlines() if ln.strip()) if "id" in f}
+                self.assertTrue(frames[1]["ok"])
+                self.assertTrue(frames[2]["ok"])
+
+                # Zero __pycache__ or .pyc anywhere inside ro_root
+                found_pyc = []
+                for dirpath, dirnames, filenames in os.walk(ro_root):
+                    if "__pycache__" in dirnames:
+                        found_pyc.append(os.path.join(dirpath, "__pycache__"))
+                    for fn in filenames:
+                        if fn.endswith((".pyc", ".pyo")):
+                            found_pyc.append(os.path.join(dirpath, fn))
+                self.assertEqual(found_pyc, [], f"Unexpected bytecode written in read-only tree: {found_pyc}")
+            finally:
+                for dirpath, _, filenames in os.walk(ro_root):
+                    for fn in filenames:
+                        try:
+                            os.chmod(os.path.join(dirpath, fn), stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

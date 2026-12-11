@@ -895,3 +895,208 @@ class TestFa7AiComposerMl(unittest.TestCase):
                 f"cargo test -p prompt-engine --lib failed:\n{cargo_proc.stdout}\n{cargo_proc.stderr}",
             )
             self.assertIn("test result: ok", cargo_proc.stdout)
+
+    def test_t1_fa7_07_readonly_install_isolation_arbitrary_cwd_and_cuda_fallback(self) -> None:
+        import hashlib
+        import stat
+
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        gpui_info = reg.require("gpui-app")
+        assert py_info.path is not None and gpui_info.path is not None
+
+        with TempWorkspace() as ws:
+            install_ro = ws.root / "install_ro"
+            ro_tools = install_ro / "tools"
+            ro_exp = install_ro / "experiments"
+            unrelated_cwd = ws.root / "unrelated_cwd"
+            unrelated_cwd.mkdir(parents=True, exist_ok=True)
+
+            ignore_pyc = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "poc")
+            shutil.copytree(ws.repo_root / "tools" / "v3", ro_tools / "v3", ignore=ignore_pyc)
+            for sub in ("multicast", "autoloop", "py"):
+                src_sub = ws.repo_root / "experiments" / sub
+                if src_sub.is_dir():
+                    shutil.copytree(src_sub, ro_exp / sub, ignore=ignore_pyc)
+
+            # Seed synthetic suite in isolated APPDATA with a guaranteed-uncached tag so `--lexicon` runs
+            suite_dir = _v3_data_dir(ws) / "lm_lora_suite"
+            critic_path = ws.app_data_dir / "isolated_critic.pt"
+            _seed_synthetic_suite(ws, suite_dir, critic_path)
+            uncached_tag = "brand_new_e2e_cloak_tag_99"
+            corpus_path = suite_dir / "corpus.json"
+            corpus_data = json.loads(corpus_path.read_text(encoding="utf-8"))
+            if uncached_tag not in corpus_data["vocab"]:
+                import torch  # type: ignore[import-not-found]
+                from v3.lm import build_comp_tables  # type: ignore[import-not-found]
+                from v3.lora_lm import MultiLoRAGPT  # type: ignore[import-not-found]
+
+                corpus_data["vocab"].append(uncached_tag)
+                corpus_data["comp_meta"] = build_comp_tables(corpus_data["vocab"], corpus_data["corpus"])
+                corpus_path.write_text(json.dumps(corpus_data, ensure_ascii=False), encoding="utf-8")
+                net = MultiLoRAGPT(len(corpus_data["vocab"]), corpus_data["comp_meta"])
+                torch.save(
+                    {
+                        "model": net.state_dict(),
+                        "vocab": corpus_data["vocab"],
+                        "comp_meta": corpus_data["comp_meta"],
+                        "retrained": {"at": "2026-11-29 12:00"},
+                    },
+                    suite_dir / "best.pt",
+                )
+
+            components_seed = ro_exp / "multicast" / "components.json"
+            components_before_sha = hashlib.sha256(components_seed.read_bytes()).hexdigest()
+
+            def _snapshot_tree(root: Path) -> dict[str, tuple[int, int]]:
+                snap: dict[str, tuple[int, int]] = {}
+                for dirpath, _, filenames in os.walk(root):
+                    for fn in filenames:
+                        p = Path(dirpath) / fn
+                        st = p.stat()
+                        snap[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+                return snap
+
+            # Mark all files inside install_ro read-only before snapshot
+            for dirpath, _, filenames in os.walk(install_ro):
+                for fn in filenames:
+                    os.chmod(Path(dirpath) / fn, stat.S_IREAD)
+            before_snap = _snapshot_tree(install_ro)
+
+            try:
+                sanitized_pp = os.pathsep.join(
+                    str(p)
+                    for p in (
+                        ro_tools,
+                        ro_exp / "multicast",
+                        ro_exp / "autoloop",
+                        ro_exp / "py",
+                    )
+                    if p.is_dir()
+                )
+                iso_env = ws.env(
+                    {
+                        "PYTHONNOUSERSITE": "1",
+                        "PYTHONDONTWRITEBYTECODE": "1",
+                        "PYTHONUTF8": "1",
+                        "PYTHONPATH": sanitized_pp,
+                        "COMFYVIEW_TOOLS_DIR": str(ro_tools),
+                        "COMFYVIEW_LEXICON_BIN": str(gpui_info.path),
+                        "COMFYVIEW_APP_DATA_DIR": str(ws.app_data_dir / "com.kill9.comfyview"),
+                        "COMFYVIEW_V3_DATA": str(_v3_data_dir(ws)),
+                        "COMFYVIEW_FAILURE_ML_PATH": str(critic_path),
+                        "COMFYVIEW_READONLY_CACHE": "0",
+                    }
+                )
+
+                # 1) Launch resident worker from arbitrary CWD against read-only script tree with scipy/sklearn blocked
+                block_bootstrap = (
+                    "import sys; "
+                    "sys.modules['scipy'] = None; sys.modules['scipy.sparse'] = None; "
+                    "sys.modules['sklearn'] = None; sys.modules['sklearn.metrics'] = None; "
+                    "from v3 import ml_worker; ml_worker.main(['--idle-unload-secs', '0'])"
+                )
+                with JsonRpcClient(
+                    [py_info.path, "-B", "-X", "utf8", "-u", "-W", "ignore", "-c", block_bootstrap],
+                    cwd=unrelated_cwd,
+                    env=iso_env,
+                    tracker=ws.tracker,
+                ) as client:
+                    res = client.call(
+                        "produce",
+                        {
+                            "count": 3,
+                            "pair_share": 0.5,
+                            "seed": 77,
+                            "suite_dir": str(suite_dir),
+                            "critic_path": str(critic_path),
+                            "device": "cpu",
+                            "no_qwen_reranker": True,
+                            "no_ledger": True,
+                        },
+                        timeout=90.0,
+                    )
+                    self.assertEqual(len(res["prompts"]), 3)
+
+                # Verify ZERO writes, ZERO .pyc, and untouched bundled components.json inside install_ro
+                after_snap = _snapshot_tree(install_ro)
+                self.assertEqual(after_snap, before_snap, "Read-only install tree was mutated!")
+                self.assertEqual(
+                    hashlib.sha256(components_seed.read_bytes()).hexdigest(),
+                    components_before_sha,
+                )
+                self.assertEqual(list(install_ro.rglob("*.pyc")), [])
+                self.assertEqual(list(install_ro.rglob("__pycache__")), [])
+
+                # Verify newly classified lexicon tag was persisted ONLY to %APPDATA% overlay
+                overlay_file = _v3_data_dir(ws) / "lexicon_components.json"
+                self.assertTrue(overlay_file.is_file(), f"Expected lexicon overlay at {overlay_file}")
+                overlay_data = json.loads(overlay_file.read_text(encoding="utf-8"))
+                self.assertIn(uncached_tag, overlay_data)
+
+                # 2) Simulated CUDA initialization RuntimeError under device="auto" -> transparent CPU fallback
+                cuda_fail_bootstrap = "\n".join(
+                    [
+                        "import torch",
+                        "from v3 import ml_worker, lora_lm, qwen_reranker",
+                        "torch.cuda.is_available = lambda: True",
+                        "torch.cuda.is_bf16_supported = lambda: False",
+                        "qwen_reranker.comfy_is_busy = lambda *a, **kw: False",
+                        "_orig_to = lora_lm.MultiLoRAGPT.to",
+                        "def _boom_cuda(self, *a, **kw):",
+                        "    dev = kw.get('device', a[0] if a else None)",
+                        "    if str(dev).startswith('cuda'):",
+                        "        raise RuntimeError('CUDA driver version is insufficient for CUDA runtime version')",
+                        "    return _orig_to(self, *a, **kw)",
+                        "lora_lm.MultiLoRAGPT.to = _boom_cuda",
+                        "ml_worker.main(['--idle-unload-secs', '0'])",
+                    ]
+                )
+                with JsonRpcClient(
+                    [py_info.path, "-B", "-X", "utf8", "-u", "-W", "ignore", "-c", cuda_fail_bootstrap],
+                    cwd=unrelated_cwd,
+                    env=iso_env,
+                    tracker=ws.tracker,
+                ) as client:
+                    fb_res = client.call(
+                        "produce",
+                        {
+                            "count": 2,
+                            "pair_share": 0.5,
+                            "seed": 88,
+                            "suite_dir": str(suite_dir),
+                            "critic_path": str(critic_path),
+                            "device": "auto",
+                            "no_qwen_reranker": True,
+                            "no_ledger": True,
+                        },
+                        timeout=90.0,
+                    )
+                    self.assertEqual(len(fb_res["prompts"]), 2)
+                    self.assertEqual(fb_res["device"], "cpu (CUDA driver fallback)")
+                    st = client.call("status", timeout=15.0)
+                    self.assertIn(
+                        "CUDA driver version is insufficient",
+                        str((st.get("cuda") or {}).get("fallback_reason") or ""),
+                    )
+                    # Explicit device="cuda" must still return a JSON-RPC error
+                    with self.assertRaises(Exception):
+                        client.call(
+                            "produce",
+                            {
+                                "count": 1,
+                                "suite_dir": str(suite_dir),
+                                "critic_path": str(critic_path),
+                                "device": "cuda",
+                                "no_qwen_reranker": True,
+                                "no_ledger": True,
+                            },
+                            timeout=30.0,
+                        )
+            finally:
+                for dirpath, _, filenames in os.walk(install_ro):
+                    for fn in filenames:
+                        try:
+                            os.chmod(Path(dirpath) / fn, stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass

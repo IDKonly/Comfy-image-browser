@@ -16,22 +16,42 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.environ.get("COMFYVIEW_V3_DATA") or os.path.join(
-    os.environ.get("APPDATA") or HERE, "com.kill9.comfyview", "preference-lab", "v3"
-)
+
+
+def _active_data_dir():
+    v3_data = os.environ.get("COMFYVIEW_V3_DATA", "").strip()
+    if v3_data:
+        return v3_data
+    app_data = os.environ.get("COMFYVIEW_APP_DATA_DIR", "").strip()
+    appdata = os.environ.get("APPDATA", "").strip()
+    if app_data:
+        same_as_roaming = bool(
+            appdata
+            and os.path.normcase(os.path.abspath(app_data)) == os.path.normcase(os.path.abspath(appdata))
+            and os.path.basename(os.path.normpath(app_data)).lower() != "com.kill9.comfyview"
+        )
+        if not same_as_roaming:
+            return os.path.join(app_data, "preference-lab", "v3")
+    if appdata:
+        return os.path.join(appdata, "com.kill9.comfyview", "preference-lab", "v3")
+    return os.path.join(tempfile.gettempdir(), "com.kill9.comfyview", "preference-lab", "v3")
+
+
+DATA = _active_data_dir()
 DB = os.environ.get("COMFYVIEW_V3_DB") or os.path.join(DATA, "v3.sqlite")
 
 
 def is_isolated_data_env():
-    if os.environ.get("COMFYVIEW_V3_DATA"):
+    if os.environ.get("COMFYVIEW_V3_DATA", "").strip() or os.environ.get("COMFYVIEW_APP_DATA_DIR", "").strip():
         return True
-    appdata = os.environ.get("APPDATA")
+    appdata = os.environ.get("APPDATA", "").strip()
     if appdata:
-        user_prof = os.environ.get("USERPROFILE")
+        user_prof = os.environ.get("USERPROFILE", "").strip()
         if not user_prof:
             return True
         expected = os.path.normcase(os.path.abspath(os.path.join(user_prof, "AppData", "Roaming")))
@@ -41,36 +61,26 @@ def is_isolated_data_env():
     return False
 
 
-def _active_data_dir():
-    if os.environ.get("COMFYVIEW_V3_DATA"):
-        return os.environ["COMFYVIEW_V3_DATA"]
-    if is_isolated_data_env() and os.environ.get("APPDATA"):
-        return os.path.join(os.environ["APPDATA"], "com.kill9.comfyview", "preference-lab", "v3")
-    return DATA
-
-
 def default_kb_paths():
-    kb_dir = os.environ.get("COMFYVIEW_V3_KB") or (
-        os.path.join(_active_data_dir(), "kb") if is_isolated_data_env() else os.path.join(HERE, "kb")
-    )
-    critic_path = os.environ.get("COMFYVIEW_FAILURE_ML_PATH") or os.path.join(kb_dir, "failure_ml.pt")
-    reranker_path = os.environ.get("COMFYVIEW_RERANKER_PATH") or os.path.join(kb_dir, "qwen_reranker.pt")
+    kb_dir = os.environ.get("COMFYVIEW_V3_KB", "").strip() or os.path.join(_active_data_dir(), "kb")
+    critic_path = os.environ.get("COMFYVIEW_FAILURE_ML_PATH", "").strip() or os.path.join(kb_dir, "failure_ml.pt")
+    reranker_path = os.environ.get("COMFYVIEW_RERANKER_PATH", "").strip() or os.path.join(kb_dir, "qwen_reranker.pt")
     return critic_path, reranker_path
 
 
 def resolve_kb_read_path(filename, fallback_path=None):
     critic_w, reranker_w = default_kb_paths()
-    kb_env = os.environ.get("COMFYVIEW_V3_KB")
+    kb_env = os.environ.get("COMFYVIEW_V3_KB", "").strip()
     if filename == "failure_ml.pt":
         iso_p = critic_w
-        explicit = os.environ.get("COMFYVIEW_FAILURE_ML_PATH")
+        explicit = os.environ.get("COMFYVIEW_FAILURE_ML_PATH", "").strip()
         repo_p = explicit or (os.path.join(kb_env, "failure_ml.pt") if kb_env else None) or fallback_path or os.path.join(HERE, "kb", "failure_ml.pt")
     elif filename == "qwen_reranker.pt":
         iso_p = reranker_w
-        explicit = os.environ.get("COMFYVIEW_RERANKER_PATH")
+        explicit = os.environ.get("COMFYVIEW_RERANKER_PATH", "").strip()
         repo_p = explicit or (os.path.join(kb_env, "qwen_reranker.pt") if kb_env else None) or fallback_path or os.path.join(HERE, "kb", "qwen_reranker.pt")
     else:
-        kb_dir = kb_env or (os.path.join(_active_data_dir(), "kb") if is_isolated_data_env() else os.path.join(HERE, "kb"))
+        kb_dir = kb_env or os.path.join(_active_data_dir(), "kb")
         iso_p = os.path.join(kb_dir, filename)
         repo_p = (os.path.join(kb_env, filename) if kb_env else None) or fallback_path or os.path.join(HERE, "kb", filename)
     if os.path.exists(iso_p):

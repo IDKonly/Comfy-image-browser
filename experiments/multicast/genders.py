@@ -25,7 +25,16 @@ _DICT_KEY = None
 def _danbooru_csv_path():
     if DANBOORU_CSV != _DEFAULT_DANBOORU_CSV:
         return DANBOORU_CSV
-    appdata = os.environ.get("APPDATA", "")
+    app_data = os.environ.get("COMFYVIEW_APP_DATA_DIR", "").strip()
+    appdata = os.environ.get("APPDATA", "").strip()
+    if app_data:
+        same_as_roaming = bool(
+            appdata
+            and os.path.normcase(os.path.abspath(app_data)) == os.path.normcase(os.path.abspath(appdata))
+            and os.path.basename(os.path.normpath(app_data)).lower() != "com.kill9.comfyview"
+        )
+        if not same_as_roaming:
+            return os.path.join(app_data, "tags", "danbooru.csv")
     if not appdata:
         return ""
     return os.path.join(appdata, "com.kill9.comfyview", "tags", "danbooru.csv")

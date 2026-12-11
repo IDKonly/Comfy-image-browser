@@ -672,22 +672,34 @@ pub fn filter_file_name(name: &str) -> Result<&str, String> {
 }
 
 pub fn load_filter_file(app_data_dir: &Path, name: &str) -> Result<String, String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    load_filter_file_with_exe(app_data_dir, exe_dir.as_deref(), name)
+}
+
+pub fn load_filter_file_with_exe(
+    app_data_dir: &Path,
+    exe_dir: Option<&Path>,
+    name: &str,
+) -> Result<String, String> {
     let name = filter_file_name(name)?;
     let path = app_data_dir.join(name);
-    if !path.exists() {
-        if let Ok(cwd) = std::env::current_dir() {
-            let curr_path = cwd.join(name);
-            if curr_path.exists() {
-                return std::fs::read_to_string(curr_path).map_err(|e| e.to_string());
-            }
-            let ref_path = cwd.join("reference").join(name);
-            if ref_path.exists() {
-                return std::fs::read_to_string(ref_path).map_err(|e| e.to_string());
+    if path.exists() {
+        return std::fs::read_to_string(path).map_err(|e| e.to_string());
+    }
+    if let Some(dir) = exe_dir {
+        for cand in [
+            dir.join(name),
+            dir.join("resources").join(name),
+            dir.join("reference").join(name),
+        ] {
+            if cand.exists() {
+                return std::fs::read_to_string(cand).map_err(|e| e.to_string());
             }
         }
-        return Ok(String::new());
     }
-    std::fs::read_to_string(path).map_err(|e| e.to_string())
+    Ok(String::new())
 }
 
 pub fn save_filter_file(app_data_dir: &Path, name: &str, content: &str) -> Result<(), String> {
@@ -836,6 +848,45 @@ mod tests {
             "tag1\ntag2"
         );
         assert!(load_filter_file(dir.path(), "../escape.txt").is_err());
+    }
+
+    #[test]
+    fn load_filter_file_anchors_to_app_data_and_exe_dir_not_cwd() {
+        let app_dir = tempfile::tempdir().unwrap();
+        let exe_dir = tempfile::tempdir().unwrap();
+        let res_dir = exe_dir.path().join("resources");
+        let ref_dir = exe_dir.path().join("reference");
+        std::fs::create_dir_all(&res_dir).unwrap();
+        std::fs::create_dir_all(&ref_dir).unwrap();
+
+        std::fs::write(ref_dir.join("seed.txt"), "from_reference").unwrap();
+        assert_eq!(
+            load_filter_file_with_exe(app_dir.path(), Some(exe_dir.path()), "seed.txt").unwrap(),
+            "from_reference"
+        );
+
+        std::fs::write(res_dir.join("seed.txt"), "from_resources").unwrap();
+        assert_eq!(
+            load_filter_file_with_exe(app_dir.path(), Some(exe_dir.path()), "seed.txt").unwrap(),
+            "from_resources"
+        );
+
+        std::fs::write(exe_dir.path().join("seed.txt"), "from_exe").unwrap();
+        assert_eq!(
+            load_filter_file_with_exe(app_dir.path(), Some(exe_dir.path()), "seed.txt").unwrap(),
+            "from_exe"
+        );
+
+        save_filter_file(app_dir.path(), "seed.txt", "from_appdata").unwrap();
+        assert_eq!(
+            load_filter_file_with_exe(app_dir.path(), Some(exe_dir.path()), "seed.txt").unwrap(),
+            "from_appdata"
+        );
+
+        assert_eq!(
+            load_filter_file_with_exe(app_dir.path(), None, "missing_only.txt").unwrap(),
+            ""
+        );
     }
 
     #[test]

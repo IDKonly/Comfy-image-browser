@@ -66,8 +66,22 @@ def _resolve_lab_bin() -> str:
     exe_gpui = "comfyview-gpui.exe" if os.name == "nt" else "comfyview-gpui"
     repo_root = os.path.normpath(os.path.join(SRC, "..", ".."))
     cands = []
-    if os.environ.get("COMFYVIEW_LAB_BIN"):
-        cands.append(os.environ["COMFYVIEW_LAB_BIN"])
+    for env_key in ("COMFYVIEW_LEXICON_BIN", "COMFYVIEW_LAB_BIN"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            cands.append(val)
+    cands.extend([
+        os.path.join(repo_root, exe_gpui),
+        os.path.normpath(os.path.join(repo_root, "..", exe_gpui)),
+    ])
+    py_dir = os.path.dirname(os.path.abspath(sys.executable)) if sys.executable else ""
+    if py_dir:
+        cands.extend([
+            os.path.join(py_dir, exe_gpui),
+            os.path.normpath(os.path.join(py_dir, "..", exe_gpui)),
+            os.path.normpath(os.path.join(py_dir, "..", "..", exe_gpui)),
+            os.path.normpath(os.path.join(py_dir, "..", "..", "..", exe_gpui)),
+        ])
     td = os.environ.get("CARGO_TARGET_DIR", "").strip()
     if td:
         cands.extend([

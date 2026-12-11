@@ -71,23 +71,18 @@ def _is_isolated_data_env():
 
 
 def _default_kb_paths():
-    from v3.failure_ml import MODEL_PATH as CRITIC_PATH
-    from v3.qwen_reranker import RERANKER_PATH
     from v3 import store as _store
-    kb_override = os.environ.get("COMFYVIEW_V3_KB")
-    critic_p = os.environ.get("COMFYVIEW_FAILURE_ML_PATH") or (
-        os.path.join(kb_override, "failure_ml.pt") if kb_override else CRITIC_PATH
-    )
-    reranker_p = os.environ.get("COMFYVIEW_RERANKER_PATH") or (
-        os.path.join(kb_override, "qwen_reranker.pt") if kb_override else RERANKER_PATH
-    )
-    if not kb_override and _is_isolated_data_env():
-        data_dir = os.environ.get("COMFYVIEW_V3_DATA") or (DATA if DATA != _store.DATA else _active_data_dir())
+    kb_override = os.environ.get("COMFYVIEW_V3_KB", "").strip()
+    if kb_override:
+        kb_dir = kb_override
+    else:
+        data_dir = (
+            os.environ.get("COMFYVIEW_V3_DATA", "").strip()
+            or (DATA if DATA != _store.DATA else _active_data_dir())
+        )
         kb_dir = os.path.join(data_dir, "kb")
-        if not os.environ.get("COMFYVIEW_FAILURE_ML_PATH"):
-            critic_p = os.path.join(kb_dir, "failure_ml.pt")
-        if not os.environ.get("COMFYVIEW_RERANKER_PATH"):
-            reranker_p = os.path.join(kb_dir, "qwen_reranker.pt")
+    critic_p = os.environ.get("COMFYVIEW_FAILURE_ML_PATH", "").strip() or os.path.join(kb_dir, "failure_ml.pt")
+    reranker_p = os.environ.get("COMFYVIEW_RERANKER_PATH", "").strip() or os.path.join(kb_dir, "qwen_reranker.pt")
     return critic_p, reranker_p
 
 
@@ -229,26 +224,49 @@ def free_comfy():
         return False
 
 
-def resolve_device(requested):
+CUDA_FALLBACK_DEVICE_LABEL = "cpu (CUDA driver fallback)"
+
+
+def _resolve_device_with_fallback(requested):
     import torch
-    has_cuda = torch.cuda.is_available()
     st = comfy_status()
     if requested == "cpu":
-        return "cpu", st
+        return "cpu", st, None
     if requested == "cuda":
-        if not has_cuda:
+        if not torch.cuda.is_available():
             sys.exit("CUDA requested, but PyTorch CUDA is unavailable")
         if st == "busy":
             sys.exit("ComfyUI is actively rendering: wait until idle or pass --device auto/cpu")
         if st == "idle":
             free_comfy()
-        return "cuda", st
+        return "cuda", st, None
     # auto
+    try:
+        has_cuda = bool(torch.cuda.is_available())
+    except (RuntimeError, AssertionError) as exc:
+        print(f"! CUDA availability check failed ({exc}); falling back to cpu", file=sys.stderr, flush=True)
+        return "cpu", st, str(exc) or type(exc).__name__
     if not has_cuda or st == "busy":
-        return "cpu", st
+        return "cpu", st, None
     if st == "idle":
         free_comfy()
-    return "cuda", st
+    try:
+        _probe = torch.zeros(1, device="cuda")
+        del _probe
+    except (RuntimeError, AssertionError) as exc:
+        print(f"! CUDA initialization failed ({exc}); falling back to cpu", file=sys.stderr, flush=True)
+        try:
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+        except Exception:
+            pass
+        return "cpu", st, str(exc) or type(exc).__name__
+    return "cuda", st, None
+
+
+def resolve_device(requested):
+    dev, st, _ = _resolve_device_with_fallback(requested)
+    return dev, st
 
 
 def v3_rounds(con):
@@ -996,11 +1014,14 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
     CRITIC_PATH, RERANKER_PATH = _default_kb_paths()
 
     jp = bool(json_progress)
-    dev, comfy_st = resolve_device(device)
+    dev, comfy_st, cuda_fallback_reason = _resolve_device_with_fallback(device)
+    device_label = CUDA_FALLBACK_DEVICE_LABEL if cuda_fallback_reason else dev
     close_con = con is None
     con = con or connect()
     try:
-        emit_progress(5, f"Scanning folders & building corpus (device={dev})", jp, progress_cb)
+        if cuda_fallback_reason:
+            emit_progress(0, f"DEVICE {device_label}", jp, progress_cb)
+        emit_progress(5, f"Scanning folders & building corpus (device={device_label})", jp, progress_cb)
         os.makedirs(NEXT, exist_ok=True)
         with open(os.path.join(SUITE_DIR, "corpus.json"), encoding="utf-8") as f:
             data = json.load(f)
@@ -1069,7 +1090,7 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
             with torch.no_grad():
                 return sum(float(loss_of(net, x, no, pad)) * len(x) for x, no in make_batches(items, pad, dev, 128)) / len(items)
 
-        metrics = {"device": dev, "comfy": comfy_st, "checked_folders": sum(1 for f in folders if f["done"])}
+        metrics = {"device": device_label, "comfy": comfy_st, "checked_folders": sum(1 for f in folders if f["done"])}
         pct_map = {"ts": 15, "keep": 35, "fail": 65}
 
         for name in names:
@@ -1246,7 +1267,10 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
             )
 
         emit_progress(100, f"Done ({status})", jp, progress_cb)
-        return {"status": status, "reasons": reasons, "snapshot_dir": snap_recorded, "metrics": metrics}
+        res = {"status": status, "reasons": reasons, "snapshot_dir": snap_recorded, "metrics": metrics, "device": device_label}
+        if cuda_fallback_reason:
+            res["cuda_fallback_reason"] = cuda_fallback_reason
+        return res
     finally:
         if close_con:
             con.close()
