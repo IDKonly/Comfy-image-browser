@@ -37,6 +37,7 @@ use crate::recombine::solo;
 use crate::tagdict::{self, normalize_tag, TagDict};
 use crate::traits::{EngineError, NoopProgress, ProgressSink};
 use crate::v3_monitor::{self, MonitorSnapshot};
+pub use crate::v3_store::ResetToBaseResult;
 use crate::v3_store::{self, MarkFolderResult, RetrainStatus};
 use crate::workshop::filter::{effective_exact_bans, effective_partial_bans};
 use crate::workshop::types::WildcardFilter;
@@ -991,6 +992,27 @@ impl AiComposerService {
         })
         .await
         .map_err(|e| EngineError::Metadata(format!("retrain_rollback task failed: {e}")))?
+    }
+
+    /// Orchestrate VRAM-safe atomic reset back to the read-only Danbooru Base Model:
+    /// 1) If the resident ML worker is active, send `unload_vram` BEFORE touching any files on disk.
+    /// 2) Archive the active user suite and user `kb` checkpoints into a recoverable
+    ///    `prev_before_reset_*` snapshot via `v3_store::reset_to_base`, remove active overrides so
+    ///    suite resolution reverts immediately to `base_suite`, and record `reset_to_base` history.
+    pub async fn reset_to_base(&self) -> Result<ResetToBaseResult, EngineError> {
+        if let Some(client) = self.existing_ml_client() {
+            client.unload_vram().await?;
+        }
+
+        let data_dir = self.resolved_data_dir();
+        let kb_dir = self.resolved_kb_dir();
+        let base_suite_dir = self.resolved_base_suite_dir();
+
+        tokio::task::spawn_blocking(move || {
+            v3_store::reset_to_base(&data_dir, &kb_dir, base_suite_dir.as_deref())
+        })
+        .await
+        .map_err(|e| EngineError::Metadata(format!("reset_to_base task failed: {e}")))?
     }
 
     /// Query ComfyUI reachability, queue depth, and default template readiness in pure Rust (zero Python).
@@ -2130,5 +2152,178 @@ for line in sys.stdin:
             .get(&keep_key)
             .expect("curated prompt extracted from v3 DB");
         assert!(tags.as_array().unwrap().iter().any(|t| t == "silver hair"));
+    }
+
+    #[tokio::test]
+    async fn reset_to_base_unloads_vram_strictly_before_file_deletion_reverts_to_base_and_supports_rollback(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = dir.path().join("v3_data");
+        let kb_dir = dir.path().join("kb");
+        let base_suite = dir.path().join("base_suite");
+        let suite = v3_store::suite_dir(&data_dir);
+        let events_log = dir.path().join("reset_events.log");
+
+        fs::create_dir_all(&base_suite).unwrap();
+        fs::write(base_suite.join("best.pt"), "base_best").unwrap();
+        fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo"],"corpus":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+
+        fs::create_dir_all(&suite).unwrap();
+        fs::create_dir_all(&kb_dir).unwrap();
+        for (name, val) in [
+            ("best.pt", "user_best"),
+            ("corpus.json", r#"{"vocab":["1girl"],"v":2}"#),
+            ("lora_keep.pt", "user_keep"),
+            ("lora_fail.pt", "user_fail"),
+            ("policy.json", r#"{"exploit":{"w_keep":0.7,"w_fail":0.6}}"#),
+            (
+                "active_meta.json",
+                r#"{"mode":"personalized","schema_version":1,"at":"2026-12-11 11:00","loras":["keep","fail"]}"#,
+            ),
+        ] {
+            fs::write(suite.join(name), val).unwrap();
+        }
+        fs::write(kb_dir.join("failure_ml.pt"), "user_critic").unwrap();
+        fs::write(kb_dir.join("qwen_reranker.pt"), "user_reranker").unwrap();
+        fs::write(data_dir.join("lora_produce_state.json"), r#"{"recent":[]}"#).unwrap();
+
+        // Mock Python JSON-RPC worker verifying `unload_vram` fires STRICTLY BEFORE best.pt or critic is deleted.
+        let script = format!(
+            r#"
+import json, pathlib, sys
+log_path = pathlib.Path(r"{}")
+best_path = pathlib.Path(r"{}")
+critic_path = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "lora_produce":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"prompts": ["1girl, solo"], "device": "cpu", "short": [[]], "count": 1, "meta": []}}}}), flush=True)
+    elif m == "unload_vram":
+        best_val = best_path.read_text(encoding="utf-8") if best_path.exists() else "<missing>"
+        critic_exists = critic_path.exists()
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"unload_vram:best={{best_val}}:critic={{critic_exists}}\n")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"unloaded": True}}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#,
+            events_log.display(),
+            suite.join("best.pt").display(),
+            kb_dir.join("failure_ml.pt").display(),
+        );
+
+        let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            idle_unload: None,
+            request_timeout: Duration::from_secs(10),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                script,
+            ]),
+            ..Default::default()
+        }));
+
+        let service = AiComposerService::with_ml_client(
+            ComposerConfig {
+                app_data_dir: app_data,
+                data_dir: Some(data_dir.clone()),
+                kb_dir: Some(kb_dir.clone()),
+                base_suite_dir: Some(base_suite),
+                query_gpu_in_monitor: false,
+                ..Default::default()
+            },
+            Arc::clone(&ml_client),
+        );
+
+        // Activate resident worker first.
+        let prod = service
+            .produce(
+                ProduceRequest {
+                    count: 1,
+                    ..Default::default()
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prod.count, 1);
+
+        // Reset to Base: must unload VRAM BEFORE touching any files on disk.
+        let res: ResetToBaseResult = service.reset_to_base().await.unwrap();
+        assert_eq!(res.status, "reset_to_base");
+        assert!(res.snapshot.starts_with("prev_before_reset_"));
+
+        let log_txt = fs::read_to_string(&events_log).unwrap();
+        assert!(
+            log_txt.contains("unload_vram:best=user_best:critic=True"),
+            "unload_vram must run STRICTLY BEFORE files are deleted; got: {log_txt}"
+        );
+        assert!(!suite.join("best.pt").exists());
+        assert!(!kb_dir.join("failure_ml.pt").exists());
+        assert!(!kb_dir.join("qwen_reranker.pt").exists());
+        assert!(!data_dir.join("lora_produce_state.json").exists());
+
+        // Retrain status immediately reports Base Mode with recoverable prev_before_reset_* snapshot.
+        let st_base = service.retrain_status().await.unwrap();
+        assert_eq!(st_base.active_model.mode.as_deref(), Some("base"));
+        assert_eq!(
+            st_base.active_model.label.as_deref(),
+            Some("Danbooru Base (Taste-Free)")
+        );
+        assert!(st_base.snapshots.iter().any(|s| s.name == res.snapshot));
+        assert_eq!(st_base.history[0].status, "reset_to_base");
+
+        // Second reset in pure Base Mode is rejected cleanly.
+        assert!(service.reset_to_base().await.is_err());
+
+        // 1-click rollback restores personalized suite + critic + reranker without creating empty orphan backup dir.
+        let rb = service.retrain_rollback(&res.snapshot).await.unwrap();
+        assert_eq!(rb.status, "rolled_back");
+        assert_eq!(rb.restored, res.snapshot);
+        assert!(rb.backup.is_empty());
+        assert_eq!(
+            fs::read_to_string(suite.join("best.pt")).unwrap(),
+            "user_best"
+        );
+        assert_eq!(
+            fs::read_to_string(kb_dir.join("failure_ml.pt")).unwrap(),
+            "user_critic"
+        );
+        assert_eq!(
+            fs::read_to_string(kb_dir.join("qwen_reranker.pt")).unwrap(),
+            "user_reranker"
+        );
+        let st_restored = service.retrain_status().await.unwrap();
+        assert_eq!(
+            st_restored.active_model.mode.as_deref(),
+            Some("personalized")
+        );
+
+        let _ = service.shutdown_ml().await;
     }
 }

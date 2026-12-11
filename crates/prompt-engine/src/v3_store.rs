@@ -245,6 +245,15 @@ pub struct RollbackResult {
     pub backup: String,
 }
 
+/// Returned by [`reset_to_base`] and [`crate::composer::AiComposerService::reset_to_base`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetToBaseResult {
+    pub status: String,
+    pub snapshot: String,
+    pub removed_files: Vec<String>,
+}
+
 /// Job queue count row from `v3.sqlite`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobCount {
@@ -1589,36 +1598,50 @@ where
         )));
     }
 
-    let base_backup = format!(
-        "prev_before_rollback_{}",
-        Local::now().format("%Y%m%d_%H%M%S")
-    );
-    let mut backup_name = base_backup.clone();
-    let mut backup_dir = suite.join(&backup_name);
-    let mut suffix = 1u32;
-    while backup_dir.exists() {
-        backup_name = format!("{base_backup}_{suffix}");
-        backup_dir = suite.join(&backup_name);
-        suffix += 1;
-    }
-    fs::create_dir_all(&backup_dir)?;
+    let has_active_suite = is_valid_suite_dir(&suite);
+    let (backup_name, backup_dir) = if has_active_suite {
+        let base_backup = format!(
+            "prev_before_rollback_{}",
+            Local::now().format("%Y%m%d_%H%M%S")
+        );
+        let mut backup_name = base_backup.clone();
+        let mut backup_dir = suite.join(&backup_name);
+        let mut suffix = 1u32;
+        while backup_dir.exists() {
+            backup_name = format!("{base_backup}_{suffix}");
+            backup_dir = suite.join(&backup_name);
+            suffix += 1;
+        }
+        fs::create_dir_all(&backup_dir)?;
+        (backup_name, Some(backup_dir))
+    } else {
+        (String::new(), None)
+    };
 
-    let mut targets: Vec<(PathBuf, PathBuf, PathBuf)> = SUITE_MANAGED
+    let mut targets: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = SUITE_MANAGED
         .iter()
-        .map(|f| (snap_dir.join(f), suite.join(f), backup_dir.join(f)))
+        .map(|f| {
+            (
+                snap_dir.join(f),
+                suite.join(f),
+                backup_dir.as_ref().map(|b| b.join(f)),
+            )
+        })
         .collect();
     for kb_file in ["failure_ml.pt", "qwen_reranker.pt"] {
         targets.push((
             snap_dir.join(kb_file),
             kb_dir.join(kb_file),
-            backup_dir.join(kb_file),
+            backup_dir.as_ref().map(|b| b.join(kb_file)),
         ));
     }
 
-    // Back up currently active managed files before mutating anything.
+    // Back up currently active managed files before mutating anything (skipped in pure Base Mode).
     for (_, active_dst, bkp_dst) in &targets {
-        if active_dst.exists() {
-            fs::copy(active_dst, bkp_dst)?;
+        if let Some(bkp) = bkp_dst {
+            if active_dst.exists() {
+                fs::copy(active_dst, bkp)?;
+            }
         }
     }
 
@@ -1635,10 +1658,10 @@ where
     })();
 
     if let Err(err) = swap_res {
-        // Restore every managed target from backup using direct fs::rename.
+        // Restore every managed target from backup using direct fs::rename (or clean up if Base Mode).
         for (_, active_dst, bkp_src) in &targets {
-            if bkp_src.exists() {
-                let _ = atomic_copy_replace(bkp_src, active_dst, &mut tmp_files, &mut |s, d| {
+            if let Some(bkp) = bkp_src.as_ref().filter(|p| p.exists()) {
+                let _ = atomic_copy_replace(bkp, active_dst, &mut tmp_files, &mut |s, d| {
                     fs::rename(s, d)
                 });
             } else if active_dst.exists() {
@@ -1664,11 +1687,12 @@ where
         if let Ok(con) = open_v3_db(&db_path) {
             let now = system_time_secs(SystemTime::now());
             let rid = sha1_parts(&["rollback", snapshot_name, &now.to_string()]);
-            let metrics = json!({ "restored": snapshot_name, "backup": backup_name }).to_string();
+            let snap_opt = (!backup_name.is_empty()).then_some(backup_name.as_str());
+            let metrics = json!({ "restored": snapshot_name, "backup": snap_opt }).to_string();
             let _ = con.execute(
                 "INSERT INTO retrain_history(id, created_at, status, metrics_json, snapshot_dir)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![rid, now, "rollback", metrics, backup_name],
+                params![rid, now, "rollback", metrics, snap_opt],
             );
         }
     }
@@ -1677,6 +1701,127 @@ where
         status: "rolled_back".to_string(),
         restored: snapshot_name.to_string(),
         backup: backup_name,
+    })
+}
+
+/// Atomically archive the active personalized user suite and user `kb` checkpoints into a
+/// recoverable `prev_before_reset_<YYYYMMDD_HHMMSS_ffffff>` snapshot under `<data_dir>/lm_lora_suite/`,
+/// remove active user override files so suite resolution reverts immediately to read-only `base_suite`,
+/// and record a `reset_to_base` row in `retrain_history`.
+pub fn reset_to_base(
+    data_dir: &Path,
+    kb_dir: &Path,
+    base_suite_dir: Option<&Path>,
+) -> Result<ResetToBaseResult, EngineError> {
+    let suite = suite_dir(data_dir);
+    if !is_valid_suite_dir(&suite) {
+        return Err(EngineError::InvalidInput(
+            "Already using Danbooru Base Model (no personalized user suite active)".to_string(),
+        ));
+    }
+    if !base_suite_dir.is_some_and(is_valid_suite_dir) {
+        return Err(EngineError::InvalidInput(
+            "Cannot reset to base: Danbooru Base Suite (best.pt + corpus.json) is not available"
+                .to_string(),
+        ));
+    }
+
+    let base_snap = format!(
+        "prev_before_reset_{}",
+        Local::now().format("%Y%m%d_%H%M%S_%6f")
+    );
+    let mut snap_name = base_snap.clone();
+    let mut snap_dir = suite.join(&snap_name);
+    let mut suffix = 1u32;
+    while snap_dir.exists() {
+        snap_name = format!("{base_snap}_{suffix}");
+        snap_dir = suite.join(&snap_name);
+        suffix += 1;
+    }
+
+    let staging_dir = suite.join(format!(".tmp_{snap_name}_{}", std::process::id()));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)?;
+
+    let mut managed_sources: Vec<(&str, PathBuf)> = SUITE_MANAGED
+        .iter()
+        .map(|name| (*name, suite.join(name)))
+        .collect();
+    for kb_file in ["failure_ml.pt", "qwen_reranker.pt"] {
+        managed_sources.push((kb_file, kb_dir.join(kb_file)));
+    }
+
+    let copy_res: Result<(), EngineError> = (|| {
+        for (fname, src) in &managed_sources {
+            if src.is_file() {
+                fs::copy(src, staging_dir.join(fname))?;
+            }
+        }
+        fs::rename(&staging_dir, &snap_dir)?;
+        Ok(())
+    })();
+    if let Err(err) = copy_res {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
+
+    let mut removed_files = Vec::new();
+    let remove_res: Result<(), EngineError> = (|| {
+        for (fname, active_path) in &managed_sources {
+            if active_path.is_file() {
+                fs::remove_file(active_path)?;
+                removed_files.push((*fname).to_string());
+            }
+        }
+        let produce_state = data_dir.join("lora_produce_state.json");
+        if produce_state.is_file() {
+            fs::remove_file(&produce_state)?;
+            removed_files.push("lora_produce_state.json".to_string());
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = remove_res {
+        // Restore active user files from the completed snapshot so no partial state remains.
+        let mut tmp_files = Vec::new();
+        for (fname, active_path) in &managed_sources {
+            let bkp_src = snap_dir.join(fname);
+            if bkp_src.is_file() && !active_path.exists() {
+                let _ = atomic_copy_replace(&bkp_src, active_path, &mut tmp_files, &mut |s, d| {
+                    fs::rename(s, d)
+                });
+            }
+        }
+        for tp in tmp_files {
+            if tp.exists() {
+                let _ = fs::remove_file(tp);
+            }
+        }
+        return Err(err);
+    }
+
+    let db_path = v3_db_path(data_dir);
+    let con = open_v3_db(&db_path)?;
+    let now = system_time_secs(SystemTime::now());
+    let rid = sha1_parts(&["reset_to_base", &snap_name, &format!("{now:.6}")]);
+    let metrics = json!({
+        "backup": snap_name,
+        "restored": "base_suite",
+    })
+    .to_string();
+    con.execute(
+        "INSERT INTO retrain_history(id, created_at, status, metrics_json, snapshot_dir)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![rid, now, "reset_to_base", metrics, snap_name],
+    )
+    .map_err(|e| EngineError::Db(e.to_string()))?;
+
+    Ok(ResetToBaseResult {
+        status: "reset_to_base".to_string(),
+        snapshot: snap_name,
+        removed_files,
     })
 }
 
@@ -2301,5 +2446,200 @@ mod tests {
             .contains(&"silver hair".to_string()));
         assert!(prompts.get(&k2).unwrap().contains(&"blue eyes".to_string()));
         assert!(prompts.get(&k3).unwrap().contains(&"dark room".to_string()));
+    }
+
+    #[test]
+    fn reset_to_base_archives_suite_and_kb_reverts_to_base_and_rolls_back_without_orphan_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("v3_data");
+        let kb_dir = dir.path().join("kb");
+        let base_suite = dir.path().join("base_suite");
+        let output_root = dir.path().join("output");
+        let user_suite = suite_dir(&data_dir);
+
+        fs::create_dir_all(&base_suite).unwrap();
+        fs::write(base_suite.join("best.pt"), b"base_best").unwrap();
+        fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo"],"corpus":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+
+        // 1. Rejects when already in pure Base Mode (no personalized user suite active).
+        let err_base = reset_to_base(&data_dir, &kb_dir, Some(&base_suite)).unwrap_err();
+        assert!(
+            err_base
+                .to_string()
+                .contains("Already using Danbooru Base Model"),
+            "unexpected error: {err_base}"
+        );
+
+        // Seed active personalized suite + KB checkpoints + produce state + existing snapshot.
+        let existing_snap = user_suite.join("prev_20261101_000000");
+        fs::create_dir_all(&existing_snap).unwrap();
+        fs::write(existing_snap.join("best.pt"), b"older_best").unwrap();
+        fs::write(existing_snap.join("corpus.json"), r#"{"v":0}"#).unwrap();
+        fs::create_dir_all(&kb_dir).unwrap();
+
+        for (name, val) in [
+            ("best.pt", "user_best"),
+            ("corpus.json", r#"{"vocab":["1girl"],"v":2}"#),
+            ("lora_ts.pt", "user_ts"),
+            ("lora_keep.pt", "user_keep"),
+            ("lora_fail.pt", "user_fail"),
+            ("policy.json", r#"{"exploit":{"w_keep":0.7}}"#),
+            (
+                "active_meta.json",
+                r#"{"mode":"personalized","at":"2026-12-11 10:00","loras":["ts","keep","fail"]}"#,
+            ),
+        ] {
+            fs::write(user_suite.join(name), val).unwrap();
+        }
+        fs::write(kb_dir.join("failure_ml.pt"), "user_critic").unwrap();
+        fs::write(kb_dir.join("qwen_reranker.pt"), "user_reranker").unwrap();
+        fs::write(data_dir.join("lora_produce_state.json"), r#"{"recent":[]}"#).unwrap();
+
+        // 2. Rejects when base_suite fallback is missing or incomplete so app never loses its generator.
+        let missing_base = dir.path().join("missing_base");
+        assert!(reset_to_base(&data_dir, &kb_dir, None).is_err());
+        assert!(reset_to_base(&data_dir, &kb_dir, Some(&missing_base)).is_err());
+        assert!(user_suite.join("best.pt").is_file());
+
+        // 3. Atomic reset to base archives all user artifacts and reverts immediately to Base Mode.
+        let res = reset_to_base(&data_dir, &kb_dir, Some(&base_suite)).unwrap();
+        assert_eq!(res.status, "reset_to_base");
+        assert!(
+            res.snapshot.starts_with("prev_before_reset_"),
+            "unexpected snapshot name: {}",
+            res.snapshot
+        );
+        for expected in [
+            "corpus.json",
+            "best.pt",
+            "lora_ts.pt",
+            "lora_keep.pt",
+            "lora_fail.pt",
+            "policy.json",
+            "active_meta.json",
+            "failure_ml.pt",
+            "qwen_reranker.pt",
+            "lora_produce_state.json",
+        ] {
+            assert!(
+                res.removed_files.contains(&expected.to_string()),
+                "missing {expected} in removed_files: {:?}",
+                res.removed_files
+            );
+        }
+
+        // Active user overrides and produce state are gone, existing prev_* intact, backup complete.
+        for name in SUITE_MANAGED {
+            assert!(
+                !user_suite.join(name).exists(),
+                "active suite file should be removed: {name}"
+            );
+        }
+        assert!(!kb_dir.join("failure_ml.pt").exists());
+        assert!(!kb_dir.join("qwen_reranker.pt").exists());
+        assert!(!data_dir.join("lora_produce_state.json").exists());
+        assert!(existing_snap.join("best.pt").is_file());
+
+        let snap_dir = user_suite.join(&res.snapshot);
+        assert!(snap_dir.is_dir());
+        assert_eq!(
+            fs::read_to_string(snap_dir.join("best.pt")).unwrap(),
+            "user_best"
+        );
+        assert_eq!(
+            fs::read_to_string(snap_dir.join("lora_keep.pt")).unwrap(),
+            "user_keep"
+        );
+        assert_eq!(
+            fs::read_to_string(snap_dir.join("failure_ml.pt")).unwrap(),
+            "user_critic"
+        );
+        assert_eq!(
+            fs::read_to_string(snap_dir.join("qwen_reranker.pt")).unwrap(),
+            "user_reranker"
+        );
+
+        // Status immediately reports Base Mode, history records reset_to_base, snapshot is listed.
+        let st_base =
+            get_retrain_status_with_base(&data_dir, &output_root, Some(&base_suite)).unwrap();
+        assert_eq!(st_base.active_model.mode.as_deref(), Some("base"));
+        assert_eq!(
+            st_base.active_model.label.as_deref(),
+            Some("Danbooru Base (Taste-Free)")
+        );
+        assert_eq!(st_base.policy.exploit.w_keep, 0.0);
+        let listed = st_base
+            .snapshots
+            .iter()
+            .find(|s| s.name == res.snapshot)
+            .expect("prev_before_reset_* must appear in snapshots");
+        assert!(listed.has_critic);
+        assert!(listed.has_reranker);
+        assert_eq!(st_base.history[0].status, "reset_to_base");
+        assert_eq!(
+            st_base.history[0].snapshot_dir.as_deref(),
+            Some(res.snapshot.as_str())
+        );
+        assert_eq!(st_base.history[0].metrics["backup"], json!(res.snapshot));
+        assert_eq!(st_base.history[0].metrics["restored"], json!("base_suite"));
+
+        // 4. Rolling back prev_before_reset_* from pure Base Mode skips empty prev_before_rollback_* dir.
+        let rb = rollback_snapshot(&data_dir, &kb_dir, &res.snapshot).unwrap();
+        assert_eq!(rb.status, "rolled_back");
+        assert_eq!(rb.restored, res.snapshot);
+        assert!(
+            rb.backup.is_empty(),
+            "rollback from Base Mode must not create an empty backup dir, got: {}",
+            rb.backup
+        );
+        let orphan_rollbacks: Vec<_> = fs::read_dir(&user_suite)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("prev_before_rollback_")
+            })
+            .collect();
+        assert!(
+            orphan_rollbacks.is_empty(),
+            "unexpected orphan prev_before_rollback_* dirs: {orphan_rollbacks:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(user_suite.join("best.pt")).unwrap(),
+            "user_best"
+        );
+        assert_eq!(
+            fs::read_to_string(kb_dir.join("failure_ml.pt")).unwrap(),
+            "user_critic"
+        );
+        assert_eq!(
+            fs::read_to_string(kb_dir.join("qwen_reranker.pt")).unwrap(),
+            "user_reranker"
+        );
+        let st_restored =
+            get_retrain_status_with_base(&data_dir, &output_root, Some(&base_suite)).unwrap();
+        assert_eq!(
+            st_restored.active_model.mode.as_deref(),
+            Some("personalized")
+        );
+        assert_eq!(
+            st_restored.active_model.at.as_deref(),
+            Some("2026-12-11 10:00")
+        );
     }
 }

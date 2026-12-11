@@ -737,7 +737,7 @@ class ModelManager:
         from v3 import lora_retrain
 
         action = params.get("action")
-        if action not in ("folders", "mark", "scan", "train", "rollback"):
+        if action not in ("folders", "mark", "scan", "train", "rollback", "reset_to_base"):
             raise InvalidParamsError(f"invalid lora_retrain action: {action}")
 
         self._begin_busy()
@@ -765,6 +765,7 @@ class ModelManager:
                     snapshot = params.get("snapshot")
                     if not snapshot:
                         raise InvalidParamsError("`rollback` requires `snapshot`")
+                    self.unload_vram()
                     from v3.store import connection
                     default_critic, default_reranker = lora_retrain._default_kb_paths()
                     suite_dir = params.get("suite_dir") or lora_retrain._active_user_suite_dir()
@@ -781,7 +782,25 @@ class ModelManager:
                             )
                         except ValueError as exc:
                             raise InvalidParamsError(str(exc)) from exc
+                    return res
+                if action == "reset_to_base":
                     self.unload_vram()
+                    from v3.store import connection
+                    default_critic, default_reranker = lora_retrain._default_kb_paths()
+                    suite_dir = params.get("suite_dir") or lora_retrain._active_user_suite_dir()
+                    critic_path = params.get("critic_path") or default_critic
+                    reranker_path = params.get("reranker_path") or default_reranker
+                    with connection(lora_retrain._active_v3_db_path()) as con:
+                        try:
+                            res = lora_retrain.reset_to_base(
+                                suite_dir=suite_dir,
+                                critic_path=critic_path,
+                                reranker_path=reranker_path,
+                                base_suite_dir=params.get("base_suite_dir"),
+                                con=con,
+                            )
+                        except ValueError as exc:
+                            raise InvalidParamsError(str(exc)) from exc
                     return res
 
                 # action == "train"

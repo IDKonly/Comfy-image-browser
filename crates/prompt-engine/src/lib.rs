@@ -28,8 +28,8 @@ pub use comfy_http::{comfy_send, comfy_status, ComfySendOptions, ComfySendResult
 pub use composer::{
     resolve_effective_bans, screen_prompt_tags, screen_prompt_tags_with_dict, AiComposerService,
     ComfySendRequest, ComposerConfig, ComposerMonitorSnapshot, PostProcessedProduceResponse,
-    ProduceRequest, ProduceResponse, PromptScreenResult, RollbackResult, ScreenedOutfit,
-    SortedFolderMarkResult,
+    ProduceRequest, ProduceResponse, PromptScreenResult, ResetToBaseResult, RollbackResult,
+    ScreenedOutfit, SortedFolderMarkResult,
 };
 pub use ml_bridge::{MlProgressEvent, MlWorkerClient, MlWorkerConfig};
 pub use pipeline::{

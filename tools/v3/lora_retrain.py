@@ -51,6 +51,7 @@ from v3.store import (  # noqa: E402
     default_kb_paths,
     is_isolated_data_env,
     resolve_active_suite_dir,
+    resolve_base_suite_dir,
     sha1,
     tags_of,
     vocab_hash_of,
@@ -1349,21 +1350,42 @@ def rollback_snapshot(snapshot_name, suite_dir=None, critic_path=None, reranker_
             and os.path.exists(os.path.join(snap_dir, "corpus.json"))):
         raise FileNotFoundError(f"snapshot incomplete or not found: {snap_dir}")
 
-    backup_name, backup_dir = _make_unique_subdir(suite_dir, "prev_before_rollback")
-    for fname in SUITE_MANAGED:
-        src = os.path.join(suite_dir, fname)
-        if os.path.exists(src):
-            shutil.copy2(src, backup_dir)
-    if os.path.exists(critic_path):
-        shutil.copy2(critic_path, os.path.join(backup_dir, "failure_ml.pt"))
-    if os.path.exists(reranker_path):
-        shutil.copy2(reranker_path, os.path.join(backup_dir, "qwen_reranker.pt"))
+    has_active_suite = (
+        os.path.isfile(os.path.join(suite_dir, "best.pt"))
+        and os.path.isfile(os.path.join(suite_dir, "corpus.json"))
+    )
+    if has_active_suite:
+        backup_name, backup_dir = _make_unique_subdir(suite_dir, "prev_before_rollback")
+        for fname in SUITE_MANAGED:
+            src = os.path.join(suite_dir, fname)
+            if os.path.exists(src):
+                shutil.copy2(src, backup_dir)
+        if os.path.exists(critic_path):
+            shutil.copy2(critic_path, os.path.join(backup_dir, "failure_ml.pt"))
+        if os.path.exists(reranker_path):
+            shutil.copy2(reranker_path, os.path.join(backup_dir, "qwen_reranker.pt"))
+    else:
+        backup_name, backup_dir = "", None
 
-    managed_targets = [(os.path.join(snap_dir, f), os.path.join(suite_dir, f), os.path.join(backup_dir, f))
-                       for f in SUITE_MANAGED]
+    managed_targets = [
+        (
+            os.path.join(snap_dir, f),
+            os.path.join(suite_dir, f),
+            os.path.join(backup_dir, f) if backup_dir else None,
+        )
+        for f in SUITE_MANAGED
+    ]
     managed_targets.extend([
-        (os.path.join(snap_dir, "failure_ml.pt"), critic_path, os.path.join(backup_dir, "failure_ml.pt")),
-        (os.path.join(snap_dir, "qwen_reranker.pt"), reranker_path, os.path.join(backup_dir, "qwen_reranker.pt")),
+        (
+            os.path.join(snap_dir, "failure_ml.pt"),
+            critic_path,
+            os.path.join(backup_dir, "failure_ml.pt") if backup_dir else None,
+        ),
+        (
+            os.path.join(snap_dir, "qwen_reranker.pt"),
+            reranker_path,
+            os.path.join(backup_dir, "qwen_reranker.pt") if backup_dir else None,
+        ),
     ])
 
     tmp_files = []
@@ -1380,7 +1402,7 @@ def rollback_snapshot(snapshot_name, suite_dir=None, critic_path=None, reranker_
     except Exception:
         for _, dst_path, bkp_src in managed_targets:
             try:
-                if os.path.exists(bkp_src):
+                if bkp_src and os.path.exists(bkp_src):
                     os.makedirs(os.path.dirname(os.path.abspath(dst_path)), exist_ok=True)
                     tmp_path = dst_path + ".tmp"
                     tmp_files.append(tmp_path)
@@ -1401,12 +1423,116 @@ def rollback_snapshot(snapshot_name, suite_dir=None, critic_path=None, reranker_
 
     if con is not None:
         rid = sha1("rollback", snapshot_name, time.time())
+        snap_opt = backup_name or None
         with batch(con):
             con.execute(
                 "INSERT INTO retrain_history(id, created_at, status, metrics_json, snapshot_dir) VALUES (?, ?, ?, ?, ?)",
-                (rid, time.time(), "rollback", json.dumps({"restored": snapshot_name, "backup": backup_name}), backup_name),
+                (rid, time.time(), "rollback", json.dumps({"restored": snapshot_name, "backup": snap_opt}), snap_opt),
             )
     return {"status": "rolled_back", "restored": snapshot_name, "backup": backup_name}
+
+
+def reset_to_base(
+    suite_dir=None,
+    critic_path=None,
+    reranker_path=None,
+    base_suite_dir=None,
+    data_dir=None,
+    con=None,
+):
+    """Archive the active personalized suite + user `kb` checkpoints into `prev_before_reset_*`,
+    remove active user overrides so suite resolution reverts immediately to read-only `base_suite`,
+    and record `reset_to_base` in `retrain_history`."""
+    eff_data_dir = data_dir or _active_data_dir()
+    suite_dir = _active_user_suite_dir(suite_dir)
+    default_critic, default_reranker = _default_kb_paths()
+    critic_path = critic_path or default_critic
+    reranker_path = reranker_path or default_reranker
+
+    if not (
+        os.path.isfile(os.path.join(suite_dir, "best.pt"))
+        and os.path.isfile(os.path.join(suite_dir, "corpus.json"))
+    ):
+        raise ValueError("Already using Danbooru Base Model (no personalized user suite active)")
+
+    resolved_base = resolve_base_suite_dir(explicit_base_dir=base_suite_dir)
+    if not (
+        resolved_base
+        and os.path.isfile(os.path.join(resolved_base, "best.pt"))
+        and os.path.isfile(os.path.join(resolved_base, "corpus.json"))
+    ):
+        raise ValueError("Cannot reset to base: Danbooru Base Suite (best.pt + corpus.json) is not available")
+
+    base_name = f"prev_before_reset_{datetime.datetime.now():%Y%m%d_%H%M%S_%f}"
+    snap_name = base_name
+    snap_dir = os.path.join(suite_dir, snap_name)
+    suffix = 1
+    while os.path.exists(snap_dir):
+        snap_name = f"{base_name}_{suffix}"
+        snap_dir = os.path.join(suite_dir, snap_name)
+        suffix += 1
+
+    staging_dir = os.path.join(suite_dir, f".tmp_{snap_name}_{os.getpid()}")
+    if os.path.exists(staging_dir):
+        shutil.rmtree(staging_dir, ignore_errors=True)
+    os.makedirs(staging_dir, exist_ok=True)
+
+    managed_sources = [(fname, os.path.join(suite_dir, fname)) for fname in SUITE_MANAGED]
+    managed_sources.extend([
+        ("failure_ml.pt", critic_path),
+        ("qwen_reranker.pt", reranker_path),
+    ])
+
+    try:
+        for fname, src_path in managed_sources:
+            if os.path.isfile(src_path):
+                shutil.copy2(src_path, os.path.join(staging_dir, fname))
+        os.replace(staging_dir, snap_dir)
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+
+    removed_files = []
+    try:
+        for fname, active_path in managed_sources:
+            if os.path.isfile(active_path):
+                os.remove(active_path)
+                removed_files.append(fname)
+        state_path = os.path.join(eff_data_dir, "lora_produce_state.json")
+        if os.path.isfile(state_path):
+            os.remove(state_path)
+            removed_files.append("lora_produce_state.json")
+    except Exception:
+        for fname, active_path in managed_sources:
+            bkp_src = os.path.join(snap_dir, fname)
+            if os.path.isfile(bkp_src) and not os.path.exists(active_path):
+                try:
+                    os.makedirs(os.path.dirname(os.path.abspath(active_path)), exist_ok=True)
+                    shutil.copy2(bkp_src, active_path)
+                except Exception as exc:
+                    print(f"! reset_to_base restore error for {active_path}: {exc}", file=sys.stderr, flush=True)
+        raise
+
+    close_con = con is None
+    db_con = con if con is not None else connect(_active_v3_db_path())
+    try:
+        now = time.time()
+        rid = sha1("reset_to_base", snap_name, f"{now:.6f}")
+        metrics = json.dumps({"backup": snap_name, "restored": "base_suite"})
+        with batch(db_con):
+            db_con.execute(
+                "INSERT INTO retrain_history(id, created_at, status, metrics_json, snapshot_dir) VALUES (?, ?, ?, ?, ?)",
+                (rid, now, "reset_to_base", metrics, snap_name),
+            )
+    finally:
+        if close_con:
+            db_con.close()
+
+    return {
+        "status": "reset_to_base",
+        "snapshot": snap_name,
+        "removed_files": removed_files,
+    }
 
 
 def _read_active_meta(suite_dir):
@@ -2030,6 +2156,25 @@ def rollback_cmd(args):
             print(res)
 
 
+def reset_base_cmd(args):
+    CRITIC_PATH, RERANKER_PATH = _default_kb_paths()
+    user_suite = _active_user_suite_dir()
+    use_json = getattr(args, "json", False)
+    with isolate_stdout_for_json(use_json) as proto_out:
+        with connection(_active_v3_db_path()) as con:
+            res = reset_to_base(
+                suite_dir=user_suite,
+                critic_path=CRITIC_PATH,
+                reranker_path=RERANKER_PATH,
+                con=con,
+            )
+        if use_json:
+            proto_out.write(json.dumps(res, ensure_ascii=False) + "\n")
+            proto_out.flush()
+        else:
+            print(res)
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
@@ -2049,6 +2194,9 @@ def main():
     pr.add_argument("--snapshot", required=True)
     pr.add_argument("--json", action="store_true")
 
+    pb = sub.add_parser("reset-base")
+    pb.add_argument("--json", action="store_true")
+
     for name in ("scan", "train"):
         p = sub.add_parser(name)
         p.add_argument("--no-near-copies", action="store_true", help="leave kept near-copies out")
@@ -2067,6 +2215,7 @@ def main():
         "folders": folders_cmd,
         "mark": mark_cmd,
         "rollback": rollback_cmd,
+        "reset-base": reset_base_cmd,
         "scan": scan,
         "train": train,
     }[a.cmd](a)
