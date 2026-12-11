@@ -21,6 +21,10 @@ use serde_json::{json, Value};
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
+use crate::bootstrap::{
+    inspect_environment, BootstrapInstallResult, BootstrapInstaller, ComposerEnvironmentStatus,
+    InstallTarget, RuntimeTier,
+};
 use crate::comfy_http::{self, ComfySendOptions, ComfySendResult, ComfyStatus};
 use crate::ml_bridge::{resolve_tools_dir, MlWorkerClient, MlWorkerConfig};
 use crate::post_process::{post_process_prompts, ComposerPostProcessOptions};
@@ -107,6 +111,18 @@ pub struct ComposerConfig {
     /// Optional explicit read-only bundled `danbooru.csv` fallback path.
     #[serde(default)]
     pub bundled_danbooru_csv: Option<PathBuf>,
+    /// Optional GitHub Releases asset base URL override (defaults to `v<CARGO_PKG_VERSION>`).
+    #[serde(default)]
+    pub release_base_url: Option<String>,
+    /// Optional local JSON manifest path override (for loopback HTTP / offline tests).
+    #[serde(default)]
+    pub bootstrap_manifest_path: Option<PathBuf>,
+    /// Optional NVIDIA GPU detection override (for deterministic CUDA/CPU tier recommendation).
+    #[serde(default)]
+    pub nvidia_gpu_override: Option<bool>,
+    /// Disable local dev workspace Python/tools fallback (also honors `COMFYVIEW_DISABLE_DEV_FALLBACK=1`).
+    #[serde(default)]
+    pub disable_dev_fallback: bool,
 }
 
 fn default_true() -> bool {
@@ -132,6 +148,10 @@ impl Default for ComposerConfig {
             exe_dir_override: None,
             base_suite_dir: None,
             bundled_danbooru_csv: None,
+            release_base_url: None,
+            bootstrap_manifest_path: None,
+            nvidia_gpu_override: None,
+            disable_dev_fallback: false,
         }
     }
 }
@@ -439,6 +459,7 @@ pub fn screen_prompt_tags_with_dict(
 pub struct AiComposerService {
     config: ComposerConfig,
     ml_client: OnceCell<Arc<MlWorkerClient>>,
+    injected_ml_client: bool,
     http_client: reqwest::Client,
 }
 
@@ -453,6 +474,7 @@ impl AiComposerService {
         Self {
             config,
             ml_client: OnceCell::new(),
+            injected_ml_client: false,
             http_client,
         }
     }
@@ -468,8 +490,48 @@ impl AiComposerService {
         Self {
             config,
             ml_client: cell,
+            injected_ml_client: true,
             http_client,
         }
+    }
+
+    /// Returns `true` when constructed via [`Self::with_ml_client`] (pre-injected test/mock worker).
+    pub fn has_injected_ml_client(&self) -> bool {
+        self.injected_ml_client
+    }
+
+    /// Inspect local AI Composer runtime & base pack environment with ZERO network calls and ZERO Python spawns.
+    pub fn environment_status(&self) -> ComposerEnvironmentStatus {
+        inspect_environment(&self.config)
+    }
+
+    /// Download, SHA-256 verify, extract, health-check, and atomically install required AI Composer
+    /// packs from GitHub Releases (or configured `release_base_url`).
+    pub async fn bootstrap_from_release(
+        &self,
+        tier: RuntimeTier,
+        target: InstallTarget,
+        progress: Option<&dyn ProgressSink>,
+        cancel: CancellationToken,
+    ) -> Result<BootstrapInstallResult, EngineError> {
+        let installer = BootstrapInstaller::with_default_http(self.config.clone());
+        installer
+            .install_from_release(tier, target, progress, cancel)
+            .await
+    }
+
+    /// SHA-256 verify, extract, health-check, and atomically install locally transferred offline `.zip` packs.
+    pub async fn import_offline_packs(
+        &self,
+        zip_paths: Vec<PathBuf>,
+        target: InstallTarget,
+        progress: Option<&dyn ProgressSink>,
+        cancel: CancellationToken,
+    ) -> Result<BootstrapInstallResult, EngineError> {
+        let installer = BootstrapInstaller::with_default_http(self.config.clone());
+        installer
+            .import_offline_packs(&zip_paths, target, progress, cancel)
+            .await
     }
 
     /// Access service configuration.
@@ -1291,8 +1353,7 @@ mod tests {
             query_gpu_in_monitor: false,
             ml_request_timeout: None,
             exe_dir_override: None,
-            base_suite_dir: None,
-            bundled_danbooru_csv: None,
+            ..Default::default()
         });
 
         let st = service.retrain_status().await.unwrap();
@@ -1421,8 +1482,7 @@ for line in sys.stdin:
                 query_gpu_in_monitor: false,
                 ml_request_timeout: None,
                 exe_dir_override: None,
-                base_suite_dir: None,
-                bundled_danbooru_csv: None,
+                ..Default::default()
             },
             Arc::clone(&ml_client),
         );

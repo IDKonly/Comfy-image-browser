@@ -56,8 +56,24 @@ pub enum CliAction {
         input: PathBuf,
         output: PathBuf,
     },
+    AiBootstrap {
+        subcommand: AiBootstrapSubcommand,
+    },
     Gui {
         open_path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiBootstrapSubcommand {
+    Status,
+    Install {
+        tier: Option<String>,
+        target: String,
+    },
+    Import {
+        zips: Vec<PathBuf>,
+        target: String,
     },
 }
 
@@ -82,6 +98,7 @@ SUBCOMMANDS:
   convert                    Convert --input <file>... [--output-dir <dir>] --format <webp|png> [--quality <1-100>] [--lossless] [--delete-original]
   shrink                     Collapse TextQueueLine metadata in [--folder <dir>] [--input <file>...] [--dry-run]
   lexicon, --lexicon         Classify tags from <tags.txt> into JSONL <out.jsonl> via prompt-engine lexicon
+  ai-bootstrap               Inspect or provision AI Composer packs: status | install [--tier auto|cuda|cpu] [--target appdata|portable] | import [--target appdata|portable] --zip <path>...
 "
 }
 
@@ -113,6 +130,7 @@ where
         "convert" => return parse_convert(&items[1..]),
         "shrink" => return parse_shrink(&items[1..]),
         "lexicon" | "--lexicon" => return parse_lexicon(&items[1..]),
+        "ai-bootstrap" => return parse_ai_bootstrap(&items[1..]),
         _ => {}
     }
 
@@ -406,8 +424,103 @@ fn parse_lexicon(args: &[String]) -> Result<CliAction, String> {
     })
 }
 
+fn parse_ai_bootstrap(args: &[String]) -> Result<CliAction, String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err("ai-bootstrap requires a subcommand: status | install | import".to_string());
+    };
+    let rest = &args[1..];
+    match sub {
+        "status" => {
+            for arg in rest {
+                if arg != "--json" {
+                    return Err(format!("Unknown ai-bootstrap status flag: {arg}"));
+                }
+            }
+            Ok(CliAction::AiBootstrap {
+                subcommand: AiBootstrapSubcommand::Status,
+            })
+        }
+        "install" => {
+            let mut tier: Option<String> = None;
+            let mut target = "appdata".to_string();
+            let mut i = 0;
+            while i < rest.len() {
+                let arg = &rest[i];
+                if arg == "--json" {
+                    // JSON output is always emitted
+                } else if arg == "--tier" {
+                    i += 1;
+                    tier = Some(
+                        rest.get(i)
+                            .cloned()
+                            .ok_or_else(|| "--tier requires auto|cuda|cpu".to_string())?,
+                    );
+                } else if let Some(v) = arg.strip_prefix("--tier=") {
+                    tier = Some(v.to_string());
+                } else if arg == "--target" {
+                    i += 1;
+                    target = rest
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| "--target requires appdata|portable".to_string())?;
+                } else if let Some(v) = arg.strip_prefix("--target=") {
+                    target = v.to_string();
+                } else {
+                    return Err(format!("Unknown ai-bootstrap install flag: {arg}"));
+                }
+                i += 1;
+            }
+            Ok(CliAction::AiBootstrap {
+                subcommand: AiBootstrapSubcommand::Install { tier, target },
+            })
+        }
+        "import" => {
+            let mut zips = Vec::new();
+            let mut target = "appdata".to_string();
+            let mut i = 0;
+            while i < rest.len() {
+                let arg = &rest[i];
+                if arg == "--json" {
+                    // JSON output is always emitted
+                } else if arg == "--zip" {
+                    i += 1;
+                    let val = rest
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| "--zip requires a file path".to_string())?;
+                    zips.push(PathBuf::from(val));
+                } else if let Some(v) = arg.strip_prefix("--zip=") {
+                    zips.push(PathBuf::from(v));
+                } else if arg == "--target" {
+                    i += 1;
+                    target = rest
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| "--target requires appdata|portable".to_string())?;
+                } else if let Some(v) = arg.strip_prefix("--target=") {
+                    target = v.to_string();
+                } else if !arg.starts_with('-') {
+                    zips.push(PathBuf::from(arg));
+                } else {
+                    return Err(format!("Unknown ai-bootstrap import flag: {arg}"));
+                }
+                i += 1;
+            }
+            if zips.is_empty() {
+                return Err("ai-bootstrap import requires at least one --zip <path>".to_string());
+            }
+            Ok(CliAction::AiBootstrap {
+                subcommand: AiBootstrapSubcommand::Import { zips, target },
+            })
+        }
+        other => Err(format!(
+            "Unknown ai-bootstrap subcommand `{other}` (expected status, install, or import)"
+        )),
+    }
+}
+
 /// Execute headless CLI actions (`--help`, `auto-classify`, `move-nsfw`, `batch-crop`,
-/// `convert`, `shrink`, `lexicon`). Returns `None` for GUI / PoC modes.
+/// `convert`, `shrink`, `lexicon`, `ai-bootstrap`). Returns `None` for GUI / PoC modes.
 pub fn run_headless_cli(action: &CliAction) -> Option<i32> {
     match action {
         CliAction::Help => {
@@ -456,7 +569,127 @@ pub fn run_headless_cli(action: &CliAction) -> Option<i32> {
             dry_run,
         } => Some(exec_shrink(folder.as_deref(), inputs, *dry_run)),
         CliAction::Lexicon { input, output } => Some(exec_lexicon(input, output)),
+        CliAction::AiBootstrap { subcommand } => Some(exec_ai_bootstrap(subcommand)),
         CliAction::Poc { .. } | CliAction::Gui { .. } => None,
+    }
+}
+
+fn parse_bootstrap_target(raw: &str) -> Result<prompt_engine::bootstrap::InstallTarget, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "appdata" | "app_data" => Ok(prompt_engine::bootstrap::InstallTarget::AppData),
+        "portable" | "beside_exe" | "beside-exe" => {
+            Ok(prompt_engine::bootstrap::InstallTarget::BesideExe)
+        }
+        other => Err(format!(
+            "Invalid --target `{other}` (expected appdata or portable)"
+        )),
+    }
+}
+
+fn exec_ai_bootstrap(subcommand: &AiBootstrapSubcommand) -> i32 {
+    use prompt_engine::bootstrap::RuntimeTier;
+    use prompt_engine::composer::{AiComposerService, ComposerConfig};
+    use tokio_util::sync::CancellationToken;
+
+    let app_data_dir = crate::startup::resolve_app_data_dir();
+    let cfg = ComposerConfig {
+        app_data_dir,
+        query_gpu_in_monitor: false,
+        ..Default::default()
+    };
+    let svc = AiComposerService::new(cfg);
+
+    match subcommand {
+        AiBootstrapSubcommand::Status => {
+            let status = svc.environment_status();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&status).unwrap_or_default()
+            );
+            0
+        }
+        AiBootstrapSubcommand::Install { tier, target } => {
+            let install_target = match parse_bootstrap_target(target) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            let env = svc.environment_status();
+            let resolved_tier = match tier
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref()
+            {
+                None | Some("") | Some("auto") => env.recommended_tier,
+                Some("cuda") => RuntimeTier::Cuda,
+                Some("cpu") => RuntimeTier::Cpu,
+                Some(other) => {
+                    eprintln!("Invalid --tier `{other}` (expected auto, cuda, or cpu)");
+                    return 2;
+                }
+            };
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("Failed to create Tokio runtime: {e}");
+                    return 1;
+                }
+            };
+            match rt.block_on(svc.bootstrap_from_release(
+                resolved_tier,
+                install_target,
+                None,
+                CancellationToken::new(),
+            )) {
+                Ok(res) => {
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("ai-bootstrap install failed: {e}");
+                    1
+                }
+            }
+        }
+        AiBootstrapSubcommand::Import { zips, target } => {
+            let install_target = match parse_bootstrap_target(target) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("Failed to create Tokio runtime: {e}");
+                    return 1;
+                }
+            };
+            match rt.block_on(svc.import_offline_packs(
+                zips.clone(),
+                install_target,
+                None,
+                CancellationToken::new(),
+            )) {
+                Ok(res) => {
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("ai-bootstrap import failed: {e}");
+                    1
+                }
+            }
+        }
     }
 }
 

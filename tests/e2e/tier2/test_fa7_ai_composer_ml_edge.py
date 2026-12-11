@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
+import os
+import shutil
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -576,3 +580,378 @@ class TestFa7AiComposerMlEdge(unittest.TestCase):
             self.assertIn("dpo_pref_acc below threshold", joined)
             self.assertIn("critic_trash_auc dropped", joined)
             self.assertIn("critic_keep_auc dropped", joined)
+
+    def test_t2_fa7_06_on_demand_bootstrap_sha256_offline_import_and_prebundled_bypass(self) -> None:
+        """Opaque-box FA7 bootstrap E2E against compiled comfyview-gpui.exe with PATH stripped of Python."""
+        reg = TargetRegistry()
+        gpui_info = reg.require("gpui-app")
+        py_info = reg.require("python")
+        worker_info = reg.require("ml-worker")
+        assert gpui_info.path is not None and py_info.path is not None and worker_info.path is not None
+
+        with TempWorkspace() as ws:
+            # Copy comfyview-gpui.exe into an isolated portable exe directory so current_exe() is isolated
+            exe_dir = ws.temp_dir / "portable_bin"
+            exe_dir.mkdir(parents=True, exist_ok=True)
+            copied_exe = exe_dir / gpui_info.path.name
+            shutil.copy2(gpui_info.path, copied_exe)
+
+            # Build real base_pack.zip (with real ml_worker.py + synthetic taste-free base_suite)
+            base_zip = ws.temp_dir / "ai-composer-base-pack.zip"
+            with zipfile.ZipFile(base_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("tools/v3/__init__.py", "")
+                zf.write(worker_info.path, "tools/v3/ml_worker.py")
+                zf.writestr("base_suite/best.pt", b"E2E_TASTE_FREE_BASE_WEIGHTS")
+                zf.writestr("base_suite/corpus.json", json.dumps({"vocab": ["<pad>", "1girl", "solo"], "rows": []}))
+                zf.writestr(
+                    "base_suite/active_meta.json",
+                    json.dumps({"mode": "base", "schema_version": 1, "label": "Danbooru Base (Taste-Free)"}),
+                )
+                zf.writestr("tags/danbooru.csv", "1girl,0,100000,\n")
+
+            # Build real standalone portable runtime_cpu.zip from base Python executable + DLLs + ._pth
+            py_exe = Path(py_info.path).resolve()
+            py_probe = subprocess.check_output(
+                [
+                    str(py_exe),
+                    "-c",
+                    "import json, sys; print(json.dumps({'base_prefix': sys.base_prefix, 'ver': f'{sys.version_info.major}{sys.version_info.minor}'}))",
+                ],
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+            )
+            py_meta = json.loads(py_probe)
+            py_base_prefix = Path(py_meta["base_prefix"])
+            py_ver = str(py_meta["ver"])
+            real_py_exe = py_base_prefix / "python.exe"
+            if not real_py_exe.is_file():
+                real_py_exe = py_exe
+            rt_zip = ws.temp_dir / "ai-composer-runtime-cpu.zip"
+            with zipfile.ZipFile(rt_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(real_py_exe, "runtime/python.exe")
+                for dll_name in (
+                    f"python{py_ver}.dll",
+                    "python3.dll",
+                    "vcruntime140.dll",
+                    "vcruntime140_1.dll",
+                ):
+                    for search_dir in (py_base_prefix, py_exe.parent):
+                        cand = search_dir / dll_name
+                        if cand.is_file():
+                            zf.write(cand, f"runtime/{dll_name}")
+                            break
+                pth_name = f"python{py_ver}._pth"
+                pth_lines = [
+                    str(py_base_prefix / "Lib"),
+                    str(py_base_prefix / "DLLs"),
+                    "../tools",
+                    ".",
+                ]
+                zf.writestr(f"runtime/{pth_name}", "\n".join(pth_lines) + "\n")
+
+            base_bytes = base_zip.read_bytes()
+            rt_bytes = rt_zip.read_bytes()
+            rt_mid = len(rt_bytes) // 2
+            rt_part1 = rt_bytes[:rt_mid]
+            rt_part2 = rt_bytes[rt_mid:]
+
+            def _sha256(data: bytes) -> str:
+                return hashlib.sha256(data).hexdigest()
+
+            manifest = {
+                "version": "0.7.0",
+                "base_pack": {
+                    "id": "ai-composer-base-pack",
+                    "label": "Danbooru Base Model + Tag Dictionary + Worker Scripts",
+                    "total_bytes": len(base_bytes),
+                    "sha256": _sha256(base_bytes),
+                    "shards": [
+                        {
+                            "file_name": "ai-composer-base-pack.zip",
+                            "size_bytes": len(base_bytes),
+                            "sha256": _sha256(base_bytes),
+                        }
+                    ],
+                },
+                "runtime_cpu": {
+                    "id": "ai-composer-runtime-cpu",
+                    "label": "Lightweight CPU-Only Runtime",
+                    "total_bytes": len(rt_bytes),
+                    "sha256": _sha256(rt_bytes),
+                    "shards": [
+                        {
+                            "file_name": "ai-composer-runtime-cpu.zip.001",
+                            "size_bytes": len(rt_part1),
+                            "sha256": _sha256(rt_part1),
+                        },
+                        {
+                            "file_name": "ai-composer-runtime-cpu.zip.002",
+                            "size_bytes": len(rt_part2),
+                            "sha256": _sha256(rt_part2),
+                        },
+                    ],
+                },
+                "runtime_cuda": {
+                    "id": "ai-composer-runtime-cuda",
+                    "label": "CUDA GPU + CPU Fallback Runtime",
+                    "total_bytes": len(rt_bytes),
+                    "sha256": _sha256(rt_bytes),
+                    "shards": [
+                        {
+                            "file_name": "ai-composer-runtime-cpu.zip.001",
+                            "size_bytes": len(rt_part1),
+                            "sha256": _sha256(rt_part1),
+                        },
+                        {
+                            "file_name": "ai-composer-runtime-cpu.zip.002",
+                            "size_bytes": len(rt_part2),
+                            "sha256": _sha256(rt_part2),
+                        },
+                    ],
+                },
+            }
+            manifest_path = ws.temp_dir / "bootstrap_manifest.json"
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+            # Loopback HTTP server simulating GitHub Releases with mutable asset map & hit counter
+            routes: dict[str, bytes] = {
+                "/ai-composer-base-pack.zip": base_bytes,
+                "/ai-composer-runtime-cpu.zip.001": rt_part1,
+                "/ai-composer-runtime-cpu.zip.002": rt_part2,
+            }
+            hits: list[str] = []
+            hit_lock = threading.Lock()
+
+            class ReleaseHandler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    with hit_lock:
+                        hits.append(self.path)
+                        payload = routes.get(self.path)
+                    if payload is None:
+                        self.send_response(404)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+                def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                    return
+
+            port = alloc_port()
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", port), ReleaseHandler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+            def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+                env = ws.env()
+                # Strip system Python completely from PATH
+                if IS_WINDOWS:
+                    sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+                    env["PATH"] = str(Path(sys_root) / "System32")
+                else:
+                    env["PATH"] = "/usr/bin:/bin"
+                for key in (
+                    "COMFYVIEW_PYTHON",
+                    "COMFYVIEW_TOOLS_DIR",
+                    "COMFYVIEW_BASE_SUITE_DIR",
+                    "PYTHONPATH",
+                    "PYTHONHOME",
+                ):
+                    env.pop(key, None)
+                env["COMFYVIEW_APP_DATA_DIR"] = str(ws.app_data_dir)
+                env["COMFYVIEW_DISABLE_DEV_FALLBACK"] = "1"
+                env["COMFYVIEW_RELEASE_BASE_URL"] = f"http://127.0.0.1:{port}"
+                env["COMFYVIEW_BOOTSTRAP_MANIFEST_PATH"] = str(manifest_path)
+                env["COMFYVIEW_DETECT_NVIDIA"] = "0"
+                if extra:
+                    env.update(extra)
+                return env
+
+            def _has_leftover_partial(root: Path) -> bool:
+                if not root.exists():
+                    return False
+                for p in root.rglob("*"):
+                    if p.name.endswith(".part") or p.name.startswith(".staging_"):
+                        return True
+                return False
+
+            try:
+                # 1. Zero-network uninstalled status check (CPU vs CUDA recommendation)
+                st_cpu = subprocess.run(
+                    [str(copied_exe), "ai-bootstrap", "status", "--json"],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env({"COMFYVIEW_DETECT_NVIDIA": "0"}),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(st_cpu.returncode, 0, st_cpu.stderr)
+                st_cpu_json = json.loads(st_cpu.stdout)
+                self.assertFalse(st_cpu_json["ready"])
+                self.assertTrue(st_cpu_json["missing_runtime"])
+                self.assertTrue(st_cpu_json["missing_base_pack"])
+                self.assertEqual(st_cpu_json["recommended_tier"], "cpu")
+                self.assertEqual(hits, [], "status inspection must make zero HTTP requests")
+
+                st_cuda = subprocess.run(
+                    [str(copied_exe), "ai-bootstrap", "status", "--json"],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env({"COMFYVIEW_DETECT_NVIDIA": "1"}),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(st_cuda.returncode, 0, st_cuda.stderr)
+                self.assertEqual(json.loads(st_cuda.stdout)["recommended_tier"], "cuda")
+                self.assertEqual(hits, [])
+
+                # 2. Tampered SHA-256 download rejection + zero leftover .part/staging files
+                tampered_base = bytearray(base_bytes)
+                tampered_base[12] ^= 0xFF
+                routes["/ai-composer-base-pack.zip"] = bytes(tampered_base)
+                bad_dl = subprocess.run(
+                    [str(copied_exe), "ai-bootstrap", "install", "--tier", "cpu", "--target", "appdata", "--json"],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=60,
+                    check=False,
+                )
+                self.assertNotEqual(bad_dl.returncode, 0, "Tampered download must fail SHA-256 check")
+                self.assertIn("SHA-256", bad_dl.stderr)
+                self.assertFalse(_has_leftover_partial(ws.app_data_dir / "ai-composer"))
+                self.assertFalse((ws.app_data_dir / "ai-composer" / "base_suite").exists())
+
+                # 3. Valid sharded loopback download -> real ml_worker ping health check -> atomic activation
+                routes["/ai-composer-base-pack.zip"] = base_bytes
+                hits.clear()
+                ok_dl = subprocess.run(
+                    [str(copied_exe), "ai-bootstrap", "install", "--tier", "cpu", "--target", "appdata", "--json"],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=90,
+                    check=False,
+                )
+                self.assertEqual(ok_dl.returncode, 0, f"Bootstrap failed:\n{ok_dl.stderr}")
+                ok_res = json.loads(ok_dl.stdout)
+                self.assertFalse(ok_res["already_ready"])
+                self.assertTrue(ok_res["health_checked"])
+                self.assertIsNotNone(ok_res["worker_pid"])
+                self.assertEqual(len(hits), 3, f"Expected 1 base + 2 runtime shard HTTP hits, got {hits!r}")
+                self.assertFalse(_has_leftover_partial(ws.app_data_dir / "ai-composer"))
+
+                st_after_dl = subprocess.run(
+                    [str(copied_exe), "ai-bootstrap", "status", "--json"],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(st_after_dl.returncode, 0, st_after_dl.stderr)
+                st_after_json = json.loads(st_after_dl.stdout)
+                self.assertTrue(st_after_json["ready"])
+                self.assertEqual(st_after_json["runtime_provenance"], "portable_app_data")
+                self.assertEqual(st_after_json["installed_runtime_tier"], "cpu")
+
+                # 4. Offline .zip import (tampered rejected, valid installs beside exe with 0 HTTP hits)
+                hits.clear()
+                tampered_zip = ws.temp_dir / "tampered_offline.zip"
+                tampered_zip.write_bytes(bytes(tampered_base))
+                bad_imp = subprocess.run(
+                    [
+                        str(copied_exe),
+                        "ai-bootstrap",
+                        "import",
+                        "--target",
+                        "portable",
+                        "--zip",
+                        str(tampered_zip),
+                        "--json",
+                    ],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=60,
+                    check=False,
+                )
+                self.assertNotEqual(bad_imp.returncode, 0)
+                self.assertIn("SHA-256", bad_imp.stderr)
+                self.assertFalse(_has_leftover_partial(exe_dir / "ai-composer"))
+                self.assertEqual(hits, [], "offline import must make zero HTTP requests")
+
+                ok_imp = subprocess.run(
+                    [
+                        str(copied_exe),
+                        "ai-bootstrap",
+                        "import",
+                        "--target",
+                        "portable",
+                        "--zip",
+                        str(base_zip),
+                        "--zip",
+                        str(rt_zip),
+                        "--json",
+                    ],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=90,
+                    check=False,
+                )
+                self.assertEqual(ok_imp.returncode, 0, f"Offline import failed:\n{ok_imp.stderr}")
+                imp_res = json.loads(ok_imp.stdout)
+                self.assertTrue(imp_res["health_checked"])
+                self.assertEqual(hits, [], "offline import must make zero HTTP requests")
+                self.assertFalse(_has_leftover_partial(exe_dir / "ai-composer"))
+
+                # 5. Pre-bundled beside-exe layout takes precedence & bypasses network completely
+                st_portable = subprocess.run(
+                    [str(copied_exe), "ai-bootstrap", "status", "--json"],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(st_portable.returncode, 0, st_portable.stderr)
+                st_p_json = json.loads(st_portable.stdout)
+                self.assertTrue(st_p_json["ready"])
+                self.assertEqual(st_p_json["runtime_provenance"], "portable_beside_exe")
+
+                bypass = subprocess.run(
+                    [str(copied_exe), "ai-bootstrap", "install", "--tier", "cuda", "--target", "appdata", "--json"],
+                    cwd=str(ws.temp_dir),
+                    env=_clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(bypass.returncode, 0, bypass.stderr)
+                self.assertTrue(json.loads(bypass.stdout)["already_ready"])
+                self.assertEqual(hits, [], "pre-bundled beside-exe install must make zero HTTP requests")
+            finally:
+                server.shutdown()
+                server.server_close()
