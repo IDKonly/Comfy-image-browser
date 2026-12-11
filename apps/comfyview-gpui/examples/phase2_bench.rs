@@ -1257,6 +1257,7 @@ fn bench_thumbnails_gpui(
         let key = TextureKey {
             id: idx as u64 + 1,
             mtime: 1_700_000_000,
+            size: 0,
             target_size: 512,
         };
         let evicted = lru.insert(key, render_img, Some(byte_len));

@@ -75,10 +75,13 @@ struct SessionSettingsSnapshot {
     batch_sidebar_width: u32,
     batch_columns: u32,
     peaking_columns: u32,
+    inspector_collapsed: bool,
 }
 
-fn apply_and_save_session_snapshot(store: &SettingsStore, snap: SessionSettingsSnapshot) {
-    let mut next = store.get();
+fn apply_session_snapshot_to_settings(
+    next: &mut comfy_core::settings::AppSettings,
+    snap: SessionSettingsSnapshot,
+) {
     next.session.folder_path = snap.folder_path;
     next.session.recent_folders = snap.recent_folders;
     next.session.favorite_folders = snap.favorite_folders;
@@ -94,7 +97,11 @@ fn apply_and_save_session_snapshot(store: &SettingsStore, snap: SessionSettingsS
     next.viewer.batch_sidebar_width = snap.batch_sidebar_width;
     next.viewer.batch_columns = snap.batch_columns;
     next.viewer.peaking_columns = snap.peaking_columns;
-    if let Err(err) = store.update(next) {
+    next.viewer.inspector_collapsed = snap.inspector_collapsed;
+}
+
+fn apply_and_save_session_snapshot(store: &SettingsStore, snap: SessionSettingsSnapshot) {
+    if let Err(err) = store.update_with(|next| apply_session_snapshot_to_settings(next, snap)) {
         log::warn!("Failed to persist settings.json: {err}");
     }
 }
@@ -104,16 +111,19 @@ fn hydrate_image_dtos(db: &DbState, images: &[ImageInfo]) -> Vec<ImageItemDto> {
         return Vec::new();
     }
     let paths: Vec<String> = images.iter().map(|i| i.path.clone()).collect();
-    let batch_keys = db
-        .read(|conn| conn.get_batch_keys(&paths).map_err(|e| e.to_string()))
+    let layout_meta = db
+        .read(|conn| {
+            conn.get_image_layout_meta(&paths)
+                .map_err(|e| e.to_string())
+        })
         .unwrap_or_default();
 
     images
         .iter()
         .enumerate()
         .map(|(ix, info)| {
-            let bkey = batch_keys.get(ix).copied().unwrap_or(0) as u64;
-            ImageItemDto::from_image_info(info, 0, 0, bkey)
+            let (bkey, w, h) = layout_meta.get(ix).copied().unwrap_or((0, 0, 0));
+            ImageItemDto::from_image_info(info, w, h, bkey as u64)
         })
         .collect()
 }
@@ -141,9 +151,16 @@ fn reveal_path_in_explorer(path: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let native = path.replace('/', "\\");
-        std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{native}"))
-            .spawn()
+        let mut cmd = std::process::Command::new("explorer.exe");
+        let is_drive_root = Path::new(&native)
+            .parent()
+            .is_none_or(|p| p.as_os_str().is_empty());
+        if is_drive_root {
+            cmd.arg(&native);
+        } else {
+            cmd.arg(format!("/select,{native}"));
+        }
+        cmd.spawn()
             .map_err(|e| format!("Failed to open Explorer: {e}"))?;
         Ok(())
     }
@@ -162,14 +179,20 @@ fn reveal_path_in_explorer(path: &str) -> Result<(), String> {
 }
 
 fn pseudo_random_index(len: usize, exclude: usize) -> usize {
+    static RNG_SEQ: AtomicU64 = AtomicU64::new(0);
     if len <= 1 {
         return 0;
     }
-    let seed = std::time::SystemTime::now()
+    let seq = RNG_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let time_mix = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as usize ^ (d.as_secs() as usize).wrapping_mul(2654435761))
-        .unwrap_or(1);
-    let mut candidate = seed % len;
+        .map(|d| (d.as_secs() << 32) ^ u64::from(d.subsec_nanos()))
+        .unwrap_or(0x9e37_79b9_7f4a_7c15);
+    let mut z = time_mix.wrapping_add(seq.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let mut candidate = (z as usize) % len;
     if candidate == exclude {
         candidate = (candidate + 1) % len;
     }
@@ -196,16 +219,19 @@ fn build_tile_miss_callback(
         let rt_bg = Arc::clone(&tokio_rt);
         let cancel_bg = Arc::clone(&cancel_flag);
         let token_bg = cancel_token.clone();
+        let path_bg = path.clone();
 
         let bg_task = cx.background_executor().spawn(async move {
-            let _guard = permit.acquire(Some(&cancel_bg))?;
+            let Some(_guard) = permit.acquire(Some(&cancel_bg)) else {
+                return Err(None);
+            };
             if cancel_bg.load(Ordering::Acquire) || token_bg.is_cancelled() {
-                return None;
+                return Err(None);
             }
 
             let nas_cached = rt_bg
                 .runtime_handle()
-                .and_then(|h| h.block_on(nas_assist::thumbnail(&path, key.target_size)));
+                .and_then(|h| h.block_on(nas_assist::thumbnail(&path_bg, key.target_size)));
 
             let thumb_res: Result<RgbaThumbnail, String> = match nas_cached {
                 Some(Ok(cached_path)) => match image::open(&cached_path) {
@@ -220,53 +246,93 @@ fn build_tile_miss_callback(
                         })
                     }
                     Err(_) => thumbs_bg.request_rgba(
-                        &path,
+                        &path_bg,
                         key.target_size,
                         ThumbPriority::Visible,
                         Some(&token_bg),
                     ),
                 },
                 Some(Err(_)) | None => thumbs_bg.request_rgba(
-                    &path,
+                    &path_bg,
                     key.target_size,
                     ThumbPriority::Visible,
                     Some(&token_bg),
                 ),
             };
 
-            let thumb = thumb_res.ok()?;
+            let thumb = match thumb_res {
+                Ok(t) => t,
+                Err(e) => {
+                    if cancel_bg.load(Ordering::Acquire) || token_bg.is_cancelled() {
+                        return Err(None);
+                    }
+                    return Err(Some(e));
+                }
+            };
             if cancel_bg.load(Ordering::Acquire) || token_bg.is_cancelled() {
-                return None;
+                return Err(None);
             }
             let w = thumb.width;
             let h = thumb.height;
-            let (render_img, byte_len) = masonry::rgba_thumbnail_to_render_image(thumb).ok()?;
-            Some((render_img, byte_len, w, h))
+            let (render_img, byte_len) =
+                masonry::rgba_thumbnail_to_render_image(thumb).map_err(|e| Some(e.to_string()))?;
+            Ok((render_img, byte_len, w, h))
         });
 
         let weak_done = weak_app.clone();
         let cancel_done = Arc::clone(&cancel_flag);
         cx.spawn(async move |async_cx: &mut AsyncApp| {
             let decoded = bg_task.await;
-            let _ = weak_done.update(async_cx, |app, cx| {
-                let mut state = app.masonry_state.borrow_mut();
-                if let Some((img, byte_len, w, h)) = decoded {
-                    state.insert_texture(key, img, Some(byte_len));
-                    if state.items.get(idx).is_some_and(|it| {
-                        it.path == key_path_hint(&state, idx, &key)
-                            && (it.width == 0 || it.height == 0)
-                    }) {
-                        state.set_item_dims(idx, w, h);
+            let schedule_retry = weak_done
+                .update(async_cx, |app, cx| {
+                    let mut retry_after_delay = false;
+                    {
+                        let mut state = app.masonry_state.borrow_mut();
+                        match decoded {
+                            Ok((img, byte_len, w, h)) => {
+                                state.insert_texture(key, img, Some(byte_len));
+                                if state.items.get(idx).is_some_and(|it| {
+                                    it.path == key_path_hint(&state, idx, &key)
+                                        && (it.width == 0 || it.height == 0)
+                                }) {
+                                    state.set_item_dims(idx, w, h);
+                                }
+                                state.reset_item_retry(idx);
+                                if let Some(dto) = app.library.images.get_mut(idx) {
+                                    if dto.path == path && (dto.width == 0 || dto.height == 0) {
+                                        dto.width = w;
+                                        dto.height = h;
+                                    }
+                                }
+                            }
+                            Err(err_opt) => {
+                                state.decode_coordinator.finish(&key);
+                                if !cancel_done.load(Ordering::Acquire) {
+                                    if let Some(reason) = err_opt {
+                                        if state.increment_item_retry(idx) <= 1 {
+                                            retry_after_delay = true;
+                                        } else {
+                                            state.set_item_error_detail(idx, true, Some(reason));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    state.set_item_error(idx, false);
-                } else {
-                    state.decode_coordinator.finish(&key);
-                    if !cancel_done.load(Ordering::Acquire) {
-                        state.set_item_error(idx, true);
-                    }
-                }
-                cx.notify();
-            });
+                    app.notify_grid_views(cx);
+                    retry_after_delay
+                })
+                .unwrap_or(false);
+
+            if schedule_retry {
+                async_cx
+                    .background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ = weak_done.update(async_cx, |app, cx| {
+                    app.notify_grid_views(cx);
+                });
+            }
         })
         .detach();
     })
@@ -280,7 +346,7 @@ fn key_path_hint<'a>(
     state
         .items
         .get(idx)
-        .filter(|it| it.id == key.id && it.mtime == key.mtime)
+        .filter(|it| it.id == key.id && it.mtime == key.mtime && it.size == key.size)
         .map(|it| it.path.as_str())
         .unwrap_or("")
 }
@@ -358,6 +424,9 @@ struct ComfyShellApp {
     folder_epoch: u64,
     cached_models: Vec<String>,
     cached_samplers: Vec<String>,
+    header_subfolders: Vec<comfy_core::types::FolderNode>,
+    header_sibling_folders: Vec<comfy_core::types::FolderNode>,
+    header_folders_gen: u64,
 
     needs_view_sync: bool,
     needs_filter_options_sync: bool,
@@ -368,6 +437,17 @@ struct ComfyShellApp {
     full_res_gen: Arc<AtomicU64>,
     metadata_gen: Arc<AtomicU64>,
     scan_gen: Arc<AtomicU64>,
+    search_gen: u64,
+    active_similarity_query: Option<(String, usize)>,
+    file_op_in_flight: bool,
+    redo_stack: app_state::RedoStack,
+    nsfw_tags_configured: bool,
+    nav_history: Vec<usize>,
+    full_res_prefetch: views::single::FullResPrefetchCache,
+    metadata_chunk_in_flight: bool,
+    metadata_chunk_pending: bool,
+    last_keystroke_cmd: Option<(ViewerCommand, Instant)>,
+    last_keystroke_was_repeat: bool,
     completed_folder_scans: u64,
     last_loaded_image_key: Option<String>,
 
@@ -461,6 +541,7 @@ impl ComfyShellApp {
         inspector.update(cx, |ins, _| {
             ins.set_db(Arc::clone(&core.db));
             ins.authorized_folders = initial_settings.mobile_server.authorized_folders.clone();
+            ins.collapsed = session.inspector_collapsed;
         });
 
         let triage_panel = cx.new(|cx| {
@@ -496,6 +577,8 @@ impl ComfyShellApp {
             });
         });
 
+        let own_window_id = window.window_handle().window_id();
+        let weak_on_close = cx.entity().downgrade();
         let subs = vec![
             cx.observe(&zoom_state, |_, _, cx| cx.notify()),
             cx.observe(&compare_state, |_, _, cx| cx.notify()),
@@ -503,6 +586,16 @@ impl ComfyShellApp {
             cx.observe(&inspector, |_, _, cx| cx.notify()),
             cx.observe(&triage_panel, |_, _, cx| cx.notify()),
             cx.observe(&compare_view, |_, _, cx| cx.notify()),
+            cx.on_window_closed(move |cx, closed_window_id| {
+                if closed_window_id == own_window_id {
+                    let _ = weak_on_close.update(cx, |app, _| {
+                        if app.record_current_folder_position() {
+                            app.session_settings_dirty = true;
+                        }
+                        app.flush_session_settings_if_dirty();
+                    });
+                }
+            }),
         ];
 
         let (scan_tx, scan_rx) = tokio_rt.bridge_stream::<(u64, ScanEvent)>(256);
@@ -588,6 +681,9 @@ impl ComfyShellApp {
             folder_epoch: 0,
             cached_models: Vec::new(),
             cached_samplers: Vec::new(),
+            header_subfolders: Vec::new(),
+            header_sibling_folders: Vec::new(),
+            header_folders_gen: 0,
             needs_view_sync: true,
             needs_filter_options_sync: false,
             needs_compare_sync: false,
@@ -596,6 +692,17 @@ impl ComfyShellApp {
             full_res_gen: Arc::new(AtomicU64::new(0)),
             metadata_gen: Arc::new(AtomicU64::new(0)),
             scan_gen: Arc::new(AtomicU64::new(0)),
+            search_gen: 0,
+            active_similarity_query: None,
+            file_op_in_flight: false,
+            redo_stack: app_state::RedoStack::default(),
+            nsfw_tags_configured: !initial_settings.mobile_server.nsfw_tags.is_empty(),
+            nav_history: Vec::new(),
+            full_res_prefetch: views::single::FullResPrefetchCache::new(2),
+            metadata_chunk_in_flight: false,
+            metadata_chunk_pending: false,
+            last_keystroke_cmd: None,
+            last_keystroke_was_repeat: false,
             completed_folder_scans: 0,
             last_loaded_image_key: None,
             custom_ime_inputs: Vec::new(),
@@ -626,6 +733,7 @@ impl ComfyShellApp {
                 app.session.recursive = recursive;
                 app.session.sort_method = app_state::SortMethod::from_core(sort_method);
                 app.pending_selected_file = selected_file;
+                app.refresh_header_folder_neighbors(Some(&folder), cx);
                 app.start_folder_scan(folder, recursive, app.session.sort_method, false, cx);
             }
             Some(PositionalLaunchOutcome::Missing { raw, .. }) => {
@@ -765,7 +873,79 @@ impl ComfyShellApp {
             batch_sidebar_width: self.session.batch_sidebar_width.round() as u32,
             batch_columns: self.session.batch_columns as u32,
             peaking_columns: self.session.triage_columns as u32,
+            inspector_collapsed: self.session.inspector_collapsed,
         }
+    }
+
+    pub(super) fn refresh_header_folder_neighbors(
+        &mut self,
+        folder: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.header_folders_gen = self.header_folders_gen.wrapping_add(1);
+        let seq = self.header_folders_gen;
+        let Some(raw) = folder.map(str::trim).filter(|s| !s.is_empty()) else {
+            self.header_subfolders.clear();
+            self.header_sibling_folders.clear();
+            cx.notify();
+            return;
+        };
+        let norm_cur = normalize_folder_scope(raw);
+        let parent_opt = views::parent_folder_scope(&norm_cur);
+        let cur_req = norm_cur.clone();
+        let parent_req = parent_opt.clone();
+
+        let Ok(join) = self.tokio_rt.spawn_on_tokio(async move {
+            let subs = match nas_assist::tree(&cur_req).await {
+                Some(Ok(nodes)) => nodes,
+                _ => {
+                    let c = cur_req.clone();
+                    tokio::task::spawn_blocking(move || {
+                        comfy_core::folder_browser::local_subfolders(Path::new(&c))
+                    })
+                    .await
+                    .unwrap_or_default()
+                }
+            };
+            let sibs = match parent_req {
+                Some(parent) => match nas_assist::tree(&parent).await {
+                    Some(Ok(nodes)) => nodes,
+                    _ => tokio::task::spawn_blocking(move || {
+                        comfy_core::folder_browser::local_subfolders(Path::new(&parent))
+                    })
+                    .await
+                    .unwrap_or_default(),
+                },
+                None => Vec::new(),
+            };
+            (subs, sibs)
+        }) else {
+            return;
+        };
+
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, async_cx: &mut AsyncApp| {
+            let Ok((subs, sibs)) = join.await else {
+                return;
+            };
+            let _ = weak.update(async_cx, |app, cx| {
+                if app.header_folders_gen != seq {
+                    return;
+                }
+                if app
+                    .session
+                    .folder_path
+                    .as_deref()
+                    .is_some_and(|f| !normalize_folder_scope(f).eq_ignore_ascii_case(&norm_cur))
+                {
+                    return;
+                }
+                app.header_subfolders = subs;
+                app.header_sibling_folders = sibs;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn persist_session_settings(&mut self) {
@@ -777,6 +957,14 @@ impl ComfyShellApp {
     }
 
     pub(super) fn schedule_persist_session_settings(&mut self, cx: &mut Context<Self>) {
+        // Apply immediately in-memory under the SettingsStore mutex (50ns, zero RMW race) so
+        // `core.settings.get()` reflects the latest session state without blocking on disk I/O.
+        let snap = self.capture_session_settings_snapshot();
+        let _ = self
+            .core
+            .settings
+            .mutate_in_memory(|s| apply_session_snapshot_to_settings(s, snap));
+
         self.session_settings_dirty = true;
         self.session_persist_seq = self.session_persist_seq.wrapping_add(1);
         let seq = self.session_persist_seq;
@@ -786,30 +974,40 @@ impl ComfyShellApp {
                 .timer(Duration::from_millis(SESSION_PERSIST_DEBOUNCE_MS))
                 .await;
 
-            let payload = weak
+            let settings_opt = weak
                 .update(async_cx, |this, _| {
                     if this.session_persist_seq != seq || !this.session_settings_dirty {
                         return None;
                     }
-                    this.session_settings_dirty = false;
-                    Some((
-                        Arc::clone(&this.core.settings),
-                        this.capture_session_settings_snapshot(),
-                    ))
+                    Some(Arc::clone(&this.core.settings))
                 })
                 .ok()
                 .flatten();
 
-            let Some((settings, snap)) = payload else {
+            let Some(settings) = settings_opt else {
                 return;
             };
 
-            let _ = async_cx
+            let saved_ok = async_cx
                 .background_executor()
                 .spawn(async move {
-                    apply_and_save_session_snapshot(&settings, snap);
+                    match settings.save_atomic() {
+                        Ok(()) => true,
+                        Err(err) => {
+                            log::warn!("Failed to persist settings.json: {err}");
+                            false
+                        }
+                    }
                 })
                 .await;
+
+            if saved_ok {
+                let _ = weak.update(async_cx, |this, _| {
+                    if this.session_persist_seq == seq {
+                        this.session_settings_dirty = false;
+                    }
+                });
+            }
         }));
     }
 
@@ -861,24 +1059,39 @@ impl ComfyShellApp {
         true
     }
 
-    fn sync_tool_viewer_context(&mut self, cx: &mut Context<Self>) {
-        let folder = self.session.folder_path.clone();
-        let images = self.library.images.clone();
-        let current_image = images
-            .get(self.library.current_index)
-            .map(|i| i.path.clone());
-
-        if let Some(ps) = self.prompt_studio.clone() {
-            let folder_c = folder.clone();
-            ps.update(cx, |p, cx| {
-                p.set_viewer_context(folder_c, images, cx);
-            });
+    pub(super) fn notify_grid_views(&mut self, cx: &mut Context<Self>) {
+        if self.library.view_mode == ViewMode::Triage {
+            self.triage_panel.update(cx, |_, cx| cx.notify());
+        } else {
+            self.sidebar.update(cx, |_, cx| cx.notify());
         }
+        cx.notify();
+    }
+
+    fn sync_image_tools_current_image(&mut self, cx: &mut Context<Self>) {
         if let Some(it) = self.image_tools.clone() {
+            let folder = self.session.folder_path.clone();
+            let current_image = self
+                .library
+                .images
+                .get(self.library.current_index)
+                .map(|i| i.path.clone());
             it.update(cx, |panel, cx| {
                 panel.set_viewer_context(folder, current_image, cx);
             });
         }
+    }
+
+    fn sync_tool_viewer_context(&mut self, cx: &mut Context<Self>) {
+        let folder = self.session.folder_path.clone();
+        if let Some(ps) = self.prompt_studio.clone() {
+            let folder_c = folder.clone();
+            let images = self.library.images.clone();
+            ps.update(cx, |p, cx| {
+                p.set_viewer_context(folder_c, images, cx);
+            });
+        }
+        self.sync_image_tools_current_image(cx);
     }
 
     fn ensure_prompt_studio(
@@ -1025,6 +1238,88 @@ impl ComfyShellApp {
         it
     }
 
+    fn schedule_neighbor_full_res_prefetch(&mut self, expected_gen: u64, cx: &mut Context<Self>) {
+        if self.library.view_mode != ViewMode::Single || self.library.images.len() <= 1 {
+            return;
+        }
+        let cur = self.library.current_index;
+        let mut neighbors = Vec::with_capacity(2);
+        if cur + 1 < self.library.images.len() {
+            neighbors.push(cur + 1);
+        }
+        if cur > 0 {
+            neighbors.push(cur - 1);
+        }
+
+        for idx in neighbors {
+            let Some(item) = self.library.images.get(idx) else {
+                continue;
+            };
+            let path = item.path.clone();
+            let mtime = item.mtime;
+            if !self.full_res_prefetch.mark_in_flight(&path, mtime) {
+                continue;
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let path_bg = path.clone();
+            let gen_bg = Arc::clone(&self.full_res_gen);
+            if self
+                .tokio_rt
+                .spawn_on_tokio(async move {
+                    let res = views::single::load_full_res_image_cancellable_async(
+                        path_bg,
+                        gen_bg,
+                        expected_gen,
+                    )
+                    .await;
+                    let _ = tx.send(res);
+                })
+                .is_err()
+            {
+                self.full_res_prefetch.finish_in_flight(&path, mtime);
+                continue;
+            }
+
+            let weak_app = cx.entity().downgrade();
+            cx.spawn(async move |_, async_cx: &mut AsyncApp| {
+                let res = rx.await.ok().flatten();
+                let _ = weak_app.update(async_cx, |app, cx| match res {
+                    Some(Ok((img, w, h, _)))
+                        if app.full_res_gen.load(Ordering::Acquire) == expected_gen =>
+                    {
+                        let evicted = app.full_res_prefetch.insert(path, mtime, img, w, h);
+                        if !evicted.is_empty() {
+                            app.zoom_state.update(cx, |zs, _| {
+                                for old in evicted {
+                                    zs.queue_drop_if_not_active(old);
+                                }
+                            });
+                        }
+                    }
+                    Some(Ok((img, _, _, _))) => {
+                        app.full_res_prefetch.finish_in_flight(&path, mtime);
+                        drop(img);
+                    }
+                    _ => {
+                        app.full_res_prefetch.finish_in_flight(&path, mtime);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn clear_full_res_prefetch(&mut self, cx: &mut Context<Self>) {
+        let evicted = self.full_res_prefetch.clear();
+        if !evicted.is_empty() {
+            self.zoom_state.update(cx, |zs, _| {
+                for old in evicted {
+                    zs.queue_drop_if_not_active(old);
+                }
+            });
+        }
+    }
+
     fn on_current_image_changed(&mut self, cx: &mut Context<Self>) {
         self.library.clamp_current_index();
         scanner::update_scan_focus(self.library.current_index);
@@ -1036,7 +1331,7 @@ impl ComfyShellApp {
         if self.record_current_folder_position() {
             self.schedule_persist_session_settings(cx);
         }
-        self.sync_tool_viewer_context(cx);
+        self.sync_image_tools_current_image(cx);
 
         {
             let mut ms = self.masonry_state.borrow_mut();
@@ -1064,31 +1359,54 @@ impl ComfyShellApp {
             return;
         };
 
-        let image_key = format!("{}|{}", item.path, item.mtime);
-        let path_changed = self.last_loaded_image_key.as_deref() != Some(&image_key);
-        self.last_loaded_image_key = Some(image_key);
+        if self.library.view_mode == ViewMode::Single {
+            let image_key = format!("{}|{}", item.path, item.mtime);
+            let path_changed = self.last_loaded_image_key.as_deref() != Some(&image_key);
+            self.last_loaded_image_key = Some(image_key);
 
-        if path_changed {
-            let preview_tex = {
-                let ms = self.masonry_state.borrow();
-                let m_item = item.to_masonry_item(self.library.current_index as u64 + 1, 0x3b82f6);
-                ms.texture_cache
-                    .peek(&m_item.texture_key(ms.target_size))
-                    .cloned()
-            };
-            let nat_dims = (item.width > 0 && item.height > 0).then_some((item.width, item.height));
-            self.zoom_state.update(cx, |zs, cx| {
-                zs.set_source(item.path.clone(), preview_tex, nat_dims, true, cx);
-            });
-            let next_gen = self.full_res_gen.fetch_add(1, Ordering::AcqRel) + 1;
-            self._full_res_task = views::single::spawn_full_res_image_load(
-                &self.tokio_rt,
-                Arc::clone(&self.full_res_gen),
-                next_gen,
-                item.path.clone(),
-                self.zoom_state.clone(),
-                cx,
-            );
+            if path_changed {
+                let preview_tex = {
+                    let ms = self.masonry_state.borrow();
+                    let m_item = item.to_stable_masonry_item(0x3b82f6);
+                    ms.texture_cache
+                        .peek(&m_item.texture_key(ms.target_size))
+                        .cloned()
+                };
+                let nat_dims =
+                    (item.width > 0 && item.height > 0).then_some((item.width, item.height));
+                let next_gen = self.full_res_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                let prefetched = self.full_res_prefetch.take_if_match(&item.path, item.mtime);
+                self.zoom_state.update(cx, |zs, cx| {
+                    zs.set_source(item.path.clone(), preview_tex, nat_dims, true, cx);
+                    if let Some((img, w, h)) = prefetched.as_ref() {
+                        zs.set_full_image(&item.path, img.clone(), *w, *h, cx);
+                    }
+                });
+                if prefetched.is_some() {
+                    self._full_res_task = None;
+                    self.schedule_neighbor_full_res_prefetch(next_gen, cx);
+                } else {
+                    let weak_prefetch = cx.entity().downgrade();
+                    self._full_res_task = views::single::spawn_full_res_image_load_with_hook(
+                        &self.tokio_rt,
+                        Arc::clone(&self.full_res_gen),
+                        next_gen,
+                        item.path.clone(),
+                        self.zoom_state.clone(),
+                        Some(Box::new(move |cx| {
+                            let _ = weak_prefetch.update(cx, |app, cx| {
+                                app.schedule_neighbor_full_res_prefetch(next_gen, cx);
+                            });
+                        })),
+                        cx,
+                    );
+                }
+            }
+        } else {
+            // Do not waste background disk/CPU decoding hidden Single-view originals in Triage/Batch/Compare.
+            self.full_res_gen.fetch_add(1, Ordering::AcqRel);
+            self._full_res_task = None;
+            self.last_loaded_image_key = None;
         }
 
         let meta_gen = self.metadata_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1174,13 +1492,14 @@ impl ComfyShellApp {
         if self.needs_view_sync {
             self.needs_view_sync = false;
 
-            // Preserve any already-decoded aspect ratios in MasonryState when syncing items.
-            let prev_dims: HashMap<(String, u64), (u32, u32)> = {
+            // Preserve any already-decoded aspect ratios in MasonryState using Copy integer keys
+            // `(stable_id, mtime)` with zero String allocations.
+            let prev_dims: HashMap<(u64, u64), (u32, u32)> = {
                 let ms = self.masonry_state.borrow();
                 ms.items
                     .iter()
                     .filter(|it| it.width > 0 && it.height > 0)
-                    .map(|it| ((it.path.clone(), it.mtime), (it.width, it.height)))
+                    .map(|it| ((it.id, it.mtime), (it.width, it.height)))
                     .collect()
             };
 
@@ -1213,7 +1532,7 @@ impl ComfyShellApp {
                 let mut restored = Vec::new();
                 for (ix, it) in ms.items.iter().enumerate() {
                     if it.width == 0 || it.height == 0 {
-                        if let Some(&(w, h)) = prev_dims.get(&(it.path.clone(), it.mtime)) {
+                        if let Some(&(w, h)) = prev_dims.get(&(it.id, it.mtime)) {
                             restored.push((ix, w, h));
                         }
                     }
@@ -1364,7 +1683,11 @@ impl ComfyShellApp {
         if mode == ViewMode::Compare {
             self.needs_compare_sync = true;
         }
-        self.persist_session_settings();
+        if mode == ViewMode::Single {
+            self.last_loaded_image_key = None;
+            self.needs_single_load = true;
+        }
+        self.schedule_persist_session_settings(cx);
         cx.notify();
     }
 
@@ -1406,24 +1729,36 @@ impl Render for ComfyShellApp {
             });
         }
 
+        self.masonry_state.borrow_mut().workspace_focused = self.focus_handle.is_focused(window);
+
         let sink = self.action_sink(cx);
-        let action_targets = self.resolve_current_action_targets();
-        let nsfw_tags_configured = !self.core.settings.get().mobile_server.nsfw_tags.is_empty();
+        let action_target_count = self.library.action_target_count();
+        let nsfw_tags_configured = self.nsfw_tags_configured;
+
+        if self.inspector.read(cx).collapsed != self.session.inspector_collapsed {
+            let collapsed = self.session.inspector_collapsed;
+            self.inspector.update(cx, |ins, _| {
+                ins.collapsed = collapsed;
+            });
+        }
 
         let header_props = views::header::HeaderProps {
             folder_path: self.session.folder_path.clone(),
             recent_folders: self.session.recent_folders.clone(),
+            current_subfolders: self.header_subfolders.clone(),
+            sibling_folders: self.header_sibling_folders.clone(),
             view_mode: self.library.view_mode,
             recursive: self.session.recursive,
             image_count: self.library.images.len(),
             checked_count: self.library.checked_indices.len(),
-            action_targets: action_targets.clone(),
+            action_target_count,
             is_trash_folder: self.is_trash_folder(),
             can_undo: !self.undo_stack.is_empty(),
+            inspector_collapsed: self.session.inspector_collapsed,
             debug_panel_open: self.debug_panel_open,
             folder_actions_state: FolderActionsMenuState {
                 has_folder: self.session.folder_path.is_some(),
-                has_selection_or_current: !action_targets.is_empty(),
+                has_selection_or_current: action_target_count > 0,
                 nsfw_tags_configured,
             },
             index_progress: self.index_progress.clone(),
@@ -1715,7 +2050,29 @@ fn handle_comfy_keystroke(
                 _ => {}
             }
         }
-        let handled = ent.update(cx, |this, cx| this.dispatch_command(cmd, window, cx));
+        let handled = ent.update(cx, |this, cx| {
+            let now = Instant::now();
+            let is_rapid_repeat = this.last_keystroke_cmd.is_some_and(|(prev_cmd, prev_at)| {
+                prev_cmd == cmd && now.duration_since(prev_at) < Duration::from_millis(180)
+            });
+            if is_rapid_repeat
+                && matches!(
+                    cmd,
+                    ViewerCommand::KeepImage
+                        | ViewerCommand::TrashOrDelete
+                        | ViewerCommand::UndoLastMove
+                        | ViewerCommand::RedoLastMove
+                        | ViewerCommand::ReloadFolder
+                )
+            {
+                return true;
+            }
+            this.last_keystroke_cmd = Some((cmd, now));
+            this.last_keystroke_was_repeat = is_rapid_repeat;
+            let ok = this.dispatch_command(cmd, window, cx);
+            this.last_keystroke_was_repeat = false;
+            ok
+        });
         if handled {
             cx.stop_propagation();
         }

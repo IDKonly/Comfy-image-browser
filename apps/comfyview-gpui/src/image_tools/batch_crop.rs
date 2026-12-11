@@ -368,12 +368,42 @@ impl BatchCropPanel {
         cx.notify();
     }
 
+    pub fn dialog_initial_dir(&self) -> Option<PathBuf> {
+        self.target_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                self.viewer_current_image
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                self.viewer_folder
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                self.core
+                    .settings
+                    .get()
+                    .session
+                    .folder_path
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+            })
+    }
+
     fn browse_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::open_file_dialog_with_filter_at(
             window,
             "Select Image for Batch Crop",
             "Images",
             SUPPORTED_CROP_EXTENSIONS,
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {

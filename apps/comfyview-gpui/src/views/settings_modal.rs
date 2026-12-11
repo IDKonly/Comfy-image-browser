@@ -840,10 +840,23 @@ impl SettingsModalController {
         let Ok(parent) = Win32WindowParent::from_window(window) else {
             return;
         };
+        let initial_dir = self
+            .draft
+            .mobile_server
+            .authorized_folders
+            .last()
+            .cloned()
+            .or_else(|| self.draft.session.folder_path.clone())
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from);
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let picked =
-                win32_shell::open_folder_dialog_with_parent(&parent, "Add Library Folder").await;
+            let picked = win32_shell::open_folder_dialog_with_parent_at(
+                &parent,
+                "Add Library Folder",
+                initial_dir.as_deref(),
+            )
+            .await;
             let Some(path) = picked else {
                 return;
             };
@@ -921,10 +934,19 @@ impl SettingsModalController {
         let Ok(parent) = Win32WindowParent::from_window(window) else {
             return;
         };
+        let initial_dir = (!self.nas_form.local_root.trim().is_empty())
+            .then(|| self.nas_form.local_root.clone())
+            .or_else(|| self.draft.session.folder_path.clone())
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from);
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let picked =
-                win32_shell::open_folder_dialog_with_parent(&parent, "NAS folder on this PC").await;
+            let picked = win32_shell::open_folder_dialog_with_parent_at(
+                &parent,
+                "NAS folder on this PC",
+                initial_dir.as_deref(),
+            )
+            .await;
             let Some(path) = picked else {
                 return;
             };

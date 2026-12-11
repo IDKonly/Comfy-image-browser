@@ -32,12 +32,9 @@ use crate::views::{
 
 /// Resolve file-action target paths for `Triage` (`checked_indices` else `[current_index]`).
 pub fn resolve_triage_targets(lib: &LibraryViewModel) -> Vec<String> {
-    let mut view_lib = lib.clone();
-    view_lib.view_mode = ViewMode::Triage;
-    view_lib
-        .resolve_action_targets()
+    lib.resolve_action_target_indices_for_mode(ViewMode::Triage)
         .into_iter()
-        .filter_map(|ix| view_lib.images.get(ix).map(|it| it.path.clone()))
+        .filter_map(|ix| lib.images.get(ix).map(|it| it.path.clone()))
         .collect()
 }
 
@@ -170,7 +167,7 @@ impl TriagePanel {
             .iter()
             .enumerate()
             .map(|(ix, dto)| {
-                let mut item = dto.to_masonry_item(ix as u64 + 1, 0x3b82f6);
+                let mut item = dto.to_stable_masonry_item(0x3b82f6);
                 item.checked = lib.checked_indices.contains(&ix);
                 item
             })
@@ -207,16 +204,14 @@ impl TriagePanel {
         let total = lib.images.len();
         let checked_count = lib.checked_indices.len();
         let all_checked = total > 0 && checked_count == total;
-        let targets = resolve_triage_targets(lib);
-        let has_targets = !targets.is_empty();
+        let target_count = lib.action_target_count_for_mode(ViewMode::Triage);
+        let has_targets = target_count > 0;
         let trash_word = trash_button_label(is_trash_folder);
 
         let on_select_all = self.on_action.clone();
         let on_keep = self.on_action.clone();
         let on_trash = self.on_action.clone();
         let on_undo = self.on_action.clone();
-        let keep_paths = targets.clone();
-        let trash_paths = targets.clone();
 
         let top_bar = div()
             .w_full()
@@ -327,14 +322,14 @@ impl TriagePanel {
                             .xsmall()
                             .ghost()
                             .icon(Icon::new(IconName::Check))
-                            .label(format!("Keep ({})", targets.len()))
+                            .label(format!("Keep ({target_count})"))
                             .disabled(!has_targets)
                             .tooltip("Move to _Keep (Ctrl+Z to undo)")
                             .bg(rgb(TINT_SUCCESS))
                             .text_color(rgb(ACCENT_GREEN_TEXT))
                             .on_click(move |_, window, cx| {
                                 on_keep(
-                                    ShellViewAction::KeepTargets(keep_paths.clone()),
+                                    ShellViewAction::KeepActiveTargets(Some(ViewMode::Triage)),
                                     window,
                                     cx,
                                 );
@@ -345,7 +340,7 @@ impl TriagePanel {
                             .xsmall()
                             .ghost()
                             .icon(Icon::new(IconName::Delete))
-                            .label(format!("{trash_word} ({})", targets.len()))
+                            .label(format!("{trash_word} ({target_count})"))
                             .disabled(!has_targets)
                             .tooltip(if is_trash_folder {
                                 "Delete permanently (confirmation required)"
@@ -356,7 +351,7 @@ impl TriagePanel {
                             .text_color(rgb(ACCENT_RED_TEXT))
                             .on_click(move |_, window, cx| {
                                 on_trash(
-                                    ShellViewAction::TrashTargets(trash_paths.clone()),
+                                    ShellViewAction::TrashActiveTargets(Some(ViewMode::Triage)),
                                     window,
                                     cx,
                                 );
@@ -369,8 +364,10 @@ impl TriagePanel {
         let on_quick = self.on_action.clone();
 
         let mut grid = MasonryGrid::new("triage-masonry-grid", Rc::clone(&self.masonry_state))
-            .on_tile_click(move |idx, click_count, _modifiers, window, cx| {
-                if click_count >= 2 {
+            .on_tile_click(move |idx, click_count, modifiers, window, cx| {
+                if modifiers.shift {
+                    on_click(ShellViewAction::SelectCheckRange(idx), window, cx);
+                } else if click_count >= 2 {
                     on_click(ShellViewAction::OpenSingleAt(idx), window, cx);
                 } else {
                     on_click(ShellViewAction::SelectImage(idx), window, cx);

@@ -1,4 +1,4 @@
-//! Resizable left sidebar view (`h_resizable` `180..=600` px persisting
+//! Resizable left sidebar view (`h_resizable` `180..=800` px persisting
 //! `single_sidebar_width` / `batch_sidebar_width`, column stepper `1..=12`,
 //! hosts `FilterPanel`, and renders `MasonryGrid` with `batchRange` & `checkedIndices` sync).
 
@@ -26,7 +26,7 @@ use crate::views::{
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 180.0;
-pub const SIDEBAR_MAX_WIDTH: f32 = 600.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 800.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 288.0;
 
 pub type TileMissCallback =
@@ -188,7 +188,7 @@ impl SidebarPanel {
             .iter()
             .enumerate()
             .map(|(ix, dto)| {
-                let mut item = dto.to_masonry_item(ix as u64 + 1, 0x3b82f6);
+                let mut item = dto.to_stable_masonry_item(0x3b82f6);
                 item.checked = lib.checked_indices.contains(&ix);
                 item
             })
@@ -247,7 +247,9 @@ impl SidebarPanel {
 
         let mut grid = MasonryGrid::new("sidebar-masonry-grid", Rc::clone(&self.masonry_state))
             .on_tile_click(move |idx, click_count, modifiers, window, cx| {
-                if modifiers.control || modifiers.shift {
+                if modifiers.shift {
+                    on_click(ShellViewAction::SelectCheckRange(idx), window, cx);
+                } else if modifiers.control {
                     on_click(ShellViewAction::ToggleCheck(idx), window, cx);
                 } else if click_count >= 2 {
                     on_click(ShellViewAction::OpenSingleAt(idx), window, cx);
@@ -377,7 +379,7 @@ impl SidebarPanel {
     }
 
     /// Wrap the sidebar pane alongside `main_content` inside `gpui_component::resizable::h_resizable`
-    /// (`180..=600` px) and persist resize changes via `ShellViewAction::SidebarResized`.
+    /// (`180..=800` px) and persist resize changes via `ShellViewAction::SidebarResized`.
     pub fn render_with_main_content(
         &mut self,
         group_id: &'static str,

@@ -181,6 +181,7 @@ impl PromptStudioController {
     ) {
         let folder_tax = folder_path.clone();
         let folder_rec = folder_path.clone();
+        let folder_ai = folder_path.clone();
         self.workshop.update(cx, |ws, cx| {
             ws.set_viewer_context(folder_path, images, cx);
         });
@@ -189,6 +190,9 @@ impl PromptStudioController {
         });
         self.recombiner.update(cx, |rec, cx| {
             rec.set_viewer_folder(folder_rec, cx);
+        });
+        self.ai_composer.update(cx, |ac, _| {
+            ac.set_viewer_folder(folder_ai);
         });
     }
 

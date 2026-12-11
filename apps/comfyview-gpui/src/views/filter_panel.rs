@@ -76,9 +76,15 @@ pub fn extract_current_tag_segment(query: &str) -> &str {
 }
 
 /// Return `Some(segment)` when the current comma-separated query segment has `>= 2` characters,
-/// matching `Sidebar.tsx:126-131` autocomplete threshold.
+/// matching `Sidebar.tsx:126-131` autocomplete threshold (stripping an optional leading `-`/`+`
+/// polarity prefix so `-mon` still autocompletes `monochrome`).
 pub fn should_request_tag_suggestions(query: &str) -> Option<String> {
-    let seg = extract_current_tag_segment(query);
+    let raw_seg = extract_current_tag_segment(query);
+    let seg = raw_seg
+        .strip_prefix('-')
+        .or_else(|| raw_seg.strip_prefix('+'))
+        .map(str::trim)
+        .unwrap_or(raw_seg);
     if seg.chars().count() >= TAG_SUGGEST_MIN_CHARS {
         Some(seg.to_string())
     } else {
@@ -87,20 +93,130 @@ pub fn should_request_tag_suggestions(query: &str) -> Option<String> {
 }
 
 /// Replace the active (last) comma-separated segment with `suggestion` and append `", "`
-/// matching `Sidebar.tsx:146-152`.
+/// matching `Sidebar.tsx:146-152` (preserving any leading `-` exclusion prefix on that segment).
 pub fn apply_tag_suggestion(query: &str, suggestion: &str) -> String {
     let mut parts: Vec<String> = query.split(',').map(|s| s.to_string()).collect();
     if parts.is_empty() {
         return format!("{}, ", suggestion.trim());
     }
     let last_ix = parts.len() - 1;
-    parts[last_ix] = if last_ix > 0 {
-        format!(" {}", suggestion.trim())
+    let keep_minus = parts[last_ix].trim_start().starts_with('-');
+    let clean = suggestion.trim();
+    let formatted = if keep_minus {
+        format!("-{clean}")
     } else {
-        suggestion.trim().to_string()
+        clean.to_string()
+    };
+    parts[last_ix] = if last_ix > 0 {
+        format!(" {formatted}")
+    } else {
+        formatted
     };
     let joined = parts.join(",");
     format!("{}, ", joined.trim_start())
+}
+
+fn normalized_tag_key(tag: &str) -> String {
+    tag.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn parse_query_token(raw: &str) -> Option<(bool, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('-') {
+        let bare = rest.trim();
+        if bare.is_empty() {
+            None
+        } else {
+            Some((true, bare.to_string()))
+        }
+    } else {
+        let bare = trimmed
+            .strip_prefix('+')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed);
+        Some((false, bare.to_string()))
+    }
+}
+
+/// Inspect whether `tag` is currently included (`Some(false)`) or excluded (`Some(true)`)
+/// in a comma-separated search `query`.
+pub fn query_tag_polarity(query: &str, tag: &str) -> Option<bool> {
+    let target_key = normalized_tag_key(
+        tag.trim()
+            .strip_prefix('-')
+            .or_else(|| tag.trim().strip_prefix('+'))
+            .unwrap_or(tag.trim()),
+    );
+    if target_key.is_empty() {
+        return None;
+    }
+    let mut found = None;
+    for raw in query.split(',') {
+        if let Some((is_excluded, bare)) = parse_query_token(raw) {
+            if normalized_tag_key(&bare) == target_key {
+                found = Some(is_excluded);
+            }
+        }
+    }
+    found
+}
+
+/// Toggle `tag` inside comma-separated search `query`:
+/// - If already present with the same `exclude` polarity -> remove it.
+/// - If present with the opposite polarity -> flip it in-place (`tag` <-> `-tag`).
+/// - Otherwise -> append `tag` (or `-tag` when `exclude` is true).
+pub fn toggle_query_tag(query: &str, tag: &str, exclude: bool) -> String {
+    let clean_tag = tag
+        .trim()
+        .strip_prefix('-')
+        .or_else(|| tag.trim().strip_prefix('+'))
+        .map(str::trim)
+        .unwrap_or_else(|| tag.trim());
+    let target_key = normalized_tag_key(clean_tag);
+    if target_key.is_empty() {
+        return query.trim().to_string();
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut matched = false;
+    for raw in query.split(',') {
+        let Some((is_excluded, bare)) = parse_query_token(raw) else {
+            continue;
+        };
+        if normalized_tag_key(&bare) == target_key {
+            if !matched {
+                matched = true;
+                if is_excluded != exclude {
+                    if exclude {
+                        out.push(format!("-{clean_tag}"));
+                    } else {
+                        out.push(clean_tag.to_string());
+                    }
+                }
+            }
+            continue;
+        }
+        if is_excluded {
+            out.push(format!("-{bare}"));
+        } else {
+            out.push(bare);
+        }
+    }
+    if !matched {
+        if exclude {
+            out.push(format!("-{clean_tag}"));
+        } else {
+            out.push(clean_tag.to_string());
+        }
+    }
+    out.join(", ")
 }
 
 /// Partition comma-separated query terms into FTS5 (`>= 3` chars) and SQL `LIKE` (`< 3` chars)
@@ -425,9 +541,16 @@ impl FilterPanelState {
         self.filter.query = val.clone();
         if was_empty_clear {
             self.executed_query.clear();
-            self.is_searching = false;
             self.clear_suggestions(cx);
-            (self.on_action)(ShellViewAction::ClearSearchFilters, window, cx);
+            let has_other_filters = !self.filter.selected_model.trim().is_empty()
+                || !self.filter.selected_sampler.trim().is_empty()
+                || self.filter.search_library_folders;
+            if has_other_filters {
+                self.emit_apply_search(window, cx);
+            } else {
+                self.is_searching = false;
+                (self.on_action)(ShellViewAction::ClearSearchFilters, window, cx);
+            }
             cx.notify();
             return;
         }
@@ -583,6 +706,23 @@ impl FilterPanelState {
         });
         (self.on_action)(ShellViewAction::ResetFilterModelSampler, window, cx);
         self.emit_apply_search(window, cx);
+        cx.notify();
+    }
+
+    /// Update the search input box from an external shell action (e.g., clicking a tag chip
+    /// in the Inspector) without re-triggering autocomplete suggestions.
+    pub fn set_query_external(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter.query = query.clone();
+        self.executed_query = query.clone();
+        self.clear_suggestions(cx);
+        self.search_input.update(cx, |input, cx| {
+            input.set_value(query, window, cx);
+        });
         cx.notify();
     }
 
@@ -1045,5 +1185,125 @@ mod tests {
         assert_eq!(moved.moved.len(), 1);
         assert!(folder.join("blueeyes").join("a.png").exists());
         assert!(!img1_path.exists());
+    }
+
+    #[gpui_kit::test]
+    fn view_filter_clearing_query_preserves_selected_model_filter(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            div, px, size, AppContext as _, IntoElement, Render, Styled as _, VisualTestContext,
+            WindowOptions,
+        };
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        cx.update(gpui_kit::init);
+        let actions: Rc<RefCell<Vec<ShellViewAction>>> = Rc::new(RefCell::new(Vec::new()));
+        let actions_cap = Rc::clone(&actions);
+        let sink: ActionSink = Rc::new(move |act, _, _| {
+            actions_cap.borrow_mut().push(act);
+        });
+
+        struct Host {
+            fp: Entity<FilterPanelState>,
+        }
+        impl Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        let (wh, host) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                            gpui_kit::Bounds::new(
+                                gpui_kit::point(px(0.), px(0.)),
+                                size(px(400.), px(400.)),
+                            ),
+                        )),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let fp = cx.new(|cx| FilterPanelState::new(sink.clone(), window, cx));
+                        cx.new(|_| Host { fp })
+                    },
+                )
+            })
+            .unwrap();
+        let fp = host.read_with(cx, |h, _| h.fp.clone());
+        let mut vcx = VisualTestContext::from_window(wh, cx);
+
+        // 1. When a model filter is active, clearing the query re-applies search keeping the model.
+        vcx.update(|window, cx| {
+            fp.update(cx, |this, cx| {
+                this.is_searching = true;
+                this.filter.selected_model = "sdxl.safetensors".to_string();
+                this.on_query_changed(String::new(), window, cx);
+            });
+        });
+        assert!(matches!(
+            actions.borrow().last(),
+            Some(ShellViewAction::ApplySearch { query, model, .. })
+                if query.is_empty() && model == "sdxl.safetensors"
+        ));
+
+        // 2. When no other filters remain, clearing the query emits ClearSearchFilters.
+        actions.borrow_mut().clear();
+        vcx.update(|window, cx| {
+            fp.update(cx, |this, cx| {
+                this.is_searching = true;
+                this.filter.selected_model.clear();
+                this.filter.selected_sampler.clear();
+                this.filter.search_library_folders = false;
+                this.on_query_changed(String::new(), window, cx);
+            });
+        });
+        assert!(matches!(
+            actions.borrow().last(),
+            Some(ShellViewAction::ClearSearchFilters)
+        ));
+    }
+
+    #[test]
+    fn toggle_query_tag_and_polarity_roundtrip_include_flip_exclude_remove() {
+        assert_eq!(query_tag_polarity("", "1girl"), None);
+        let q1 = toggle_query_tag("", "1girl", false);
+        assert_eq!(q1, "1girl");
+        assert_eq!(query_tag_polarity(&q1, "1girl"), Some(false));
+
+        let q2 = toggle_query_tag(&q1, "monochrome", true);
+        assert_eq!(q2, "1girl, -monochrome");
+        assert_eq!(query_tag_polarity(&q2, "monochrome"), Some(true));
+
+        // Flip `-monochrome` -> `monochrome`
+        let q3 = toggle_query_tag(&q2, "monochrome", false);
+        assert_eq!(q3, "1girl, monochrome");
+        assert_eq!(query_tag_polarity(&q3, "monochrome"), Some(false));
+
+        // Clicking active `1girl` toggles it off
+        let q4 = toggle_query_tag(&q3, "1girl", false);
+        assert_eq!(q4, "monochrome");
+
+        // Clicking active `monochrome` removes the last tag
+        let q5 = toggle_query_tag(&q4, "monochrome", false);
+        assert_eq!(q5, "");
+
+        // Autocomplete segment & suggestion preserve leading `-`
+        assert_eq!(
+            should_request_tag_suggestions("1girl, -mo").as_deref(),
+            Some("mo")
+        );
+        assert_eq!(
+            apply_tag_suggestion("1girl, -mo", "monochrome"),
+            "1girl, -monochrome, "
+        );
     }
 }

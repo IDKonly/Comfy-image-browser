@@ -1066,12 +1066,41 @@ impl WorkshopController {
         cx.notify();
     }
 
+    pub fn dialog_initial_dir(&self, preferred: Option<&str>) -> Option<PathBuf> {
+        preferred
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                self.target_paths
+                    .last()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                self.viewer_folder
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                self.core
+                    .settings
+                    .get()
+                    .session
+                    .folder_path
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+            })
+    }
+
     fn pick_add_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_files_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir(None);
+        let fut = win32_shell::open_files_dialog_with_filter_at(
             window,
             "Add Image Files",
             "Images",
             &["png", "jpg", "jpeg", "webp"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         let db = Arc::clone(&self.core.db);
@@ -1109,7 +1138,9 @@ impl WorkshopController {
     }
 
     fn pick_add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_folder_dialog(window, "Add Image Folder");
+        let initial_dir = self.dialog_initial_dir(None);
+        let fut =
+            win32_shell::open_folder_dialog_at(window, "Add Image Folder", initial_dir.as_deref());
         let weak = cx.entity().downgrade();
         let db = Arc::clone(&self.core.db);
         let recursive = self.recursive;
@@ -1142,11 +1173,13 @@ impl WorkshopController {
     }
 
     fn pick_load_text_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir(None);
+        let fut = win32_shell::open_file_dialog_with_filter_at(
             window,
             "Load Prompts (.txt)",
             "Text files",
             &["txt"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
@@ -1178,11 +1211,13 @@ impl WorkshopController {
     }
 
     fn pick_comparison_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir(self.comparison_path.as_deref());
+        let fut = win32_shell::open_file_dialog_with_filter_at(
             window,
             "Choose Cleaning Base Image",
             "Images",
             &["png", "jpg", "jpeg", "webp"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
@@ -1504,11 +1539,13 @@ impl WorkshopController {
     }
 
     fn install_local_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir(None);
+        let fut = win32_shell::open_file_dialog_with_filter_at(
             window,
             "Install Danbooru Tag CSV",
             "CSV files",
             &["csv"],
+            initial_dir.as_deref(),
         );
         let dir = self.core.app_data_dir.clone();
         let weak = cx.entity().downgrade();
@@ -1675,11 +1712,13 @@ impl WorkshopController {
     }
 
     fn pick_merge_filter_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir(None);
+        let fut = win32_shell::open_file_dialog_with_filter_at(
             window,
             "Select Filter List (.txt)",
             "Text files",
             &["txt"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
@@ -1805,12 +1844,14 @@ impl WorkshopController {
             return;
         }
         let content = self.ordered_results.join("\n");
-        let fut = win32_shell::save_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir(Some(&self.pipeline.output_folder));
+        let fut = win32_shell::save_file_dialog_with_filter_at(
             window,
             "Export Wildcards",
             "wildcards.txt",
             "Text files",
             &["txt"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
@@ -1903,7 +1944,13 @@ impl WorkshopController {
         } else {
             "Select Batch Output Folder"
         };
-        let fut = win32_shell::open_folder_dialog(window, title);
+        let preferred = if is_source {
+            self.pipeline.source_folder.as_str()
+        } else {
+            self.pipeline.output_folder.as_str()
+        };
+        let initial_dir = self.dialog_initial_dir(Some(preferred));
+        let fut = win32_shell::open_folder_dialog_at(window, title, initial_dir.as_deref());
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
             let Some(path) = fut.await else {

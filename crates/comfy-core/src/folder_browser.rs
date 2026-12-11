@@ -4,6 +4,8 @@ use std::path::Path;
 #[cfg(any(windows, test))]
 use std::time::{Duration, Instant};
 
+use rayon::prelude::*;
+
 pub use crate::types::FolderNode;
 
 #[cfg(windows)]
@@ -27,36 +29,40 @@ fn hidden(name: &str) -> bool {
         || name.eq_ignore_ascii_case("System Volume Information")
 }
 
+fn inspect_subdir(e: std::fs::DirEntry) -> FolderNode {
+    let (mut images, mut has_children) = (0, false);
+    if let Ok(inner) = std::fs::read_dir(e.path()) {
+        for f in inner.flatten() {
+            match f.file_type() {
+                Ok(t) if t.is_dir() => has_children |= !hidden(&f.file_name().to_string_lossy()),
+                Ok(t) if t.is_file() && is_image(&f.path()) => images += 1,
+                _ => {}
+            }
+        }
+    }
+    FolderNode {
+        path: crate::paths::normalize_path(&e.path().to_string_lossy()),
+        name: e.file_name().to_string_lossy().to_string(),
+        images,
+        has_children,
+    }
+}
+
 /// The subfolders of `dir`, each with its image count and whether it has subfolders of its own.
 pub fn local_subfolders(dir: &Path) -> Vec<FolderNode> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut out: Vec<FolderNode> = entries
+    let dirs: Vec<std::fs::DirEntry> = entries
         .flatten()
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter(|e| !hidden(&e.file_name().to_string_lossy()))
-        .map(|e| {
-            let (mut images, mut has_children) = (0, false);
-            if let Ok(inner) = std::fs::read_dir(e.path()) {
-                for f in inner.flatten() {
-                    match f.file_type() {
-                        Ok(t) if t.is_dir() => {
-                            has_children |= !hidden(&f.file_name().to_string_lossy())
-                        }
-                        Ok(t) if t.is_file() && is_image(&f.path()) => images += 1,
-                        _ => {}
-                    }
-                }
-            }
-            FolderNode {
-                path: crate::paths::normalize_path(&e.path().to_string_lossy()),
-                name: e.file_name().to_string_lossy().to_string(),
-                images,
-                has_children,
-            }
-        })
         .collect();
+    let mut out: Vec<FolderNode> = if dirs.len() >= 4 {
+        dirs.into_par_iter().map(inspect_subdir).collect()
+    } else {
+        dirs.into_iter().map(inspect_subdir).collect()
+    };
     out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
@@ -235,5 +241,35 @@ mod tests {
             "probe hung for {elapsed:?}"
         );
         assert_eq!(res, vec![(0, "fast".to_string())]);
+    }
+
+    #[test]
+    fn subfolders_parallel_threshold_preserves_order_and_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in ["zeta", "Alpha", "beta/nested", "delta", "gamma", "epsilon"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in ["Alpha/1.png", "beta/2.jpg", "beta/3.webp", "zeta/4.png"] {
+            image::RgbImage::new(2, 2)
+                .save_with_format(root.join(f), image::ImageFormat::Png)
+                .unwrap();
+        }
+        let nodes = local_subfolders(root);
+        let summary: Vec<_> = nodes
+            .iter()
+            .map(|n| (n.name.as_str(), n.images, n.has_children))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Alpha", 1, false),
+                ("beta", 2, true),
+                ("delta", 0, false),
+                ("epsilon", 0, false),
+                ("gamma", 0, false),
+                ("zeta", 1, false),
+            ]
+        );
     }
 }

@@ -5,6 +5,7 @@ pub mod composer;
 pub mod ml_bridge;
 pub mod nsfw;
 pub mod pipeline;
+pub mod post_process;
 pub mod recombine;
 pub mod tagdict;
 pub mod taxonomy;
@@ -18,13 +19,18 @@ pub use comfy_core::normalize_path;
 pub use comfy_http::{comfy_send, comfy_status, ComfySendOptions, ComfySendResult, ComfyStatus};
 pub use composer::{
     resolve_effective_bans, screen_prompt_tags, screen_prompt_tags_with_dict, AiComposerService,
-    ComfySendRequest, ComposerConfig, ComposerMonitorSnapshot, ProduceRequest, ProduceResponse,
-    PromptScreenResult, RollbackResult, ScreenedOutfit, SortedFolderMarkResult,
+    ComfySendRequest, ComposerConfig, ComposerMonitorSnapshot, PostProcessedProduceResponse,
+    ProduceRequest, ProduceResponse, PromptScreenResult, RollbackResult, ScreenedOutfit,
+    SortedFolderMarkResult,
 };
 pub use ml_bridge::{MlProgressEvent, MlWorkerClient, MlWorkerConfig};
 pub use pipeline::{
     run_workshop_batch, LaneCounts, SeparationMode, WorkshopBatchConfig, WorkshopBatchRequest,
     WorkshopBatchResult,
+};
+pub use post_process::{
+    format_weighted_tag, post_process_prompts, unwrap_weighted_tag, ComposerPostProcessOptions,
+    DirectionMixRatio, CAMERA_SHOT_CATALOG, DEFAULT_CAMERA_SHOTS,
 };
 pub use taxonomy::{classify_prompts, classify_registers, TaxonomyPreset, TaxonomyResult};
 pub use traits::{

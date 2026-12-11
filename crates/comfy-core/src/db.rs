@@ -395,29 +395,63 @@ fn append_fts_and_short_filters(
         return false;
     }
 
-    let mut fts_terms = Vec::new();
-    let mut short_terms = Vec::new();
-    for term in terms {
-        if term.chars().count() >= 3 {
-            fts_terms.push(quote_fts_literal(term));
+    let mut pos_fts_terms = Vec::new();
+    let mut pos_short_terms = Vec::new();
+    let mut neg_fts_terms = Vec::new();
+    let mut neg_short_terms = Vec::new();
+    for raw in terms {
+        if let Some(rest) = raw.strip_prefix('-') {
+            let neg = rest.trim();
+            if neg.is_empty() {
+                continue;
+            }
+            if neg.chars().count() >= 3 {
+                neg_fts_terms.push(format!("{{name prompt}} : {}", quote_fts_literal(neg)));
+            } else {
+                neg_short_terms.push(neg);
+            }
         } else {
-            short_terms.push(term);
+            let pos = raw
+                .strip_prefix('+')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(raw);
+            if pos.chars().count() >= 3 {
+                pos_fts_terms.push(quote_fts_literal(pos));
+            } else {
+                pos_short_terms.push(pos);
+            }
         }
     }
 
-    if !fts_terms.is_empty() {
+    if !pos_fts_terms.is_empty() {
         let idx = params.len() + 1;
         where_sql.push_str(&format!(
             " AND i.id IN (SELECT rowid FROM image_fts WHERE image_fts MATCH ?{idx})"
         ));
-        params.push(fts_terms.join(" AND "));
+        params.push(pos_fts_terms.join(" AND "));
     }
 
-    let needs_prompts_join = !short_terms.is_empty();
-    for st in short_terms {
+    for neg_expr in neg_fts_terms {
+        let idx = params.len() + 1;
+        where_sql.push_str(&format!(
+            " AND i.id NOT IN (SELECT rowid FROM image_fts WHERE image_fts MATCH ?{idx})"
+        ));
+        params.push(neg_expr);
+    }
+
+    let needs_prompts_join = !pos_short_terms.is_empty() || !neg_short_terms.is_empty();
+    for st in pos_short_terms {
         let idx = params.len() + 1;
         where_sql.push_str(&format!(
             " AND (i.name LIKE ?{idx} ESCAPE '\\' COLLATE NOCASE OR p.prompt LIKE ?{idx} ESCAPE '\\' COLLATE NOCASE OR p.negative_prompt LIKE ?{idx} ESCAPE '\\' COLLATE NOCASE)"
+        ));
+        params.push(format!("%{}%", escape_like(st)));
+    }
+    for st in neg_short_terms {
+        let idx = params.len() + 1;
+        where_sql.push_str(&format!(
+            " AND NOT (i.name LIKE ?{idx} ESCAPE '\\' COLLATE NOCASE OR COALESCE(p.prompt, '') LIKE ?{idx} ESCAPE '\\' COLLATE NOCASE)"
         ));
         params.push(format!("%{}%", escape_like(st)));
     }
@@ -1202,6 +1236,44 @@ impl DB {
         Ok(clean
             .iter()
             .map(|p| map.get(&p.to_lowercase()).copied().unwrap_or(0))
+            .collect())
+    }
+
+    /// Read `(batch_key, width, height)` in path order in a single batched index query.
+    pub fn get_image_layout_meta(&self, paths: &[String]) -> Result<Vec<(u32, u32, u32)>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let clean: Vec<String> = paths.iter().map(|p| normalize_path(p)).collect();
+        let mut map: HashMap<String, (u32, u32, u32)> = HashMap::with_capacity(clean.len());
+        for chunk in clean.chunks(SQL_BATCH_CHUNK) {
+            let placeholders: String = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT path, batch_key, width, height FROM images WHERE path IN ({placeholders}) COLLATE NOCASE"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                map.insert(
+                    normalize_path(&row.0).to_lowercase(),
+                    (
+                        row.1.max(0) as u32,
+                        row.2.max(0) as u32,
+                        row.3.max(0) as u32,
+                    ),
+                );
+            }
+        }
+        Ok(clean
+            .iter()
+            .map(|p| map.get(&p.to_lowercase()).copied().unwrap_or((0, 0, 0)))
             .collect())
     }
 
@@ -2239,5 +2311,100 @@ mod tag_count_and_v3_tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn get_image_layout_meta_returns_batch_key_and_dims_in_order() {
+        let mut db = DB::open_in_memory().unwrap();
+        let a = info("C:/Art/A.png");
+        let b = info("C:/Art/B.png");
+        let meta_a = ImageMetadata {
+            prompt: Some("1girl, blue sky".to_string()),
+            raw: "raw-a".to_string(),
+            ..Default::default()
+        };
+        let meta_b = ImageMetadata {
+            prompt: Some("1girl, blue sky".to_string()),
+            raw: "raw-b".to_string(),
+            ..Default::default()
+        };
+        db.insert_images_batch_with_dims(vec![(&a, meta_a, 832, 1216), (&b, meta_b, 1216, 832)])
+            .unwrap();
+
+        let query_paths = vec![
+            "c:\\art\\b.png".to_string(),
+            "C:/Art/missing.png".to_string(),
+            "C:/Art/A.png".to_string(),
+        ];
+        let rows = db.get_image_layout_meta(&query_paths).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_ne!(rows[0].0, 0);
+        assert_eq!((rows[0].1, rows[0].2), (1216, 832));
+        assert_eq!(rows[1], (0, 0, 0));
+        assert_eq!(rows[2].0, rows[0].0);
+        assert_eq!((rows[2].1, rows[2].2), (832, 1216));
+    }
+
+    #[test]
+    fn search_advanced_supports_negative_tag_exclusion_without_excluding_negative_prompt() {
+        let mut db = DB::open_in_memory().unwrap();
+        let img1 = info("C:/Art/sfw_blue.png");
+        let img2 = info("C:/Art/mono.png");
+        let img3 = info("C:/Art/short_x.png");
+        db.insert_images_batch(vec![
+            (
+                &img1,
+                ImageMetadata {
+                    prompt: Some("1girl, blue eyes, solo".to_string()),
+                    negative_prompt: Some("monochrome, nsfw, x".to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                &img2,
+                ImageMetadata {
+                    prompt: Some("1girl, monochrome, portrait".to_string()),
+                    negative_prompt: Some("lowres".to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                &img3,
+                ImageMetadata {
+                    prompt: Some("1boy, x, solo".to_string()),
+                    negative_prompt: Some("lowres".to_string()),
+                    ..Default::default()
+                },
+            ),
+        ])
+        .unwrap();
+
+        // Excluding `-monochrome` drops img2 (prompt contains monochrome) while keeping img1
+        // even though img1 lists `monochrome` in its `negative_prompt`.
+        let res = db
+            .search_advanced(
+                "C:/Art",
+                "1girl, -monochrome",
+                "",
+                "",
+                SortMethod::NameAsc,
+                false,
+            )
+            .unwrap();
+        let names: Vec<&str> = res.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["sfw_blue.png"]);
+
+        // Excluding `-nsfw` keeps all images that only mention `nsfw` in `negative_prompt`.
+        let res_nsfw = db
+            .search_advanced("C:/Art", "-nsfw", "", "", SortMethod::NameAsc, false)
+            .unwrap();
+        assert_eq!(res_nsfw.len(), 3);
+
+        // Short (< 3 chars) negative term `-x` excludes img3 (name + prompt) without excluding img1.
+        let res_short = db
+            .search_advanced("C:/Art", "-x", "", "", SortMethod::NameAsc, false)
+            .unwrap();
+        let short_names: Vec<&str> = res_short.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(short_names, vec!["mono.png", "sfw_blue.png"]);
     }
 }

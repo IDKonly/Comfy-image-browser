@@ -139,110 +139,147 @@ impl ComfyShellApp {
                         return;
                     }
                 }
-                self.completed_folder_scans = self.completed_folder_scans.saturating_add(1);
-                let folder_changed = !self.loaded_folder_path.as_deref().is_some_and(|prev| {
-                    normalize_folder_scope(prev).eq_ignore_ascii_case(&norm_folder)
+                let req_scan_gen = self.scan_gen.load(Ordering::Acquire);
+                let db = Arc::clone(&self.core.db);
+                let images_raw = res.images;
+                let initial_index = res.initial_index;
+                let folder_bg = norm_folder.clone();
+
+                let bg = cx.background_executor().spawn(async move {
+                    let dtos = hydrate_image_dtos(&db, &images_raw);
+                    let batch_map = views::batch::compute_batch_map_from_items(&dtos);
+                    let filter_opts = scanner::get_filter_options_impl(&db, &folder_bg).ok();
+                    (dtos, batch_map, filter_opts)
                 });
-                if folder_changed {
-                    self.folder_epoch = self.folder_epoch.wrapping_add(1);
-                    self.library.checked_indices.clear();
-                    self.last_loaded_image_key = None;
-                }
-                self.loaded_folder_path = Some(norm_folder.clone());
-                self.session.folder_path = Some(norm_folder.clone());
-                self.session.push_recent_folder(norm_folder.clone());
 
-                let dtos = hydrate_image_dtos(&self.core.db, &res.images);
-                let total = dtos.len();
-                let saved_pos = self
-                    .session
-                    .folder_positions
-                    .get(&norm_folder.to_lowercase())
-                    .cloned();
-                let target_index = if total == 0 {
-                    0
-                } else if let Some(sel) = self.pending_selected_file.take() {
-                    let sel_ci = normalize_path(&sel).to_lowercase();
-                    dtos.iter()
-                        .position(|d| normalize_path(&d.path).to_lowercase() == sel_ci)
-                        .unwrap_or(0)
-                } else if res.initial_index < total && res.initial_index > 0 {
-                    res.initial_index
-                } else if let Some(saved_pos) = saved_pos {
-                    let saved_ci = normalize_path(&saved_pos.path).to_lowercase();
-                    if !saved_ci.is_empty() {
-                        dtos.iter()
-                            .position(|d| normalize_path(&d.path).to_lowercase() == saved_ci)
-                            .unwrap_or_else(|| saved_pos.index.min(total.saturating_sub(1)))
-                    } else {
-                        saved_pos.index.min(total.saturating_sub(1))
-                    }
-                } else if !folder_changed && self.library.current_index < total {
-                    self.library.current_index
-                } else {
-                    0
-                };
+                let weak_done = cx.entity().downgrade();
+                cx.spawn(async move |_, async_cx: &mut AsyncApp| {
+                    let (dtos, batch_map, filter_opts) = bg.await;
+                    let _ = weak_done.update(async_cx, |app, cx| {
+                        if app.scan_gen.load(Ordering::Acquire) != req_scan_gen || app.is_searching
+                        {
+                            return;
+                        }
+                        if let Some(active_folder) = app.session.folder_path.as_deref() {
+                            if !normalize_folder_scope(active_folder)
+                                .eq_ignore_ascii_case(&norm_folder)
+                            {
+                                return;
+                            }
+                        }
 
-                self.library.images = dtos;
-                self.library.current_index = target_index;
-                self.library.clamp_current_index();
-                if !self.library.images.is_empty() && self.library.current_index > 0 {
-                    self.masonry_state
-                        .borrow_mut()
-                        .request_reveal(Some(self.library.current_index));
-                }
+                        let folder_changed =
+                            !app.loaded_folder_path.as_deref().is_some_and(|prev| {
+                                normalize_folder_scope(prev).eq_ignore_ascii_case(&norm_folder)
+                            });
+                        if folder_changed {
+                            app.folder_epoch = app.folder_epoch.wrapping_add(1);
+                            app.library.checked_indices.clear();
+                            app.library.selection_anchor = None;
+                            app.nav_history.clear();
+                            app.clear_full_res_prefetch(cx);
+                            app.last_loaded_image_key = None;
+                        }
+                        app.loaded_folder_path = Some(norm_folder.clone());
+                        app.session.folder_path = Some(norm_folder.clone());
+                        app.session.push_recent_folder(norm_folder.clone());
 
-                let paths: Vec<String> =
-                    self.library.images.iter().map(|i| i.path.clone()).collect();
-                self.library.batch_map =
-                    views::batch::compute_batch_map_from_db(&self.core.db, &paths).unwrap_or_else(
-                        |_| views::batch::compute_batch_map_from_items(&self.library.images),
-                    );
-                self.library.batch_range = views::batch::batch_range_for_index(
-                    &self.library.batch_map,
-                    self.library.current_index,
-                    self.library.images.len(),
-                );
+                        let total = dtos.len();
+                        let saved_pos = app
+                            .session
+                            .folder_positions
+                            .get(&norm_folder.to_lowercase())
+                            .cloned();
+                        let target_index = if total == 0 {
+                            0
+                        } else if let Some(sel) = app.pending_selected_file.take() {
+                            let sel_ci = normalize_path(&sel).to_lowercase();
+                            dtos.iter()
+                                .position(|d| normalize_path(&d.path).to_lowercase() == sel_ci)
+                                .unwrap_or(0)
+                        } else if initial_index < total && initial_index > 0 {
+                            initial_index
+                        } else if let Some(saved_pos) = saved_pos {
+                            let saved_ci = normalize_path(&saved_pos.path).to_lowercase();
+                            if !saved_ci.is_empty() {
+                                dtos.iter()
+                                    .position(|d| {
+                                        normalize_path(&d.path).to_lowercase() == saved_ci
+                                    })
+                                    .unwrap_or_else(|| saved_pos.index.min(total.saturating_sub(1)))
+                            } else {
+                                saved_pos.index.min(total.saturating_sub(1))
+                            }
+                        } else if !folder_changed && app.library.current_index < total {
+                            app.library.current_index
+                        } else {
+                            0
+                        };
 
-                if let Ok(opts) = scanner::get_filter_options_impl(&self.core.db, &norm_folder) {
-                    self.cached_models = opts.models;
-                    self.cached_samplers = opts.samplers;
-                    self.needs_filter_options_sync = true;
-                }
+                        app.library.images = dtos;
+                        app.library.current_index = target_index;
+                        app.library.clamp_current_index();
+                        if !app.library.images.is_empty() && app.library.current_index > 0 {
+                            app.masonry_state
+                                .borrow_mut()
+                                .request_reveal(Some(app.library.current_index));
+                        }
 
-                self.record_current_folder_position();
-                self.sync_tool_viewer_context(cx);
-                self.persist_session_settings();
-                self.sync_mobile_server_from_settings();
+                        app.library.batch_map = batch_map;
+                        app.library.batch_range = views::batch::batch_range_for_index(
+                            &app.library.batch_map,
+                            app.library.current_index,
+                            app.library.images.len(),
+                        );
 
-                if self.debug_panel_open {
-                    self.debug_panel.refresh_from_services(
-                        &self.core.app_data_dir,
-                        &self.core.db,
-                        self.session.folder_path.as_deref(),
-                        self.core.mobile_controller.status(),
-                    );
-                }
+                        if let Some(opts) = filter_opts {
+                            app.cached_models = opts.models;
+                            app.cached_samplers = opts.samplers;
+                            app.needs_filter_options_sync = true;
+                        }
 
-                if self.auto_classify_on_scan
-                    && self.pending_auto_classify_folder.as_deref() == Some(&norm_folder)
-                    && self.index_progress.is_none()
-                {
-                    self.maybe_run_auto_classify_on_scan(&norm_folder, cx);
-                }
+                        app.record_current_folder_position();
+                        app.schedule_persist_session_settings(cx);
+                        app.sync_mobile_server_from_settings();
 
-                if self.core.settings.get().pipeline.auto_run_on_scan
-                    && self.pending_auto_workshop_folder.as_deref() == Some(&norm_folder)
-                    && self.index_progress.is_none()
-                {
-                    self.maybe_run_auto_workshop_on_scan(&norm_folder, cx);
-                }
+                        if app.debug_panel_open {
+                            app.debug_panel.refresh_from_services(
+                                &app.core.app_data_dir,
+                                &app.core.db,
+                                app.session.folder_path.as_deref(),
+                                app.core.mobile_controller.status(),
+                            );
+                        }
 
-                self.sync_tool_viewer_context(cx);
-                self.needs_view_sync = true;
-                self.needs_compare_sync = true;
-                self.needs_single_load = true;
-                cx.notify();
+                        if app.auto_classify_on_scan
+                            && app.pending_auto_classify_folder.as_deref() == Some(&norm_folder)
+                            && app.index_progress.is_none()
+                        {
+                            app.maybe_run_auto_classify_on_scan(&norm_folder, cx);
+                        }
+
+                        if app.core.settings.get().pipeline.auto_run_on_scan
+                            && app.pending_auto_workshop_folder.as_deref() == Some(&norm_folder)
+                            && app.index_progress.is_none()
+                        {
+                            app.maybe_run_auto_workshop_on_scan(&norm_folder, cx);
+                        }
+
+                        if folder_changed
+                            || (app.header_subfolders.is_empty()
+                                && app.header_sibling_folders.is_empty())
+                        {
+                            app.refresh_header_folder_neighbors(Some(&norm_folder), cx);
+                        }
+                        app.sync_tool_viewer_context(cx);
+                        app.needs_view_sync = true;
+                        app.needs_compare_sync = true;
+                        app.needs_single_load = true;
+                        app.completed_folder_scans = app.completed_folder_scans.saturating_add(1);
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             ScanEvent::FolderDelta(delta) => {
                 self.apply_folder_delta(delta, cx);
@@ -268,42 +305,157 @@ impl ComfyShellApp {
                 cx.notify();
             }
             ScanEvent::MetadataChunkUpdated => {
-                if !self.library.images.is_empty() {
-                    let paths: Vec<String> =
-                        self.library.images.iter().map(|i| i.path.clone()).collect();
-                    if let Ok(keys) = self
-                        .core
-                        .db
-                        .read(|conn| conn.get_batch_keys(&paths).map_err(|e| e.to_string()))
-                    {
-                        for (dto, key) in self.library.images.iter_mut().zip(keys) {
-                            dto.batch_key = key as u64;
-                        }
-                        self.library.batch_map =
-                            views::batch::compute_batch_map_from_items(&self.library.images);
-                        self.library.batch_range = views::batch::batch_range_for_index(
-                            &self.library.batch_map,
-                            self.library.current_index,
-                            self.library.images.len(),
-                        );
-                    }
-                    if let Some(folder) = self.session.folder_path.as_deref() {
-                        if let Ok(opts) = scanner::get_filter_options_impl(&self.core.db, folder) {
-                            self.cached_models = opts.models;
-                            self.cached_samplers = opts.samplers;
-                            self.needs_filter_options_sync = true;
-                        }
-                    }
-                    self.needs_view_sync = true;
-                    self.needs_single_load = true;
-                    cx.notify();
-                }
+                self.spawn_coalesced_metadata_chunk_refresh(cx);
             }
         }
     }
 
+    fn spawn_coalesced_metadata_chunk_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.library.images.is_empty() {
+            return;
+        }
+        if self.metadata_chunk_in_flight {
+            self.metadata_chunk_pending = true;
+            return;
+        }
+        self.metadata_chunk_in_flight = true;
+        self.metadata_chunk_pending = false;
+        let req_scan_gen = self.scan_gen.load(Ordering::Acquire);
+        let paths: Vec<String> = self.library.images.iter().map(|i| i.path.clone()).collect();
+        let folder_opt = self.session.folder_path.clone();
+        let db = Arc::clone(&self.core.db);
+
+        let bg = cx.background_executor().spawn(async move {
+            let meta = db
+                .read(|conn| {
+                    conn.get_image_layout_meta(&paths)
+                        .map_err(|e| e.to_string())
+                })
+                .ok();
+            let opts = folder_opt
+                .as_deref()
+                .and_then(|f| scanner::get_filter_options_impl(&db, f).ok());
+            (paths, meta, opts)
+        });
+
+        let weak_done = cx.entity().downgrade();
+        cx.spawn(async move |_, async_cx: &mut AsyncApp| {
+            let (queried_paths, meta_opt, opts_opt) = bg.await;
+            let _ = weak_done.update(async_cx, |app, cx| {
+                app.metadata_chunk_in_flight = false;
+                if app.scan_gen.load(Ordering::Acquire) == req_scan_gen {
+                    if let Some(meta_rows) = meta_opt {
+                        let mut ms = app.masonry_state.borrow_mut();
+                        for (ix, (path, (bkey, w, h))) in
+                            queried_paths.iter().zip(meta_rows).enumerate()
+                        {
+                            if let Some(dto) = app.library.images.get_mut(ix) {
+                                if &dto.path == path {
+                                    dto.batch_key = bkey as u64;
+                                    if dto.width == 0 && w > 0 {
+                                        dto.width = w;
+                                    }
+                                    if dto.height == 0 && h > 0 {
+                                        dto.height = h;
+                                    }
+                                }
+                            }
+                            if let Some(m_item) = ms.items.get_mut(ix) {
+                                if &m_item.path == path {
+                                    m_item.batch_key = bkey as u64;
+                                    if (m_item.width == 0 || m_item.height == 0) && w > 0 && h > 0 {
+                                        ms.set_item_dims(ix, w, h);
+                                    }
+                                }
+                            }
+                        }
+                        app.library.batch_map =
+                            views::batch::compute_batch_map_from_items(&app.library.images);
+                        app.library.batch_range = views::batch::batch_range_for_index(
+                            &app.library.batch_map,
+                            app.library.current_index,
+                            app.library.images.len(),
+                        );
+                        ms.set_batch_range(app.library.batch_range);
+                    }
+                    if let Some(opts) = opts_opt {
+                        app.cached_models = opts.models;
+                        app.cached_samplers = opts.samplers;
+                        app.needs_filter_options_sync = true;
+                    }
+                    if app.library.current_metadata.is_none() {
+                        app.needs_single_load = true;
+                    }
+                    app.notify_grid_views(cx);
+                }
+                if app.metadata_chunk_pending {
+                    app.metadata_chunk_pending = false;
+                    app.spawn_coalesced_metadata_chunk_refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn apply_folder_delta(&mut self, delta: FolderDelta, cx: &mut Context<Self>) {
         if self.is_searching {
+            // While searching, prune externally deleted files so search results never retain stale ghosts.
+            if delta.removed.is_empty() {
+                return;
+            }
+            let removed: HashSet<String> = delta
+                .removed
+                .iter()
+                .map(|p| normalize_path(p).to_lowercase())
+                .collect();
+            let before_len = self.library.images.len();
+            let current_path = self
+                .library
+                .images
+                .get(self.library.current_index)
+                .map(|i| normalize_path(&i.path).to_lowercase());
+            let checked_paths: HashSet<String> = self
+                .library
+                .checked_indices
+                .iter()
+                .filter_map(|&ix| self.library.images.get(ix))
+                .map(|i| normalize_path(&i.path).to_lowercase())
+                .collect();
+            self.library
+                .images
+                .retain(|it| !removed.contains(&normalize_path(&it.path).to_lowercase()));
+            if self.library.images.len() == before_len {
+                return;
+            }
+            self.library.checked_indices.clear();
+            for (ix, it) in self.library.images.iter().enumerate() {
+                if checked_paths.contains(&normalize_path(&it.path).to_lowercase()) {
+                    self.library.checked_indices.insert(ix);
+                }
+            }
+            if let Some(ref cp) = current_path {
+                if let Some(pos) = self
+                    .library
+                    .images
+                    .iter()
+                    .position(|it| normalize_path(&it.path).to_lowercase() == *cp)
+                {
+                    self.library.current_index = pos;
+                }
+            }
+            self.library.clamp_current_index();
+            self.library.batch_map =
+                views::batch::compute_batch_map_from_items(&self.library.images);
+            self.library.batch_range = views::batch::batch_range_for_index(
+                &self.library.batch_map,
+                self.library.current_index,
+                self.library.images.len(),
+            );
+            self.sync_tool_viewer_context(cx);
+            self.needs_view_sync = true;
+            self.needs_compare_sync = true;
+            self.needs_single_load = true;
+            cx.notify();
             return;
         }
         let delta_folder = normalize_folder_scope(&delta.folder);
@@ -389,9 +541,7 @@ impl ComfyShellApp {
             self.schedule_persist_session_settings(cx);
         }
 
-        let paths: Vec<String> = self.library.images.iter().map(|i| i.path.clone()).collect();
-        self.library.batch_map = views::batch::compute_batch_map_from_db(&self.core.db, &paths)
-            .unwrap_or_else(|_| views::batch::compute_batch_map_from_items(&self.library.images));
+        self.library.batch_map = views::batch::compute_batch_map_from_items(&self.library.images);
         self.library.batch_range = views::batch::batch_range_for_index(
             &self.library.batch_map,
             self.library.current_index,

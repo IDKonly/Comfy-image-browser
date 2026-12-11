@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroIsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
@@ -170,14 +170,40 @@ impl HasDisplayHandle for Win32WindowParent {
     }
 }
 
-/// Opens a native folder-picker dialog owned by `window` via `rfd::AsyncFileDialog::set_parent`.
+/// Resolve the nearest existing directory for seeding native OS file/folder pickers.
+///
+/// On Windows, Win32 `IFileDialog::SetFolder` (`SHCreateItemFromParsingName` inside `rfd`)
+/// rejects forward-slash paths (`E:/a/b`) with `E_INVALIDARG`, so `/` is normalized to `\`.
+pub fn resolve_initial_dialog_dir(initial_dir: Option<&Path>) -> Option<PathBuf> {
+    let raw = initial_dir?;
+    let raw_str = raw.to_string_lossy();
+    let trimmed = raw_str.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    let candidate = PathBuf::from(trimmed.replace('/', "\\"));
+    #[cfg(not(target_os = "windows"))]
+    let candidate = PathBuf::from(trimmed);
+
+    for anc in candidate.ancestors() {
+        if !anc.as_os_str().is_empty() && anc.is_dir() {
+            return Some(anc.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Opens a native folder-picker dialog owned by `window` via `rfd::AsyncFileDialog::set_parent`,
+/// optionally starting at `initial_dir` (or its nearest existing ancestor).
 ///
 /// The returned future is `'static` and does not borrow `window` across `.await`.
-pub fn open_folder_dialog(
+pub fn open_folder_dialog_at(
     window: &Window,
     title: &str,
+    initial_dir: Option<&Path>,
 ) -> impl Future<Output = Option<PathBuf>> + 'static {
-    let dialog = match Win32WindowParent::from_window(window) {
+    let mut dialog = match Win32WindowParent::from_window(window) {
         Ok(parent) => rfd::AsyncFileDialog::new()
             .set_title(title)
             .set_parent(&parent),
@@ -185,7 +211,44 @@ pub fn open_folder_dialog(
             .set_title(title)
             .set_parent(window),
     };
+    if let Some(dir) = resolve_initial_dialog_dir(initial_dir) {
+        dialog = dialog.set_directory(&dir);
+    }
     let fut = dialog.pick_folder();
+    async move { fut.await.map(|handle| handle.path().to_path_buf()) }
+}
+
+/// Opens a native folder-picker dialog owned by `window` via `rfd::AsyncFileDialog::set_parent`.
+///
+/// The returned future is `'static` and does not borrow `window` across `.await`.
+pub fn open_folder_dialog(
+    window: &Window,
+    title: &str,
+) -> impl Future<Output = Option<PathBuf>> + 'static {
+    open_folder_dialog_at(window, title, None)
+}
+
+/// Opens a native file-picker dialog owned by `window` via `rfd::AsyncFileDialog::set_parent`,
+/// optionally starting at `initial_dir` (or its nearest existing ancestor).
+///
+/// The returned future is `'static` and does not borrow `window` across `.await`.
+pub fn open_file_dialog_at(
+    window: &Window,
+    title: &str,
+    initial_dir: Option<&Path>,
+) -> impl Future<Output = Option<PathBuf>> + 'static {
+    let mut dialog = match Win32WindowParent::from_window(window) {
+        Ok(parent) => rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .set_parent(&parent),
+        Err(_) => rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .set_parent(window),
+    };
+    if let Some(dir) = resolve_initial_dialog_dir(initial_dir) {
+        dialog = dialog.set_directory(&dir);
+    }
+    let fut = dialog.pick_file();
     async move { fut.await.map(|handle| handle.path().to_path_buf()) }
 }
 
@@ -196,15 +259,23 @@ pub fn open_file_dialog(
     window: &Window,
     title: &str,
 ) -> impl Future<Output = Option<PathBuf>> + 'static {
-    let dialog = match Win32WindowParent::from_window(window) {
-        Ok(parent) => rfd::AsyncFileDialog::new()
-            .set_title(title)
-            .set_parent(&parent),
-        Err(_) => rfd::AsyncFileDialog::new()
-            .set_title(title)
-            .set_parent(window),
-    };
-    let fut = dialog.pick_file();
+    open_file_dialog_at(window, title, None)
+}
+
+/// Opens a native folder-picker dialog owned by a detached [`Win32WindowParent`],
+/// optionally starting at `initial_dir` (or its nearest existing ancestor).
+pub fn open_folder_dialog_with_parent_at(
+    parent: &Win32WindowParent,
+    title: &str,
+    initial_dir: Option<&Path>,
+) -> impl Future<Output = Option<PathBuf>> + 'static {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .set_parent(parent);
+    if let Some(dir) = resolve_initial_dialog_dir(initial_dir) {
+        dialog = dialog.set_directory(&dir);
+    }
+    let fut = dialog.pick_folder();
     async move { fut.await.map(|handle| handle.path().to_path_buf()) }
 }
 
@@ -213,10 +284,23 @@ pub fn open_folder_dialog_with_parent(
     parent: &Win32WindowParent,
     title: &str,
 ) -> impl Future<Output = Option<PathBuf>> + 'static {
-    let fut = rfd::AsyncFileDialog::new()
+    open_folder_dialog_with_parent_at(parent, title, None)
+}
+
+/// Opens a native file-picker dialog owned by a detached [`Win32WindowParent`],
+/// optionally starting at `initial_dir` (or its nearest existing ancestor).
+pub fn open_file_dialog_with_parent_at(
+    parent: &Win32WindowParent,
+    title: &str,
+    initial_dir: Option<&Path>,
+) -> impl Future<Output = Option<PathBuf>> + 'static {
+    let mut dialog = rfd::AsyncFileDialog::new()
         .set_title(title)
-        .set_parent(parent)
-        .pick_folder();
+        .set_parent(parent);
+    if let Some(dir) = resolve_initial_dialog_dir(initial_dir) {
+        dialog = dialog.set_directory(&dir);
+    }
+    let fut = dialog.pick_file();
     async move { fut.await.map(|handle| handle.path().to_path_buf()) }
 }
 
@@ -225,11 +309,7 @@ pub fn open_file_dialog_with_parent(
     parent: &Win32WindowParent,
     title: &str,
 ) -> impl Future<Output = Option<PathBuf>> + 'static {
-    let fut = rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .set_parent(parent)
-        .pick_file();
-    async move { fut.await.map(|handle| handle.path().to_path_buf()) }
+    open_file_dialog_with_parent_at(parent, title, None)
 }
 
 fn build_filtered_async_dialog(
@@ -237,8 +317,9 @@ fn build_filtered_async_dialog(
     title: &str,
     filter_name: &str,
     extensions: &[&str],
+    initial_dir: Option<&Path>,
 ) -> rfd::AsyncFileDialog {
-    let dialog = match Win32WindowParent::from_window(window) {
+    let mut dialog = match Win32WindowParent::from_window(window) {
         Ok(parent) => rfd::AsyncFileDialog::new()
             .set_title(title)
             .set_parent(&parent),
@@ -246,11 +327,30 @@ fn build_filtered_async_dialog(
             .set_title(title)
             .set_parent(window),
     };
+    if let Some(dir) = resolve_initial_dialog_dir(initial_dir) {
+        dialog = dialog.set_directory(&dir);
+    }
     if !extensions.is_empty() {
         dialog.add_filter(filter_name, extensions)
     } else {
         dialog
     }
+}
+
+/// Opens a native single-file picker dialog with extension filtering, owned by `window`,
+/// optionally starting at `initial_dir` (or its nearest existing ancestor).
+///
+/// The returned future is `'static` and does not borrow `window` across `.await`.
+pub fn open_file_dialog_with_filter_at(
+    window: &Window,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+    initial_dir: Option<&Path>,
+) -> impl Future<Output = Option<PathBuf>> + 'static {
+    let fut = build_filtered_async_dialog(window, title, filter_name, extensions, initial_dir)
+        .pick_file();
+    async move { fut.await.map(|handle| handle.path().to_path_buf()) }
 }
 
 /// Opens a native single-file picker dialog with extension filtering, owned by `window`.
@@ -262,20 +362,22 @@ pub fn open_file_dialog_with_filter(
     filter_name: &str,
     extensions: &[&str],
 ) -> impl Future<Output = Option<PathBuf>> + 'static {
-    let fut = build_filtered_async_dialog(window, title, filter_name, extensions).pick_file();
-    async move { fut.await.map(|handle| handle.path().to_path_buf()) }
+    open_file_dialog_with_filter_at(window, title, filter_name, extensions, None)
 }
 
-/// Opens a native multi-file picker dialog with extension filtering, owned by `window`.
+/// Opens a native multi-file picker dialog with extension filtering, owned by `window`,
+/// optionally starting at `initial_dir` (or its nearest existing ancestor).
 ///
 /// The returned future is `'static` and does not borrow `window` across `.await`.
-pub fn open_files_dialog_with_filter(
+pub fn open_files_dialog_with_filter_at(
     window: &Window,
     title: &str,
     filter_name: &str,
     extensions: &[&str],
+    initial_dir: Option<&Path>,
 ) -> impl Future<Output = Vec<PathBuf>> + 'static {
-    let fut = build_filtered_async_dialog(window, title, filter_name, extensions).pick_files();
+    let fut = build_filtered_async_dialog(window, title, filter_name, extensions, initial_dir)
+        .pick_files();
     async move {
         fut.await
             .map(|handles| {
@@ -288,6 +390,39 @@ pub fn open_files_dialog_with_filter(
     }
 }
 
+/// Opens a native multi-file picker dialog with extension filtering, owned by `window`.
+///
+/// The returned future is `'static` and does not borrow `window` across `.await`.
+pub fn open_files_dialog_with_filter(
+    window: &Window,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+) -> impl Future<Output = Vec<PathBuf>> + 'static {
+    open_files_dialog_with_filter_at(window, title, filter_name, extensions, None)
+}
+
+/// Opens a native save-file dialog with extension filtering, owned by `window`,
+/// optionally starting at `initial_dir` (or its nearest existing ancestor).
+///
+/// The returned future is `'static` and does not borrow `window` across `.await`.
+pub fn save_file_dialog_with_filter_at(
+    window: &Window,
+    title: &str,
+    default_name: &str,
+    filter_name: &str,
+    extensions: &[&str],
+    initial_dir: Option<&Path>,
+) -> impl Future<Output = Option<PathBuf>> + 'static {
+    let mut dialog =
+        build_filtered_async_dialog(window, title, filter_name, extensions, initial_dir);
+    if !default_name.is_empty() {
+        dialog = dialog.set_file_name(default_name);
+    }
+    let fut = dialog.save_file();
+    async move { fut.await.map(|handle| handle.path().to_path_buf()) }
+}
+
 /// Opens a native save-file dialog with extension filtering, owned by `window`.
 ///
 /// The returned future is `'static` and does not borrow `window` across `.await`.
@@ -298,12 +433,7 @@ pub fn save_file_dialog_with_filter(
     filter_name: &str,
     extensions: &[&str],
 ) -> impl Future<Output = Option<PathBuf>> + 'static {
-    let mut dialog = build_filtered_async_dialog(window, title, filter_name, extensions);
-    if !default_name.is_empty() {
-        dialog = dialog.set_file_name(default_name);
-    }
-    let fut = dialog.save_file();
-    async move { fut.await.map(|handle| handle.path().to_path_buf()) }
+    save_file_dialog_with_filter_at(window, title, default_name, filter_name, extensions, None)
 }
 
 /// Finds an open child/modal dialog `HWND` in the current process whose Win32 owner
@@ -1286,14 +1416,42 @@ mod tests {
             .set_parent(&parent);
         fn assert_dialog_fn_signatures() {
             let _ = open_folder_dialog;
+            let _ = open_folder_dialog_at;
             let _ = open_file_dialog;
+            let _ = open_file_dialog_at;
             let _ = open_folder_dialog_with_parent;
+            let _ = open_folder_dialog_with_parent_at;
             let _ = open_file_dialog_with_parent;
+            let _ = open_file_dialog_with_parent_at;
             let _ = open_file_dialog_with_filter;
+            let _ = open_file_dialog_with_filter_at;
             let _ = open_files_dialog_with_filter;
+            let _ = open_files_dialog_with_filter_at;
             let _ = save_file_dialog_with_filter;
+            let _ = save_file_dialog_with_filter_at;
         }
         assert_dialog_fn_signatures();
+
+        // Verify resolve_initial_dialog_dir normalizes forward slashes and falls back to parent.
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let nested = tmp_dir.path().join("child_dir");
+        std::fs::create_dir_all(&nested).unwrap();
+        let existing_file = nested.join("sample.png");
+        std::fs::write(&existing_file, b"png").unwrap();
+        let forward_path = PathBuf::from(nested.to_string_lossy().replace('\\', "/"));
+        let resolved = resolve_initial_dialog_dir(Some(&forward_path)).expect("existing dir");
+        assert!(resolved.is_dir());
+        #[cfg(target_os = "windows")]
+        assert!(
+            !resolved.to_string_lossy().contains('/'),
+            "Windows initial dialog dir must use backslashes: {resolved:?}"
+        );
+        let from_file = resolve_initial_dialog_dir(Some(&existing_file)).expect("file -> parent");
+        assert_eq!(from_file, resolved);
+        let missing_leaf = forward_path.join("not_created_yet/file.png");
+        let fallback = resolve_initial_dialog_dir(Some(&missing_leaf)).expect("fallback to parent");
+        assert_eq!(fallback, resolved);
+        assert_eq!(resolve_initial_dialog_dir(None), None);
 
         // Verify find_owned_dialog_hwnd detects a real owned Win32 child/dialog window.
         assert_eq!(find_owned_dialog_hwnd(owner_isize), None);

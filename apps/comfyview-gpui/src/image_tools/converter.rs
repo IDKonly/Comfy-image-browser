@@ -145,6 +145,7 @@ pub struct ConverterPanel {
     pub result: Option<ConvertResult>,
     pub queue_limit: usize,
     pub converted_limit: usize,
+    viewer_folder: Option<String>,
     quality_slider: Entity<SliderState>,
     _subs: Vec<Subscription>,
 }
@@ -192,6 +193,7 @@ impl ConverterPanel {
             result: None,
             queue_limit: LIST_RENDER_CAP,
             converted_limit: LIST_RENDER_CAP,
+            viewer_folder: None,
             quality_slider,
             _subs: vec![sub],
         }
@@ -209,13 +211,40 @@ impl ConverterPanel {
         cx.notify();
     }
 
+    pub fn set_viewer_folder(&mut self, folder: Option<String>) {
+        self.viewer_folder = folder;
+    }
+
+    pub fn dialog_initial_dir(&self) -> Option<std::path::PathBuf> {
+        self.files
+            .last()
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                self.viewer_folder
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+            .or_else(|| {
+                self.core
+                    .settings
+                    .get()
+                    .session
+                    .folder_path
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+    }
+
     fn add_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ext = self.direction.src_ext();
-        let fut = win32_shell::open_files_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::open_files_dialog_with_filter_at(
             window,
             "Select Images to Convert",
             "Images",
             &[ext],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
@@ -237,7 +266,12 @@ impl ConverterPanel {
     }
 
     fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_folder_dialog(window, "Select Folder to Convert");
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::open_folder_dialog_at(
+            window,
+            "Select Folder to Convert",
+            initial_dir.as_deref(),
+        );
         let db = Arc::clone(&self.core.db);
         let recursive = self.recursive;
         let direction = self.direction;

@@ -468,6 +468,118 @@ pub fn vocab_hash_of(cast: &str, tags: &[String], vocab_set: &HashSet<String>) -
     sha1_parts(&[cast, &joined])
 }
 
+#[derive(Deserialize)]
+struct CorpusVocabOnly {
+    #[serde(default)]
+    vocab: Vec<String>,
+}
+
+/// Load only the `vocab` set from `<data_dir>/lm_lora_suite/corpus.json` if present.
+pub fn load_suite_vocab_set(data_dir: &Path) -> Option<HashSet<String>> {
+    let corpus_path = suite_dir(data_dir).join("corpus.json");
+    let raw = fs::read_to_string(&corpus_path).ok()?;
+    let parsed: CorpusVocabOnly = serde_json::from_str(&raw).ok()?;
+    if parsed.vocab.is_empty() {
+        None
+    } else {
+        Some(parsed.vocab.into_iter().collect())
+    }
+}
+
+/// Record post-processed or re-rolled prompts into `v3.sqlite`'s `generated_prompt` ledger
+/// so `Self-Improve (Retrain)` matches rendered PNG `vocab_hash` values seamlessly.
+///
+/// Returns `Ok(0)` gracefully when `corpus.json` is absent (e.g., isolated mock tests).
+pub fn record_postprocessed_prompts(
+    data_dir: &Path,
+    prompts: &[String],
+    metas: &[Value],
+) -> Result<usize, EngineError> {
+    if prompts.is_empty() {
+        return Ok(0);
+    }
+    let Some(vocab_set) = load_suite_vocab_set(data_dir) else {
+        return Ok(0);
+    };
+
+    let db_path = v3_db_path(data_dir);
+    let con = open_v3_db(&db_path)?;
+    let now = system_time_secs(SystemTime::now());
+    let tx = con
+        .unchecked_transaction()
+        .map_err(|e| EngineError::Db(e.to_string()))?;
+
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT OR IGNORE INTO generated_prompt \
+                 (id, vocab_hash, text, \"cast\", arm, w_ts, w_keep, w_fail, novel_bonus, character_lock, made) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )
+            .map_err(|e| EngineError::Db(e.to_string()))?;
+
+        for (idx, prompt) in prompts.iter().enumerate() {
+            let cleaned = clean_raw_prompt(prompt);
+            let meta = metas.get(idx);
+            let cast = meta
+                .and_then(|m| m.get("cast"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if cleaned.iter().any(|t| t == "1boy") {
+                        "pair"
+                    } else {
+                        "solo"
+                    }
+                });
+            let vh = vocab_hash_of(cast, &cleaned, &vocab_set);
+            let arm = meta
+                .and_then(|m| m.get("arm"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("exploit");
+            let w_ts = meta.and_then(|m| m.get("w_ts")).and_then(|v| v.as_f64());
+            let w_keep = meta.and_then(|m| m.get("w_keep")).and_then(|v| v.as_f64());
+            let w_fail = meta.and_then(|m| m.get("w_fail")).and_then(|v| v.as_f64());
+            let novel_bonus = meta
+                .and_then(|m| m.get("novel_bonus"))
+                .and_then(|v| v.as_f64());
+            let character_lock = meta
+                .and_then(|m| m.get("character_lock"))
+                .and_then(|v| v.as_str());
+
+            let canon_tags: Vec<&str> = prompt
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            let pid = sha1_parts(&[&canon_tags.join(", ")]);
+            let made = now + (idx as f64) * 1e-4;
+            let made_str = format!("{made:.6}");
+            let idx_str = idx.to_string();
+            let row_id = sha1_parts(&[&pid, arm, &made_str, &idx_str]);
+
+            stmt.execute(params![
+                row_id,
+                vh,
+                prompt,
+                cast,
+                arm,
+                w_ts,
+                w_keep,
+                w_fail,
+                novel_bonus,
+                character_lock,
+                made
+            ])
+            .map_err(|e| EngineError::Db(e.to_string()))?;
+        }
+    }
+
+    tx.commit().map_err(|e| EngineError::Db(e.to_string()))?;
+    Ok(prompts.len())
+}
+
 /// Open `v3.sqlite` in WAL mode and ensure all tables exist.
 pub fn open_v3_db(path: &Path) -> Result<Connection, EngineError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1463,5 +1575,54 @@ mod tests {
         assert!(rollback_snapshot(&data_dir, &kb_dir, "prev_1.").is_err());
         assert!(rollback_snapshot(&data_dir, &kb_dir, "prev_1 ").is_err());
         assert!(rollback_snapshot(&data_dir, &kb_dir, " prev_1").is_err());
+    }
+
+    #[test]
+    fn record_postprocessed_prompts_syncs_vocab_hash_for_weighted_camera_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("v3_data");
+        let suite = suite_dir(&data_dir);
+        fs::create_dir_all(&suite).unwrap();
+
+        // Missing corpus.json returns Ok(0) gracefully.
+        let prompt = "1girl, solo, close-up, (from above:1.5), (from side:0.75), smile, film grain";
+        assert_eq!(
+            record_postprocessed_prompts(&data_dir, &[prompt.to_string()], &[]).unwrap(),
+            0
+        );
+
+        fs::write(
+            suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","close-up","from above","from side","smile","film grain"]}"#,
+        )
+        .unwrap();
+
+        let meta = vec![json!({
+            "arm": "explore_novel",
+            "w_ts": 0.4,
+            "w_keep": 0.6,
+            "w_fail": 0.6,
+            "novel_bonus": 2.4,
+            "character_lock": "hatsune miku"
+        })];
+        let written =
+            record_postprocessed_prompts(&data_dir, &[prompt.to_string()], &meta).unwrap();
+        assert_eq!(written, 1);
+
+        let vocab_set = load_suite_vocab_set(&data_dir).unwrap();
+        let expected_vh = vocab_hash_of("solo", &clean_raw_prompt(prompt), &vocab_set);
+
+        let con = open_v3_db(&v3_db_path(&data_dir)).unwrap();
+        let (vh, arm, cast, char_lock): (String, String, String, Option<String>) = con
+            .query_row(
+                "SELECT vocab_hash, arm, \"cast\", character_lock FROM generated_prompt",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(vh, expected_vh);
+        assert_eq!(arm, "explore_novel");
+        assert_eq!(cast, "solo");
+        assert_eq!(char_lock.as_deref(), Some("hatsune miku"));
     }
 }

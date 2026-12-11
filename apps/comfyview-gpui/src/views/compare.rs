@@ -2,6 +2,7 @@
 //! `Follow` + `Auto-pair` + `Pair with folder…` pairing sub-bar, and `CompareDiffPanel`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -611,7 +612,13 @@ impl CompareViewController {
             );
             return;
         }
-        let picker = win32_shell::open_folder_dialog(window, "Pair with folder");
+        let init_dir = self
+            .images
+            .first()
+            .and_then(|i| Path::new(&i.path).parent())
+            .map(Path::to_path_buf);
+        let picker =
+            win32_shell::open_folder_dialog_at(window, "Pair with folder", init_dir.as_deref());
         let threshold = self.compare_state.read(cx).threshold;
         cx.spawn(async move |weak_self, cx| {
             let Some(picked) = picker.await else {

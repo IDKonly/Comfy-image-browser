@@ -953,8 +953,33 @@ impl RecombinerController {
             || !self.cfg.source_folder.trim().is_empty()
     }
 
+    pub fn dialog_initial_dir(&self) -> Option<std::path::PathBuf> {
+        (!self.cfg.source_folder.trim().is_empty())
+            .then(|| std::path::PathBuf::from(&self.cfg.source_folder))
+            .or_else(|| {
+                self.viewer_folder
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+            .or_else(|| {
+                self.core
+                    .settings
+                    .get()
+                    .session
+                    .folder_path
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+    }
+
     fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_folder_dialog(window, "Select Recombiner Corpus Folder");
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::open_folder_dialog_at(
+            window,
+            "Select Recombiner Corpus Folder",
+            initial_dir.as_deref(),
+        );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let Some(path) = fut.await else {
@@ -1232,12 +1257,14 @@ impl RecombinerController {
         cx: &mut Context<Self>,
     ) {
         let label = toast_label.to_string();
-        let fut = win32_shell::save_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::save_file_dialog_with_filter_at(
             window,
             "Save Text File",
             default_name,
             "Text",
             &["txt"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {

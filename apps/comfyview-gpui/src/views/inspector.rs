@@ -10,8 +10,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, rgb, rgba, App, Context, Entity, Focusable as _, ParentElement, SharedString, Styled,
-    Window,
+    div, px, rgb, rgba, App, ClickEvent, Context, Entity, Focusable as _, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Styled, Window,
 };
 
 use comfy_core::db::DbState;
@@ -22,8 +22,8 @@ use crate::selectable_text::{SelectableTextElement, SelectableTextState};
 use crate::theme::{
     selectable_text_style_dark, ACCENT_AMBER_TEXT, ACCENT_BLUE, ACCENT_BLUE_TEXT,
     ACCENT_EMERALD_TEXT, ACCENT_GREEN, ACCENT_GREEN_TEXT, ACCENT_RED_TEXT, BORDER_DEFAULT,
-    BORDER_SUBTLE, SOLID_BASE, SOLID_PANEL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TINT_INFO,
-    TINT_SUCCESS, TINT_WARN,
+    BORDER_SUBTLE, SOLID_BASE, SOLID_ELEMENT, SOLID_PANEL, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, TINT_DANGER, TINT_INFO, TINT_SUCCESS, TINT_WARN,
 };
 use crate::views::{ActionSink, ImageItemDto, ImageMetadataDto, ShellViewAction, ViewMode};
 
@@ -268,6 +268,9 @@ pub struct InspectorPanel {
     pub similarity_tags: Vec<String>,
     pub search_library_folders: bool,
     pub authorized_folders: Vec<String>,
+    pub collapsed: bool,
+    pub prompt_chips_mode: bool,
+    pub active_search_query: String,
     last_synced_key: String,
     raw_expanded: bool,
     db: Option<Arc<DbState>>,
@@ -290,6 +293,9 @@ impl InspectorPanel {
             similarity_tags: Vec::new(),
             search_library_folders: false,
             authorized_folders: Vec::new(),
+            collapsed: false,
+            prompt_chips_mode: false,
+            active_search_query: String::new(),
             last_synced_key: String::new(),
             raw_expanded: false,
             db: None,
@@ -359,6 +365,13 @@ impl InspectorPanel {
         cx.notify();
     }
 
+    pub fn set_active_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.active_search_query != query {
+            self.active_search_query = query;
+            cx.notify();
+        }
+    }
+
     fn trigger_danbooru_search(
         &self,
         image: Option<&ImageItemDto>,
@@ -401,8 +414,8 @@ impl InspectorPanel {
         );
     }
 
-    /// Render the Inspector only if `view_mode` shows it (`Single` | `Batch`); returns `None` in
-    /// `Triage` and `Compare`.
+    /// Render the Inspector only if `view_mode` shows it (`Single` | `Batch`) and it is not
+    /// collapsed; returns `None` in `Triage`, `Compare`, or when collapsed via `Ctrl+I`.
     pub fn render_if_visible(
         &mut self,
         view_mode: ViewMode,
@@ -411,7 +424,7 @@ impl InspectorPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::Div> {
-        if !is_inspector_visible(view_mode) {
+        if !is_inspector_visible(view_mode) || self.collapsed {
             return None;
         }
         Some(self.render_panel(image, meta, cx))
@@ -435,6 +448,91 @@ impl InspectorPanel {
         let meta_for_danbooru = meta_owned.clone();
         let img_for_sim = img_owned.clone();
 
+        let on_collapse = self.on_action.clone();
+        let mut header_actions = div().flex().items_center().gap_1();
+        if let Some(m) = meta_owned.clone() {
+            let raw_copy = m.raw.clone();
+            let on_copy_raw = self.on_action.clone();
+            let img_d = img_for_danbooru.clone();
+            let meta_d = meta_for_danbooru.clone();
+            let img_s = img_for_sim.clone();
+            let sim_active = self.similarity_active;
+            let sim_n = self.similarity_num_tags;
+
+            header_actions = header_actions
+                .child(
+                    Button::new("inspector-danbooru")
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .tooltip("Search in Danbooru")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.trigger_danbooru_search(
+                                img_d.as_ref(),
+                                meta_d.as_ref(),
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    Button::new("inspector-similarity-toggle")
+                        .xsmall()
+                        .with_variant(if sim_active {
+                            gpui_kit::component::button::ButtonVariant::Primary
+                        } else {
+                            gpui_kit::component::button::ButtonVariant::Ghost
+                        })
+                        .icon(Icon::new(IconName::Search))
+                        .tooltip(if sim_active {
+                            "Clear Similarity Search"
+                        } else {
+                            "Find Similar Images"
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if sim_active {
+                                this.set_similarity_state(false, sim_n, Vec::new(), cx);
+                                (this.on_action)(ShellViewAction::ClearSearchFilters, window, cx);
+                            } else if let Some(ref im) = img_s {
+                                (this.on_action)(
+                                    ShellViewAction::SimilaritySearch {
+                                        path: im.path.clone(),
+                                        num_tags: sim_n,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("inspector-copy-raw-hdr")
+                        .xsmall()
+                        .ghost()
+                        .label("Raw")
+                        .tooltip("Copy raw metadata")
+                        .on_click(move |_, window, cx| {
+                            on_copy_raw(ShellViewAction::CopyText(raw_copy.clone()), window, cx);
+                        }),
+                );
+        }
+
+        header_actions = header_actions.child(
+            div()
+                .id("inspector-collapse-wrap")
+                .debug_selector(|| "inspector-collapse-btn".to_string())
+                .child(
+                    Button::new("inspector-collapse-btn")
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(IconName::ChevronRight))
+                        .tooltip("Hide Inspector (Ctrl+I)")
+                        .on_click(move |_, window, cx| {
+                            on_collapse(ShellViewAction::ToggleInspector, window, cx);
+                        }),
+                ),
+        );
+
         let header = div()
             .w_full()
             .px_4()
@@ -451,85 +549,7 @@ impl InspectorPanel {
                     .text_color(rgb(TEXT_PRIMARY))
                     .child("INSPECTOR"),
             )
-            .when_some(meta_owned.clone(), |el, m| {
-                let raw_copy = m.raw.clone();
-                let on_copy_raw = self.on_action.clone();
-                let img_d = img_for_danbooru.clone();
-                let meta_d = meta_for_danbooru.clone();
-                let img_s = img_for_sim.clone();
-                let sim_active = self.similarity_active;
-                let sim_n = self.similarity_num_tags;
-
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Button::new("inspector-danbooru")
-                                .xsmall()
-                                .ghost()
-                                .icon(Icon::new(IconName::ExternalLink))
-                                .tooltip("Search in Danbooru")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.trigger_danbooru_search(
-                                        img_d.as_ref(),
-                                        meta_d.as_ref(),
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new("inspector-similarity-toggle")
-                                .xsmall()
-                                .with_variant(if sim_active {
-                                    gpui_kit::component::button::ButtonVariant::Primary
-                                } else {
-                                    gpui_kit::component::button::ButtonVariant::Ghost
-                                })
-                                .icon(Icon::new(IconName::Search))
-                                .tooltip(if sim_active {
-                                    "Clear Similarity Search"
-                                } else {
-                                    "Find Similar Images"
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if sim_active {
-                                        this.set_similarity_state(false, sim_n, Vec::new(), cx);
-                                        (this.on_action)(
-                                            ShellViewAction::ClearSearchFilters,
-                                            window,
-                                            cx,
-                                        );
-                                    } else if let Some(ref im) = img_s {
-                                        (this.on_action)(
-                                            ShellViewAction::SimilaritySearch {
-                                                path: im.path.clone(),
-                                                num_tags: sim_n,
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("inspector-copy-raw-hdr")
-                                .xsmall()
-                                .ghost()
-                                .label("Raw")
-                                .tooltip("Copy raw metadata")
-                                .on_click(move |_, window, cx| {
-                                    on_copy_raw(
-                                        ShellViewAction::CopyText(raw_copy.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        ),
-                )
-            });
+            .child(header_actions);
 
         let mut body = div()
             .id("inspector-scroll-body")
@@ -542,10 +562,90 @@ impl InspectorPanel {
             .gap_4();
 
         if let Some(m) = meta_owned.as_ref() {
-            // 1. Prompt (SelectableText + Copy)
+            // 1. Prompt (SelectableText or clickable Tag Chips + Copy)
             if m.prompt.as_deref().is_some_and(|p| !p.is_empty()) {
                 let prompt_copy = m.prompt.clone().unwrap_or_default();
                 let on_copy_prompt = self.on_action.clone();
+                let chips_mode = self.prompt_chips_mode;
+                let prompt_tags = if chips_mode {
+                    split_prompt_tags(&prompt_copy)
+                } else {
+                    Vec::new()
+                };
+                let prompt_body = if chips_mode && !prompt_tags.is_empty() {
+                    let mut chips_wrap = div()
+                        .id("inspector-prompt-chips")
+                        .flex()
+                        .flex_wrap()
+                        .gap_1();
+                    for (ix, tag) in prompt_tags.into_iter().enumerate() {
+                        let polarity = crate::views::filter_panel::query_tag_polarity(
+                            &self.active_search_query,
+                            &tag,
+                        );
+                        let label = match polarity {
+                            Some(true) => format!("−{tag}"),
+                            _ => tag.clone(),
+                        };
+                        let tag_click = tag.clone();
+                        let tag_copy = tag.clone();
+                        let on_chip_click = self.on_action.clone();
+                        let on_chip_copy = self.on_action.clone();
+                        let chip = match polarity {
+                            Some(false) => div()
+                                .bg(rgb(TINT_INFO))
+                                .border_color(rgb(ACCENT_BLUE))
+                                .text_color(rgb(ACCENT_BLUE_TEXT)),
+                            Some(true) => div()
+                                .bg(rgb(TINT_DANGER))
+                                .border_color(rgba(BORDER_DEFAULT))
+                                .text_color(rgb(ACCENT_RED_TEXT)),
+                            None => div()
+                                .bg(rgb(SOLID_PANEL))
+                                .border_color(rgba(BORDER_SUBTLE))
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .hover(|s| s.bg(rgb(SOLID_ELEMENT)).text_color(rgb(TEXT_PRIMARY))),
+                        };
+                        chips_wrap = chips_wrap.child(
+                            chip.id(("inspector-prompt-chip", ix))
+                                .debug_selector(move || format!("inspector-prompt-chip-{ix}"))
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .border_1()
+                                .cursor_pointer()
+                                .text_xs()
+                                .on_click(move |ev: &ClickEvent, window, cx| {
+                                    let exclude = ev.modifiers().alt || ev.modifiers().shift;
+                                    on_chip_click(
+                                        ShellViewAction::ToggleSearchTag {
+                                            tag: tag_click.clone(),
+                                            exclude,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    move |_: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        on_chip_copy(
+                                            ShellViewAction::CopyText(tag_copy.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )
+                                .child(SharedString::from(label)),
+                        );
+                    }
+                    chips_wrap.into_any_element()
+                } else {
+                    SelectableTextElement::new(self.positive_text.clone())
+                        .w_full()
+                        .into_any_element()
+                };
                 body = body.child(
                     div()
                         .flex()
@@ -564,18 +664,51 @@ impl InspectorPanel {
                                         .child("PROMPT"),
                                 )
                                 .child(
-                                    Button::new("inspector-copy-prompt")
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(Icon::new(IconName::Copy))
-                                        .label("Copy")
-                                        .on_click(move |_, window, cx| {
-                                            on_copy_prompt(
-                                                ShellViewAction::CopyText(prompt_copy.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .id("inspector-prompt-chips-toggle-wrap")
+                                                .debug_selector(|| {
+                                                    "inspector-prompt-chips-toggle".to_string()
+                                                })
+                                                .child(
+                                                    Button::new("inspector-prompt-chips-toggle")
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .when(chips_mode, |b| {
+                                                            b.bg(rgb(TINT_INFO))
+                                                                .border_1()
+                                                                .border_color(rgb(ACCENT_BLUE))
+                                                                .text_color(rgb(TEXT_PRIMARY))
+                                                        })
+                                                        .label("Chips")
+                                                        .tooltip("Toggle clickable tag chips (Click: filter, Alt/Shift+Click: exclude, Right-click: copy)")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.prompt_chips_mode =
+                                                                !this.prompt_chips_mode;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("inspector-copy-prompt")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(Icon::new(IconName::Copy))
+                                                .label("Copy")
+                                                .on_click(move |_, window, cx| {
+                                                    on_copy_prompt(
+                                                        ShellViewAction::CopyText(
+                                                            prompt_copy.clone(),
+                                                        ),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                        ),
                                 ),
                         )
                         .child(
@@ -585,9 +718,7 @@ impl InspectorPanel {
                                 .bg(rgb(SOLID_BASE))
                                 .border_1()
                                 .border_color(rgba(BORDER_SUBTLE))
-                                .child(
-                                    SelectableTextElement::new(self.positive_text.clone()).w_full(),
-                                ),
+                                .child(prompt_body),
                         ),
                 );
             }

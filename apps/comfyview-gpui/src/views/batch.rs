@@ -89,19 +89,9 @@ pub fn batch_range_for_index(
 /// Resolve file-action target paths for `Batch` actions (`Keep` / `Trash` / `Move to NAS`):
 /// `checked_indices` -> `batch_range` -> `[current_index]`.
 pub fn resolve_batch_targets(lib: &LibraryViewModel) -> Vec<String> {
-    let mut view_lib = lib.clone();
-    view_lib.view_mode = ViewMode::Batch;
-    if view_lib.batch_range.is_none() {
-        view_lib.batch_range = batch_range_for_index(
-            &view_lib.batch_map,
-            view_lib.current_index,
-            view_lib.images.len(),
-        );
-    }
-    view_lib
-        .resolve_action_targets()
+    lib.resolve_action_target_indices_for_mode(ViewMode::Batch)
         .into_iter()
-        .filter_map(|ix| view_lib.images.get(ix).map(|it| it.path.clone()))
+        .filter_map(|ix| lib.images.get(ix).map(|it| it.path.clone()))
         .collect()
 }
 
@@ -127,8 +117,8 @@ pub fn render_batch_stage(
         .batch_range
         .or_else(|| batch_range_for_index(&lib.batch_map, lib.current_index, lib.images.len()));
 
-    let target_paths = resolve_batch_targets(lib);
-    let has_targets = !target_paths.is_empty();
+    let target_count = lib.action_target_count_for_mode(ViewMode::Batch);
+    let has_targets = target_count > 0;
 
     let batch_indices: Vec<usize> = match active_range {
         Some((lo, hi)) if !lib.images.is_empty() => {
@@ -159,8 +149,6 @@ pub fn render_batch_stage(
     let on_keep = on_action.clone();
     let on_trash = on_action.clone();
     let on_nas = on_action.clone();
-    let keep_paths = target_paths.clone();
-    let trash_paths = target_paths.clone();
 
     let top_bar = div()
         .w_full()
@@ -211,12 +199,16 @@ pub fn render_batch_stage(
                         .xsmall()
                         .ghost()
                         .icon(Icon::new(IconName::Check))
-                        .label(format!("Keep ({})", target_paths.len()))
+                        .label(format!("Keep ({target_count})"))
                         .disabled(!has_targets)
                         .bg(rgb(TINT_SUCCESS))
                         .text_color(rgb(ACCENT_GREEN_TEXT))
                         .on_click(move |_, window, cx| {
-                            on_keep(ShellViewAction::KeepTargets(keep_paths.clone()), window, cx);
+                            on_keep(
+                                ShellViewAction::KeepActiveTargets(Some(ViewMode::Batch)),
+                                window,
+                                cx,
+                            );
                         }),
                 )
                 .child(
@@ -225,16 +217,16 @@ pub fn render_batch_stage(
                         .ghost()
                         .icon(Icon::new(IconName::Delete))
                         .label(if is_trash_folder {
-                            format!("Delete ({})", target_paths.len())
+                            format!("Delete ({target_count})")
                         } else {
-                            format!("Trash ({})", target_paths.len())
+                            format!("Trash ({target_count})")
                         })
                         .disabled(!has_targets)
                         .bg(rgb(TINT_DANGER))
                         .text_color(rgb(ACCENT_RED_TEXT))
                         .on_click(move |_, window, cx| {
                             on_trash(
-                                ShellViewAction::TrashTargets(trash_paths.clone()),
+                                ShellViewAction::TrashActiveTargets(Some(ViewMode::Batch)),
                                 window,
                                 cx,
                             );
@@ -315,7 +307,7 @@ pub fn render_batch_stage(
                     .items
                     .get(idx)
                     .cloned()
-                    .unwrap_or_else(|| item.to_masonry_item(idx as u64 + 1, 0x3b82f6));
+                    .unwrap_or_else(|| item.to_stable_masonry_item(0x3b82f6));
                 let key = m_item.texture_key(target_size);
                 let cached = ms.texture_cache.get(&key);
                 (cached, m_item, key)

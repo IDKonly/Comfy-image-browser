@@ -46,6 +46,21 @@ pub const DEFAULT_MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
 /// Default target thumbnail edge length in pixels.
 pub const DEFAULT_TARGET_SIZE: u32 = 256;
 
+/// Deterministic non-zero 64-bit FNV-1a ID from normalized lowercase image path.
+pub fn stable_image_id(path: &str) -> u64 {
+    let norm = comfy_core::paths::normalize_path(path).to_lowercase();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in norm.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
 /// Metadata for a single tile in the virtualized masonry grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasonryItem {
@@ -53,11 +68,14 @@ pub struct MasonryItem {
     pub path: String,
     pub name: String,
     pub mtime: u64,
+    pub size: u64,
     pub width: u32,
     pub height: u32,
     pub batch_key: u64,
     pub checked: bool,
     pub error: bool,
+    pub error_reason: Option<String>,
+    pub retry_count: u8,
     pub color_hint: u32,
 }
 
@@ -75,11 +93,14 @@ impl MasonryItem {
             path: path.into(),
             name: name.into(),
             mtime,
+            size: 0,
             width,
             height,
             batch_key: 0,
             checked: false,
             error: false,
+            error_reason: None,
+            retry_count: 0,
             color_hint: 0x3b82f6,
         }
     }
@@ -90,11 +111,14 @@ impl MasonryItem {
             path: format!("poc/{id}.png"),
             name: format!("{id}.png"),
             mtime,
+            size: 0,
             width,
             height,
             batch_key: 0,
             checked: false,
             error: false,
+            error_reason: None,
+            retry_count: 0,
             color_hint,
         }
     }
@@ -120,6 +144,7 @@ impl MasonryItem {
         TextureKey {
             id: self.id,
             mtime: self.mtime,
+            size: self.size,
             target_size,
         }
     }
@@ -448,11 +473,12 @@ pub fn compute_nearest_edge_reveal(
     }
 }
 
-/// Cache key identifying a decoded thumbnail texture by `(id, mtime, target_size)`.
+/// Cache key identifying a decoded thumbnail texture by `(id, mtime, size, target_size)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureKey {
     pub id: u64,
     pub mtime: u64,
+    pub size: u64,
     pub target_size: u32,
 }
 
@@ -978,6 +1004,7 @@ pub struct MasonryState {
     pub compare_labels: HashMap<usize, SharedString>,
     pub is_triage_mode: bool,
     pub show_hover_actions: bool,
+    pub workspace_focused: bool,
     pub hovered_index: Option<usize>,
     pub hovered_action: Option<TileQuickAction>,
     pub texture_cache: TextureLruCache,
@@ -1026,6 +1053,7 @@ impl MasonryState {
             compare_labels: HashMap::new(),
             is_triage_mode: false,
             show_hover_actions: true,
+            workspace_focused: true,
             hovered_index: None,
             hovered_action: None,
             texture_cache: TextureLruCache::new(max_cache_entries, max_cache_bytes),
@@ -1056,6 +1084,11 @@ impl MasonryState {
         if let Some(epoch) = new_folder_epoch {
             self.folder_epoch = epoch;
         }
+    }
+
+    #[inline]
+    pub fn items_version(&self) -> u64 {
+        self.items_version
     }
 
     pub fn set_cols(&mut self, cols: usize) {
@@ -1122,9 +1155,36 @@ impl MasonryState {
         }
     }
 
+    pub fn set_item_error_detail(&mut self, index: usize, error: bool, reason: Option<String>) {
+        if let Some(item) = self.items.get_mut(index) {
+            item.error = error;
+            item.error_reason = if error { reason } else { None };
+        }
+    }
+
     pub fn set_item_error(&mut self, index: usize, error: bool) {
         if let Some(item) = self.items.get_mut(index) {
             item.error = error;
+            if !error {
+                item.error_reason = None;
+            }
+        }
+    }
+
+    pub fn increment_item_retry(&mut self, index: usize) -> u8 {
+        if let Some(item) = self.items.get_mut(index) {
+            item.retry_count = item.retry_count.saturating_add(1);
+            item.retry_count
+        } else {
+            u8::MAX
+        }
+    }
+
+    pub fn reset_item_retry(&mut self, index: usize) {
+        if let Some(item) = self.items.get_mut(index) {
+            item.retry_count = 0;
+            item.error = false;
+            item.error_reason = None;
         }
     }
 
@@ -1429,6 +1489,7 @@ pub fn verify_stub() -> PocItemStatus {
             TextureKey {
                 id: i + 1,
                 mtime: 1,
+                size: 0,
                 target_size: 256,
             },
             img,
@@ -1573,6 +1634,7 @@ mod tests {
         let k = |id: u64| TextureKey {
             id,
             mtime: 100,
+            size: 0,
             target_size: 256,
         };
         // 10x10 RGBA = 400 bytes each. Max 3 entries, max 1000 bytes => byte cap allows at most 2 entries (800 <= 1000).
@@ -2089,11 +2151,13 @@ mod tests {
         let k1 = TextureKey {
             id: 1,
             mtime: 10,
+            size: 0,
             target_size: 256,
         };
         let k2 = TextureKey {
             id: 2,
             mtime: 20,
+            size: 0,
             target_size: 256,
         };
         let (flag1, tok1) = coord.register_paired(k1).expect("register k1");
@@ -2167,6 +2231,67 @@ mod tests {
         assert!(
             top_after_dims > 200.0,
             "manual scroll must not snap back to current_index=0 (got {top_after_dims})"
+        );
+    }
+
+    #[test]
+    fn test_stable_image_id_prevents_same_second_batch_texture_collision_and_tracks_anchor() {
+        // 4 images saved in the same second with identical file sizes (ComfyUI batch scenario).
+        let paths = [
+            "E:/out/batch_0001.png",
+            "E:/out/batch_0002.png",
+            "E:/out/batch_0003.png",
+            "E:/out/batch_0004.png",
+        ];
+        let make_item = |p: &str| {
+            let mut it = MasonryItem::new(stable_image_id(p), p, p, 1_700_000_000, 832, 1216);
+            it.size = 512_000;
+            it
+        };
+        let items_before: Vec<MasonryItem> = paths.iter().map(|p| make_item(p)).collect();
+        let mut cache = TextureLruCache::new(16, 4 * 1024 * 1024);
+        let imgs: Vec<Arc<RenderImage>> = (0..4u8)
+            .map(|i| generate_solid_render_image(8, 8, [i * 50, 20, 30, 255]))
+            .collect();
+        for (it, img) in items_before.iter().zip(imgs.iter()) {
+            cache.insert(it.texture_key(256), img.clone(), None);
+        }
+
+        // Delete item 0 -> remaining items shift indices 1..3 down to 0..2.
+        let items_after: Vec<MasonryItem> = paths[1..].iter().map(|p| make_item(p)).collect();
+        for (new_idx, it) in items_after.iter().enumerate() {
+            let hit = cache
+                .get(&it.texture_key(256))
+                .expect("surviving item must hit its own cached texture");
+            assert_eq!(
+                hit.id,
+                imgs[new_idx + 1].id,
+                "item {} must not collide with deleted item 0's texture",
+                it.path
+            );
+        }
+
+        // Case-insensitive and separator-normalized stability
+        assert_eq!(
+            stable_image_id(r"e:\OUT\batch_0002.png"),
+            stable_image_id("E:/out/batch_0002.png")
+        );
+
+        // ScrollAnchorManager tracks surviving anchor item by stable ID after deleting an earlier tile
+        let layout_a = MasonryLayout::compute_for_items(&items_before, 400.0, 1, GAP);
+        let ids_a: Vec<u64> = items_before.iter().map(|i| i.id).collect();
+        let mut mgr = ScrollAnchorManager::new(1);
+        let anchor_scroll = layout_a.y[2] + 10.0;
+        let _ = mgr.reconcile_scroll(1, &layout_a, &ids_a, anchor_scroll, 300.0, None);
+
+        let layout_b = MasonryLayout::compute_for_items(&items_after, 400.0, 1, GAP);
+        let ids_b: Vec<u64> = items_after.iter().map(|i| i.id).collect();
+        let reconciled = mgr.reconcile_scroll(1, &layout_b, &ids_b, anchor_scroll, 300.0, None);
+        // Old index 2 (batch_0003) moved to index 1 in layout_b; scroll must follow layout_b.y[1] + 10.0
+        let expected = (layout_b.y[1] + 10.0).clamp(0.0, (layout_b.total_height - 300.0).max(0.0));
+        assert!(
+            (reconciled - expected).abs() < 1e-2,
+            "expected anchor to track batch_0003 at {expected}, got {reconciled}"
         );
     }
 }

@@ -33,8 +33,12 @@ use gpui_kit::{
 use prompt_engine::comfy_http::{ComfySendResult, ComfyStatus};
 use prompt_engine::composer::{
     resolve_effective_bans, AiComposerService, ComfySendRequest, ComposerConfig,
-    ComposerMonitorSnapshot, ProduceRequest, ProduceResponse, RollbackResult,
-    SortedFolderMarkResult,
+    ComposerMonitorSnapshot, PostProcessedProduceResponse, ProduceRequest, ProduceResponse,
+    RollbackResult, SortedFolderMarkResult,
+};
+use prompt_engine::normalize_tag;
+use prompt_engine::post_process::{
+    post_process_prompts, ComposerPostProcessOptions, CAMERA_SHOT_CATALOG, DEFAULT_CAMERA_SHOTS,
 };
 use prompt_engine::v3_monitor::{SupervisorLockStatus, TrainingState};
 use prompt_engine::v3_store::RetrainStatus;
@@ -613,6 +617,34 @@ enum SizePresetAddState {
     ConfirmRotated { width: u32, height: u32 },
 }
 
+fn normalize_camera_shots(shots: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in shots {
+        let norm = normalize_tag(raw);
+        if let Some((canon, _)) = CAMERA_SHOT_CATALOG.iter().find(|(tag, _)| *tag == norm) {
+            if !out.iter().any(|existing: &String| existing == canon) {
+                out.push((*canon).to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Convert persisted [`AiComposerSettings`] into pure-Rust [`ComposerPostProcessOptions`].
+pub fn settings_to_post_process_options(cfg: &AiComposerSettings) -> ComposerPostProcessOptions {
+    ComposerPostProcessOptions {
+        post_fx_enabled: cfg.post_fx_enabled,
+        post_fx_prob: cfg.post_fx_prob.clamp(0.0, 1.0),
+        post_fx_optical: cfg.post_fx_optical,
+        post_fx_lighting: cfg.post_fx_lighting,
+        post_fx_color: cfg.post_fx_color,
+        camera_enabled: cfg.camera_enabled,
+        camera_shots: normalize_camera_shots(&cfg.camera_shots),
+        camera_direction_prob: cfg.camera_direction_prob.clamp(0.0, 1.0),
+        camera_extreme_enabled: cfg.camera_extreme_enabled,
+    }
+}
+
 fn retrain_device_options() -> Vec<StringSelectOption> {
     vec![
         StringSelectOption {
@@ -642,12 +674,15 @@ pub struct AiComposerController {
 
     cfg: AiComposerSettings,
     workshop_filter: WorkshopFilter,
+    viewer_folder: Option<String>,
 
     // Produce / ComfyUI state
     running: bool,
     produce_pct: f64,
     produce_stage: String,
     active_device: Option<String>,
+    base_lines: Vec<String>,
+    last_meta: Vec<serde_json::Value>,
     lines: Vec<String>,
     error: Option<String>,
 
@@ -696,11 +731,14 @@ pub struct AiComposerController {
     size_width_input: Entity<InputState>,
     size_height_input: Entity<InputState>,
     random_pick_counter: u64,
+    reroll_counter: u64,
 
     // GPUI child states (created ONCE in `new`)
     count_slider: Entity<SliderState>,
     pair_share_slider: Entity<SliderState>,
     explore_slider: Entity<SliderState>,
+    post_fx_prob_slider: Entity<SliderState>,
+    camera_dir_prob_slider: Entity<SliderState>,
     character_input: Entity<InputState>,
     must_input: Entity<InputState>,
     ban_input: Entity<InputState>,
@@ -733,6 +771,9 @@ impl AiComposerController {
         cfg.count = cfg.count.clamp(10, 2000);
         cfg.pair_share = cfg.pair_share.clamp(0.0, 1.0);
         cfg.explore = cfg.explore.clamp(0.0, 0.4);
+        cfg.post_fx_prob = cfg.post_fx_prob.clamp(0.0, 1.0);
+        cfg.camera_direction_prob = cfg.camera_direction_prob.clamp(0.0, 1.0);
+        cfg.camera_shots = normalize_camera_shots(&cfg.camera_shots);
         cfg.custom_comfy_sizes =
             normalize_custom_comfy_sizes(&cfg.custom_comfy_sizes, &cfg.comfy_size);
         let workshop_filter = settings.workshop.filter.clone();
@@ -757,6 +798,20 @@ impl AiComposerController {
                 .max(0.4)
                 .step(0.05)
                 .default_value(SliderValue::Single(cfg.explore))
+        });
+        let post_fx_prob_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(0.05)
+                .default_value(SliderValue::Single(cfg.post_fx_prob))
+        });
+        let camera_dir_prob_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(0.05)
+                .default_value(SliderValue::Single(cfg.camera_direction_prob))
         });
 
         let character_input = cx.new(|cx| {
@@ -865,6 +920,34 @@ impl AiComposerController {
                     let clamped = next.clamp(0.0, 0.4);
                     if (this.cfg.explore - clamped).abs() > 1e-4 {
                         this.cfg.explore = clamped;
+                        this.schedule_settings_patch(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &post_fx_prob_slider,
+            |this: &mut Self, _, ev: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = ev {
+                    let next = (val.start() * 20.0).round() / 20.0;
+                    let clamped = next.clamp(0.0, 1.0);
+                    if (this.cfg.post_fx_prob - clamped).abs() > 1e-4 {
+                        this.cfg.post_fx_prob = clamped;
+                        this.schedule_settings_patch(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &camera_dir_prob_slider,
+            |this: &mut Self, _, ev: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = ev {
+                    let next = (val.start() * 20.0).round() / 20.0;
+                    let clamped = next.clamp(0.0, 1.0);
+                    if (this.cfg.camera_direction_prob - clamped).abs() > 1e-4 {
+                        this.cfg.camera_direction_prob = clamped;
                         this.schedule_settings_patch(cx);
                         cx.notify();
                     }
@@ -1089,6 +1172,7 @@ impl AiComposerController {
             },
         ));
 
+        let initial_viewer_folder = core.settings.get().session.folder_path;
         let mut ctrl = Self {
             core,
             tokio_rt,
@@ -1096,10 +1180,13 @@ impl AiComposerController {
             sink,
             cfg,
             workshop_filter,
+            viewer_folder: initial_viewer_folder,
             running: false,
             produce_pct: 0.0,
             produce_stage: String::new(),
             active_device: None,
+            base_lines: Vec::new(),
+            last_meta: Vec::new(),
             lines: Vec::new(),
             error: None,
             sending: false,
@@ -1137,9 +1224,12 @@ impl AiComposerController {
             size_width_input,
             size_height_input,
             random_pick_counter: 0,
+            reroll_counter: 0,
             count_slider,
             pair_share_slider,
             explore_slider,
+            post_fx_prob_slider,
+            camera_dir_prob_slider,
             character_input,
             must_input,
             ban_input,
@@ -1774,10 +1864,13 @@ impl AiComposerController {
             no_ledger: None,
         };
 
+        let post_opts = settings_to_post_process_options(&self.cfg);
         let service = self.current_service();
         let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
             let sink = ChannelProgressSink::new(prog_tx);
-            service.produce(req, Some(&sink), cancel).await
+            service
+                .produce_with_post_process(req, Some(post_opts), Some(&sink), cancel)
+                .await
         }) else {
             self.running = false;
             self.produce_cancel = None;
@@ -1801,10 +1894,19 @@ impl AiComposerController {
                     this.produce_stage.clear();
 
                     match recv_res {
-                        Ok(Ok(ProduceResponse {
-                            prompts, device, ..
+                        Ok(Ok(PostProcessedProduceResponse {
+                            response:
+                                ProduceResponse {
+                                    prompts,
+                                    device,
+                                    meta,
+                                    ..
+                                },
+                            base_prompts,
                         })) => {
                             let n = prompts.len();
+                            this.base_lines = base_prompts;
+                            this.last_meta = meta;
                             this.lines = prompts.clone();
                             if !device.trim().is_empty() {
                                 this.active_device = Some(device);
@@ -1854,6 +1956,80 @@ impl AiComposerController {
             });
         })
         .detach();
+    }
+
+    fn toggle_camera_shot(&mut self, shot_tag: &'static str, cx: &mut Context<Self>) {
+        if let Some(pos) = self.cfg.camera_shots.iter().position(|s| s == shot_tag) {
+            self.cfg.camera_shots.remove(pos);
+        } else {
+            self.cfg.camera_shots.push(shot_tag.to_string());
+            self.cfg.camera_shots = normalize_camera_shots(&self.cfg.camera_shots);
+        }
+        self.schedule_settings_patch(cx);
+        cx.notify();
+    }
+
+    /// Re-apply Post-FX and Camera Framing/Direction post-processing on cached `base_lines`
+    /// in pure Rust (`< 1ms`, zero GPU/Python inference) and sync updated `vocab_hash` entries
+    /// to `v3.sqlite` asynchronously on Tokio.
+    pub fn reroll_post_process(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.base_lines.is_empty() || self.is_gpu_busy() {
+            return;
+        }
+        self.workshop_filter = self.core.settings.get().workshop.filter;
+        let opts = settings_to_post_process_options(&self.cfg);
+        if !opts.is_active() {
+            self.lines = self.base_lines.clone();
+            self.emit_toast(
+                "Restored base prompts (post-processing off)",
+                ToastLevel::Info,
+                window,
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0u64, |d| d.as_nanos() as u64);
+        self.reroll_counter = self.reroll_counter.wrapping_add(1);
+        let seed = nanos ^ self.reroll_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+
+        let next_lines = post_process_prompts(
+            &self.base_lines,
+            &opts,
+            &self.cfg.character,
+            &self.cfg.must,
+            &self.cfg.ban,
+            self.cfg
+                .use_workshop_filter
+                .then_some(&self.workshop_filter),
+            Some(seed),
+        );
+        let n = next_lines.len();
+        self.lines = next_lines.clone();
+
+        if !self.last_meta.is_empty() {
+            let service = self.current_service();
+            let metas = self.last_meta.clone();
+            let _ = self.tokio_rt.spawn_on_tokio(async move {
+                if let Err(err) = service
+                    .record_postprocessed_prompts(next_lines, metas)
+                    .await
+                {
+                    log::warn!("[ai-composer] Failed to record re-rolled prompts to ledger: {err}");
+                }
+            });
+        }
+
+        self.emit_toast(
+            format!("Re-rolled post-processing on {n} prompt(s)"),
+            ToastLevel::Success,
+            window,
+            cx,
+        );
+        cx.notify();
     }
 
     fn send_to_comfy(
@@ -2012,12 +2188,43 @@ impl AiComposerController {
         .detach();
     }
 
+    pub fn set_viewer_folder(&mut self, folder: Option<String>) {
+        self.viewer_folder = folder;
+    }
+
+    pub fn dialog_initial_dir(&self, preferred: Option<&str>) -> Option<PathBuf> {
+        preferred
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                (!self.cfg.comfy_template.trim().is_empty())
+                    .then(|| PathBuf::from(&self.cfg.comfy_template))
+            })
+            .or_else(|| {
+                self.viewer_folder
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                self.core
+                    .settings
+                    .get()
+                    .session
+                    .folder_path
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+            })
+    }
+
     fn pick_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir(Some(&self.cfg.comfy_template));
+        let fut = win32_shell::open_file_dialog_with_filter_at(
             window,
             "Select ComfyUI Template PNG or API JSON",
             "ComfyUI PNG / API JSON",
             &["png", "json"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
@@ -2048,12 +2255,14 @@ impl AiComposerController {
         if content.trim().is_empty() {
             return;
         }
-        let fut = win32_shell::save_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir(None);
+        let fut = win32_shell::save_file_dialog_with_filter_at(
             window,
             "Save Generated Prompts",
             default_name,
             "Text",
             &["txt"],
+            initial_dir.as_deref(),
         );
         let sink = Rc::clone(&self.sink);
         cx.spawn_in(window, async move |_, async_cx| {
@@ -2823,6 +3032,386 @@ impl AiComposerController {
                             .child("Made likelier, not forced."),
                     ),
             )
+            // Post-Processing (Post-FX + Camera Framing & Direction)
+            .child(Self::render_group_label("POST-PROCESSING"))
+            .child({
+                let post_fx_pct = (self.cfg.post_fx_prob * 100.0).round() as i32;
+                let mut fx_block = div().flex().flex_col().gap_1p5().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_SECONDARY))
+                                        .child("Image post-FX"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child("Lens, film & lighting finish tags at prompt tail."),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "ai-composer-post-fx-switch".to_string())
+                                .child(
+                                    Switch::new("ai-composer-post-fx-switch")
+                                        .xsmall()
+                                        .checked(self.cfg.post_fx_enabled)
+                                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.cfg.post_fx_enabled = *checked;
+                                            this.schedule_settings_patch(cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                );
+                if self.cfg.post_fx_enabled {
+                    fx_block = fx_block.child(
+                        div()
+                            .p_2()
+                            .rounded_md()
+                            .bg(rgb(theme::SOLID_CARD))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                                    .child("Apply chance"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                                    .child(format!("{post_fx_pct}%")),
+                                            ),
+                                    )
+                                    .child(Slider::new(&self.post_fx_prob_slider)),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "ai-composer-fx-optical".to_string())
+                                    .child(
+                                        Checkbox::new("ai-composer-fx-optical")
+                                            .xsmall()
+                                            .checked(self.cfg.post_fx_optical)
+                                            .label("Optical & film (DOF, bokeh, film grain, bloom…)")
+                                            .on_change(cx.listener(
+                                                |this, checked: &bool, _, cx| {
+                                                    this.cfg.post_fx_optical = *checked;
+                                                    this.schedule_settings_patch(cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "ai-composer-fx-lighting".to_string())
+                                    .child(
+                                        Checkbox::new("ai-composer-fx-lighting")
+                                            .xsmall()
+                                            .checked(self.cfg.post_fx_lighting)
+                                            .label(
+                                                "Lighting & particles (backlighting, light rays…)",
+                                            )
+                                            .on_change(cx.listener(
+                                                |this, checked: &bool, _, cx| {
+                                                    this.cfg.post_fx_lighting = *checked;
+                                                    this.schedule_settings_patch(cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "ai-composer-fx-color".to_string())
+                                    .child(
+                                        Checkbox::new("ai-composer-fx-color")
+                                            .xsmall()
+                                            .checked(self.cfg.post_fx_color)
+                                            .label(
+                                                "Color & stylistic (monochrome, sepia, halftone…)",
+                                            )
+                                            .on_change(cx.listener(
+                                                |this, checked: &bool, _, cx| {
+                                                    this.cfg.post_fx_color = *checked;
+                                                    this.schedule_settings_patch(cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            ),
+                    );
+                }
+                fx_block
+            })
+            .child({
+                let cam_dir_pct = (self.cfg.camera_direction_prob * 100.0).round() as i32;
+                let mut cam_block = div().flex().flex_col().gap_1p5().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_SECONDARY))
+                                        .child("Camera & composition"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child(
+                                            "Randomize shot distance & non-conflicting 3D angles.",
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "ai-composer-camera-switch".to_string())
+                                .child(
+                                    Switch::new("ai-composer-camera-switch")
+                                        .xsmall()
+                                        .checked(self.cfg.camera_enabled)
+                                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.cfg.camera_enabled = *checked;
+                                            this.schedule_settings_patch(cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                );
+                if self.cfg.camera_enabled {
+                    let active_shot_count = self.cfg.camera_shots.len();
+                    let shot_summary = match active_shot_count {
+                        0 => "Keep base".to_string(),
+                        1 => {
+                            let tag = &self.cfg.camera_shots[0];
+                            let label = CAMERA_SHOT_CATALOG
+                                .iter()
+                                .find(|(t, _)| *t == tag.as_str())
+                                .map(|(_, l)| *l)
+                                .unwrap_or(tag.as_str());
+                            format!("Pinned: {label}")
+                        }
+                        n => format!("Random ({n})"),
+                    };
+
+                    let mut chips_row = div().flex().flex_wrap().gap_1();
+                    for (ix, (shot_tag, short_label)) in CAMERA_SHOT_CATALOG.iter().enumerate() {
+                        let active = self.cfg.camera_shots.iter().any(|s| s == shot_tag);
+                        let tag_copy = *shot_tag;
+                        let slug = shot_tag.replace(' ', "-");
+                        let btn = if active {
+                            Button::new(("ai-composer-shot-chip", ix))
+                                .xsmall()
+                                .primary()
+                                .label(*short_label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_camera_shot(tag_copy, cx);
+                                }))
+                        } else {
+                            Button::new(("ai-composer-shot-chip", ix))
+                                .xsmall()
+                                .secondary()
+                                .label(*short_label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_camera_shot(tag_copy, cx);
+                                }))
+                        };
+                        chips_row = chips_row.child(
+                            div()
+                                .debug_selector(move || format!("ai-composer-shot-chip-{slug}"))
+                                .child(btn),
+                        );
+                    }
+
+                    cam_block = cam_block.child(
+                        div()
+                            .p_2()
+                            .rounded_md()
+                            .bg(rgb(theme::SOLID_CARD))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(theme::TEXT_SECONDARY))
+                                                            .child("Shot distance"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded_sm()
+                                                            .bg(rgb(theme::SOLID_BASE))
+                                                            .text_xs()
+                                                            .text_color(rgb(theme::TEXT_PRIMARY))
+                                                            .child(shot_summary),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(
+                                                        Button::new("ai-composer-shots-standard")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .label("Standard")
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.cfg.camera_shots =
+                                                                        DEFAULT_CAMERA_SHOTS
+                                                                            .iter()
+                                                                            .map(|s| {
+                                                                                (*s).to_string()
+                                                                            })
+                                                                            .collect();
+                                                                    this.schedule_settings_patch(
+                                                                        cx,
+                                                                    );
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new("ai-composer-shots-none")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .label("None")
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.cfg.camera_shots.clear();
+                                                                    this.schedule_settings_patch(
+                                                                        cx,
+                                                                    );
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(chips_row)
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child(
+                                                "2+ chips = random, 1 chip = pin distance, 0 = keep base framing.",
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                                    .child("Direction chance"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                                    .child(format!("{cam_dir_pct}%")),
+                                            ),
+                                    )
+                                    .child(Slider::new(&self.camera_dir_prob_slider))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child(
+                                                "Mixes pitch/yaw/roll axes at 1:1, 1:2, 1:3, or 2:3 weights (≤ 1.5).",
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "ai-composer-camera-extreme".to_string())
+                                    .child(
+                                        Checkbox::new("ai-composer-camera-extreme")
+                                            .xsmall()
+                                            .checked(self.cfg.camera_extreme_enabled)
+                                            .label(
+                                                "Allow POV & extreme angles (pov, fisheye, upside-down)",
+                                            )
+                                            .on_change(cx.listener(
+                                                |this, checked: &bool, _, cx| {
+                                                    this.cfg.camera_extreme_enabled = *checked;
+                                                    this.schedule_settings_patch(cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            ),
+                    );
+                }
+                cam_block
+            })
             // ComfyUI
             .child(Self::render_group_label("COMFYUI"))
             .child(
@@ -4170,6 +4759,24 @@ impl Render for AiComposerController {
             RightTab::Prompts => right_header
                 .child(
                     div()
+                        .debug_selector(|| "ai-composer-reroll-btn".to_string())
+                        .child(
+                            Button::new("ai-composer-reroll")
+                                .xsmall()
+                                .secondary()
+                                .disabled(self.base_lines.is_empty() || busy)
+                                .icon(Icon::new(AssetIconName::RefreshCw))
+                                .label("Re-roll")
+                                .tooltip(
+                                    "Re-apply camera & post-FX randomization on current base prompts without GPU inference",
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.reroll_post_process(window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
                         .debug_selector(|| "ai-composer-send-all-btn".to_string())
                         .child(
                             Button::new("ai-composer-send-all")
@@ -4977,6 +5584,179 @@ for line in sys.stdin:
             assert!(!this.running);
             assert!(this.produce_cancel.is_none());
             assert!(!this.is_gpu_busy());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_post_process_produce_and_reroll_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let data_dir = dir.path().join("v3_data");
+        let suite_dir = data_dir.join("lm_lora_suite");
+        std::fs::create_dir_all(&suite_dir).unwrap();
+        std::fs::write(
+            suite_dir.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","hatsune miku","aqua hair","close-up","wide shot","from above","from below","from side","from behind","straight-on","profile","dutch angle","foreshortening","perspective","symmetry","smile","classroom","film grain","depth of field","bloom","backlighting"]}"#,
+        )
+        .unwrap();
+
+        let produce_calls = dir.path().join("produce_calls.txt");
+        let base_prompt =
+            "1girl, solo, hatsune miku, aqua hair, cowboy shot, black loafers, smile, classroom";
+        let script = format!(
+            r#"
+import json, sys, pathlib
+calls = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "status":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "running": True, "busy": False, "loaded": ["lora_ts"], "in_flight": 0}}}}), flush=True)
+    elif m == "lora_produce":
+        with calls.open("a", encoding="utf-8") as fh:
+            fh.write("1\n")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{
+            "prompts": ["{}"],
+            "device": "cpu",
+            "short": [[]],
+            "count": 1,
+            "meta": [{{"arm": "exploit", "w_ts": 0.3, "w_keep": 0.7, "w_fail": 0.6, "novel_bonus": 1.4}}]
+        }}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "shutdown": True}}}}), flush=True)
+        break
+"#,
+            produce_calls.display(),
+            base_prompt
+        );
+
+        let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
+            prompt_engine::MlWorkerConfig {
+                python: Some(test_python_exe()),
+                tools_dir: None,
+                idle_unload: None,
+                request_timeout: Duration::from_secs(30),
+                custom_args: Some(vec![
+                    "-X".into(),
+                    "utf8".into(),
+                    "-u".into(),
+                    "-c".into(),
+                    script,
+                ]),
+            },
+        ));
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            data_dir: Some(data_dir.clone()),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let svc = Arc::new(AiComposerService::with_ml_client(
+            base_cfg.clone(),
+            Arc::clone(&ml_client),
+        ));
+        let shared = Arc::new(SharedAiComposerService::with_service(base_cfg, "", svc));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        // 1. Defaults start OFF.
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.cfg.post_fx_enabled);
+            assert!(!this.cfg.camera_enabled);
+            assert!(this.base_lines.is_empty());
+        });
+
+        // 2. Enable Post-FX + Camera pinned to `close-up` and run_produce.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.cfg.post_fx_enabled = true;
+                this.cfg.post_fx_prob = 1.0;
+                this.cfg.camera_enabled = true;
+                this.cfg.camera_shots = vec!["close-up".to_string()];
+                this.cfg.camera_direction_prob = 1.0;
+                this.run_produce(window, cx);
+            });
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline
+            && ctrl.read_with(&vcx, |this, _| this.running || this.lines.is_empty())
+        {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        vcx.run_until_parked();
+
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.running);
+            assert_eq!(this.base_lines, vec![base_prompt.to_string()]);
+            assert_eq!(this.lines.len(), 1);
+            let out = &this.lines[0];
+            assert!(out.contains("close-up"), "expected pinned close-up: {out}");
+            assert!(
+                !out.contains("cowboy shot"),
+                "old shot must be replaced: {out}"
+            );
+            assert!(
+                !out.contains("black loafers"),
+                "close-up must drop peripheral footwear: {out}"
+            );
+        });
+        assert_eq!(
+            std::fs::read_to_string(&produce_calls)
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+
+        // 3. Re-roll with `wide shot` updates `lines` from `base_lines` with ZERO extra ML calls.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.cfg.camera_shots = vec!["wide shot".to_string()];
+                this.reroll_post_process(window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        ctrl.read_with(&vcx, |this, _| {
+            assert_eq!(this.base_lines, vec![base_prompt.to_string()]);
+            let out = &this.lines[0];
+            assert!(
+                out.contains("wide shot"),
+                "expected pinned wide shot after reroll: {out}"
+            );
+            assert!(
+                out.contains("black loafers"),
+                "wide shot must restore footwear from base_lines: {out}"
+            );
+        });
+        assert_eq!(
+            std::fs::read_to_string(&produce_calls)
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "Re-roll must NOT invoke ML worker again"
+        );
+
+        // 4. Turning both switches OFF and re-rolling restores raw `base_lines`.
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.cfg.post_fx_enabled = false;
+                this.cfg.camera_enabled = false;
+                this.reroll_post_process(window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        ctrl.read_with(&vcx, |this, _| {
+            assert_eq!(this.lines, this.base_lines);
         });
     }
 }

@@ -80,6 +80,7 @@ pub struct ShrinkPanel {
     pub report: Option<ShrinkReport>,
     pub report_mode: ShrinkMode,
     pub queue_limit: usize,
+    viewer_folder: Option<String>,
     _progress_task: Option<Task<()>>,
 }
 
@@ -103,13 +104,45 @@ impl ShrinkPanel {
             report: None,
             report_mode: ShrinkMode::DryRun,
             queue_limit: LIST_RENDER_CAP,
+            viewer_folder: None,
             _progress_task: None,
         }
     }
 
+    pub fn set_viewer_folder(&mut self, folder: Option<String>) {
+        self.viewer_folder = folder;
+    }
+
+    pub fn dialog_initial_dir(&self) -> Option<std::path::PathBuf> {
+        self.files
+            .last()
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                self.viewer_folder
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+            .or_else(|| {
+                self.core
+                    .settings
+                    .get()
+                    .session
+                    .folder_path
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+    }
+
     fn add_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut =
-            win32_shell::open_files_dialog_with_filter(window, "Select PNG Files", "PNG", &["png"]);
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::open_files_dialog_with_filter_at(
+            window,
+            "Select PNG Files",
+            "PNG",
+            &["png"],
+            initial_dir.as_deref(),
+        );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, async_cx| {
             let picked = fut.await;
@@ -131,7 +164,12 @@ impl ShrinkPanel {
     }
 
     fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_folder_dialog(window, "Select Folder of PNG Files");
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::open_folder_dialog_at(
+            window,
+            "Select Folder of PNG Files",
+            initial_dir.as_deref(),
+        );
         let db = Arc::clone(&self.core.db);
         let recursive = self.recursive;
         let sink = Rc::clone(&self.sink);

@@ -145,12 +145,100 @@ fn is_default_template_ready(default_template: Option<&Path>) -> bool {
     }
 }
 
-/// Escape unescaped `(` and `)` so ComfyUI treats Danbooru qualifiers verbatim instead of weights.
-pub fn escape_prompt(text: &str) -> String {
-    let trimmed = text.trim();
-    let mut out = String::with_capacity(trimmed.len() + 8);
+fn is_valid_comfy_weight_number(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let rest = trimmed
+        .strip_prefix('+')
+        .or_else(|| trimmed.strip_prefix('-'))
+        .unwrap_or(trimmed);
+    if rest.is_empty() {
+        return false;
+    }
+    let mut parts = rest.split('.');
+    let Some(int_part) = parts.next() else {
+        return false;
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let valid_syntax = match parts.next() {
+        None => true,
+        Some(frac_part) => {
+            parts.next().is_none()
+                && !frac_part.is_empty()
+                && frac_part.bytes().all(|b| b.is_ascii_digit())
+        }
+    };
+    valid_syntax
+        && trimmed
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && v.abs() <= 10.0)
+}
+
+fn is_token_start_boundary(text: &str, open_idx: usize) -> bool {
+    match text[..open_idx].trim_end().chars().next_back() {
+        None => true,
+        Some(',' | '\n' | '\r') => true,
+        Some(_) => false,
+    }
+}
+
+fn is_token_end_boundary(text: &str, after_close_idx: usize) -> bool {
+    match text[after_close_idx..].trim_start().chars().next() {
+        None => true,
+        Some(',' | '\n' | '\r') => true,
+        Some(_) => false,
+    }
+}
+
+fn has_top_level_comma(text: &str) -> bool {
+    let mut depth: i32 = 0;
     let mut prev_backslash = false;
-    for ch in trimmed.chars() {
+    for ch in text.chars() {
+        if prev_backslash {
+            prev_backslash = false;
+            continue;
+        }
+        match ch {
+            '\\' => prev_backslash = true,
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            ',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn find_matching_unescaped_paren(text: &str, open_idx: usize) -> Option<usize> {
+    let mut depth: usize = 0;
+    let mut prev_backslash = false;
+    for (offset, ch) in text[open_idx..].char_indices() {
+        if prev_backslash {
+            prev_backslash = false;
+            continue;
+        }
+        match ch {
+            '\\' => prev_backslash = true,
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(open_idx + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn escape_all_unescaped_parens(text: &str, out: &mut String) {
+    let mut prev_backslash = false;
+    for ch in text.chars() {
         if (ch == '(' || ch == ')') && !prev_backslash {
             out.push('\\');
             out.push(ch);
@@ -160,6 +248,67 @@ pub fn escape_prompt(text: &str) -> String {
             prev_backslash = ch == '\\';
         }
     }
+}
+
+/// Escape unescaped `(` and `)` so ComfyUI treats Danbooru qualifiers verbatim instead of weights,
+/// while preserving valid ComfyUI attention weight wrappers such as `(from above:1.5)`.
+pub fn escape_prompt(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut out = String::with_capacity(trimmed.len() + 8);
+    let mut cursor = 0usize;
+
+    while cursor < trimmed.len() {
+        let ch = trimmed[cursor..]
+            .chars()
+            .next()
+            .expect("valid char boundary");
+        let next = cursor + ch.len_utf8();
+
+        if ch == '\\' && next < trimmed.len() {
+            let escaped_ch = trimmed[next..].chars().next().expect("valid char boundary");
+            out.push('\\');
+            out.push(escaped_ch);
+            cursor = next + escaped_ch.len_utf8();
+            continue;
+        }
+
+        if ch == '(' {
+            if is_token_start_boundary(trimmed, cursor) {
+                if let Some(close_idx) = find_matching_unescaped_paren(trimmed, cursor) {
+                    if is_token_end_boundary(trimmed, close_idx + 1) {
+                        let inner = &trimmed[next..close_idx];
+                        if let Some((tag_part, weight_part)) = inner.rsplit_once(':') {
+                            if !tag_part.trim().is_empty()
+                                && !has_top_level_comma(tag_part)
+                                && is_valid_comfy_weight_number(weight_part)
+                            {
+                                out.push('(');
+                                escape_all_unescaped_parens(tag_part, &mut out);
+                                out.push(':');
+                                out.push_str(weight_part);
+                                out.push(')');
+                                cursor = close_idx + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            out.push_str(r"\(");
+            cursor = next;
+            continue;
+        }
+
+        if ch == ')' {
+            out.push_str(r"\)");
+            cursor = next;
+            continue;
+        }
+
+        out.push(ch);
+        cursor = next;
+    }
+
     out
 }
 
@@ -1232,6 +1381,24 @@ mod tests {
         assert_eq!(
             escape_prompt("1girl, yuuka (blue archive), \\(already\\)"),
             "1girl, yuuka \\(blue archive\\), \\(already\\)"
+        );
+        assert_eq!(
+            escape_prompt(
+                "1girl, yuuka (blue archive), (from above:1.5), (from side:0.75), :d, (:d)"
+            ),
+            "1girl, yuuka \\(blue archive\\), (from above:1.5), (from side:0.75), :d, \\(:d\\)"
+        );
+        assert_eq!(
+            escape_prompt("(yuuka (blue archive):1.25)"),
+            "(yuuka \\(blue archive\\):1.25)"
+        );
+        assert_eq!(
+            escape_prompt("(:1.5), (unclosed:1.5"),
+            "\\(:1.5\\), \\(unclosed:1.5"
+        );
+        assert_eq!(
+            escape_prompt("1girl, marsha (reverse:1999), (from above:1.5)"),
+            "1girl, marsha \\(reverse:1999\\), (from above:1.5)"
         );
         let fixed = chrono::TimeZone::with_ymd_and_hms(&Local, 2026, 11, 29, 14, 5, 9).unwrap();
         let sub = sanitize_subfolder("auto screening/../../v3auto/{date}/", Some(fixed));

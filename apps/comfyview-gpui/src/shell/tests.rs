@@ -4022,3 +4022,1082 @@ fn comfy_shell_session_restart_restores_last_opened_image_and_folder_positions(
     }
     cx.run_until_parked();
 }
+
+#[gpui_kit::test]
+fn gpui_test_recent_folders_dropdown_compacts_labels_clips_inside_popup_and_opens_folder(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    cx.update(theme::init_theme);
+    cx.update(ime::bind_ime_text_input_keys);
+    cx.update(selectable_text::ensure_key_bindings);
+    cx.update(app_state::bind_viewer_fixed_keys);
+
+    let app_dir = tempfile::tempdir().unwrap();
+    let lib_dir = tempfile::tempdir().unwrap();
+    let other_dir = lib_dir.path().join("other_set");
+    let long_parent = lib_dir
+        .path()
+        .join("ComfyUI_windows_portable_nvidia")
+        .join("output")
+        .join("auto_screening_very_long_parent_segment_alpha_beta_gamma_delta");
+    let long_leaf =
+        long_parent.join("2026_12_07_extremely_long_leaf_directory_name_epsilon_zeta_eta_theta");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    std::fs::create_dir_all(&long_leaf).unwrap();
+
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 60, 255]))
+        .save(other_dir.join("other.png"))
+        .unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([80, 100, 120, 255]))
+        .save(long_leaf.join("target.png"))
+        .unwrap();
+
+    let norm_long_leaf = normalize_folder_scope(&long_leaf.to_string_lossy());
+
+    let core = Arc::new(
+        startup::CoreServices::init_in_dir_with_secrets(
+            app_dir.path().to_path_buf(),
+            false,
+            comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                comfy_core::secrets::MemoryKeyringBackend::new(),
+            )),
+        )
+        .unwrap(),
+    );
+    let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+    let core_w = Arc::clone(&core);
+    let rt_w = Arc::clone(&tokio_rt);
+
+    let (wh, shell_ent) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1280.), px(800.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let (_tx, rx) = async_channel::bounded(4);
+                    let ai = Arc::new(SharedAiComposerService::new(core_w.app_data_dir.clone()));
+                    let open = other_dir.clone();
+                    cx.new(|cx| {
+                        ComfyShellApp::new(
+                            Arc::clone(&core_w),
+                            Arc::clone(&rt_w),
+                            ai,
+                            Some(open),
+                            None,
+                            Arc::new(AtomicBool::new(false)),
+                            false,
+                            false,
+                            rx,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+        })
+        .unwrap();
+    let mut vcx = VisualTestContext::from_window(wh, cx);
+
+    let wait_scans = |vcx: &mut VisualTestContext, target: u64| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            vcx.run_until_parked();
+            if shell_ent.read_with(vcx, |app, _| app.completed_folder_scans >= target) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!(
+            "timed out waiting for completed_folder_scans >= {target} (got {})",
+            shell_ent.read_with(vcx, |app, _| app.completed_folder_scans)
+        );
+    };
+
+    wait_scans(&mut vcx, 1);
+
+    // Seed the deeply nested, very long folder path as the first recent folder entry.
+    vcx.update(|_window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.session.push_recent_folder(norm_long_leaf.clone());
+            cx.notify();
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    // Open the Recent Folders dropdown via its chevron trigger.
+    let trigger_bounds = vcx
+        .debug_bounds("header-recent-folders-btn")
+        .expect("Recent Folders dropdown trigger must render");
+    vcx.simulate_click(trigger_bounds.center(), gpui_kit::Modifiers::default());
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    let item0_bounds = vcx
+        .debug_bounds("header-recent-folder-item-0")
+        .expect("Recent Folders item 0 must render");
+
+    assert!(
+        item0_bounds.size.width > px(0.0),
+        "recent folder item must have positive rendered width"
+    );
+    assert!(
+        item0_bounds.size.width <= px(views::header::RECENT_FOLDER_LABEL_MAX_W + 1.0),
+        "long recent folder label width ({:?}) must stay within RECENT_FOLDER_LABEL_MAX_W ({}px) so it never overflows the popup border",
+        item0_bounds.size.width,
+        views::header::RECENT_FOLDER_LABEL_MAX_W
+    );
+
+    // Clicking the custom truncated+tooltip item must still open that folder.
+    vcx.simulate_click(item0_bounds.center(), gpui_kit::Modifiers::default());
+    wait_scans(&mut vcx, 2);
+
+    shell_ent.read_with(&vcx, |app, _| {
+        assert_eq!(
+            app.session.folder_path.as_deref(),
+            Some(norm_long_leaf.as_str()),
+            "clicking recent folder menu item must open the target folder"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn gpui_test_move_preserves_current_image_with_busy_guard_undo_redo_and_search_undo(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    cx.update(theme::init_theme);
+    cx.update(ime::bind_ime_text_input_keys);
+    cx.update(selectable_text::ensure_key_bindings);
+    cx.update(app_state::bind_viewer_fixed_keys);
+
+    let app_dir = tempfile::tempdir().unwrap();
+    let lib_dir = tempfile::tempdir().unwrap();
+    let folder = lib_dir.path().join("set_move");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    for (ix, name) in [
+        "01_alpha.png",
+        "02_beta.png",
+        "03_gamma.png",
+        "04_delta.png",
+        "05_epsilon.png",
+    ]
+    .iter()
+    .enumerate()
+    {
+        image::RgbaImage::from_pixel(
+            32 + (ix as u32) * 8,
+            48,
+            image::Rgba([20 + (ix as u8) * 30, 80, 140, 255]),
+        )
+        .save(folder.join(name))
+        .unwrap();
+    }
+
+    let core = Arc::new(
+        startup::CoreServices::init_in_dir_with_secrets(
+            app_dir.path().to_path_buf(),
+            false,
+            comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                comfy_core::secrets::MemoryKeyringBackend::new(),
+            )),
+        )
+        .unwrap(),
+    );
+    let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+    let core_w = Arc::clone(&core);
+    let rt_w = Arc::clone(&tokio_rt);
+
+    let (wh, shell_ent) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1280.), px(800.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let (_tx, rx) = async_channel::bounded(4);
+                    let ai = Arc::new(SharedAiComposerService::new(core_w.app_data_dir.clone()));
+                    let open = folder.clone();
+                    cx.new(|cx| {
+                        ComfyShellApp::new(
+                            Arc::clone(&core_w),
+                            Arc::clone(&rt_w),
+                            ai,
+                            Some(open),
+                            None,
+                            Arc::new(AtomicBool::new(false)),
+                            false,
+                            false,
+                            rx,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+        })
+        .unwrap();
+    let mut vcx = VisualTestContext::from_window(wh, cx);
+
+    let wait_until =
+        |vcx: &mut VisualTestContext, label: &str, pred: &dyn Fn(&ComfyShellApp) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            while std::time::Instant::now() < deadline {
+                vcx.run_until_parked();
+                if shell_ent.read_with(vcx, |app, _| pred(app)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("timed out waiting for {label}");
+        };
+
+    wait_until(&mut vcx, "initial folder scan", &|app| {
+        app.completed_folder_scans >= 1 && app.library.images.len() == 5
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    // 1. Check images #0 and #1 while viewing #3 (04_delta.png), then Trash checked targets.
+    // Firing Trash twice back-to-back must be ignored by `file_op_in_flight` (no error toast),
+    // and current_index must remain on 04_delta.png (now shifted to index 1).
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::SelectImage(0), window, cx);
+            app.handle_action(ShellViewAction::SelectCheckRange(1), window, cx);
+            assert_eq!(app.library.checked_indices.len(), 2);
+            app.handle_action(ShellViewAction::SelectImage(3), window, cx);
+            assert_eq!(app.library.images[3].name, "04_delta.png");
+
+            app.handle_action(ShellViewAction::TrashActiveTargets(None), window, cx);
+            assert!(
+                app.file_op_in_flight,
+                "file_op_in_flight must guard concurrent Keep/Trash"
+            );
+            // Second immediate Trash call while in flight must be ignored cleanly.
+            app.handle_action(ShellViewAction::TrashActiveTargets(None), window, cx);
+        });
+    });
+
+    wait_until(&mut vcx, "trash completion", &|app| {
+        !app.file_op_in_flight && app.library.images.len() == 3
+    });
+    shell_ent.read_with(&vcx, |app, _| {
+        assert_eq!(
+            app.library.images[app.library.current_index].name, "04_delta.png",
+            "deleting checked images before current_index must preserve the viewed image by path"
+        );
+        assert!(
+            app.toasts
+                .items()
+                .iter()
+                .all(|t| t.level != ToastLevel::Error),
+            "busy guard must prevent duplicate move failure toast: {:?}",
+            app.toasts.items()
+        );
+    });
+
+    // 2. Undo restores both images; Redo re-moves them cleanly.
+    let scans_before_undo = shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans);
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::UndoLastMove, window, cx);
+        });
+    });
+    wait_until(&mut vcx, "undo rescan", &|app| {
+        !app.file_op_in_flight
+            && app.completed_folder_scans > scans_before_undo
+            && app.library.images.len() == 5
+    });
+
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::RedoLastMove, window, cx);
+        });
+    });
+    wait_until(&mut vcx, "redo completion", &|app| {
+        !app.file_op_in_flight && app.library.images.len() == 3
+    });
+
+    // 3. Restore back to 5 images, enter search mode (`"delta"`), Trash 04_delta.png, then Undo:
+    // search-mode Undo MUST re-run the active search so 04_delta.png reappears in search results!
+    let scans_before_restore = shell_ent.read_with(&vcx, |app, _| app.completed_folder_scans);
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::UndoLastMove, window, cx);
+        });
+    });
+    wait_until(&mut vcx, "restore all 5 before search", &|app| {
+        !app.file_op_in_flight
+            && app.completed_folder_scans > scans_before_restore
+            && app.library.images.len() == 5
+    });
+
+    // Wait until background indexer finishes writing rows to SQLite so FTS/LIKE search finds `delta`.
+    let norm_folder = normalize_folder_scope(&folder.to_string_lossy());
+    let idx_deadline = std::time::Instant::now() + Duration::from_secs(6);
+    while std::time::Instant::now() < idx_deadline {
+        let count = core
+            .db
+            .read(|db| {
+                db.get_images_in_folder_fast(&norm_folder, false)
+                    .map(|v| v.len())
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap_or(0);
+        if count >= 5 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(
+                ShellViewAction::ApplySearch {
+                    query: "delta".to_string(),
+                    model: String::new(),
+                    sampler: String::new(),
+                    sort_method: app_state::SortMethod::NameAsc,
+                    recursive: false,
+                    search_library_folders: false,
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    wait_until(&mut vcx, "search delta result", &|app| {
+        app.is_searching
+            && app.library.images.len() == 1
+            && app.library.images[0].name == "04_delta.png"
+    });
+
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::TrashActiveTargets(None), window, cx);
+        });
+    });
+    wait_until(&mut vcx, "trash inside search", &|app| {
+        !app.file_op_in_flight && app.library.images.is_empty()
+    });
+
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::UndoLastMove, window, cx);
+        });
+    });
+    wait_until(&mut vcx, "undo inside search re-populates result", &|app| {
+        !app.file_op_in_flight
+            && app.is_searching
+            && app.library.images.len() == 1
+            && app.library.images[0].name == "04_delta.png"
+    });
+
+    // 4. Stale search generation check: ClearSearchFilters bumps `search_gen` so any prior in-flight
+    // search is discarded and FolderDelta.removed prunes deleted items even while searching.
+    let delta_path = shell_ent.read_with(&vcx, |app, _| app.library.images[0].path.clone());
+    vcx.update(|_window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.apply_folder_delta(
+                comfy_core::scanner::FolderDelta {
+                    folder: norm_folder.clone(),
+                    removed: vec![delta_path.clone()],
+                    added: Vec::new(),
+                    total: 4,
+                    checksum: 0,
+                },
+                cx,
+            );
+        });
+    });
+    shell_ent.read_with(&vcx, |app, _| {
+        assert!(
+            app.library.images.is_empty(),
+            "FolderDelta.removed while searching must prune deleted entries"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn gpui_test_partial_navigation_db_dims_hydration_and_view_mode_full_res_guard(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    cx.update(theme::init_theme);
+    cx.update(ime::bind_ime_text_input_keys);
+    cx.update(selectable_text::ensure_key_bindings);
+    cx.update(app_state::bind_viewer_fixed_keys);
+
+    let app_dir = tempfile::tempdir().unwrap();
+    let lib_dir = tempfile::tempdir().unwrap();
+    let folder = lib_dir.path().join("set_perf");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    for (ix, (w, h)) in [(64u32, 96u32), (96, 64), (80, 120), (120, 80)]
+        .iter()
+        .enumerate()
+    {
+        image::RgbaImage::from_pixel(*w, *h, image::Rgba([40 + ix as u8 * 40, 100, 160, 255]))
+            .save(folder.join(format!("img_{ix:02}.png")))
+            .unwrap();
+    }
+
+    let core = Arc::new(
+        startup::CoreServices::init_in_dir_with_secrets(
+            app_dir.path().to_path_buf(),
+            false,
+            comfy_core::secrets::SecretStore::with_backend(Arc::new(
+                comfy_core::secrets::MemoryKeyringBackend::new(),
+            )),
+        )
+        .unwrap(),
+    );
+
+    // Pre-populate SQLite with exact (width, height) so FolderUpdated hydrates non-zero dims immediately.
+    let norm_folder = normalize_folder_scope(&folder.to_string_lossy());
+    core.db
+        .write(|db| {
+            let mut infos = Vec::new();
+            for (ix, (w, h)) in [(64u32, 96u32), (96, 64), (80, 120), (120, 80)]
+                .iter()
+                .enumerate()
+            {
+                let p = normalize_path(&folder.join(format!("img_{ix:02}.png")).to_string_lossy());
+                let meta = std::fs::metadata(&p).unwrap();
+                let mtime = meta
+                    .modified()
+                    .unwrap()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                infos.push((
+                    ImageInfo {
+                        path: p,
+                        name: format!("img_{ix:02}.png"),
+                        mtime,
+                        size: meta.len(),
+                    },
+                    *w,
+                    *h,
+                ));
+            }
+            let batch: Vec<(&ImageInfo, comfy_core::types::ImageMetadata, u32, u32)> = infos
+                .iter()
+                .map(|(info, w, h)| (info, comfy_core::types::ImageMetadata::default(), *w, *h))
+                .collect();
+            db.insert_images_batch_with_dims(batch)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+    let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+    let core_w = Arc::clone(&core);
+    let rt_w = Arc::clone(&tokio_rt);
+
+    let (wh, shell_ent) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1280.), px(800.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let (_tx, rx) = async_channel::bounded(4);
+                    let ai = Arc::new(SharedAiComposerService::new(core_w.app_data_dir.clone()));
+                    let open = folder.clone();
+                    cx.new(|cx| {
+                        ComfyShellApp::new(
+                            Arc::clone(&core_w),
+                            Arc::clone(&rt_w),
+                            ai,
+                            Some(open),
+                            None,
+                            Arc::new(AtomicBool::new(false)),
+                            false,
+                            false,
+                            rx,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+        })
+        .unwrap();
+    let mut vcx = VisualTestContext::from_window(wh, cx);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    while std::time::Instant::now() < deadline {
+        vcx.run_until_parked();
+        if shell_ent.read_with(&vcx, |app, _| {
+            app.completed_folder_scans >= 1 && app.library.images.len() == 4
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    // 1. DB (width, height) hydration populated non-zero dimensions immediately without square fallback.
+    shell_ent.read_with(&vcx, |app, _| {
+        assert_eq!(
+            (app.library.images[0].width, app.library.images[0].height),
+            (64, 96)
+        );
+        assert_eq!(
+            (app.library.images[1].width, app.library.images[1].height),
+            (96, 64)
+        );
+        assert_eq!(
+            app.session.folder_path.as_deref(),
+            Some(norm_folder.as_str())
+        );
+    });
+
+    // 2. NextImage / PrevImage / ToggleCheck / SelectCheckRange must NOT bump MasonryState items_version!
+    let version_before =
+        shell_ent.read_with(&vcx, |app, _| app.masonry_state.borrow().items_version());
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::NextImage, window, cx);
+            app.handle_action(ShellViewAction::ToggleCheck(1), window, cx);
+            app.handle_action(ShellViewAction::SelectCheckRange(3), window, cx);
+            app.handle_action(ShellViewAction::PrevImage, window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    shell_ent.read_with(&vcx, |app, _| {
+        assert_eq!(
+            app.masonry_state.borrow().items_version(),
+            version_before,
+            "navigation and check toggles must use partial MasonryState updates without rebuilding items"
+        );
+        assert_eq!(app.library.checked_indices.len(), 3);
+    });
+
+    // 3. Triage mode navigation must NOT spawn hidden Single-view full-res decode tasks.
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::SetViewMode(ViewMode::Triage), window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::SelectImage(2), window, cx);
+            assert!(
+                app._full_res_task.is_none(),
+                "Triage view must not spawn Single-view full-res decode task"
+            );
+        });
+    });
+
+    // Switching back to Single view must immediately trigger full-res load for current image (index 2).
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(ShellViewAction::SetViewMode(ViewMode::Single), window, cx);
+        });
+    });
+    vcx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    vcx.run_until_parked();
+
+    shell_ent.read_with(&vcx, |app, cx| {
+        let zoom_id = app.zoom_state.read(cx).image_id().to_string();
+        assert!(
+            zoom_id.ends_with("img_02.png"),
+            "switching back to Single view must load current image img_02.png, got {zoom_id}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn gpui_test_current_location_folder_navigation_breadcrumb_parent_and_dialog(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    cx.update(theme::init_theme);
+    cx.update(ime::bind_ime_text_input_keys);
+    cx.update(selectable_text::ensure_key_bindings);
+    cx.update(app_state::bind_viewer_fixed_keys);
+
+    let app_dir = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let v3auto = root.path().join("v3auto");
+    let day7 = v3auto.join("2026-12-07");
+    let day7_keep = day7.join("_Keep");
+    let day8 = v3auto.join("2026-12-08");
+    std::fs::create_dir_all(&day7_keep).unwrap();
+    std::fs::create_dir_all(&day8).unwrap();
+
+    for (dir, name) in [
+        (&v3auto, "parent.png"),
+        (&day7, "a1.png"),
+        (&day7_keep, "k1.png"),
+        (&day8, "b1.png"),
+    ] {
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 80, 120, 255]))
+            .save(dir.join(name))
+            .unwrap();
+    }
+
+    let norm_root = normalize_folder_scope(&root.path().to_string_lossy());
+    let norm_v3auto = normalize_folder_scope(&v3auto.to_string_lossy());
+    let norm_day8 = normalize_folder_scope(&day8.to_string_lossy());
+
+    let secrets = comfy_core::secrets::SecretStore::with_backend(Arc::new(
+        comfy_core::secrets::MemoryKeyringBackend::new(),
+    ));
+    let core = Arc::new(
+        CoreServices::init_in_dir_with_secrets(app_dir.path().to_path_buf(), false, secrets)
+            .unwrap(),
+    );
+    let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+    let core_w = Arc::clone(&core);
+    let rt_w = Arc::clone(&tokio_rt);
+
+    let (wh, shell_ent) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1280.), px(820.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let (_tx, rx) = async_channel::bounded(4);
+                    let ai = Arc::new(SharedAiComposerService::new(core_w.app_data_dir.clone()));
+                    cx.new(|cx| {
+                        ComfyShellApp::new(
+                            Arc::clone(&core_w),
+                            Arc::clone(&rt_w),
+                            ai,
+                            Some(day7.clone()),
+                            None,
+                            Arc::new(AtomicBool::new(false)),
+                            false,
+                            false,
+                            rx,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+        })
+        .unwrap();
+
+    let mut vcx = VisualTestContext::from_window(wh, cx);
+    let wait_scans = |vcx: &mut VisualTestContext, target: u64| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            vcx.run_until_parked();
+            if shell_ent.read_with(vcx, |app, _| app.completed_folder_scans >= target) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!(
+            "timed out waiting for completed_folder_scans >= {target} (got {})",
+            shell_ent.read_with(vcx, |app, _| app.completed_folder_scans)
+        );
+    };
+    let wait_selector = |vcx: &mut VisualTestContext, sel: &'static str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            vcx.run_until_parked();
+            if vcx.debug_bounds(sel).is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("timed out waiting for debug selector '{sel}'");
+    };
+
+    wait_scans(&mut vcx, 1);
+
+    // 1. Open OpenFolderDialog via Ctrl+O command: must start at current folder (2026-12-07)
+    //    and immediately list its child `_Keep` (`open-cur-row-0`).
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            assert!(app.dispatch_command(ViewerCommand::OpenFolderDialog, window, cx));
+        });
+    });
+    wait_selector(&mut vcx, "open-cur-row-0");
+    wait_selector(&mut vcx, "open-nav-up-btn");
+
+    // 2. Click "Up" inside OpenFolderDialog -> lists siblings 2026-12-07 (row 0) & 2026-12-08 (row 1).
+    click_selector(&mut vcx, "open-nav-up-btn");
+    wait_selector(&mut vcx, "open-cur-row-1");
+
+    // Select sibling 2026-12-08 (row 1) and click Open.
+    click_selector(&mut vcx, "open-cur-row-1");
+    click_selector(&mut vcx, "open-folder-submit-btn");
+    wait_scans(&mut vcx, 2);
+
+    shell_ent.read_with(&vcx, |app, _| {
+        assert_eq!(
+            app.session.folder_path.as_deref(),
+            Some(norm_day8.as_str()),
+            "selecting sibling folder from OpenFolderDialog must open 2026-12-08"
+        );
+        assert_eq!(app.library.images[0].name, "b1.png");
+    });
+
+    // 3. Click main header parent button (`↑`) -> navigates 2026-12-08 -> v3auto without any modal.
+    wait_selector(&mut vcx, "header-parent-folder-btn");
+    click_selector(&mut vcx, "header-parent-folder-btn");
+    wait_scans(&mut vcx, 3);
+
+    shell_ent.read_with(&vcx, |app, _| {
+        assert_eq!(
+            app.session.folder_path.as_deref(),
+            Some(norm_v3auto.as_str()),
+            "header parent button must navigate to v3auto"
+        );
+        assert_eq!(app.library.images[0].name, "parent.png");
+    });
+
+    // 4. Dispatch Alt+Up (ViewerCommand::OpenParentFolder) -> navigates v3auto -> root.
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            assert!(app.dispatch_command(ViewerCommand::OpenParentFolder, window, cx));
+        });
+    });
+    wait_scans(&mut vcx, 4);
+
+    shell_ent.read_with(&vcx, |app, _| {
+        assert_eq!(
+            app.session.folder_path.as_deref(),
+            Some(norm_root.as_str()),
+            "Alt+Up must navigate up to temp root folder"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn gpui_test_ux_proposals_a_b_d_e_end_to_end(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    cx.update(theme::init_theme);
+    cx.update(ime::bind_ime_text_input_keys);
+    cx.update(selectable_text::ensure_key_bindings);
+    cx.update(app_state::bind_viewer_fixed_keys);
+
+    let tmp_root = tempfile::tempdir().unwrap();
+    let app_dir = tempfile::tempdir().unwrap();
+    let parent_dir = tmp_root.path().join("v3auto");
+    let day_a = parent_dir.join("day_a");
+    let day_b = parent_dir.join("day_b");
+    let keep_dir = day_a.join("_Keep");
+    std::fs::create_dir_all(&keep_dir).unwrap();
+    std::fs::create_dir_all(&day_b).unwrap();
+
+    let img_blue = day_a.join("a_blue.png");
+    let img_mono = day_a.join("b_mono.png");
+    let img_other = day_b.join("other.png");
+    for p in [&img_blue, &img_mono, &img_other] {
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 80, 120, 255]))
+            .save(p)
+            .unwrap();
+    }
+
+    let secrets = comfy_core::secrets::SecretStore::with_backend(Arc::new(
+        comfy_core::secrets::MemoryKeyringBackend::new(),
+    ));
+    let core = Arc::new(
+        CoreServices::init_in_dir_with_secrets(app_dir.path().to_path_buf(), false, secrets)
+            .unwrap(),
+    );
+    let file_mtime = |p: &Path| {
+        std::fs::metadata(p)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let meta_blue = comfy_core::ImageMetadata {
+        prompt: Some("1girl, blue eyes, solo".to_string()),
+        negative_prompt: Some("monochrome, nsfw".to_string()),
+        raw: "raw-blue".to_string(),
+        ..Default::default()
+    };
+    let meta_mono = comfy_core::ImageMetadata {
+        prompt: Some("1girl, monochrome, portrait".to_string()),
+        negative_prompt: Some("lowres".to_string()),
+        raw: "raw-mono".to_string(),
+        ..Default::default()
+    };
+    let info_blue = comfy_core::ImageInfo {
+        path: normalize_path(&img_blue.to_string_lossy()),
+        name: "a_blue.png".to_string(),
+        mtime: file_mtime(&img_blue),
+        size: std::fs::metadata(&img_blue).unwrap().len(),
+    };
+    let info_mono = comfy_core::ImageInfo {
+        path: normalize_path(&img_mono.to_string_lossy()),
+        name: "b_mono.png".to_string(),
+        mtime: file_mtime(&img_mono),
+        size: std::fs::metadata(&img_mono).unwrap().len(),
+    };
+    core.db
+        .write(|db| {
+            db.insert_images_batch(vec![(&info_blue, meta_blue), (&info_mono, meta_mono)])
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+    let tokio_rt = Arc::new(tokio_bridge::AppTokioRuntime::new().unwrap());
+    let core_w = Arc::clone(&core);
+    let rt_w = Arc::clone(&tokio_rt);
+
+    let (wh, shell_ent) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1280.), px(820.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let (_tx, rx) = async_channel::bounded(4);
+                    let ai = Arc::new(SharedAiComposerService::new(core_w.app_data_dir.clone()));
+                    cx.new(|cx| {
+                        ComfyShellApp::new(
+                            Arc::clone(&core_w),
+                            Arc::clone(&rt_w),
+                            ai,
+                            Some(day_a.clone()),
+                            None,
+                            Arc::new(AtomicBool::new(false)),
+                            false,
+                            false,
+                            rx,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+        })
+        .unwrap();
+
+    let mut vcx = VisualTestContext::from_window(wh, cx);
+    let wait_until =
+        |vcx: &mut VisualTestContext,
+         label: &str,
+         mut pred: Box<dyn FnMut(&mut VisualTestContext) -> bool>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                vcx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+                vcx.run_until_parked();
+                if pred(vcx) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("timed out waiting for condition: {label}");
+        };
+
+    // Wait for scan + Proposal A header breadcrumb neighbors + metadata load.
+    wait_until(
+        &mut vcx,
+        "initial scan, header neighbors, and metadata",
+        Box::new(|vcx| {
+            shell_ent.read_with(vcx, |app, _| {
+                app.completed_folder_scans >= 1
+                    && !app.header_subfolders.is_empty()
+                    && app.header_sibling_folders.len() >= 2
+                    && app.library.current_metadata.is_some()
+            })
+        }),
+    );
+
+    // Proposal A: Header breadcrumb subfolder & sibling popover triggers render and populate off-thread.
+    wait_until(
+        &mut vcx,
+        "header breadcrumb subfolder and sibling buttons",
+        Box::new(|vcx| {
+            vcx.debug_bounds("header-breadcrumb-subfolders-btn")
+                .is_some()
+                && vcx.debug_bounds("header-breadcrumb-siblings-btn").is_some()
+        }),
+    );
+    shell_ent.read_with(&vcx, |app, _| {
+        assert!(app.header_subfolders.iter().any(|n| n.name == "_Keep"));
+        assert!(app.header_sibling_folders.iter().any(|n| n.name == "day_a"));
+        assert!(app.header_sibling_folders.iter().any(|n| n.name == "day_b"));
+    });
+
+    // Proposal B: Toggle Inspector Chips mode and exclude `-monochrome` without excluding `a_blue.png`
+    // (even though `a_blue.png` mentions `monochrome` in its negative_prompt).
+    wait_until(
+        &mut vcx,
+        "inspector prompt chips toggle",
+        Box::new(|vcx| vcx.debug_bounds("inspector-prompt-chips-toggle").is_some()),
+    );
+    click_selector(&mut vcx, "inspector-prompt-chips-toggle");
+    wait_until(
+        &mut vcx,
+        "inspector prompt chip 0 rendered",
+        Box::new(|vcx| vcx.debug_bounds("inspector-prompt-chip-0").is_some()),
+    );
+
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(
+                ShellViewAction::ToggleSearchTag {
+                    tag: "monochrome".to_string(),
+                    exclude: true,
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    wait_until(
+        &mut vcx,
+        "filtered library to 1 image after -monochrome",
+        Box::new(|vcx| shell_ent.read_with(vcx, |app, _| app.library.images.len() == 1)),
+    );
+    shell_ent.read_with(&vcx, |app, cx| {
+        assert_eq!(app.library.images[0].name, "a_blue.png");
+        let fp = app.sidebar.read(cx).filter_panel.read(cx);
+        assert_eq!(fp.search_input.read(cx).value().as_ref(), "-monochrome");
+        assert_eq!(app.inspector.read(cx).active_search_query, "-monochrome");
+    });
+
+    // Toggling `-monochrome` again removes the last tag and restores all 2 images.
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            app.handle_action(
+                ShellViewAction::ToggleSearchTag {
+                    tag: "monochrome".to_string(),
+                    exclude: true,
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    wait_until(
+        &mut vcx,
+        "restored 2 images after toggling off -monochrome",
+        Box::new(|vcx| shell_ent.read_with(vcx, |app, _| app.library.images.len() == 2)),
+    );
+
+    // Proposal D: Ctrl+I collapses Inspector, persists to settings, and header button re-expands it.
+    wait_until(
+        &mut vcx,
+        "inspector collapse and header toggle buttons",
+        Box::new(|vcx| {
+            vcx.debug_bounds("inspector-collapse-btn").is_some()
+                && vcx.debug_bounds("header-inspector-toggle-btn").is_some()
+        }),
+    );
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            assert!(app.dispatch_command(ViewerCommand::ToggleInspector, window, cx));
+        });
+    });
+    wait_until(
+        &mut vcx,
+        "inspector collapsed",
+        Box::new(|vcx| {
+            vcx.debug_bounds("inspector-collapse-btn").is_none()
+                && vcx.debug_bounds("header-inspector-toggle-btn").is_some()
+        }),
+    );
+    assert!(core.settings.get().viewer.inspector_collapsed);
+
+    click_selector(&mut vcx, "header-inspector-toggle-btn");
+    wait_until(
+        &mut vcx,
+        "inspector expanded via header button",
+        Box::new(|vcx| vcx.debug_bounds("inspector-collapse-btn").is_some()),
+    );
+    assert!(!core.settings.get().viewer.inspector_collapsed);
+
+    // Proposal E: OpenFolderDialog inline New Folder creation & Reveal in Explorer button.
+    vcx.update(|window, cx| {
+        shell_ent.update(cx, |app, cx| {
+            assert!(app.dispatch_command(ViewerCommand::OpenFolderDialog, window, cx));
+        });
+    });
+    wait_until(
+        &mut vcx,
+        "open folder dialog new-folder and reveal buttons",
+        Box::new(|vcx| {
+            vcx.debug_bounds("open-nav-new-folder-btn").is_some()
+                && vcx.debug_bounds("open-folder-reveal-btn").is_some()
+        }),
+    );
+    click_selector(&mut vcx, "open-nav-new-folder-btn");
+    wait_until(
+        &mut vcx,
+        "open new-folder create button",
+        Box::new(|vcx| vcx.debug_bounds("open-new-folder-create-btn").is_some()),
+    );
+    vcx.simulate_keystrokes("_Selected");
+    vcx.run_until_parked();
+    click_selector(&mut vcx, "open-new-folder-create-btn");
+    wait_until(
+        &mut vcx,
+        "new subfolder created on disk",
+        Box::new(|_| day_a.join("_Selected").is_dir()),
+    );
+    assert!(day_a.join("_Selected").is_dir());
+}

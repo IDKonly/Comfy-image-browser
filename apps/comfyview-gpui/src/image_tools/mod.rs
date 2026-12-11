@@ -70,22 +70,26 @@ impl ImageToolsPanel {
             )
         });
         let converter = cx.new(|cx| {
-            ConverterPanel::new(
+            let mut panel = ConverterPanel::new(
                 Arc::clone(&core),
                 Arc::clone(&tokio_rt),
                 Rc::clone(&sink),
                 window,
                 cx,
-            )
+            );
+            panel.set_viewer_folder(viewer_folder.clone());
+            panel
         });
         let shrink = cx.new(|cx| {
-            ShrinkPanel::new(
+            let mut panel = ShrinkPanel::new(
                 Arc::clone(&core),
                 Arc::clone(&tokio_rt),
                 Rc::clone(&sink),
                 window,
                 cx,
-            )
+            );
+            panel.set_viewer_folder(viewer_folder.clone());
+            panel
         });
 
         let subs = vec![
@@ -165,8 +169,16 @@ impl ImageToolsPanel {
         current_image: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let folder_conv = viewer_folder.clone();
+        let folder_shrink = viewer_folder.clone();
         self.batch_crop.update(cx, |panel, cx| {
             panel.set_viewer_context(viewer_folder, current_image, cx);
+        });
+        self.converter.update(cx, |panel, _| {
+            panel.set_viewer_folder(folder_conv);
+        });
+        self.shrink.update(cx, |panel, _| {
+            panel.set_viewer_folder(folder_shrink);
         });
     }
 

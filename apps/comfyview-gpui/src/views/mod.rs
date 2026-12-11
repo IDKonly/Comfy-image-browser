@@ -109,6 +109,7 @@ pub enum ShellViewAction {
     RandomImage,
     ReloadFolder,
     ToggleCheck(usize),
+    SelectCheckRange(usize),
     SetAllChecked(bool),
     SelectBatchRange(Option<(usize, usize)>),
     SetColumns(ViewMode, usize),
@@ -120,7 +121,10 @@ pub enum ShellViewAction {
     // File operations & clipboard
     KeepTargets(Vec<String>),
     TrashTargets(Vec<String>),
+    KeepActiveTargets(Option<ViewMode>),
+    TrashActiveTargets(Option<ViewMode>),
     UndoLastMove,
+    RedoLastMove,
     CopyImageToClipboard(String),
     RevealInExplorer(String),
     CopyText(String),
@@ -136,6 +140,10 @@ pub enum ShellViewAction {
     },
     ResetFilterModelSampler,
     ClearSearchFilters,
+    ToggleSearchTag {
+        tag: String,
+        exclude: bool,
+    },
     RequestTagSuggestions(String),
     ConfirmSaveSearchResults {
         dest_folder_name: String,
@@ -205,6 +213,7 @@ pub enum ShellViewAction {
 
     // Overlays, context menu, debug & toasts
     SetFolderMenuOpen(bool),
+    ToggleInspector,
     ToggleDebugPanel,
     RefreshDebugLogs,
     ConfirmInitializeDatabase,
@@ -273,6 +282,39 @@ pub fn split_breadcrumb_segments(path: &str) -> Vec<String> {
         segments.push(part.to_string());
     }
     segments
+}
+
+/// Build `(raw_segment_label, cumulative_normalized_path)` pairs for every breadcrumb segment,
+/// preserving Windows drive roots (`C:/`), UNC share roots (`//host/share`), and POSIX `/`.
+pub fn breadcrumb_segment_targets(path: &str) -> Vec<(String, String)> {
+    let segs = split_breadcrumb_segments(path);
+    if segs.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(segs.len());
+    let mut acc = String::new();
+    for (ix, seg) in segs.into_iter().enumerate() {
+        if ix == 0 {
+            acc = seg.clone();
+        } else if acc == "/" || acc.ends_with('/') {
+            acc = format!("{acc}{seg}");
+        } else {
+            acc = format!("{acc}/{seg}");
+        }
+        out.push((seg, acc.clone()));
+    }
+    out
+}
+
+/// Resolve the normalized parent folder scope of `path`, returning `None` at drive (`C:/`),
+/// UNC share (`//host/share`), or POSIX (`/`) roots.
+pub fn parent_folder_scope(path: &str) -> Option<String> {
+    let targets = breadcrumb_segment_targets(path);
+    if targets.len() < 2 {
+        None
+    } else {
+        Some(targets[targets.len() - 2].1.clone())
+    }
 }
 
 /// Sanitize a search query into a valid single folder name under the active directory.
@@ -400,5 +442,32 @@ mod tests {
 
         let unc = split_breadcrumb_segments(r"\\nas-box\images\2026_set");
         assert_eq!(unc, vec!["//nas-box/images", "2026_set"]);
+
+        // Cumulative breadcrumb targets & safe parent resolution
+        assert_eq!(
+            breadcrumb_segment_targets(r"E:\ComfyUI\output\2026-12-09"),
+            vec![
+                ("E:/".to_string(), "E:/".to_string()),
+                ("ComfyUI".to_string(), "E:/ComfyUI".to_string()),
+                ("output".to_string(), "E:/ComfyUI/output".to_string()),
+                (
+                    "2026-12-09".to_string(),
+                    "E:/ComfyUI/output/2026-12-09".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            parent_folder_scope(r"E:\ComfyUI\output\2026-12-09").as_deref(),
+            Some("E:/ComfyUI/output")
+        );
+        assert_eq!(parent_folder_scope("E:/"), None);
+        assert_eq!(
+            parent_folder_scope(r"\\nas-box\images\2026_set").as_deref(),
+            Some("//nas-box/images")
+        );
+        assert_eq!(parent_folder_scope(r"\\nas-box\images"), None);
+        assert_eq!(parent_folder_scope("/home/art").as_deref(), Some("/home"));
+        assert_eq!(parent_folder_scope("/home").as_deref(), Some("/"));
+        assert_eq!(parent_folder_scope("/"), None);
     }
 }

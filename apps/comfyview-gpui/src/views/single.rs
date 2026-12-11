@@ -2,6 +2,7 @@
 //! (`render_zoom_toolbar` w/ `Batch Crop`, progressive preview -> full-res,
 //! `Prev`/`Next` edge chevrons, `Refine Tags`, bottom filename + MB pill) + Right `Inspector`.
 
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -15,10 +16,14 @@ use gpui_kit::{
 };
 
 use comfy_core::nas_assist;
+use comfy_core::paths::normalize_path;
 
 use crate::elements::decode_full_res_render_image;
 use crate::elements::zoom_pan::{render_zoom_toolbar, ZoomPanState, ZoomPanViewer};
-use crate::theme::{ACCENT_BLUE_TEXT, BORDER_DEFAULT, SOLID_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::theme::{
+    ACCENT_BLUE, ACCENT_BLUE_TEXT, BORDER_DEFAULT, SOLID_CANVAS, TEXT_PRIMARY, TEXT_SECONDARY,
+    TINT_INFO,
+};
 use crate::tokio_bridge::AppTokioRuntime;
 use crate::views::inspector::{is_inspector_visible, InspectorPanel};
 use crate::views::sidebar::SidebarPanel;
@@ -51,30 +56,166 @@ pub fn is_full_res_result_fresh(
     active_gen == result_gen && active_path == result_path
 }
 
-/// Async full-resolution image loader (`nas_assist::original` -> `tokio::fs::read` ->
-/// `decode_full_res_render_image` on `spawn_blocking`).
-pub async fn load_full_res_image_async(
+/// Bounded neighbor full-resolution image cache for instant ±1 navigation in `Single` view.
+#[derive(Default)]
+pub struct FullResPrefetchCache {
+    entries: VecDeque<PrefetchedFullRes>,
+    in_flight: HashSet<(String, u64)>,
+    max_entries: usize,
+}
+
+struct PrefetchedFullRes {
+    norm_key: String,
+    mtime: u64,
+    image: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+}
+
+impl FullResPrefetchCache {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            in_flight: HashSet::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn key(path: &str) -> String {
+        normalize_path(path).to_lowercase()
+    }
+
+    pub fn contains(&self, path: &str, mtime: u64) -> bool {
+        let k = Self::key(path);
+        self.entries
+            .iter()
+            .any(|e| e.norm_key == k && e.mtime == mtime)
+    }
+
+    pub fn mark_in_flight(&mut self, path: &str, mtime: u64) -> bool {
+        let k = Self::key(path);
+        if self
+            .entries
+            .iter()
+            .any(|e| e.norm_key == k && e.mtime == mtime)
+        {
+            return false;
+        }
+        self.in_flight.insert((k, mtime))
+    }
+
+    pub fn finish_in_flight(&mut self, path: &str, mtime: u64) {
+        self.in_flight.remove(&(Self::key(path), mtime));
+    }
+
+    pub fn take_if_match(
+        &mut self,
+        path: &str,
+        mtime: u64,
+    ) -> Option<(Arc<RenderImage>, u32, u32)> {
+        let k = Self::key(path);
+        let pos = self
+            .entries
+            .iter()
+            .position(|e| e.norm_key == k && e.mtime == mtime)?;
+        let entry = self.entries.remove(pos)?;
+        Some((entry.image, entry.width, entry.height))
+    }
+
+    pub fn insert(
+        &mut self,
+        path: String,
+        mtime: u64,
+        image: Arc<RenderImage>,
+        width: u32,
+        height: u32,
+    ) -> Vec<Arc<RenderImage>> {
+        let k = Self::key(&path);
+        self.in_flight.remove(&(k.clone(), mtime));
+        let mut evicted = Vec::new();
+        if let Some(pos) = self.entries.iter().position(|e| e.norm_key == k) {
+            if let Some(old) = self.entries.remove(pos) {
+                if !Arc::ptr_eq(&old.image, &image) {
+                    evicted.push(old.image);
+                }
+            }
+        }
+        self.entries.push_back(PrefetchedFullRes {
+            norm_key: k,
+            mtime,
+            image,
+            width,
+            height,
+        });
+        let cap = self.max_entries.max(1);
+        while self.entries.len() > cap {
+            if let Some(old) = self.entries.pop_front() {
+                evicted.push(old.image);
+            }
+        }
+        evicted
+    }
+
+    pub fn clear(&mut self) -> Vec<Arc<RenderImage>> {
+        self.in_flight.clear();
+        self.entries.drain(..).map(|e| e.image).collect()
+    }
+}
+
+/// Cancellable async full-resolution image loader checking `generation_counter` before disk/NAS
+/// read, after read before `spawn_blocking`, and inside `spawn_blocking` immediately before decode.
+pub async fn load_full_res_image_cancellable_async(
     path: String,
-) -> Result<(Arc<RenderImage>, u32, u32, usize), String> {
+    generation_counter: Arc<AtomicU64>,
+    expected_gen: u64,
+) -> Option<Result<(Arc<RenderImage>, u32, u32, usize), String>> {
+    if generation_counter.load(Ordering::Acquire) != expected_gen {
+        return None;
+    }
     let bytes = match nas_assist::original(&path).await {
         Some(Ok(b)) => b,
         Some(Err(err)) => {
             log::warn!(
                 "[single] NAS original fetch failed for {path} ({err}); falling back to disk"
             );
-            tokio::fs::read(&path)
-                .await
-                .map_err(|e| format!("Failed to read image: {e}"))?
+            match tokio::fs::read(&path).await {
+                Ok(b) => b,
+                Err(e) => return Some(Err(format!("Failed to read image: {e}"))),
+            }
         }
-        None => tokio::fs::read(&path)
-            .await
-            .map_err(|e| format!("Failed to read image: {e}"))?,
+        None => match tokio::fs::read(&path).await {
+            Ok(b) => b,
+            Err(e) => return Some(Err(format!("Failed to read image: {e}"))),
+        },
     };
 
-    tokio::task::spawn_blocking(move || decode_full_res_render_image(&bytes))
+    if generation_counter.load(Ordering::Acquire) != expected_gen {
+        return None;
+    }
+
+    let gen_bg = Arc::clone(&generation_counter);
+    match tokio::task::spawn_blocking(move || {
+        if gen_bg.load(Ordering::Acquire) != expected_gen {
+            return None;
+        }
+        Some(decode_full_res_render_image(&bytes).map_err(|e| format!("Image decode failed: {e}")))
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => Some(Err(format!("Image decode task panicked: {e}"))),
+    }
+}
+
+/// Async full-resolution image loader (`nas_assist::original` -> `tokio::fs::read` ->
+/// `decode_full_res_render_image` on `spawn_blocking`).
+pub async fn load_full_res_image_async(
+    path: String,
+) -> Result<(Arc<RenderImage>, u32, u32, usize), String> {
+    let dummy = Arc::new(AtomicU64::new(1));
+    load_full_res_image_cancellable_async(path, dummy, 1)
         .await
-        .map_err(|e| format!("Image decode task panicked: {e}"))?
-        .map_err(|e| format!("Image decode failed: {e}"))
+        .unwrap_or_else(|| Err("Image decode cancelled".to_string()))
 }
 
 /// Spawn an async full-resolution load onto `tokio_rt` and commit to `zoom_state` only if
@@ -87,11 +228,39 @@ pub fn spawn_full_res_image_load(
     zoom_state: Entity<ZoomPanState>,
     cx: &mut App,
 ) -> Option<Task<()>> {
+    spawn_full_res_image_load_with_hook(
+        tokio_rt,
+        generation_counter,
+        generation,
+        path,
+        zoom_state,
+        None,
+        cx,
+    )
+}
+
+/// Callback invoked on the UI thread after a fresh full-resolution image commits.
+pub type FullResCommitCallback = Box<dyn FnOnce(&mut App) + 'static>;
+
+/// Same as [`spawn_full_res_image_load`], invoking `on_committed` on the UI thread after a fresh
+/// full-resolution image commits (e.g. to kick off ±1 neighbor prefetch).
+pub fn spawn_full_res_image_load_with_hook(
+    tokio_rt: &AppTokioRuntime,
+    generation_counter: Arc<AtomicU64>,
+    generation: u64,
+    path: String,
+    zoom_state: Entity<ZoomPanState>,
+    on_committed: Option<FullResCommitCallback>,
+    cx: &mut App,
+) -> Option<Task<()>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let path_bg = path.clone();
+    let gen_bg = Arc::clone(&generation_counter);
     if let Err(err) = tokio_rt.spawn_on_tokio(async move {
-        let res = load_full_res_image_async(path_bg).await;
-        let _ = tx.send(res);
+        let res = load_full_res_image_cancellable_async(path_bg, gen_bg, generation).await;
+        if let Some(outcome) = res {
+            let _ = tx.send(outcome);
+        }
     }) {
         zoom_state.update(cx, |s, cx| s.set_error(&path, err.to_string(), cx));
         return None;
@@ -110,10 +279,16 @@ pub fn spawn_full_res_image_load(
                 }
                 return;
             }
+            let committed_ok = res.is_ok();
             zoom_state.update(cx, |s, cx| match res {
                 Ok((img, w, h, _bytes)) => s.set_full_image(&path, img, w, h, cx),
                 Err(err) => s.set_error(&path, err, cx),
             });
+            if committed_ok {
+                if let Some(cb) = on_committed {
+                    cb(cx);
+                }
+            }
         });
     }))
 }
@@ -140,7 +315,9 @@ pub fn render_single_stage(
     let on_prev = on_action.clone();
     let on_next = on_action.clone();
     let on_empty = on_action.clone();
+    let on_clear_checked = on_action.clone();
     let on_refine = on_action;
+    let checked_count = lib.checked_indices.len();
 
     let toolbar = render_zoom_toolbar(zoom_state, Some(on_batch_crop), cx);
 
@@ -244,7 +421,7 @@ pub fn render_single_stage(
                             }),
                     ),
             )
-            // Bottom Filename + Size + Index Pill
+            // Bottom Filename + Size + Index Pill (+ Checked selection warning pill when applicable)
             .child(
                 div()
                     .absolute()
@@ -252,7 +429,47 @@ pub fn render_single_stage(
                     .left(px(0.0))
                     .right(px(0.0))
                     .flex()
+                    .items_center()
                     .justify_center()
+                    .gap_2()
+                    .when(checked_count > 0, |el| {
+                        el.child(
+                            div()
+                                .id("single-checked-warning-pill")
+                                .px_2p5()
+                                .py_1()
+                                .rounded_full()
+                                .bg(rgb(TINT_INFO))
+                                .border_1()
+                                .border_color(rgb(ACCENT_BLUE))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(rgb(ACCENT_BLUE_TEXT))
+                                        .child(SharedString::from(format!(
+                                            "{checked_count} checked (Keep/Trash target)"
+                                        ))),
+                                )
+                                .child(
+                                    Button::new("single-clear-checked")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("Clear")
+                                        .tooltip("Clear checked selection")
+                                        .on_click(move |_, window, cx| {
+                                            on_clear_checked(
+                                                ShellViewAction::SetAllChecked(false),
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .px_3()

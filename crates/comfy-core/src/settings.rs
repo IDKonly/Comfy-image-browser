@@ -107,6 +107,8 @@ pub struct ViewerSettings {
     pub batch_sidebar_width: u32,
     pub batch_columns: u32,
     pub graph_metadata_fallback: bool,
+    #[serde(default)]
+    pub inspector_collapsed: bool,
 }
 
 impl Default for ViewerSettings {
@@ -127,6 +129,7 @@ impl Default for ViewerSettings {
             batch_sidebar_width: 288,
             batch_columns: 2,
             graph_metadata_fallback: true,
+            inspector_collapsed: false,
         }
     }
 }
@@ -511,6 +514,16 @@ impl Default for RecombinerSettings {
     }
 }
 
+pub const DEFAULT_AI_COMPOSER_CAMERA_SHOTS: &[&str] = &[
+    "close-up",
+    "portrait",
+    "upper body",
+    "cowboy shot",
+    "full body",
+    "wide shot",
+    "very wide shot",
+];
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiComposerSettings {
@@ -531,6 +544,15 @@ pub struct AiComposerSettings {
     #[serde(default)]
     pub custom_comfy_sizes: Vec<String>,
     pub auto_send_comfy: bool,
+    pub post_fx_enabled: bool,
+    pub post_fx_prob: f32,
+    pub post_fx_optical: bool,
+    pub post_fx_lighting: bool,
+    pub post_fx_color: bool,
+    pub camera_enabled: bool,
+    pub camera_shots: Vec<String>,
+    pub camera_direction_prob: f32,
+    pub camera_extreme_enabled: bool,
 }
 
 impl Default for AiComposerSettings {
@@ -552,6 +574,18 @@ impl Default for AiComposerSettings {
             comfy_size: "template".to_string(),
             custom_comfy_sizes: Vec::new(),
             auto_send_comfy: false,
+            post_fx_enabled: false,
+            post_fx_prob: 0.60,
+            post_fx_optical: true,
+            post_fx_lighting: true,
+            post_fx_color: false,
+            camera_enabled: false,
+            camera_shots: DEFAULT_AI_COMPOSER_CAMERA_SHOTS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            camera_direction_prob: 0.75,
+            camera_extreme_enabled: false,
         }
     }
 }
@@ -662,6 +696,36 @@ impl SettingsStore {
             next.version = CURRENT_SETTINGS_VERSION;
         }
         let mut guard = self.state.lock().unwrap();
+        self.save_atomic_locked(&next)?;
+        *guard = next.clone();
+        Ok(next)
+    }
+
+    /// Atomically mutate in-memory settings under the store mutex without blocking on disk I/O.
+    /// Pair with [`SettingsStore::save_atomic`] on a background thread for debounced persistence.
+    pub fn mutate_in_memory<F>(&self, f: F) -> AppSettings
+    where
+        F: FnOnce(&mut AppSettings),
+    {
+        let mut guard = self.state.lock().unwrap();
+        f(&mut guard);
+        if guard.version == 0 {
+            guard.version = CURRENT_SETTINGS_VERSION;
+        }
+        guard.clone()
+    }
+
+    /// Atomically read-modify-write settings under the store mutex and persist to disk.
+    pub fn update_with<F>(&self, f: F) -> Result<AppSettings, String>
+    where
+        F: FnOnce(&mut AppSettings),
+    {
+        let mut guard = self.state.lock().unwrap();
+        let mut next = guard.clone();
+        f(&mut next);
+        if next.version == 0 {
+            next.version = CURRENT_SETTINGS_VERSION;
+        }
         self.save_atomic_locked(&next)?;
         *guard = next.clone();
         Ok(next)
@@ -1690,5 +1754,114 @@ mod tests {
             ai.custom_comfy_sizes,
             vec!["832x1216".to_string(), "1216x832".to_string()]
         );
+    }
+
+    #[test]
+    fn ai_composer_post_process_settings_backward_compat_and_round_trip() {
+        let legacy: AiComposerSettings = serde_json::from_value(serde_json::json!({
+            "comfySize": "896x1152"
+        }))
+        .expect("legacy AiComposerSettings without post-process fields must deserialize");
+        assert!(!legacy.post_fx_enabled);
+        assert!((legacy.post_fx_prob - 0.60).abs() < 1e-6);
+        assert!(legacy.post_fx_optical);
+        assert!(legacy.post_fx_lighting);
+        assert!(!legacy.post_fx_color);
+        assert!(!legacy.camera_enabled);
+        assert_eq!(
+            legacy.camera_shots,
+            DEFAULT_AI_COMPOSER_CAMERA_SHOTS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>()
+        );
+        assert!((legacy.camera_direction_prob - 0.75).abs() < 1e-6);
+        assert!(!legacy.camera_extreme_enabled);
+
+        let empty_shots: AiComposerSettings = serde_json::from_value(serde_json::json!({
+            "cameraEnabled": true,
+            "cameraShots": []
+        }))
+        .expect("explicit empty cameraShots must deserialize as empty Vec");
+        assert!(empty_shots.camera_enabled);
+        assert!(empty_shots.camera_shots.is_empty());
+
+        let app_dir = tempdir().unwrap();
+        let secrets = SecretStore::with_backend(Arc::new(MemoryKeyringBackend::new()));
+        let store = SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap();
+        store
+            .patch(serde_json::json!({
+                "aiComposer": {
+                    "postFxEnabled": true,
+                    "postFxProb": 0.85,
+                    "postFxOptical": true,
+                    "postFxLighting": false,
+                    "postFxColor": true,
+                    "cameraEnabled": true,
+                    "cameraShots": ["close-up", "wide shot"],
+                    "cameraDirectionProb": 0.90,
+                    "cameraExtremeEnabled": true
+                }
+            }))
+            .unwrap();
+
+        let reloaded = SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap();
+        let ai = reloaded.get().ai_composer;
+        assert!(ai.post_fx_enabled);
+        assert!((ai.post_fx_prob - 0.85).abs() < 1e-6);
+        assert!(ai.post_fx_optical);
+        assert!(!ai.post_fx_lighting);
+        assert!(ai.post_fx_color);
+        assert!(ai.camera_enabled);
+        assert_eq!(
+            ai.camera_shots,
+            vec!["close-up".to_string(), "wide shot".to_string()]
+        );
+        assert!((ai.camera_direction_prob - 0.90).abs() < 1e-6);
+        assert!(ai.camera_extreme_enabled);
+    }
+
+    #[test]
+    fn atomic_mutate_in_memory_and_update_with_preserve_disjoint_sections() {
+        let app_dir = tempdir().unwrap();
+        let secrets = SecretStore::with_backend(Arc::new(MemoryKeyringBackend::new()));
+        let store = Arc::new(SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap());
+
+        let s1 = Arc::clone(&store);
+        let s2 = Arc::clone(&store);
+        std::thread::scope(|scope| {
+            let h1 = scope.spawn(move || {
+                for i in 0..40usize {
+                    s1.mutate_in_memory(|cfg| {
+                        cfg.session.current_index = i;
+                        cfg.viewer.single_columns = (i as u32 % 4) + 1;
+                    });
+                }
+                s1.save_atomic().unwrap();
+            });
+            let h2 = scope.spawn(move || {
+                for i in 0..20usize {
+                    s2.update_with(|cfg| {
+                        cfg.nas.url = format!("http://127.0.0.1:{}", 4880 + i);
+                        cfg.mobile_server.port = 5000 + i as u16;
+                    })
+                    .unwrap();
+                }
+            });
+            h1.join().unwrap();
+            h2.join().unwrap();
+        });
+
+        let final_mem = store.get();
+        assert_eq!(final_mem.session.current_index, 39);
+        assert_eq!(final_mem.nas.url, "http://127.0.0.1:4899");
+        assert_eq!(final_mem.mobile_server.port, 5019);
+
+        store.save_atomic().unwrap();
+        let reloaded = SettingsStore::load_or_init(app_dir.path(), &[], &secrets).unwrap();
+        let final_disk = reloaded.get();
+        assert_eq!(final_disk.session.current_index, 39);
+        assert_eq!(final_disk.nas.url, "http://127.0.0.1:4899");
+        assert_eq!(final_disk.mobile_server.port, 5019);
     }
 }

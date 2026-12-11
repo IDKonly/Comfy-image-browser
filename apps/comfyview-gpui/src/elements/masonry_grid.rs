@@ -362,6 +362,14 @@ impl Element for MasonryGrid {
                         }
                     }
 
+                    {
+                        let mut s = state_left.borrow_mut();
+                        if s.items.get(idx).is_some_and(|it| it.error) {
+                            s.reset_item_retry(idx);
+                            window.refresh();
+                        }
+                    }
+
                     if let Some(cb) = on_click.as_ref() {
                         cb(idx, event.click_count, event.modifiers, window, cx);
                     } else {
@@ -458,15 +466,29 @@ impl Element for MasonryGrid {
                 for &idx in &visible {
                     let (
                         tile_bounds,
-                        item,
+                        item_error,
+                        item_color_hint,
+                        miss_item,
                         key,
                         cached_img,
                         is_current,
                         is_selected,
                         compare_label,
+                        workspace_focused,
                     ) = {
                         let mut state = state_rc.borrow_mut();
-                        let Some(item) = state.items.get(idx).cloned() else {
+                        let Some((item_w, item_h, item_error, item_color_hint, item_checked, key)) =
+                            state.items.get(idx).map(|it| {
+                                (
+                                    it.width,
+                                    it.height,
+                                    it.error,
+                                    it.color_hint,
+                                    it.checked,
+                                    it.texture_key(state.target_size),
+                                )
+                            })
+                        else {
                             continue;
                         };
                         let tile_bounds = Bounds::new(
@@ -476,34 +498,51 @@ impl Element for MasonryGrid {
                             ),
                             size(px(state.layout.col_width), px(state.layout.h[idx])),
                         );
-                        let key = item.texture_key(state.target_size);
                         let cached = state.texture_cache.get(&key);
-                        if cached.is_some() {
+                        if let Some(ref img) = cached {
                             state.paint_cache_hits += 1;
+                            if item_w == 0 || item_h == 0 {
+                                let sz = img.size(0);
+                                let rw = sz.width.0.max(1) as u32;
+                                let rh = sz.height.0.max(1) as u32;
+                                state.set_item_dims(idx, rw, rh);
+                            }
                         } else {
                             state.paint_cache_misses += 1;
                         }
+                        let miss_item = if !item_error && cached.is_none() {
+                            state.items.get(idx).cloned()
+                        } else {
+                            None
+                        };
                         let is_current = state.current_index == Some(idx);
-                        let is_selected = item.checked || state.selected_indices.contains(&idx);
+                        let is_selected = item_checked || state.selected_indices.contains(&idx);
                         let compare_label = state.compare_labels.get(&idx).cloned();
+                        let workspace_focused = state.workspace_focused;
                         (
                             tile_bounds,
-                            item,
+                            item_error,
+                            item_color_hint,
+                            miss_item,
                             key,
                             cached,
                             is_current,
                             is_selected,
                             compare_label,
+                            workspace_focused,
                         )
                     };
 
-                    if item.error {
+                    let is_hovered = hovered_index == Some(idx);
+
+                    if item_error {
                         let mut q = fill(tile_bounds, rgb(0x2c1116));
                         q.corner_radii = Corners::all(px(6.0));
                         window.paint_quad(q);
+                        let err_label = if is_hovered { "ERR · Retry" } else { "ERR" };
                         paint_badge(
                             tile_bounds.origin + point(px(6.0), px(6.0)),
-                            "ERR",
+                            err_label,
                             px(10.0),
                             px(6.0),
                             px(18.0),
@@ -524,12 +563,14 @@ impl Element for MasonryGrid {
                             false,
                         );
                     } else {
-                        let placeholder = placeholder_color(item.color_hint);
+                        let placeholder = placeholder_color(item_color_hint);
                         let mut quad = fill(tile_bounds, placeholder);
                         quad.corner_radii = Corners::all(px(6.0));
                         window.paint_quad(quad);
-                        if let Some(handler) = on_tile_miss.as_ref() {
-                            handler(idx, &item, key, window, cx);
+                        if let (Some(handler), Some(item)) =
+                            (on_tile_miss.as_ref(), miss_item.as_ref())
+                        {
+                            handler(idx, item, key, window, cx);
                         }
                     }
 
@@ -577,7 +618,6 @@ impl Element for MasonryGrid {
                     }
 
                     let in_batch = batch_range.is_some_and(|(lo, hi)| idx >= lo && idx <= hi);
-                    let is_hovered = hovered_index == Some(idx);
 
                     if compare_label.is_some()
                         || is_current
@@ -607,6 +647,24 @@ impl Element for MasonryGrid {
                             border_color,
                             BorderStyle::Solid,
                         ));
+                        if is_current && workspace_focused {
+                            let focus_inset = px(2.0);
+                            let inner_w = (tile_bounds.size.width - focus_inset * 2.0).max(px(1.0));
+                            let inner_h =
+                                (tile_bounds.size.height - focus_inset * 2.0).max(px(1.0));
+                            let focus_bounds = Bounds::new(
+                                tile_bounds.origin + point(focus_inset, focus_inset),
+                                size(inner_w, inner_h),
+                            );
+                            window.paint_quad(quad(
+                                focus_bounds,
+                                Corners::all(px(4.5)),
+                                rgba(0x00000000),
+                                Edges::all(px(1.5)),
+                                rgb(0x93c5fd),
+                                BorderStyle::Solid,
+                            ));
+                        }
                     }
 
                     if show_hover_actions && is_hovered {

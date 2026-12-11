@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::comfy_http::{self, ComfySendOptions, ComfySendResult, ComfyStatus};
 use crate::ml_bridge::{tools_dir as default_tools_dir, MlWorkerClient, MlWorkerConfig};
+use crate::post_process::{post_process_prompts, ComposerPostProcessOptions};
 use crate::recombine::boilerplate::Boilerplate;
 use crate::recombine::conflicts::{self, Edit, ResolveOptions};
 use crate::recombine::decompose::{decompose, PlacedTag};
@@ -177,6 +178,15 @@ pub struct ProduceResponse {
     pub meta: Vec<Value>,
     /// Canonical normalized ban list applied after `Workshop` exception subtraction.
     pub effective_bans: Vec<String>,
+}
+
+/// Output returned by [`AiComposerService::produce_with_post_process`], carrying both the final
+/// post-processed prompts (in `response.prompts`) and the raw ML `base_prompts` for instant Re-roll.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostProcessedProduceResponse {
+    pub response: ProduceResponse,
+    pub base_prompts: Vec<String>,
 }
 
 /// Request payload for [`AiComposerService::comfy_send`].
@@ -596,6 +606,67 @@ impl AiComposerService {
             meta: res.meta,
             effective_bans,
         })
+    }
+
+    /// Generate prompts via [`Self::produce`] and optionally apply pure-Rust Post-FX / Camera
+    /// post-processing, recording post-processed `vocab_hash` rows into `v3.sqlite` when enabled.
+    pub async fn produce_with_post_process(
+        &self,
+        req: ProduceRequest,
+        post_process: Option<ComposerPostProcessOptions>,
+        progress: Option<&dyn ProgressSink>,
+        cancel: CancellationToken,
+    ) -> Result<PostProcessedProduceResponse, EngineError> {
+        let character = req.character.clone();
+        let must = req.must.clone();
+        let ban = req.ban.clone();
+        let wf = req.workshop_filter.clone();
+        let seed = req.seed;
+        let no_ledger = req.no_ledger.unwrap_or(false);
+
+        let mut response = self.produce(req, progress, cancel).await?;
+        let base_prompts = response.prompts.clone();
+
+        if let Some(pp) = post_process.filter(|p| p.is_active()) {
+            let final_prompts = post_process_prompts(
+                &base_prompts,
+                &pp,
+                &character,
+                &must,
+                &ban,
+                wf.as_ref(),
+                seed,
+            );
+            if !no_ledger && !final_prompts.is_empty() {
+                if let Err(err) = self
+                    .record_postprocessed_prompts(final_prompts.clone(), response.meta.clone())
+                    .await
+                {
+                    log::warn!("[ai-composer] Failed to record post-processed ledger: {err}");
+                }
+            }
+            response.prompts = final_prompts;
+        }
+
+        Ok(PostProcessedProduceResponse {
+            response,
+            base_prompts,
+        })
+    }
+
+    /// Record post-processed or re-rolled prompts into `v3.sqlite`'s `generated_prompt` ledger
+    /// on a blocking Tokio thread so callers never block the UI executor.
+    pub async fn record_postprocessed_prompts(
+        &self,
+        prompts: Vec<String>,
+        metas: Vec<Value>,
+    ) -> Result<usize, EngineError> {
+        let data_dir = self.resolved_data_dir();
+        tokio::task::spawn_blocking(move || {
+            v3_store::record_postprocessed_prompts(&data_dir, &prompts, &metas)
+        })
+        .await
+        .map_err(|e| EngineError::Metadata(format!("record_postprocessed_prompts failed: {e}")))?
     }
 
     /// Read active model metadata, snapshots, policy, sorted folders, and history in pure Rust (zero Python).
@@ -1409,5 +1480,116 @@ for line in sys.stdin:
 
         let _ = service.shutdown_ml().await;
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn produce_with_post_process_records_postprocessed_vocab_hash_and_keeps_base_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("v3_data");
+        let suite = v3_store::suite_dir(&data_dir);
+        fs::create_dir_all(&suite).unwrap();
+        fs::write(
+            suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","hatsune miku","aqua hair","close-up","from above","from below","from side","from behind","straight-on","profile","dutch angle","foreshortening","perspective","symmetry","smile","classroom","film grain","depth of field","bloom","backlighting"]}"#,
+        )
+        .unwrap();
+
+        let base_prompt =
+            "1girl, solo, hatsune miku, aqua hair, cowboy shot, black loafers, smile, classroom";
+        let script = format!(
+            r#"
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "lora_produce":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{
+            "prompts": ["{base_prompt}"],
+            "device": "cpu",
+            "short": [[]],
+            "count": 1,
+            "meta": [{{"arm": "explore_ts", "w_ts": 0.7, "w_keep": 0.3, "w_fail": 0.6, "novel_bonus": 1.8}}]
+        }}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#
+        );
+
+        let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            tools_dir: None,
+            idle_unload: None,
+            request_timeout: Duration::from_secs(15),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                script,
+            ]),
+        }));
+        let service = AiComposerService::with_ml_client(
+            ComposerConfig {
+                app_data_dir: dir.path().join("app"),
+                data_dir: Some(data_dir.clone()),
+                query_gpu_in_monitor: false,
+                ..Default::default()
+            },
+            Arc::clone(&ml_client),
+        );
+
+        let pp = ComposerPostProcessOptions {
+            post_fx_enabled: true,
+            post_fx_prob: 1.0,
+            post_fx_optical: true,
+            post_fx_lighting: true,
+            post_fx_color: false,
+            camera_enabled: true,
+            camera_shots: vec!["close-up".into()],
+            camera_direction_prob: 1.0,
+            camera_extreme_enabled: false,
+        };
+        let out = service
+            .produce_with_post_process(
+                ProduceRequest {
+                    count: 1,
+                    seed: Some(77),
+                    ..Default::default()
+                },
+                Some(pp),
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(out.base_prompts, vec![base_prompt.to_string()]);
+        assert_eq!(out.response.prompts.len(), 1);
+        let final_prompt = &out.response.prompts[0];
+        assert!(final_prompt.contains("close-up"));
+        assert!(!final_prompt.contains("cowboy shot"));
+        assert!(!final_prompt.contains("black loafers"));
+
+        let vocab_set = v3_store::load_suite_vocab_set(&data_dir).unwrap();
+        let expected_vh = v3_store::vocab_hash_of(
+            "solo",
+            &v3_store::clean_raw_prompt(final_prompt),
+            &vocab_set,
+        );
+        let con = open_v3_db(&v3_store::v3_db_path(&data_dir)).unwrap();
+        let (vh, arm): (String, String) = con
+            .query_row("SELECT vocab_hash, arm FROM generated_prompt", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(vh, expected_vh);
+        assert_eq!(arm, "explore_ts");
+
+        let _ = service.shutdown_ml().await;
     }
 }

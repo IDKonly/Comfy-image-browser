@@ -1610,12 +1610,30 @@ impl TaxonomyController {
         });
     }
 
+    pub fn dialog_initial_dir(&self) -> Option<std::path::PathBuf> {
+        self.viewer_folder
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                self.core
+                    .settings
+                    .get()
+                    .session
+                    .folder_path
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+    }
+
     fn handle_import_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fut = win32_shell::open_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::open_file_dialog_with_filter_at(
             window,
             "Import Tag Taxonomy Config",
             "JSON",
             &["json"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
@@ -1686,12 +1704,14 @@ impl TaxonomyController {
                 return;
             }
         };
-        let fut = win32_shell::save_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::save_file_dialog_with_filter_at(
             window,
             "Export Tag Taxonomy Config",
             "tag_classifier_settings.json",
             "JSON",
             &["json"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
@@ -1955,12 +1975,14 @@ impl TaxonomyController {
         }
         let body = lines.join("\n");
         let label_owned = label.to_string();
-        let fut = win32_shell::save_file_dialog_with_filter(
+        let initial_dir = self.dialog_initial_dir();
+        let fut = win32_shell::save_file_dialog_with_filter_at(
             window,
             "Export Classified Prompts",
             default_name,
             "Text",
             &["txt"],
+            initial_dir.as_deref(),
         );
         let weak = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {

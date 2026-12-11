@@ -213,7 +213,9 @@ impl CoreServices {
             .recent_folders
             .retain(|existing| existing.to_ascii_lowercase() != key);
         next.session.recent_folders.insert(0, folder_path.clone());
-        next.session.recent_folders.truncate(5);
+        next.session
+            .recent_folders
+            .truncate(crate::app_state::MAX_RECENT_FOLDERS);
 
         if let Err(e) = self.settings.update(next.clone()) {
             log::warn!("Failed to persist positional folder to settings.json: {e}");
@@ -338,17 +340,23 @@ mod tests {
         ));
         assert!(svc.settings.get().session.folder_path.is_none());
 
-        // Create 6 folders with Unicode name and verify cap-5 deduplication + forward slashes
+        // Create 12 folders with Unicode name and verify cap-10 deduplication + forward slashes
         let lib_root = tempdir().unwrap();
-        for i in 0..6 {
+        let total_folders = crate::app_state::MAX_RECENT_FOLDERS + 2;
+        for i in 0..total_folders {
             let sub = lib_root.path().join(format!("한글_set_{i}"));
             std::fs::create_dir_all(&sub).unwrap();
             let outcome = svc.prepare_positional_launch(&sub);
             assert!(matches!(outcome, PositionalLaunchOutcome::Ready { .. }));
         }
         let snap = svc.settings.get();
-        assert_eq!(snap.session.recent_folders.len(), 5);
-        assert!(snap.session.recent_folders[0].ends_with("한글_set_5"));
+        assert_eq!(
+            snap.session.recent_folders.len(),
+            crate::app_state::MAX_RECENT_FOLDERS
+        );
+        assert!(
+            snap.session.recent_folders[0].ends_with(&format!("한글_set_{}", total_folders - 1))
+        );
         assert!(!snap.session.recent_folders[0].contains('\\'));
     }
 

@@ -25,6 +25,7 @@ pub struct ZoomPanViewSnapshot {
     pub image_id: SharedString,
     pub scale: f32,
     pub pan: Point<f32>,
+    pub lock_transform: bool,
     pub has_full_image: bool,
     pub has_preview: bool,
     pub load_error: Option<SharedString>,
@@ -39,6 +40,7 @@ pub struct ZoomPanState {
     load_error: Option<SharedString>,
     scale: f32,
     pan: Point<f32>,
+    lock_transform: bool,
     is_dragging: bool,
     drag_start_cursor: Point<f32>,
     drag_start_pan: Point<f32>,
@@ -57,6 +59,7 @@ impl ZoomPanState {
             load_error: None,
             scale: 1.0,
             pan: point(0.0, 0.0),
+            lock_transform: false,
             is_dragging: false,
             drag_start_cursor: point(0.0, 0.0),
             drag_start_pan: point(0.0, 0.0),
@@ -70,10 +73,38 @@ impl ZoomPanState {
             image_id: self.image_id.clone(),
             scale: self.scale,
             pan: self.pan,
+            lock_transform: self.lock_transform,
             has_full_image: self.full_image.is_some(),
             has_preview: self.preview_image.is_some(),
             load_error: self.load_error.clone(),
         }
+    }
+
+    pub fn lock_transform(&self) -> bool {
+        self.lock_transform
+    }
+
+    pub fn set_lock_transform(&mut self, locked: bool, cx: &mut Context<Self>) {
+        if self.lock_transform != locked {
+            self.lock_transform = locked;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_lock_transform(&mut self, cx: &mut Context<Self>) {
+        self.lock_transform = !self.lock_transform;
+        cx.notify();
+    }
+
+    pub fn queue_drop_if_not_active(&mut self, img: Arc<RenderImage>) {
+        if self
+            .full_image
+            .as_ref()
+            .is_some_and(|cur| Arc::ptr_eq(cur, &img))
+        {
+            return;
+        }
+        self.pending_drops.push(img);
     }
 
     pub fn scale(&self) -> f32 {
@@ -101,19 +132,19 @@ impl ZoomPanState {
         cx: &mut Context<Self>,
     ) {
         let next_id: SharedString = image_id.into();
+        let is_empty = next_id.is_empty();
         let path_changed = next_id != self.image_id;
         self.image_id = next_id;
         if let Some(old_full) = self.full_image.take() {
             self.pending_drops.push(old_full);
         }
-        if let Some(old_prev) = self.preview_image.take() {
-            self.pending_drops.push(old_prev);
-        }
+        // `preview_image` is borrowed from `MasonryState::texture_cache`, which owns its GPU atlas
+        // eviction lifecycle; never push it into `pending_drops` or we evict live grid tiles.
         self.preview_image = preview;
         self.natural_size = natural_size;
         self.load_error = None;
         self.is_dragging = false;
-        if reset_transform || path_changed {
+        if is_empty || ((reset_transform || path_changed) && !self.lock_transform) {
             self.scale = 1.0;
             self.pan = point(0.0, 0.0);
         }
@@ -127,12 +158,9 @@ impl ZoomPanState {
         cx: &mut Context<Self>,
     ) {
         if self.image_id.as_ref() != image_id {
-            self.pending_drops.push(preview);
             return;
         }
-        if let Some(old) = self.preview_image.replace(preview) {
-            self.pending_drops.push(old);
-        }
+        self.preview_image = Some(preview);
         cx.notify();
     }
 
@@ -536,6 +564,21 @@ pub fn render_zoom_toolbar(
     let s_plus = state.clone();
     let s_fit = state.clone();
     let s_200 = state.clone();
+    let s_lock = state.clone();
+
+    let mut lock_btn = Button::new("zoom-lock")
+        .xsmall()
+        .ghost()
+        .label("Lock Zoom")
+        .tooltip("Keep zoom and pan when switching images")
+        .on_click(move |_, _, cx| s_lock.update(cx, |s, cx| s.toggle_lock_transform(cx)));
+    if snap.lock_transform {
+        lock_btn = lock_btn
+            .bg(rgb(crate::theme::TINT_INFO))
+            .border_1()
+            .border_color(rgb(crate::theme::ACCENT_BLUE))
+            .text_color(rgb(crate::theme::TEXT_PRIMARY));
+    }
 
     let mut row = div()
         .flex()
@@ -579,7 +622,8 @@ pub fn render_zoom_toolbar(
                 })
                 .label("200%")
                 .on_click(move |_, _, cx| s_200.update(cx, |s, cx| s.toggle_200_percent(cx))),
-        );
+        )
+        .child(lock_btn);
 
     if let Some(cb) = on_batch_crop {
         row = row.child(
@@ -723,5 +767,39 @@ mod tests {
                 .as_deref(),
             Some("corrupt PNG")
         );
+
+        // Shared preview texture must NOT be dropped from GPU atlas on set_source, and
+        // lock_transform must preserve scale & pan across image switches.
+        state.update(&mut vcx, |s, cx| {
+            s.set_source(
+                "C:/img/lock_a.png",
+                Some(prev_img.clone()),
+                Some((512, 512)),
+                true,
+                cx,
+            );
+            s.toggle_200_percent(cx);
+            s.toggle_lock_transform(cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert!(window.has_image_atlas_entry(&prev_img));
+        });
+        state.update(&mut vcx, |s, cx| {
+            s.set_source("C:/img/lock_b.png", None, Some((512, 512)), true, cx);
+        });
+        vcx.update(|window, cx| {
+            state.update(cx, |s, cx| {
+                s.flush_pending_drops(window, cx);
+            });
+            assert!(
+                window.has_image_atlas_entry(&prev_img),
+                "ZoomPanState must not drop shared MasonryState preview texture from GPU atlas"
+            );
+        });
+        let locked_snap = state.read_with(&vcx, |s, _| s.snapshot());
+        assert!(locked_snap.lock_transform);
+        assert_eq!(locked_snap.scale, 2.0);
     }
 }

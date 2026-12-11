@@ -30,13 +30,27 @@ actions!(
         FocusSearch,
         RandomImage,
         UndoLastMove,
+        RedoLastMove,
+        SelectAllImages,
+        ClearCheckedImages,
+        PrevRow,
+        NextRow,
+        FirstImage,
+        LastImage,
+        PageUpImages,
+        PageDownImages,
+        NavigateBack,
+        OpenFolderDialog,
+        OpenParentFolder,
+        ToggleInspector,
         ReloadFolder,
         ToggleDebugPanel,
         EscapeTopLayer,
     ]
 );
 
-/// Register fixed global/workspace GPUI key bindings (`Ctrl+Z`, `Ctrl+Alt+D`, `Escape`).
+/// Register fixed global/workspace GPUI key bindings (`Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y`,
+/// `Ctrl+A`, `Ctrl+Shift+A`, `Ctrl+O`, `Alt+Up`, `Ctrl+Alt+D`, `Escape`).
 ///
 /// The 10 user-customizable single-key shortcuts and fallback `R` reload are evaluated
 /// dynamically by [`ShortcutsConfig::resolve_keystroke`] inside the `ViewerWorkspace`
@@ -44,6 +58,13 @@ actions!(
 pub fn bind_viewer_fixed_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-z", UndoLastMove, Some("ViewerWorkspace")),
+        KeyBinding::new("ctrl-shift-z", RedoLastMove, Some("ViewerWorkspace")),
+        KeyBinding::new("ctrl-y", RedoLastMove, Some("ViewerWorkspace")),
+        KeyBinding::new("ctrl-a", SelectAllImages, Some("ViewerWorkspace")),
+        KeyBinding::new("ctrl-shift-a", ClearCheckedImages, Some("ViewerWorkspace")),
+        KeyBinding::new("ctrl-o", OpenFolderDialog, Some("ViewerWorkspace")),
+        KeyBinding::new("ctrl-i", ToggleInspector, Some("ViewerWorkspace")),
+        KeyBinding::new("alt-up", OpenParentFolder, Some("ViewerWorkspace")),
         KeyBinding::new("ctrl-alt-d", ToggleDebugPanel, Some("ViewerWorkspace")),
         KeyBinding::new("escape", EscapeTopLayer, Some("ViewerWorkspace")),
     ]);
@@ -257,6 +278,7 @@ impl SearchFilterState {
         !self.query.trim().is_empty()
             || !self.selected_model.trim().is_empty()
             || !self.selected_sampler.trim().is_empty()
+            || self.search_library_folders
     }
 }
 
@@ -366,9 +388,14 @@ impl ImageItemDto {
             self.width,
             self.height,
         );
+        item.size = self.size;
         item.batch_key = self.batch_key;
         item.color_hint = color_hint;
         item
+    }
+
+    pub fn to_stable_masonry_item(&self, color_hint: u32) -> MasonryItem {
+        self.to_masonry_item(crate::masonry::stable_image_id(&self.path), color_hint)
     }
 }
 
@@ -407,7 +434,7 @@ pub struct FolderPositionDto {
     pub index: usize,
 }
 
-pub const MAX_RECENT_FOLDERS: usize = 5;
+pub const MAX_RECENT_FOLDERS: usize = 10;
 pub const MAX_FOLDER_POSITIONS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -423,6 +450,7 @@ pub struct SessionViewModel {
     pub batch_sidebar_width: f32,
     pub batch_columns: usize,
     pub triage_columns: usize,
+    pub inspector_collapsed: bool,
 }
 
 impl Default for SessionViewModel {
@@ -439,6 +467,7 @@ impl Default for SessionViewModel {
             batch_sidebar_width: 288.0,
             batch_columns: 2,
             triage_columns: 4,
+            inspector_collapsed: false,
         }
     }
 }
@@ -516,6 +545,7 @@ impl SessionViewModel {
         self.batch_sidebar_width = (settings.viewer.batch_sidebar_width as f32).clamp(180.0, 800.0);
         self.batch_columns = (settings.viewer.batch_columns as usize).clamp(1, 12);
         self.triage_columns = (settings.viewer.peaking_columns as usize).clamp(1, 12);
+        self.inspector_collapsed = settings.viewer.inspector_collapsed;
     }
 }
 
@@ -523,6 +553,7 @@ impl SessionViewModel {
 pub struct LibraryViewModel {
     pub images: Vec<ImageItemDto>,
     pub current_index: usize,
+    pub selection_anchor: Option<usize>,
     pub current_metadata: Option<ImageMetadataDto>,
     pub checked_indices: BTreeSet<usize>,
     pub batch_map: HashMap<usize, (usize, usize)>,
@@ -541,29 +572,50 @@ impl LibraryViewModel {
     pub fn clamp_current_index(&mut self) {
         if self.images.is_empty() {
             self.current_index = 0;
-        } else if self.current_index >= self.images.len() {
-            self.current_index = self.images.len() - 1;
+            self.selection_anchor = None;
+        } else {
+            if self.current_index >= self.images.len() {
+                self.current_index = self.images.len() - 1;
+            }
+            if let Some(anchor) = self.selection_anchor {
+                if anchor >= self.images.len() {
+                    self.selection_anchor = Some(self.images.len() - 1);
+                }
+            }
         }
     }
 
-    /// Resolve file-action targets matching `App.tsx:354-371`:
+    fn effective_batch_range(&self) -> Option<(usize, usize)> {
+        let len = self.images.len();
+        if len == 0 || self.current_index >= len {
+            return None;
+        }
+        let (start, end) = self.batch_range.unwrap_or_else(|| {
+            self.batch_map
+                .get(&self.current_index)
+                .copied()
+                .unwrap_or((self.current_index, self.current_index))
+        });
+        let lo = start.min(end).min(len - 1);
+        let hi = start.max(end).min(len - 1);
+        Some((lo, hi))
+    }
+
+    /// Resolve file-action target indices under `mode` without cloning `LibraryViewModel`:
     /// `checked_indices` -> `batch_range` (in `Batch`) -> `[current_index]`.
-    pub fn resolve_action_targets(&self) -> Vec<usize> {
+    pub fn resolve_action_target_indices_for_mode(&self, mode: ViewMode) -> Vec<usize> {
         if self.images.is_empty() {
             return Vec::new();
         }
         if !self.checked_indices.is_empty() {
             return self
                 .checked_indices
-                .iter()
+                .range(..self.images.len())
                 .copied()
-                .filter(|&i| i < self.images.len())
                 .collect();
         }
-        if self.view_mode == ViewMode::Batch {
-            if let Some((start, end)) = self.batch_range {
-                let lo = start.min(end).min(self.images.len() - 1);
-                let hi = start.max(end).min(self.images.len() - 1);
+        if mode == ViewMode::Batch {
+            if let Some((lo, hi)) = self.effective_batch_range() {
                 return (lo..=hi).collect();
             }
         }
@@ -572,6 +624,34 @@ impl LibraryViewModel {
         } else {
             Vec::new()
         }
+    }
+
+    /// Zero-allocation count of active file-action targets under `mode`.
+    pub fn action_target_count_for_mode(&self, mode: ViewMode) -> usize {
+        if self.images.is_empty() {
+            return 0;
+        }
+        if !self.checked_indices.is_empty() {
+            return self.checked_indices.range(..self.images.len()).count();
+        }
+        if mode == ViewMode::Batch {
+            if let Some((lo, hi)) = self.effective_batch_range() {
+                return hi - lo + 1;
+            }
+        }
+        usize::from(self.current_index < self.images.len())
+    }
+
+    /// Zero-allocation count of active file-action targets in the current view mode.
+    #[inline]
+    pub fn action_target_count(&self) -> usize {
+        self.action_target_count_for_mode(self.view_mode)
+    }
+
+    /// Resolve file-action targets matching `App.tsx:354-371`:
+    /// `checked_indices` -> `batch_range` (in `Batch`) -> `[current_index]`.
+    pub fn resolve_action_targets(&self) -> Vec<usize> {
+        self.resolve_action_target_indices_for_mode(self.view_mode)
     }
 }
 
@@ -646,6 +726,60 @@ impl UndoStack {
         if !action.items.is_empty() {
             self.push(action);
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedoAction {
+    pub kind: UndoActionKind,
+    pub paths: Vec<String>,
+    pub target_folder: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RedoStack {
+    entries: VecDeque<RedoAction>,
+    max_len: usize,
+}
+
+impl Default for RedoStack {
+    fn default() -> Self {
+        Self::new(MAX_UNDO)
+    }
+}
+
+impl RedoStack {
+    pub fn new(max_len: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            max_len: max_len.max(1),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn push(&mut self, action: RedoAction) {
+        if action.paths.is_empty() {
+            return;
+        }
+        if self.entries.len() == self.max_len {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(action);
+    }
+
+    pub fn pop(&mut self) -> Option<RedoAction> {
+        self.entries.pop_back()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
     }
 }
 
@@ -839,6 +973,19 @@ pub enum ViewerCommand {
     FocusSearch,
     RandomImage,
     UndoLastMove,
+    RedoLastMove,
+    SelectAllImages,
+    ClearCheckedImages,
+    PrevRow,
+    NextRow,
+    FirstImage,
+    LastImage,
+    PageUpImages,
+    PageDownImages,
+    NavigateBack,
+    OpenFolderDialog,
+    OpenParentFolder,
+    ToggleInspector,
     ReloadFolder,
     ToggleDebugPanel,
     EscapeTopLayer,
@@ -985,8 +1132,10 @@ impl ShortcutsConfig {
         notes
     }
 
-    /// Resolve an incoming GPUI [`Keystroke`] against fixed chords (`Ctrl+Z`, `Ctrl+Alt+D`, `Esc`),
-    /// the 10 priority-ordered customizable shortcuts, and the fallback `'r'` reload.
+    /// Resolve an incoming GPUI [`Keystroke`] against fixed chords (`Ctrl+Z`, `Ctrl+Shift+Z`,
+    /// `Ctrl+Y`, `Ctrl+A`, `Ctrl+Shift+A`, `Alt+Left`, `Ctrl+Alt+D`, `Esc`),
+    /// the 10 priority-ordered customizable shortcuts, fallback `'r'` reload, and built-in
+    /// grid navigation (`Up`/`Down`/`Home`/`End`/`PageUp`/`PageDown`/`Backspace`).
     pub fn resolve_keystroke(
         &self,
         keystroke: &Keystroke,
@@ -1001,16 +1150,62 @@ impl ShortcutsConfig {
         if m.control && !m.alt && !m.shift && !m.platform && key.eq_ignore_ascii_case("z") {
             return Some(ViewerCommand::UndoLastMove);
         }
+        if m.control && !m.alt && m.shift && !m.platform && key.eq_ignore_ascii_case("z") {
+            return Some(ViewerCommand::RedoLastMove);
+        }
+        if m.control && !m.alt && !m.shift && !m.platform && key.eq_ignore_ascii_case("y") {
+            return Some(ViewerCommand::RedoLastMove);
+        }
+        if m.control && !m.alt && !m.shift && !m.platform && key.eq_ignore_ascii_case("a") {
+            return has_images.then_some(ViewerCommand::SelectAllImages);
+        }
+        if m.control && !m.alt && m.shift && !m.platform && key.eq_ignore_ascii_case("a") {
+            return has_images.then_some(ViewerCommand::ClearCheckedImages);
+        }
+        if m.control && !m.alt && !m.shift && !m.platform && key.eq_ignore_ascii_case("o") {
+            return Some(ViewerCommand::OpenFolderDialog);
+        }
+        if m.control && !m.alt && !m.shift && !m.platform && key.eq_ignore_ascii_case("i") {
+            return Some(ViewerCommand::ToggleInspector);
+        }
+        if !m.control
+            && m.alt
+            && !m.shift
+            && !m.platform
+            && (key.eq_ignore_ascii_case("up") || key.eq_ignore_ascii_case("arrowup"))
+        {
+            return Some(ViewerCommand::OpenParentFolder);
+        }
+        if !m.control
+            && m.alt
+            && !m.shift
+            && !m.platform
+            && (key.eq_ignore_ascii_case("left") || key.eq_ignore_ascii_case("arrowleft"))
+        {
+            return has_images.then_some(ViewerCommand::NavigateBack);
+        }
         if !m.control && !m.alt && !m.shift && !m.platform && key == "escape" {
             return Some(ViewerCommand::EscapeTopLayer);
         }
 
-        // Customizable single-key shortcuts ignore modified chords (matching SettingsModal/App.tsx).
+        // Customizable single-key shortcuts ignore Ctrl/Alt/Platform chords.
         if m.control || m.alt || m.platform {
             return None;
         }
 
+        if !m.shift && key.eq_ignore_ascii_case("backspace") {
+            return has_images.then_some(ViewerCommand::NavigateBack);
+        }
+
         let norm_event = normalize_key_to_gpui(key)?;
+        // Block Shift+Delete, Shift+Space, Shift+Arrow*, Shift+<letter>, etc. from firing
+        // unmodified single-key shortcuts, while still allowing shifted punctuation symbols (e.g. `?`).
+        let is_non_shifted_key =
+            norm_event.len() > 1 || norm_event.chars().all(|c| c.is_ascii_alphanumeric());
+        if m.shift && is_non_shifted_key {
+            return None;
+        }
+
         for slot in SHORTCUT_PRIORITY {
             if normalize_key_to_gpui(self.get(slot)).as_deref() == Some(norm_event.as_str()) {
                 let cmd = match slot {
@@ -1041,6 +1236,18 @@ impl ShortcutsConfig {
 
         if norm_event == "r" && has_images {
             return Some(ViewerCommand::ReloadFolder);
+        }
+
+        if has_images && !m.shift {
+            match norm_event.as_str() {
+                "up" => return Some(ViewerCommand::PrevRow),
+                "down" => return Some(ViewerCommand::NextRow),
+                "home" => return Some(ViewerCommand::FirstImage),
+                "end" => return Some(ViewerCommand::LastImage),
+                "pageup" | "page_up" => return Some(ViewerCommand::PageUpImages),
+                "pagedown" | "page_down" => return Some(ViewerCommand::PageDownImages),
+                _ => {}
+            }
         }
 
         None
@@ -1092,9 +1299,6 @@ pub fn should_dispatch_viewer_shortcut(command: ViewerCommand, guard: &ShortcutG
         || guard.dropdown_open
         || guard.overlay_open
     {
-        return false;
-    }
-    if guard.debug_panel_open && command != ViewerCommand::ToggleDebugPanel {
         return false;
     }
     true
@@ -1596,13 +1800,21 @@ mod tests {
             default_cfg.resolve_keystroke(&Keystroke::parse("ctrl-alt-d").unwrap(), false),
             Some(ViewerCommand::ToggleDebugPanel)
         );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("ctrl-o").unwrap(), false),
+            Some(ViewerCommand::OpenFolderDialog)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("alt-up").unwrap(), false),
+            Some(ViewerCommand::OpenParentFolder)
+        );
         assert_eq!(normalize_key_to_gpui("Tab"), None);
         assert_eq!(
             normalize_key_to_gpui("ArrowRight"),
             Some("right".to_string())
         );
 
-        // Guard verification: IME blocks everything; DebugPanel allows only Ctrl+Alt+D + Esc
+        // Guard verification: IME blocks everything; floating DebugPanel does NOT block viewer navigation
         let mut guard = ShortcutGuardInput::default();
         assert!(should_dispatch_viewer_shortcut(
             ViewerCommand::KeepImage,
@@ -1621,8 +1833,12 @@ mod tests {
         guard.component_input_marked = false;
 
         guard.debug_panel_open = true;
-        assert!(!should_dispatch_viewer_shortcut(
+        assert!(should_dispatch_viewer_shortcut(
             ViewerCommand::KeepImage,
+            &guard
+        ));
+        assert!(should_dispatch_viewer_shortcut(
+            ViewerCommand::NextImage,
             &guard
         ));
         assert!(should_dispatch_viewer_shortcut(
@@ -1640,13 +1856,77 @@ mod tests {
             &guard
         ));
 
-        // Verify modified single keys don't trigger single-key shortcuts
+        // Verify modified single keys (including Shift+Delete and Shift+letter) don't trigger single-key shortcuts
         let ctrl_k = Keystroke {
             key: "k".to_string(),
             modifiers: Modifiers::control(),
             ..Default::default()
         };
         assert_eq!(default_cfg.resolve_keystroke(&ctrl_k, true), None);
+
+        let shift_del = Keystroke {
+            key: "delete".to_string(),
+            modifiers: Modifiers::shift(),
+            ..Default::default()
+        };
+        assert_eq!(default_cfg.resolve_keystroke(&shift_del, true), None);
+
+        let shift_k = Keystroke {
+            key: "k".to_string(),
+            modifiers: Modifiers::shift(),
+            ..Default::default()
+        };
+        assert_eq!(default_cfg.resolve_keystroke(&shift_k, true), None);
+
+        // Verify expanded navigation & Redo / SelectAll chords
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("ctrl-shift-z").unwrap(), true),
+            Some(ViewerCommand::RedoLastMove)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("ctrl-y").unwrap(), true),
+            Some(ViewerCommand::RedoLastMove)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("ctrl-a").unwrap(), true),
+            Some(ViewerCommand::SelectAllImages)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("ctrl-shift-a").unwrap(), true),
+            Some(ViewerCommand::ClearCheckedImages)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("up").unwrap(), true),
+            Some(ViewerCommand::PrevRow)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("down").unwrap(), true),
+            Some(ViewerCommand::NextRow)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("home").unwrap(), true),
+            Some(ViewerCommand::FirstImage)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("end").unwrap(), true),
+            Some(ViewerCommand::LastImage)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("pageup").unwrap(), true),
+            Some(ViewerCommand::PageUpImages)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("pagedown").unwrap(), true),
+            Some(ViewerCommand::PageDownImages)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("alt-left").unwrap(), true),
+            Some(ViewerCommand::NavigateBack)
+        );
+        assert_eq!(
+            default_cfg.resolve_keystroke(&Keystroke::parse("backspace").unwrap(), true),
+            Some(ViewerCommand::NavigateBack)
+        );
     }
 
     #[test]
@@ -1886,6 +2166,9 @@ mod tests {
         assert!(!filter.has_criteria());
         filter.query = "  ".to_string();
         assert!(!filter.has_criteria());
+        filter.search_library_folders = true;
+        assert!(filter.has_criteria());
+        filter.search_library_folders = false;
         filter.selected_model = "sdxl".to_string();
         assert!(filter.has_criteria());
 
@@ -1943,5 +2226,27 @@ mod tests {
                 index: 4,
             })
         );
+    }
+
+    #[test]
+    fn ctrl_i_resolves_toggle_inspector_and_syncs_setting() {
+        let cfg = ShortcutsConfig::default();
+        let ks = Keystroke::parse("ctrl-i").unwrap();
+        assert_eq!(
+            cfg.resolve_keystroke(&ks, false),
+            Some(ViewerCommand::ToggleInspector)
+        );
+        assert_eq!(
+            cfg.resolve_keystroke(&ks, true),
+            Some(ViewerCommand::ToggleInspector)
+        );
+
+        let mut settings = comfy_core::settings::AppSettings::default();
+        assert!(!settings.viewer.inspector_collapsed);
+        settings.viewer.inspector_collapsed = true;
+        let mut vm = SessionViewModel::default();
+        assert!(!vm.inspector_collapsed);
+        vm.sync_from_settings(&settings);
+        assert!(vm.inspector_collapsed);
     }
 }
