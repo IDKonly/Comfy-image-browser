@@ -64,15 +64,23 @@ const PROMPT_ROW_HEIGHT_PX: f32 = 34.0;
 // Shared ML Service Holder (Keyed by `python_override`, Clean Tokio Shutdown)
 // ---------------------------------------------------------------------------
 
-/// Thread-safe holder around `(python_override, Arc<AiComposerService>)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServiceKey {
+    python: String,
+    training_output_dir: String,
+    authorized_folders: Vec<String>,
+}
+
+/// Thread-safe holder around `(ServiceKey, Arc<AiComposerService>)`.
 ///
 /// Lazily constructs [`AiComposerService`] on first use (incurring zero Python startup on cold
-/// app open), transparently swaps instances when `python_override` changes (gracefully shutting
-/// down the previous worker on [`AppTokioRuntime`]), and exposes [`Self::shutdown`] for
+/// app open), transparently swaps instances when `python_override`, `training_output_dir`, or
+/// `authorized_folders` changes (gracefully shutting down the previous worker on
+/// [`AppTokioRuntime`]), and exposes [`Self::shutdown`] for
 /// `AppTokioRuntime::register_shutdown_hook("ai-composer-ml", ...)`.
 pub struct SharedAiComposerService {
     base_config: ComposerConfig,
-    inner: Mutex<Option<(String, Arc<AiComposerService>)>>,
+    inner: Mutex<Option<(ServiceKey, Arc<AiComposerService>)>>,
 }
 
 impl SharedAiComposerService {
@@ -105,7 +113,11 @@ impl SharedAiComposerService {
         python_key: impl Into<String>,
         service: Arc<AiComposerService>,
     ) -> Self {
-        let key = python_key.into().trim().to_string();
+        let key = ServiceKey {
+            python: python_key.into().trim().to_string(),
+            training_output_dir: String::new(),
+            authorized_folders: Vec::new(),
+        };
         Self {
             base_config,
             inner: Mutex::new(Some((key, service))),
@@ -119,7 +131,30 @@ impl SharedAiComposerService {
         python_override: &str,
         tokio_rt: Option<&AppTokioRuntime>,
     ) -> Arc<AiComposerService> {
-        let key = python_override.trim().to_string();
+        self.get_or_create_with_roots(python_override, "", &[], tokio_rt)
+    }
+
+    /// Return the active [`AiComposerService`] configured with `python_override`,
+    /// `training_output_dir`, and ComfyView `authorized_folders`.
+    pub fn get_or_create_with_roots(
+        &self,
+        python_override: &str,
+        training_output_dir: &str,
+        authorized_folders: &[String],
+        tokio_rt: Option<&AppTokioRuntime>,
+    ) -> Arc<AiComposerService> {
+        let python = python_override.trim().to_string();
+        let training_root = training_output_dir.trim().to_string();
+        let auth_norm: Vec<String> = authorized_folders
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let key = ServiceKey {
+            python: python.clone(),
+            training_output_dir: training_root.clone(),
+            authorized_folders: auth_norm.clone(),
+        };
         let (service, old_service) = {
             let mut guard = self.inner.lock().unwrap();
             if let Some((existing_key, existing_svc)) = guard.as_ref() {
@@ -129,11 +164,27 @@ impl SharedAiComposerService {
             }
 
             let mut cfg = self.base_config.clone();
-            cfg.python_override = if key.is_empty() {
+            cfg.python_override = if python.is_empty() {
                 None
             } else {
-                Some(key.clone())
+                Some(python)
             };
+            if !training_root.is_empty() {
+                cfg.comfy_output_dir = Some(PathBuf::from(&training_root));
+            }
+            if !auth_norm.is_empty() {
+                let mut merged = cfg.authorized_folders.clone();
+                for f in auth_norm {
+                    let p = PathBuf::from(&f);
+                    if !merged
+                        .iter()
+                        .any(|e| e.to_string_lossy().eq_ignore_ascii_case(&f))
+                    {
+                        merged.push(p);
+                    }
+                }
+                cfg.authorized_folders = merged;
+            }
             let new_svc = Arc::new(AiComposerService::new(cfg));
             let old = guard
                 .replace((key, Arc::clone(&new_svc)))
@@ -165,7 +216,7 @@ impl SharedAiComposerService {
         self.inner
             .lock()
             .ok()
-            .and_then(|guard| guard.as_ref().map(|(k, _)| k.clone()))
+            .and_then(|guard| guard.as_ref().map(|(k, _)| k.python.clone()))
     }
 
     /// Gracefully shut down any active resident ML worker (`AppTokioRuntime` shutdown hook target).
@@ -1154,9 +1205,7 @@ impl AiComposerController {
                         if this.running || this.sending || this.retraining {
                             this.cancel_active_run(window, cx);
                         }
-                        let _ = this
-                            .shared_service
-                            .get_or_create(&this.cfg.python, Some(&this.tokio_rt));
+                        let _ = this.current_service();
                         this.refresh_ml_status(cx);
                         this.refresh_env_status(cx);
                     } else {
@@ -2299,8 +2348,57 @@ impl AiComposerController {
     }
 
     fn current_service(&self) -> Arc<AiComposerService> {
-        self.shared_service
-            .get_or_create(&self.cfg.python, Some(&self.tokio_rt))
+        let auth_folders = self.core.settings.get().mobile_server.authorized_folders;
+        self.shared_service.get_or_create_with_roots(
+            &self.cfg.python,
+            &self.cfg.training_output_dir,
+            &auth_folders,
+            Some(&self.tokio_rt),
+        )
+    }
+
+    /// Update `aiComposer.trainingOutputDir`, persist immediately, and refresh `Self-Improve` folders.
+    pub fn set_training_output_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        let trimmed = dir.trim();
+        let next = if trimmed.is_empty() {
+            String::new()
+        } else {
+            comfy_core::normalize_path(trimmed)
+        };
+        if self.cfg.training_output_dir != next {
+            self.cfg.training_output_dir = next;
+            self.persist_settings_immediate();
+            self.refresh_self_improve(cx);
+            cx.notify();
+        }
+    }
+
+    fn clear_training_root(&mut self, cx: &mut Context<Self>) {
+        if !self.cfg.training_output_dir.is_empty() {
+            self.set_training_output_dir(String::new(), cx);
+        }
+    }
+
+    fn pick_training_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let initial_dir = self.dialog_initial_dir(Some(&self.cfg.training_output_dir));
+        let fut = win32_shell::open_folder_dialog_at(
+            window,
+            "Select Training Scan Root Folder",
+            initial_dir.as_deref(),
+        );
+        let weak = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, async_cx| {
+            let Some(path) = fut.await else {
+                return;
+            };
+            let norm = comfy_core::normalize_path(&path.to_string_lossy());
+            let _ = async_cx.update(|_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.set_training_output_dir(norm, cx);
+                });
+            });
+        })
+        .detach();
     }
 
     fn emit_toast(
@@ -5442,7 +5540,92 @@ impl AiComposerController {
         }
         col = col.child(monitor_card);
 
-        // 3. Sorted Folders Checklist
+        // 3. Training Scan Root + Sorted Folders Checklist
+        let training_root_empty = self.cfg.training_output_dir.trim().is_empty();
+        let training_root_display = if training_root_empty {
+            "Not set — scanning Authorized Library Folders".to_string()
+        } else {
+            self.cfg.training_output_dir.clone()
+        };
+        let training_root_card = div()
+            .p_2p5()
+            .rounded_md()
+            .bg(rgb(theme::SOLID_CARD))
+            .border_1()
+            .border_color(rgba(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("TRAINING SCAN ROOT"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Authorized Library Folders are automatically included"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-composer-training-root-value".to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(theme::SOLID_BASE))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(if training_root_empty {
+                                rgb(theme::TEXT_MUTED)
+                            } else {
+                                rgb(theme::TEXT_PRIMARY)
+                            })
+                            .truncate()
+                            .child(training_root_display),
+                    )
+                    .child(
+                        Button::new("ai-composer-pick-training-root")
+                            .debug_selector(|| "ai-composer-pick-training-root-btn".to_string())
+                            .xsmall()
+                            .ghost()
+                            .disabled(self.retraining || self.rolling_back)
+                            .label("Browse…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_training_root(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ai-composer-clear-training-root")
+                            .debug_selector(|| "ai-composer-clear-training-root-btn".to_string())
+                            .xsmall()
+                            .ghost()
+                            .disabled(training_root_empty || self.retraining || self.rolling_back)
+                            .label("Clear")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_training_root(cx);
+                            })),
+                    ),
+            );
+        col = col.child(training_root_card);
+
         let mut folders_section = div().flex().flex_col().gap_1p5().child(
             div()
                 .flex()
@@ -5460,7 +5643,7 @@ impl AiComposerController {
                     div()
                         .text_xs()
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child("Central _Keep & tag screening always auto-included"),
+                        .child("Authorized Library Folders & central _Keep auto-included"),
                 ),
         );
 
@@ -6971,6 +7154,184 @@ for line in sys.stdin:
             badge_bounds.is_some(),
             "Self-Improve tab must render `ai-composer-active-model-badge`"
         );
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_training_root_authorized_folders_and_personalized_badge_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = app_data.join("preference-lab").join("v3");
+        let base_suite = dir.path().join("readonly_base_suite");
+        let auth_lib = dir.path().join("AuthorizedArt");
+        let custom_root = dir.path().join("CustomTrainingRoot");
+        let custom_batch = custom_root.join("BatchOne");
+
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::create_dir_all(&base_suite).unwrap();
+        std::fs::create_dir_all(auth_lib.join("_Keep")).unwrap();
+        std::fs::create_dir_all(custom_batch.join("_Keep")).unwrap();
+        std::fs::write(auth_lib.join("_Keep").join("fav.webp"), b"webp").unwrap();
+        std::fs::write(custom_batch.join("_Keep").join("fav2.png"), b"png").unwrap();
+
+        std::fs::write(base_suite.join("best.pt"), b"base").unwrap();
+        std::fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+
+        let base_cfg = ComposerConfig {
+            app_data_dir: app_data.clone(),
+            data_dir: Some(data_dir.clone()),
+            base_suite_dir: Some(base_suite),
+            python_override: Some(r"Z:\nonexistent\python.exe".into()),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(&app_data, shared, Rc::clone(&toasts), cx);
+
+        // Register Authorized Library Folder in SettingsStore (no training_output_dir set yet)
+        let auth_norm = comfy_core::normalize_path(&auth_lib.to_string_lossy());
+        ctrl.read_with(&vcx, |this, _| {
+            this.core
+                .settings
+                .patch(serde_json::json!({
+                    "mobileServer": {
+                        "authorizedFolders": [auth_norm]
+                    }
+                }))
+                .unwrap();
+        });
+
+        let wait_idle = |vcx: &mut gpui_kit::VisualTestContext,
+                         ctrl: &Entity<AiComposerController>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            vcx.run_until_parked();
+            while std::time::Instant::now() < deadline
+                && ctrl.read_with(vcx, |this, _| {
+                    this.retrain_status.is_none() || this.status_loading
+                })
+            {
+                std::thread::sleep(Duration::from_millis(15));
+                vcx.run_until_parked();
+            }
+            vcx.run_until_parked();
+        };
+
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.right_tab = RightTab::SelfImprove;
+                this.refresh_self_improve(cx);
+                cx.notify();
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+
+        // 1. Authorized Library Folder discovered automatically; Browse/Clear selectors rendered
+        assert!(vcx
+            .debug_bounds("ai-composer-pick-training-root-btn")
+            .is_some());
+        assert!(vcx
+            .debug_bounds("ai-composer-clear-training-root-btn")
+            .is_some());
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(
+                st.folders.len(),
+                1,
+                "Authorized Library Folder must be discovered"
+            );
+            assert_eq!(st.folders[0].n_keep, 1);
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Danbooru Base (Taste-Free)"
+            );
+        });
+
+        // 2. Setting `training_output_dir` persists to SettingsStore and discovers both roots
+        let custom_norm = comfy_core::normalize_path(&custom_root.to_string_lossy());
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.set_training_output_dir(custom_norm.clone(), cx);
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+        ctrl.read_with(&vcx, |this, _| {
+            assert_eq!(
+                this.core.settings.get().ai_composer.training_output_dir,
+                custom_norm
+            );
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(
+                st.folders.len(),
+                2,
+                "Expected both Authorized Library Folder and training_output_dir child: {:?}",
+                st.folders
+            );
+        });
+
+        // 3. Clicking `Clear` button clears `trainingOutputDir` and refreshes to Authorized Library Folder only
+        let clear_bounds = vcx
+            .debug_bounds("ai-composer-clear-training-root-btn")
+            .expect("Clear button bounds must exist");
+        vcx.simulate_click(clear_bounds.center(), gpui_kit::Modifiers::default());
+        wait_idle(&mut vcx, &ctrl);
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(
+                this.core
+                    .settings
+                    .get()
+                    .ai_composer
+                    .training_output_dir
+                    .is_empty(),
+                "Clear button must persist empty trainingOutputDir"
+            );
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(st.folders.len(), 1);
+        });
+
+        // 4. After personalized suite promotion into `%APPDATA%`, active model badge updates
+        let user_suite = data_dir.join("lm_lora_suite");
+        std::fs::create_dir_all(&user_suite).unwrap();
+        std::fs::write(user_suite.join("best.pt"), b"personalized").unwrap();
+        std::fs::write(
+            user_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            user_suite.join("active_meta.json"),
+            r#"{"mode":"personalized","schema_version":1,"at":"2026-12-11 11:30","loras":["keep"]}"#,
+        )
+        .unwrap();
+
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.refresh_self_improve(cx);
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Personalized Multi-LoRA · Trained 2026-12-11 11:30"
+            );
+        });
     }
 
     fn build_visual_test_base_pack_zip() -> Vec<u8> {

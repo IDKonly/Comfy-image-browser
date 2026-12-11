@@ -503,7 +503,7 @@ def _split_group_key(r):
 
 
 def fit_qwen_reranker_staged(out_path=None, extra_rows=None, current_path=_UNSET, device="auto",
-                             epochs=16, db_path=None, cache_path=EMB_CACHE_PATH):
+                             epochs=16, db_path=None, cache_path=EMB_CACHE_PATH, user_only=False):
     """Incrementally encode new prompts, validate Qwen3 reranker head strictly out-of-sample, then fit on all rows."""
     _, default_reranker = default_kb_paths()
     if out_path is None:
@@ -511,7 +511,7 @@ def fit_qwen_reranker_staged(out_path=None, extra_rows=None, current_path=_UNSET
     if current_path is _UNSET:
         current_path = default_reranker
     dev = device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
-    rows = load_all_datasets(extra_rows=extra_rows, db_path=db_path)
+    rows = load_all_datasets(extra_rows=extra_rows, db_path=db_path, user_only=user_only)
     cache_map, n_new = _update_embedding_cache(rows, cache_path=cache_path, device=dev)
 
     old_st = None

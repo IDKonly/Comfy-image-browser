@@ -299,7 +299,7 @@ class MultiLoRAArmProducer:
             for t in self.vocab
         ], dtype=bool)
         self.never_mask[self._eos_id] = False
-        if self.mine_tags:
+        if len(self.mine_tags) >= 100:
             self.outside_mask = np.array([not t.startswith("<") and t not in self.mine_tags for t in self.vocab], dtype=bool)
             self.outside_other = self.outside_mask & np.array([bool("another" in t or "other's" in t or "partner" in t) for t in self.vocab], dtype=bool)
         else:

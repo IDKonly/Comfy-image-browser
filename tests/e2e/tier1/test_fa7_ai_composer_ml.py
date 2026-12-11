@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from tests.e2e.fixtures.generator import make_png
+from tests.e2e.fixtures.generator import make_a1111_png, make_comfy_png, make_jpeg, make_png, make_webp
 from tests.e2e.fixtures.sample_prompts import WORKSHOP_RULES
 from tests.e2e.lib.oracles import JsonRpcClient
 from tests.e2e.lib.targets import TargetRegistry
@@ -1395,6 +1395,321 @@ class TestFa7AiComposerMl(unittest.TestCase):
                 self.assertTrue((_v3_data_dir(ws) / "lora_produce_state.json").is_file())
                 self.assertTrue((_v3_data_dir(ws) / "v3.sqlite").is_file())
                 self.assertFalse((ws.app_data_dir / "com.kill9.comfyview" / "tags" / "danbooru.csv").exists())
+            finally:
+                for dirpath, _, filenames in os.walk(pack_ro):
+                    for fn in filenames:
+                        try:
+                            os.chmod(Path(dirpath) / fn, stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass
+
+    def test_t1_fa7_10_cold_start_user_curation_retrain_and_tag_shift(self) -> None:
+        import contextlib
+        import random
+        import stat
+
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        gpui_info = reg.require("gpui-app")
+        assert py_info.path is not None and gpui_info.path is not None
+
+        with TempWorkspace() as ws:
+            pack_ro = ws.root / "pack_ro"
+            ro_tags = pack_ro / "tags"
+            ro_base = pack_ro / "base_suite"
+            unrelated_cwd = ws.root / "unrelated_cwd"
+            ro_tags.mkdir(parents=True, exist_ok=True)
+            unrelated_cwd.mkdir(parents=True, exist_ok=True)
+
+            all_tags = [
+                "1girl", "1boy", "solo", "hetero",
+                "silver_hair", "blue_eyes", "long_hair", "short_hair", "blonde_hair", "red_eyes",
+                "smile", "blush", "looking_at_viewer", "standing", "sitting", "outdoors", "indoors",
+                "classroom", "school_uniform", "skirt", "shirt", "hat", "day", "night",
+                "ribbon", "white_dress", "flower", "garden", "sunlight", "park",
+                "rain", "dark", "umbrella", "crying", "alley", "shadow",
+                "window", "library", "book", "chair", "table", "cafe", "tea", "clouds",
+            ]
+            bundled_csv = ro_tags / "danbooru.csv"
+            bundled_csv.write_text(
+                "\n".join(f"{t},0,500000," for t in all_tags) + "\n",
+                encoding="utf-8",
+            )
+
+            rng = random.Random(2026)
+            scene_pool = [t for t in all_tags if t not in ("1girl", "1boy", "solo", "hetero")]
+            pool_lines = []
+            for i in range(40):
+                pool_lines.append(
+                    json.dumps({
+                        "id": 1000 + i,
+                        "score": 100 - i,
+                        "rating": "g",
+                        "general": ["1girl", "solo"] + rng.sample(scene_pool, 10),
+                    })
+                )
+                pool_lines.append(
+                    json.dumps({
+                        "id": 2000 + i,
+                        "score": 90 - i,
+                        "rating": "g",
+                        "general": ["1girl", "1boy", "hetero"] + rng.sample(scene_pool, 10),
+                    })
+                )
+            pool_file = ws.root / "cold_pool.jsonl"
+            pool_file.write_text("\n".join(pool_lines) + "\n", encoding="utf-8")
+
+            build_env = _v3_env(
+                ws,
+                reg,
+                {
+                    "COMFYVIEW_LEXICON_BIN": str(gpui_info.path),
+                    "COMFYVIEW_APP_DATA_DIR": str(ws.app_data_dir / "com.kill9.comfyview"),
+                    "COMFYVIEW_V3_DATA": str(_v3_data_dir(ws)),
+                    "COMFYVIEW_BUNDLED_DANBOORU_CSV": str(bundled_csv),
+                },
+            )
+            build_proc = subprocess.run(
+                [
+                    str(py_info.path), "-B", "-X", "utf8", "-m", "v3.base_suite", "build",
+                    "--out", str(ro_base),
+                    "--pool", str(pool_file),
+                    "--danbooru-csv", str(bundled_csv),
+                    "--device", "cpu",
+                    "--epochs", "2",
+                    "--dim", "24",
+                    "--layers", "2",
+                    "--heads", "2",
+                    "--rank", "4",
+                    "--min-tag", "1",
+                    "--min-danbooru", "200",
+                ],
+                cwd=ws.repo_root / "tools",
+                env=build_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(build_proc.returncode, 0, f"stdout={build_proc.stdout}\nstderr={build_proc.stderr}")
+
+            # Wipe transient %APPDATA% so cold-start begins completely clean
+            if ws.app_data_dir.exists():
+                shutil.rmtree(ws.app_data_dir)
+            ws.app_data_dir.mkdir(parents=True, exist_ok=True)
+            app_root = ws.app_data_dir / "com.kill9.comfyview"
+            app_root.mkdir(parents=True, exist_ok=True)
+
+            def _snapshot_tree(root: Path) -> dict[str, tuple[int, int]]:
+                snap: dict[str, tuple[int, int]] = {}
+                for dirpath, _, filenames in os.walk(root):
+                    for fn in filenames:
+                        p = Path(dirpath) / fn
+                        st = p.stat()
+                        snap[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+                return snap
+
+            for dirpath, _, filenames in os.walk(pack_ro):
+                for fn in filenames:
+                    os.chmod(Path(dirpath) / fn, stat.S_IREAD)
+            before_snap = _snapshot_tree(pack_ro)
+
+            try:
+                # 1. Create Keep-only curated Authorized Library Folder (PNG + WebP + JPEG, zero requests_*.jsonl)
+                keep_only_dir = ws.root / "AuthorizedKeepOnly"
+                (keep_only_dir / "_Keep").mkdir(parents=True, exist_ok=True)
+                comfy_db = app_root / ".image_manager_v3.db"
+
+                keep_prompts = [
+                    "1girl, solo, silver hair, blue eyes, ribbon, white dress, flower, garden, sunlight, smile",
+                    "1girl, solo, long hair, blue eyes, ribbon, white dress, flower, park, sunlight, smile",
+                    "1girl, solo, blonde hair, blue eyes, ribbon, white dress, garden, outdoors, smile",
+                    "1girl, solo, short hair, blue eyes, ribbon, white dress, flower, garden, blush",
+                    "1girl, solo, silver hair, long hair, ribbon, white dress, sunlight, park, standing",
+                    "1girl, solo, blonde hair, long hair, ribbon, white dress, flower, outdoors, smile",
+                ]
+                # Index 2 moved WebP files in `.image_manager_v3.db` (`images INNER JOIN image_prompts`) under pre-move root paths
+                with contextlib.closing(sqlite3.connect(str(comfy_db))) as cdb:
+                    cdb.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT UNIQUE)")
+                    cdb.execute("CREATE TABLE image_prompts (image_id INTEGER PRIMARY KEY, prompt TEXT)")
+                    for i, p in enumerate(keep_prompts):
+                        if i < 2:
+                            (keep_only_dir / "_Keep" / f"k{i}.webp").write_bytes(make_webp(16, 16, include_exif=False))
+                            cdb.execute("INSERT INTO images(id, path) VALUES (?, ?)", (i + 1, str(keep_only_dir / f"k{i}.webp")))
+                            cdb.execute("INSERT INTO image_prompts(image_id, prompt) VALUES (?, ?)", (i + 1, p))
+                        elif i < 4:
+                            (keep_only_dir / "_Keep" / f"k{i}.png").write_bytes(make_comfy_png(positive=p, width=16, height=16))
+                        else:
+                            (keep_only_dir / "_Keep" / f"k{i}.jpg").write_bytes(make_jpeg(16, 16, parameters=f"{p}\nSteps: 20"))
+                    cdb.commit()
+
+                cold_env = _v3_env(
+                    ws,
+                    reg,
+                    {
+                        "PYTHONNOUSERSITE": "1",
+                        "PYTHONDONTWRITEBYTECODE": "1",
+                        "PYTHONUTF8": "1",
+                        "COMFYVIEW_LEXICON_BIN": str(gpui_info.path),
+                        "COMFYVIEW_APP_DATA_DIR": str(app_root),
+                        "COMFYVIEW_V3_DATA": str(_v3_data_dir(ws)),
+                        "COMFYVIEW_BASE_SUITE_DIR": str(ro_base),
+                        "COMFYVIEW_BUNDLED_DANBOORU_CSV": str(bundled_csv),
+                        "COMFYVIEW_DB": str(comfy_db),
+                    },
+                )
+
+                with JsonRpcClient(
+                    [py_info.path, "-B", "-X", "utf8", "-u", "-W", "ignore", "-m", "v3.ml_worker", "--idle-unload-secs", "0"],
+                    cwd=unrelated_cwd,
+                    env=cold_env,
+                    tracker=ws.tracker,
+                ) as client:
+                    # A. Keep-only partial-split cold start
+                    f_list = client.call(
+                        "lora_retrain",
+                        {"action": "folders", "scan_roots": [str(keep_only_dir)]},
+                        timeout=30.0,
+                    )
+                    self.assertEqual(len(f_list["folders"]), 1)
+                    self.assertEqual(f_list["folders"][0]["n_keep"], 6)
+                    self.assertEqual(f_list["folders"][0]["n_trash"], 0)
+                    self.assertEqual(f_list["folders"][0]["n_root"], 0)
+
+                    mark_res = client.call(
+                        "lora_retrain",
+                        {"action": "mark", "folder": str(keep_only_dir), "done": True, "scan_roots": [str(keep_only_dir)]},
+                        timeout=30.0,
+                    )
+                    self.assertTrue(mark_res["done"])
+
+                    retrain_ko = client.call(
+                        "lora_retrain",
+                        {
+                            "action": "train",
+                            "device": "cpu",
+                            "scan_roots": [str(keep_only_dir)],
+                            "comfy_db": str(comfy_db),
+                            "sim_n": 20,
+                        },
+                        timeout=120.0,
+                    )
+                    self.assertEqual(retrain_ko["status"], "promoted", f"Keep-only retrain failed: {retrain_ko}")
+                    self.assertEqual(retrain_ko["metrics"]["trained_loras"], ["keep"])
+                    self.assertTrue(retrain_ko["metrics"]["dpo"]["skipped"])
+                    self.assertTrue(retrain_ko["metrics"]["critic"]["skipped"])
+                    user_suite = _v3_data_dir(ws) / "lm_lora_suite"
+                    meta_ko = json.loads((user_suite / "active_meta.json").read_text(encoding="utf-8"))
+                    self.assertEqual(meta_ko["mode"], "personalized")
+                    self.assertEqual(meta_ko["loras"], ["keep"])
+                    pol_ko = json.loads((user_suite / "policy.json").read_text(encoding="utf-8"))
+                    self.assertEqual(pol_ko["exploit"]["w_ts"], 0.0)
+                    self.assertGreater(pol_ko["exploit"]["w_keep"], 0.0)
+                    self.assertEqual(pol_ko["exploit"]["w_fail"], 0.0)
+                    self.assertEqual(pol_ko["exploit"]["w_ml_step"], 0.0)
+                    self.assertFalse((_v3_data_dir(ws) / "kb" / "failure_ml.pt").exists())
+
+                    # Unmark Keep-only folder and remove user suite to test full Keep + Trash + Pass cold start
+                    client.call(
+                        "lora_retrain",
+                        {"action": "mark", "folder": str(keep_only_dir), "done": False, "scan_roots": [str(keep_only_dir)]},
+                        timeout=30.0,
+                    )
+                    client.call("unload_vram", timeout=30.0)
+                    shutil.rmtree(user_suite)
+
+                    # B. Measure Base Mode baseline distribution
+                    base_prod = client.call(
+                        "produce",
+                        {
+                            "count": 25,
+                            "pair_share": 0.0,
+                            "explore": 0.0,
+                            "anti_near": False,
+                            "device": "cpu",
+                            "seed": 123,
+                            "no_ledger": True,
+                        },
+                        timeout=90.0,
+                    )
+
+                    # Curate Keep (10) + Trash (10) + Pass (14) across PNG, JPEG, WebP
+                    full_dir = ws.root / "UserCuratedFull"
+                    (full_dir / "_Keep").mkdir(parents=True, exist_ok=True)
+                    (full_dir / "_Trash").mkdir(parents=True, exist_ok=True)
+                    hair_opts = ["silver hair", "blonde hair", "long hair", "short hair"]
+                    for i in range(10):
+                        h = hair_opts[i % len(hair_opts)]
+                        kp = f"1girl, solo, {h}, blue eyes, ribbon, white dress, flower, garden, sunlight, smile"
+                        (full_dir / "_Keep" / f"k{i}.png").write_bytes(make_a1111_png(positive=kp, width=16, height=16))
+                        tr = f"1girl, solo, {h}, red eyes, rain, dark, umbrella, crying, alley, shadow"
+                        (full_dir / "_Trash" / f"t{i}.jpg").write_bytes(make_jpeg(16, 16, parameters=f"{tr}\nSteps: 20"))
+                    for i in range(14):
+                        h = hair_opts[i % len(hair_opts)]
+                        ps = f"1girl, solo, {h}, indoors, library, book, chair, table, window, cafe"
+                        (full_dir / f"p{i}.webp").write_bytes(make_webp(16, 16, parameters=f"{ps}\nSteps: 20"))
+
+                    client.call(
+                        "lora_retrain",
+                        {"action": "mark", "folder": str(full_dir), "done": True, "scan_roots": [str(full_dir)]},
+                        timeout=30.0,
+                    )
+                    retrain_full = client.call(
+                        "lora_retrain",
+                        {
+                            "action": "train",
+                            "device": "cpu",
+                            "scan_roots": [str(full_dir)],
+                            "comfy_db": str(comfy_db),
+                            "sim_n": 20,
+                        },
+                        timeout=120.0,
+                    )
+                    self.assertEqual(retrain_full["status"], "promoted", f"Full retrain failed: {retrain_full}")
+                    self.assertEqual(retrain_full["metrics"]["trained_loras"], ["keep", "fail"])
+                    self.assertFalse(retrain_full["metrics"]["dpo"]["skipped"])
+                    self.assertFalse(retrain_full["metrics"]["critic"].get("skipped", False))
+                    self.assertTrue((_v3_data_dir(ws) / "kb" / "failure_ml.pt").is_file())
+                    pol_full = json.loads((user_suite / "policy.json").read_text(encoding="utf-8"))
+                    self.assertGreater(pol_full["exploit"]["w_keep"], 0.0)
+                    self.assertGreater(pol_full["exploit"]["w_fail"], 0.0)
+                    self.assertGreater(pol_full["exploit"]["w_ml_step"], 0.0)
+
+                    # Measure Personalized Multi-LoRA output distribution shift
+                    pers_prod = client.call(
+                        "produce",
+                        {
+                            "count": 25,
+                            "pair_share": 0.0,
+                            "explore": 0.0,
+                            "anti_near": False,
+                            "device": "cpu",
+                            "seed": 123,
+                            "no_ledger": True,
+                        },
+                        timeout=90.0,
+                    )
+
+                    kept_targets = {"ribbon", "white dress", "flower", "garden", "sunlight"}
+                    trash_targets = {"rain", "dark", "umbrella", "crying", "alley"}
+
+                    def _hits(prompts: list[str], targets: set[str]) -> int:
+                        return sum(
+                            1
+                            for p in prompts
+                            for t in (x.strip() for x in p.split(","))
+                            if t in targets
+                        )
+
+                    self.assertGreater(
+                        _hits(pers_prod["prompts"], kept_targets),
+                        _hits(base_prod["prompts"], kept_targets),
+                    )
+                    self.assertLessEqual(
+                        _hits(pers_prod["prompts"], trash_targets),
+                        _hits(base_prod["prompts"], trash_targets),
+                    )
+
+                self.assertEqual(_snapshot_tree(pack_ro), before_snap, "Read-only base_suite was mutated!")
             finally:
                 for dirpath, _, filenames in os.walk(pack_ro):
                     for fn in filenames:

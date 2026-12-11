@@ -1,15 +1,13 @@
 """Unified Self-Improvement Engine for v3 Multi-LoRA & Failure/Preference Critic:
-Gathers `output/tag screening`, `output/_Keep`, all v3 sorted rounds, and user-checked sorted folders
-(`Keep / Pass / Trash`), retrains `LoRA_ts`, `LoRA_keep` (SFT + `Keep > Pass` DPO), `LoRA_fail`, and
-`FailurePreferenceCritic`, runs an offline safety gate (holdout AUC/NLL + 100 simulated prompts), and
-promotes atomically with backup snapshots and 1-click rollback.
+Gathers user-curated images across `.png`, `.webp`, `.jpg`, `.jpeg` from checked sorted folders
+(`_Keep` / root `Pass` / `_Trash`) plus optional central `_Keep` / `tag screening` folders directly
+from ComfyView's SQLite `v3` library database with on-disk image metadata parsing fallback (zero
+`requests_*.jsonl`, zero `preference-lab.exe`, zero hardcoded drive paths).
 
-Usage (`E:\\GEMINI workspace\\eg2-venv\\Scripts\\python.exe -m v3.lora_retrain ...`):
-  folders [--json]
-  mark --folder <path> (--done | --undone) [--json]
-  scan [--export] [--no-near-copies] [--json]
-  train [--export] [--only ts|keep|fail] [--device auto|cpu|cuda] [--skip-dpo] [--force] [--json-progress]
-  rollback --snapshot <name> [--json]
+Supports partial-split cold-start retraining on top of the frozen taste-free Danbooru Base Model
+(`LoRA_ts`, `LoRA_keep` SFT + `Keep > Pass` DPO, `LoRA_fail`), thresholded user-only
+`FailurePreferenceCritic` / optional CUDA `QwenReranker`, an offline safety gate (holdout NLL/AUC +
+100 simulated prompts), and atomic promotion into `%APPDATA%` with backup snapshots and 1-click rollback.
 """
 import argparse
 import collections
@@ -19,51 +17,110 @@ import gc
 import glob
 import hashlib
 import json
+import math
 import os
 import random
+import re
 import shutil
 import sqlite3
-import subprocess
+import struct
 import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
 EXP = os.path.normpath(os.path.join(TOOLS, "..", "experiments"))
-sys.path[:0] = [TOOLS, os.path.join(EXP, "multicast"), os.path.join(EXP, "autoloop")]
+for _p in (TOOLS, os.path.join(EXP, "multicast"), os.path.join(EXP, "autoloop"), os.path.join(EXP, "py")):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 
-from v3.evalround import LAB as LAB_RELEASE  # noqa: E402
-from v3.lm import CAST_TAGS, GIVEN, SPECIAL, encode, refine_facets, save_atomic, under  # noqa: E402
-from v3.lora_lm import LoRAAdapter, MultiLoRAGPT, SUITE_DIR, loss_of, make_batches, suite_line, train_lora, train_lora_dpo  # noqa: E402
-from v3.loop import REQUESTS, sorted_renders, where  # noqa: E402
-from v3.store import DATA, _active_data_dir, batch, clean_raw_prompt, connect, connection, is_isolated_data_env, sha1, tags_of, vocab_hash_of  # noqa: E402
+from v3.lm import CAST_TAGS, GIVEN, SPECIAL, encode, refine_facets, save_atomic  # noqa: E402
+from v3.lora_lm import LoRAAdapter, MultiLoRAGPT, loss_of, make_batches, suite_line, train_lora, train_lora_dpo  # noqa: E402
+from v3.loop import sorted_renders, where  # noqa: E402
+from v3.store import (  # noqa: E402
+    DATA,
+    _active_app_data_dir,
+    _active_data_dir,
+    batch,
+    clean_raw_prompt,
+    connect,
+    connection,
+    default_kb_paths,
+    is_isolated_data_env,
+    resolve_active_suite_dir,
+    sha1,
+    tags_of,
+    vocab_hash_of,
+)
 
 OUTPUT = (
     os.environ.get("COMFYVIEW_COMFY_OUTPUT")
     or os.environ.get("COMFYVIEW_OUTPUT_DIR")
-    or r"E:\ComfyUI_windows_portable_nvidia\ComfyUI\output"
+    or ""
 )
-TAG_SCREENING = os.path.join(OUTPUT, "tag screening")
-KEEP = os.path.join(OUTPUT, "_Keep")
-NEXT = SUITE_DIR + "_next"
 COMFY = (os.environ.get("COMFYVIEW_COMFY_URL") or "http://127.0.0.1:8188").rstrip("/")
 NEAR = 0.6
-APP_DATA_ROOT = os.path.dirname(os.path.dirname(DATA))
+IMAGE_EXTS = (".png", ".webp", ".jpg", ".jpeg")
+EXCLUDED_TOP = {"_keep", "_trash", "tag screening", "auto screening"}
+
+MIN_SPLIT_ROWS = 4
+MIN_DPO_PAIRS = 12
+MIN_CRITIC_KEEP = 8
+MIN_CRITIC_TRASH = 8
+MIN_CRITIC_TOTAL = 20
+
+TASKS = {
+    "ts": ({"ts": 1.0, "keep": 0.0, "fail": 0.0}, 20, 1.5e-3, False),
+    "keep": ({"ts": 0.0, "keep": 1.0, "fail": 0.0}, 20, 1.5e-3, False),
+    "fail": ({"ts": 0.0, "keep": 0.0, "fail": -1.0}, 15, 1.5e-3, True),
+}
+SUITE_MANAGED = (
+    "corpus.json",
+    "best.pt",
+    "lora_ts.pt",
+    "lora_keep.pt",
+    "lora_fail.pt",
+    "policy.json",
+    "active_meta.json",
+)
+CUDA_FALLBACK_DEVICE_LABEL = "cpu (CUDA driver fallback)"
+
+
+def _active_v3_db_path():
+    return os.environ.get("COMFYVIEW_V3_DB", "").strip() or os.path.join(_active_data_dir(), "v3.sqlite")
+
+
+def _active_user_suite_dir(suite_dir=None):
+    return suite_dir or os.path.join(_active_data_dir(), "lm_lora_suite")
+
+
+def _active_next_dir(user_suite_dir):
+    return user_suite_dir + "_next"
+
+
+def _active_output_root():
+    return (
+        os.environ.get("COMFYVIEW_COMFY_OUTPUT", "").strip()
+        or os.environ.get("COMFYVIEW_OUTPUT_DIR", "").strip()
+        or ""
+    )
 
 
 def _default_comfyview_db():
-    env_db = os.environ.get("COMFYVIEW_DB")
+    env_db = os.environ.get("COMFYVIEW_DB", "").strip()
     if env_db:
         return env_db
-    v3_db = os.path.join(APP_DATA_ROOT, ".image_manager_v3.db")
+    app_root = _active_app_data_dir()
+    v3_db = os.path.join(app_root, ".image_manager_v3.db")
     if os.path.exists(v3_db):
         return v3_db
-    return os.path.join(APP_DATA_ROOT, ".image_manager_v2.db")
-
-
-COMFYVIEW_DB = _default_comfyview_db()
+    v2_db = os.path.join(app_root, ".image_manager_v2.db")
+    if os.path.exists(v2_db):
+        return v2_db
+    return v3_db
 
 
 def _is_isolated_data_env():
@@ -71,22 +128,36 @@ def _is_isolated_data_env():
 
 
 def _default_kb_paths():
-    from v3 import store as _store
-    kb_override = os.environ.get("COMFYVIEW_V3_KB", "").strip()
-    if kb_override:
-        kb_dir = kb_override
+    return default_kb_paths()
+
+
+def _resolve_scan_roots(output_root=None, scan_roots=None):
+    raw_list = []
+    if scan_roots is not None:
+        raw_list.extend(scan_roots)
+    elif output_root is not None:
+        if str(output_root).strip():
+            raw_list.append(output_root)
     else:
-        data_dir = (
-            os.environ.get("COMFYVIEW_V3_DATA", "").strip()
-            or (DATA if DATA != _store.DATA else _active_data_dir())
-        )
-        kb_dir = os.path.join(data_dir, "kb")
-    critic_p = os.environ.get("COMFYVIEW_FAILURE_ML_PATH", "").strip() or os.path.join(kb_dir, "failure_ml.pt")
-    reranker_p = os.environ.get("COMFYVIEW_RERANKER_PATH", "").strip() or os.path.join(kb_dir, "qwen_reranker.pt")
-    return critic_p, reranker_p
+        env_out = _active_output_root()
+        if env_out:
+            raw_list.append(env_out)
+
+    out = []
+    seen = set()
+    for r in raw_list:
+        s = str(r).strip() if r is not None else ""
+        if not s:
+            continue
+        key = norm_path(s).rstrip("/").lower()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(s)
+    return out
 
 
 def _make_unique_subdir(parent_dir, prefix):
+    os.makedirs(parent_dir, exist_ok=True)
     base = f"{prefix}_{datetime.datetime.now():%Y%m%d_%H%M%S_%f}"
     name = base
     path = os.path.join(parent_dir, name)
@@ -99,19 +170,14 @@ def _make_unique_subdir(parent_dir, prefix):
             name = f"{base}_{suffix}"
             path = os.path.join(parent_dir, name)
             suffix += 1
-EXCLUDED_TOP = {"_keep", "_trash", "tag screening", "auto screening"}
-
-LABS = [os.path.normpath(os.path.join(TOOLS, "..", "target_test", "release", "preference-lab.exe")), LAB_RELEASE]
-TASKS = {
-    "ts": ({"ts": 1.0, "keep": 0.0, "fail": 0.0}, 20, 1.5e-3, False),
-    "keep": ({"ts": 0.0, "keep": 1.0, "fail": 0.0}, 20, 1.5e-3, False),
-    "fail": ({"ts": 0.0, "keep": 0.0, "fail": -1.0}, 15, 1.5e-3, True),
-}
-SUITE_MANAGED = ("corpus.json", "best.pt", "lora_ts.pt", "lora_keep.pt", "lora_fail.pt", "policy.json")
 
 
 def norm_path(p):
     return os.path.normpath(p).replace("\\", "/")
+
+
+def _is_supported_image(name):
+    return name.lower().endswith(IMAGE_EXTS)
 
 
 @contextmanager
@@ -166,34 +232,6 @@ def emit_progress(pct, stage, enabled=True, progress_cb=None):
         print(f"PROGRESS {int(round(pct))} {stage}", file=sys.stderr, flush=True)
 
 
-def latest_export():
-    """The newest library export beside the one loop.py names (requests_<date>.jsonl)."""
-    found = sorted(glob.glob(os.path.join(os.path.dirname(REQUESTS), "requests_*.jsonl")), key=os.path.getmtime)
-    return found[-1] if found else REQUESTS
-
-
-def lab():
-    have = [p for p in LABS if os.path.exists(p)]
-    if not have:
-        raise FileNotFoundError(f"preference-lab executable not found in any configured path: {LABS}")
-    newest = max(have, key=os.path.getmtime)
-    if os.path.getmtime(newest) < datetime.datetime(2026, 10, 17).timestamp():
-        sys.exit(f"{newest} predates the database's schema versioning: build preference-lab again "
-                 "(experiments/preference-lab: cargo build --release --bin preference-lab)")
-    return newest
-
-
-def export_library():
-    """preference-lab --index (new pictures into its database), then --export <requests_<today>.jsonl>."""
-    out = os.path.join(os.path.dirname(REQUESTS), f"requests_{datetime.date.today():%Y-%m-%d}.jsonl")
-    exe = lab()
-    print(f"library: indexing new pictures ({exe}) ...", file=sys.stderr, flush=True)
-    subprocess.run([exe, "--index"], stdout=sys.stderr, check=True)
-    subprocess.run([exe, "--export", out + ".part"], stdout=sys.stderr, check=True)
-    os.replace(out + ".part", out)
-    return out
-
-
 def comfy_status():
     """Return ('unreachable' | 'idle' | 'busy')."""
     try:
@@ -224,9 +262,6 @@ def free_comfy():
         return False
 
 
-CUDA_FALLBACK_DEVICE_LABEL = "cpu (CUDA driver fallback)"
-
-
 def _resolve_device_with_fallback(requested):
     import torch
     st = comfy_status()
@@ -234,9 +269,9 @@ def _resolve_device_with_fallback(requested):
         return "cpu", st, None
     if requested == "cuda":
         if not torch.cuda.is_available():
-            sys.exit("CUDA requested, but PyTorch CUDA is unavailable")
+            raise RuntimeError("CUDA requested, but PyTorch CUDA is unavailable")
         if st == "busy":
-            sys.exit("ComfyUI is actively rendering: wait until idle or pass --device auto/cpu")
+            raise RuntimeError("ComfyUI is actively rendering: wait until idle or pass --device auto/cpu")
         if st == "idle":
             free_comfy()
         return "cuda", st, None
@@ -274,60 +309,88 @@ def v3_rounds(con):
         "SELECT DISTINCT json_extract(payload, '$.round') FROM job WHERE kind = 'render'") if r})
 
 
-def _count_pngs(folder):
+def _count_images(folder):
     n = 0
     latest = 0.0
-    if not os.path.isdir(folder):
+    if not folder or not os.path.isdir(folder):
         return 0, 0.0
-    with os.scandir(folder) as it:
-        for entry in it:
-            if entry.is_file() and entry.name.lower().endswith(".png"):
-                n += 1
-                try:
-                    mt = entry.stat().st_mtime
-                    if mt > latest:
-                        latest = mt
-                except OSError:
-                    pass
+    try:
+        with os.scandir(folder) as it:
+            for entry in it:
+                if entry.is_file() and _is_supported_image(entry.name):
+                    n += 1
+                    try:
+                        mt = entry.stat().st_mtime
+                        if mt > latest:
+                            latest = mt
+                    except OSError:
+                        pass
+    except OSError:
+        return 0, 0.0
     return n, latest
 
 
-def discover_folders(con, output_root=OUTPUT):
-    """Discover candidate output folders and check `sorted_folder` table for user completion marks."""
+def discover_folders(con, output_root=None, scan_roots=None):
+    """Discover candidate curated folders across configured scan roots (training root + Authorized Library Folders)
+    and merge completion marks from `sorted_folder`."""
     marked = {
-        norm_path(p): {"marked_at": ma, "n_keep": nk, "n_pass": np_, "n_trash": nt}
+        norm_path(p).rstrip("/").lower(): {"marked_at": ma, "n_keep": nk, "n_pass": np_, "n_trash": nt}
         for p, ma, nk, np_, nt in con.execute(
             "SELECT path, marked_at, n_keep, n_pass, n_trash FROM sorted_folder"
         ).fetchall()
     }
+    roots = _resolve_scan_roots(output_root=output_root, scan_roots=scan_roots)
     candidates = []
-    if os.path.isdir(output_root):
-        with os.scandir(output_root) as it:
-            for e in it:
-                if e.is_dir() and e.name.lower() not in EXCLUDED_TOP:
-                    candidates.append((e.name, e.path))
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        has_keep_dir = os.path.isdir(os.path.join(root, "_Keep"))
+        has_trash_dir = os.path.isdir(os.path.join(root, "_Trash"))
+        if has_keep_dir or has_trash_dir:
+            is_comfy_central = (
+                os.path.isdir(os.path.join(root, "auto screening"))
+                or os.path.isdir(os.path.join(root, "tag screening"))
+            )
+            if not is_comfy_central or _count_images(root)[0] > 0 or _count_images(os.path.join(root, "_Trash"))[0] > 0:
+                lbl = os.path.basename(os.path.normpath(root)) or norm_path(root)
+                candidates.append((lbl, root))
+        try:
+            with os.scandir(root) as it:
+                for e in it:
+                    if e.is_dir() and e.name.lower() not in EXCLUDED_TOP:
+                        candidates.append((e.name, e.path))
+        except OSError:
+            pass
         for sub in ("v3auto", "v3eval"):
-            parent = os.path.join(output_root, "auto screening", sub)
+            parent = os.path.join(root, "auto screening", sub)
             if os.path.isdir(parent):
-                with os.scandir(parent) as it:
-                    for e in it:
-                        if e.is_dir() and e.name.lower() not in ("_keep", "_trash"):
-                            candidates.append((f"{sub}/{e.name}", e.path))
+                try:
+                    with os.scandir(parent) as it:
+                        for e in it:
+                            if e.is_dir() and e.name.lower() not in ("_keep", "_trash"):
+                                candidates.append((f"{sub}/{e.name}", e.path))
+                except OSError:
+                    pass
 
     seen = set()
     rows = []
     for label, path in candidates:
         np_str = norm_path(path)
-        if np_str in seen:
+        np_lower = np_str.rstrip("/").lower()
+        if np_lower in seen:
             continue
-        seen.add(np_str)
-        n_root, mt0 = _count_pngs(path)
-        n_keep, mt1 = _count_pngs(os.path.join(path, "_Keep"))
-        n_trash, mt2 = _count_pngs(os.path.join(path, "_Trash"))
+        seen.add(np_lower)
+        n_root, mt0 = _count_images(path)
+        n_keep, mt1 = _count_images(os.path.join(path, "_Keep"))
+        n_trash, mt2 = _count_images(os.path.join(path, "_Trash"))
         if n_root + n_keep + n_trash == 0:
             continue
-        modified = max(mt0, mt1, mt2, os.path.getmtime(path))
-        m = marked.get(np_str)
+        try:
+            dir_mt = os.path.getmtime(path)
+        except OSError:
+            dir_mt = 0.0
+        modified = max(mt0, mt1, mt2, dir_mt)
+        m = marked.get(np_lower)
         rows.append({
             "path": np_str,
             "label": label,
@@ -342,9 +405,340 @@ def discover_folders(con, output_root=OUTPUT):
     return rows
 
 
-def read_comfyview_prompts(comfy_db=None, requests=None):
-    """Read image prompts strictly read-only from ComfyView's `.image_manager_v3.db` / `.image_manager_v2.db`,
-    falling back to `requests_*.jsonl` for historical images not in the index."""
+# ---------------------------------------------------------------------------
+# Pure-Python Multi-Format Image Metadata Prompt Extraction (PNG / JPEG / WebP)
+# ---------------------------------------------------------------------------
+
+_A1111_SPLIT_RX = re.compile(r"\r?\n(?:Negative prompt:|Steps:)", re.IGNORECASE)
+_COMFY_JSON_NAN_RX = re.compile(r"\b(?:NaN|Infinity|-Infinity)\b")
+
+
+def _extract_a1111_positive(raw_text):
+    if not raw_text:
+        return ""
+    text = raw_text.strip()
+    if text.startswith("{"):
+        parsed = _extract_comfy_prompt_json(text)
+        if parsed:
+            return parsed
+    parts = _A1111_SPLIT_RX.split(text, maxsplit=1)
+    return parts[0].strip()
+
+
+def _resolve_comfy_text_node(graph, node_ref, depth=0):
+    if depth > 8 or not isinstance(node_ref, (list, tuple)) or not node_ref:
+        return ""
+    nid = str(node_ref[0])
+    node = graph.get(nid)
+    if not isinstance(node, dict):
+        return ""
+    inputs = node.get("inputs") or {}
+    for key in ("text", "Text", "string", "prompt", "positive", "text_g", "text_l"):
+        val = inputs.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        if isinstance(val, list):
+            resolved = _resolve_comfy_text_node(graph, val, depth + 1)
+            if resolved:
+                return resolved
+    for key in ("original_prompt", "conditioning", "conditioning_1"):
+        val = inputs.get(key)
+        if isinstance(val, list):
+            resolved = _resolve_comfy_text_node(graph, val, depth + 1)
+            if resolved:
+                return resolved
+    return ""
+
+
+def _extract_comfy_prompt_json(raw_text):
+    if not raw_text:
+        return ""
+    s = raw_text.strip()
+    if s.startswith("prompt:"):
+        s = s[len("prompt:"):].strip()
+    if not s.startswith("{"):
+        return ""
+    try:
+        graph = json.loads(s)
+    except Exception:
+        try:
+            graph = json.loads(_COMFY_JSON_NAN_RX.sub("null", s))
+        except Exception:
+            return ""
+    if not isinstance(graph, dict):
+        return ""
+
+    # 1. Follow KSampler / SamplerCustom positive conditioning link first
+    for node in graph.values():
+        if not isinstance(node, dict):
+            continue
+        ct = str(node.get("class_type") or "")
+        inputs = node.get("inputs") or {}
+        if "Sampler" in ct and "positive" in inputs:
+            pos = _resolve_comfy_text_node(graph, inputs.get("positive"))
+            if pos:
+                return pos
+
+    # 2. Fallback: first non-negative CLIPTextEncode / Text node
+    candidates = []
+    for node in graph.values():
+        if not isinstance(node, dict):
+            continue
+        ct = str(node.get("class_type") or "")
+        title = str((node.get("_meta") or {}).get("title") or "").lower()
+        if "negative" in title or "부정" in title:
+            continue
+        inputs = node.get("inputs") or {}
+        if "CLIPTextEncode" in ct or "Prompt" in ct or "Text" in ct:
+            for key in ("text", "Text", "positive", "prompt", "text_g"):
+                val = inputs.get(key)
+                if isinstance(val, str) and val.strip():
+                    candidates.append(val.strip())
+                    break
+    return candidates[0] if candidates else ""
+
+
+def _parse_png_prompt(data):
+    if len(data) < 8 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return ""
+    pos = 8
+    texts = {}
+    n = len(data)
+    while pos + 12 <= n:
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        ctype = data[pos + 4:pos + 8]
+        chunk_start = pos + 8
+        chunk_end = chunk_start + length
+        if chunk_end + 4 > n:
+            break
+        chunk = data[chunk_start:chunk_end]
+        pos = chunk_end + 4
+        if ctype == b"tEXt":
+            sep = chunk.find(b"\x00")
+            if sep > 0:
+                kw = chunk[:sep].decode("latin-1", errors="replace").lower()
+                val = chunk[sep + 1:].decode("utf-8", errors="replace")
+                texts[kw] = val
+        elif ctype == b"zTXt":
+            sep = chunk.find(b"\x00")
+            if sep > 0 and sep + 2 <= len(chunk):
+                kw = chunk[:sep].decode("latin-1", errors="replace").lower()
+                try:
+                    raw = zlib.decompress(chunk[sep + 2:])
+                    texts[kw] = raw.decode("utf-8", errors="replace")
+                except Exception:
+                    pass
+        elif ctype == b"iTXt":
+            sep1 = chunk.find(b"\x00")
+            if sep1 > 0 and sep1 + 3 <= len(chunk):
+                kw = chunk[:sep1].decode("latin-1", errors="replace").lower()
+                comp_flag = chunk[sep1 + 1]
+                rest = chunk[sep1 + 3:]
+                sep2 = rest.find(b"\x00")
+                if sep2 >= 0:
+                    rest2 = rest[sep2 + 1:]
+                    sep3 = rest2.find(b"\x00")
+                    if sep3 >= 0:
+                        payload = rest2[sep3 + 1:]
+                        if comp_flag == 1:
+                            try:
+                                payload = zlib.decompress(payload)
+                            except Exception:
+                                payload = b""
+                        texts[kw] = payload.decode("utf-8", errors="replace")
+        elif ctype == b"IEND":
+            break
+
+    if "parameters" in texts:
+        pos_txt = _extract_a1111_positive(texts["parameters"])
+        if pos_txt:
+            return pos_txt
+    if "prompt" in texts:
+        pos_txt = _extract_comfy_prompt_json(texts["prompt"]) or _extract_a1111_positive(texts["prompt"])
+        if pos_txt:
+            return pos_txt
+    for k in ("description", "comment"):
+        if k in texts and texts[k].strip():
+            pos_txt = _extract_a1111_positive(texts[k])
+            if pos_txt:
+                return pos_txt
+    return ""
+
+
+def _decode_user_comment(raw):
+    if not raw:
+        return ""
+    if raw.startswith(b"ASCII\x00\x00\x00"):
+        return raw[8:].decode("utf-8", errors="replace").rstrip("\x00")
+    if raw.startswith(b"UNICODE\x00"):
+        body = raw[8:]
+        if body.startswith(b"\xff\xfe") or body.startswith(b"\xfe\xff"):
+            return body.decode("utf-16", errors="replace").rstrip("\x00")
+        # Heuristic: UTF-16LE vs UTF-16BE by null byte positions on ASCII range
+        if len(body) >= 2 and body[0] == 0 and body[1] != 0:
+            return body.decode("utf-16-be", errors="replace").rstrip("\x00")
+        return body.decode("utf-16-le", errors="replace").rstrip("\x00")
+    return raw.decode("utf-8", errors="replace").rstrip("\x00")
+
+
+def _parse_tiff_exif_prompt(exif_bytes):
+    if not exif_bytes:
+        return ""
+    if exif_bytes.startswith(b"Exif\x00\x00"):
+        exif_bytes = exif_bytes[6:]
+    if len(exif_bytes) < 8:
+        return ""
+    endian = exif_bytes[:2]
+    if endian == b"II":
+        bo = "<"
+    elif endian == b"MM":
+        bo = ">"
+    else:
+        return ""
+    magic, ifd0_off = struct.unpack(bo + "HI", exif_bytes[2:8])
+    if magic != 42:
+        return ""
+
+    type_sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1}
+
+    def read_ifd(offset):
+        out = {}
+        if offset < 0 or offset + 2 > len(exif_bytes):
+            return out
+        count = struct.unpack(bo + "H", exif_bytes[offset:offset + 2])[0]
+        cur = offset + 2
+        for _ in range(count):
+            if cur + 12 > len(exif_bytes):
+                break
+            tag, ftype, fcount = struct.unpack(bo + "HHI", exif_bytes[cur:cur + 8])
+            val_field = exif_bytes[cur + 8:cur + 12]
+            cur += 12
+            unit = type_sizes.get(ftype, 1)
+            total = unit * fcount
+            if total <= 4:
+                raw_val = val_field[:total]
+            else:
+                val_off = struct.unpack(bo + "I", val_field)[0]
+                if val_off + total > len(exif_bytes):
+                    continue
+                raw_val = exif_bytes[val_off:val_off + total]
+            out[tag] = (ftype, raw_val)
+        return out
+
+    ifd0 = read_ifd(ifd0_off)
+    if 0x8769 in ifd0:
+        _, raw_ptr = ifd0[0x8769]
+        if len(raw_ptr) == 4:
+            exif_off = struct.unpack(bo + "I", raw_ptr)[0]
+            exif_ifd = read_ifd(exif_off)
+            if 0x9286 in exif_ifd:
+                txt = _decode_user_comment(exif_ifd[0x9286][1])
+                pos = _extract_a1111_positive(txt)
+                if pos:
+                    return pos
+    for tag in (0x010F, 0x010E):  # Make (ComfyView prompt), ImageDescription
+        if tag in ifd0:
+            txt = ifd0[tag][1].decode("utf-8", errors="replace").rstrip("\x00")
+            pos = _extract_comfy_prompt_json(txt) or _extract_a1111_positive(txt)
+            if pos:
+                return pos
+    if 0x9C9C in ifd0:  # XPComment (UTF-16LE)
+        txt = ifd0[0x9C9C][1].decode("utf-16-le", errors="replace").rstrip("\x00")
+        pos = _extract_a1111_positive(txt)
+        if pos:
+            return pos
+    return ""
+
+
+def _parse_jpeg_prompt(data):
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return ""
+    pos = 2
+    n = len(data)
+    while pos + 4 <= n:
+        if data[pos] != 0xFF:
+            break
+        while pos < n and data[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            break
+        marker = data[pos]
+        pos += 1
+        if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+            continue
+        if marker == 0xDA:  # Start of Scan
+            break
+        if pos + 2 > n:
+            break
+        seg_len = struct.unpack(">H", data[pos:pos + 2])[0]
+        if seg_len < 2 or pos + seg_len > n:
+            break
+        seg = data[pos + 2:pos + seg_len]
+        pos += seg_len
+        if marker == 0xE1 and seg.startswith(b"Exif\x00\x00"):
+            prompt = _parse_tiff_exif_prompt(seg[6:])
+            if prompt:
+                return prompt
+        elif marker == 0xFE:  # COM comment
+            txt = seg.decode("utf-8", errors="replace")
+            prompt = _extract_a1111_positive(txt)
+            if prompt:
+                return prompt
+    return ""
+
+
+def _parse_webp_prompt(data):
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return ""
+    pos = 12
+    n = len(data)
+    while pos + 8 <= n:
+        fourcc = data[pos:pos + 4]
+        csize = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        cstart = pos + 8
+        cend = cstart + csize
+        if cend > n:
+            break
+        chunk = data[cstart:cend]
+        pos = cend + (csize & 1)
+        if fourcc == b"EXIF":
+            prompt = _parse_tiff_exif_prompt(chunk)
+            if prompt:
+                return prompt
+            txt = chunk.decode("utf-8", errors="replace")
+            prompt = _extract_a1111_positive(txt)
+            if prompt:
+                return prompt
+    return ""
+
+
+def extract_prompt_from_image(file_path):
+    """Extract and clean prompt tags directly from an on-disk `.png`, `.webp`, `.jpg`, or `.jpeg` file.
+    Returns a list of cleaned tags (>= 4 tags) or `None` if unavailable."""
+    try:
+        with open(file_path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    if len(data) < 12:
+        return None
+    raw = ""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        raw = _parse_png_prompt(data)
+    elif data[:2] == b"\xff\xd8":
+        raw = _parse_jpeg_prompt(data)
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        raw = _parse_webp_prompt(data)
+    if not raw:
+        return None
+    tags = clean_raw_prompt(raw)
+    return tags if len(tags) >= 4 else None
+
+
+def read_comfyview_prompts(comfy_db=None, extra_prompts=None):
+    """Read image prompts strictly read-only from ComfyView's `.image_manager_v3.db`
+    (`images INNER JOIN image_prompts`, falling back to legacy `.image_manager_v2.db` `images.prompt`),
+    and merge optional `extra_prompts` mapping."""
     if comfy_db is None:
         comfy_db = _default_comfyview_db()
     by_path = {}
@@ -352,7 +746,18 @@ def read_comfyview_prompts(comfy_db=None, requests=None):
         ro = None
         try:
             ro = sqlite3.connect(f"file:{comfy_db}?mode=ro", uri=True, timeout=10)
-            for path, raw in ro.execute("SELECT path, prompt FROM images WHERE prompt IS NOT NULL AND prompt != ''"):
+            has_v3 = ro.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='image_prompts'"
+            ).fetchone() is not None
+            if has_v3:
+                sql = (
+                    "SELECT i.path, p.prompt "
+                    "FROM images i INNER JOIN image_prompts p ON p.image_id = i.id "
+                    "WHERE p.prompt IS NOT NULL AND p.prompt != ''"
+                )
+            else:
+                sql = "SELECT path, prompt FROM images WHERE prompt IS NOT NULL AND prompt != ''"
+            for path, raw in ro.execute(sql):
                 if path and raw:
                     T = clean_raw_prompt(raw)
                     if len(T) >= 4:
@@ -362,60 +767,80 @@ def read_comfyview_prompts(comfy_db=None, requests=None):
         finally:
             if ro is not None:
                 ro.close()
-    if requests and os.path.exists(requests):
-        with open(requests, encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                try:
-                    rec = json.loads(line)
-                    fp = norm_path(rec.get("file", "")).lower()
-                    if fp and fp not in by_path and rec.get("tags"):
-                        T = clean_raw_prompt(", ".join(rec["tags"]))
-                        if len(T) >= 4:
-                            by_path[fp] = T
-                except Exception as exc:
-                    print(f"! read_comfyview_prompts bad line skipped: {exc}", file=sys.stderr, flush=True)
-                    continue
+    if extra_prompts:
+        for path, raw in extra_prompts.items():
+            if not path or not raw:
+                continue
+            key = norm_path(path).lower()
+            if isinstance(raw, (list, tuple)):
+                T = clean_raw_prompt(", ".join(str(t) for t in raw))
+            else:
+                T = clean_raw_prompt(str(raw))
+            if len(T) >= 4:
+                by_path[key] = T
     return by_path
 
 
-def _scan_folder_verdicts(con, folders, prompt_map):
-    """Extract categorized records from checked `sorted_folder` entries."""
+def _lookup_prompt_for_file(file_path, prompt_map, pre_move_dir=None, allow_disk_fallback=True):
+    key = norm_path(file_path).lower()
+    T = prompt_map.get(key) if prompt_map else None
+    if not T and pre_move_dir and prompt_map:
+        alt = norm_path(os.path.join(pre_move_dir, os.path.basename(file_path))).lower()
+        T = prompt_map.get(alt)
+    if not T and allow_disk_fallback:
+        T = extract_prompt_from_image(file_path)
+    return T
+
+
+def _scan_folder_verdicts(con, folders, prompt_map, allow_disk_fallback=True):
+    """Extract categorized records from checked `sorted_folder` entries across `.png`, `.webp`, `.jpg`, `.jpeg`."""
     out = []
-    marked_paths = {norm_path(p) for p, in con.execute("SELECT path FROM sorted_folder")}
-    selected = [f for f in folders if f["path"] in marked_paths]
-    for f in selected:
-        fpath = f["path"]
-        label = f["label"]
+    marked_rows = [norm_path(p) for p, in con.execute("SELECT path FROM sorted_folder")]
+    marked_lower = {p.rstrip("/").lower(): p for p in marked_rows}
+
+    selected_by_key = {}
+    for f in folders:
+        k = norm_path(f["path"]).rstrip("/").lower()
+        if k in marked_lower:
+            selected_by_key[k] = (f["path"], f["label"])
+    # Also include checked folders stored in SQLite even if their root wasn't passed in scan_roots
+    for k, orig_path in marked_lower.items():
+        if k not in selected_by_key and os.path.isdir(orig_path):
+            lbl = os.path.basename(os.path.normpath(orig_path)) or orig_path
+            selected_by_key[k] = (orig_path, lbl)
+
+    for fpath, label in selected_by_key.values():
         for sub, verdict in (("_Keep", "keep"), ("_Trash", "trash"), ("", "pass")):
             sub_dir = os.path.join(fpath, sub) if sub else fpath
             if not os.path.isdir(sub_dir):
                 continue
-            with os.scandir(sub_dir) as it:
-                for entry in it:
-                    if not (entry.is_file() and entry.name.lower().endswith(".png")):
-                        continue
-                    key = norm_path(entry.path).lower()
-                    T = prompt_map.get(key)
-                    if not T:
-                        # Handle moved files indexed under root folder prior to _Keep/_Trash move
-                        alt = norm_path(os.path.join(fpath, entry.name)).lower()
-                        T = prompt_map.get(alt)
-                    if not T:
-                        continue
-                    if "1girl" not in T and "1boy" not in T:
-                        continue
-                    cast = "pair" if "1boy" in T else "solo"
-                    out.append({
-                        "round": f"folder:{label}",
-                        "folder": label,
-                        "file": entry.path,
-                        "cast": cast,
-                        "all": T,
-                        "tags": [t for t in T if t not in CAST_TAGS],
-                        "verdict": verdict,
-                    })
+            try:
+                entries = list(os.scandir(sub_dir))
+            except OSError:
+                continue
+            for entry in entries:
+                if not (entry.is_file() and _is_supported_image(entry.name)):
+                    continue
+                T = _lookup_prompt_for_file(
+                    entry.path,
+                    prompt_map,
+                    pre_move_dir=fpath if sub else None,
+                    allow_disk_fallback=allow_disk_fallback,
+                )
+                if not T:
+                    continue
+                if "1girl" not in T and "1boy" not in T:
+                    continue
+                cast = "pair" if "1boy" in T else "solo"
+                out.append({
+                    "round": f"folder:{label}",
+                    "folder": label,
+                    "file": entry.path,
+                    "cast": cast,
+                    "all": T,
+                    "tags": [t for t in T if t not in CAST_TAGS],
+                    "verdict": verdict,
+                })
     return out
 
 
@@ -477,118 +902,193 @@ def compute_ledger_policy(con, suite_dir, folder_records, vocab_set):
     return pol
 
 
-def gather(requests, with_near=True, on_disk=True, con=None, folder_records=(), prompt_map=None):
-    """Gather positive taste lines (`ts`, `keep`), trash failure lines (`fail`), and Keep>Pass DPO pairs."""
-    from multicast import library
+def calibrate_policy(con, source_suite_dir, folder_records, vocab_set, trained_loras,
+                     starting_from_base, critic_active):
+    """Build calibrated `policy.json` weights for cold-start promotion or incremental retraining."""
+    trained_set = set(trained_loras)
+    has_ts = "ts" in trained_set
+    has_keep = "keep" in trained_set
+    has_fail = "fail" in trained_set
+    w_ml = 0.8 if critic_active else 0.0
+    w_fail = 0.6 if has_fail else 0.0
+
+    if starting_from_base:
+        if has_ts and has_keep:
+            exploit = {"w_ts": 0.3, "w_keep": 0.7, "w_fail": w_fail, "w_ml_step": w_ml, "novel_bonus": 1.4}
+            explore_arms = {
+                "explore_ts": {"w_ts": 0.7, "w_keep": 0.3, "w_fail": w_fail, "w_ml_step": w_ml, "novel_bonus": 1.8},
+                "explore_novel": {"w_ts": 0.4, "w_keep": 0.6, "w_fail": w_fail, "w_ml_step": w_ml, "novel_bonus": 2.4},
+            }
+        elif has_keep:
+            exploit = {"w_ts": 0.0, "w_keep": 0.85, "w_fail": w_fail, "w_ml_step": w_ml, "novel_bonus": 1.2}
+            explore_arms = {
+                "explore_novel": {"w_ts": 0.0, "w_keep": 0.65, "w_fail": w_fail, "w_ml_step": w_ml, "novel_bonus": 2.0},
+            }
+        elif has_ts:
+            exploit = {"w_ts": 0.85, "w_keep": 0.0, "w_fail": w_fail, "w_ml_step": w_ml, "novel_bonus": 1.2}
+            explore_arms = {
+                "explore_novel": {"w_ts": 0.65, "w_keep": 0.0, "w_fail": w_fail, "w_ml_step": w_ml, "novel_bonus": 2.0},
+            }
+        else:
+            exploit = {"w_ts": 0.0, "w_keep": 0.0, "w_fail": w_fail, "w_ml_step": w_ml, "novel_bonus": 0.0}
+            explore_arms = {}
+        arm_stats = {"exploit": {"n": 0, "k": 0}}
+        for arm_name in explore_arms:
+            arm_stats[arm_name] = {"n": 0, "k": 0}
+        return {"exploit": exploit, "explore_arms": explore_arms, "arm_stats": arm_stats}
+
+    pol = compute_ledger_policy(con, source_suite_dir, folder_records, vocab_set)
+    pol["exploit"]["w_ml_step"] = w_ml
+    if not has_ts and "ts" not in trained_set:
+        # Only zero out w_ts when ts adapter itself is zeroed/empty
+        if pol["exploit"].get("w_ts", 0.0) > 0.0 and not has_ts:
+            pass
+    for arm_cfg in pol.get("explore_arms", {}).values():
+        arm_cfg["w_ml_step"] = w_ml
+    return pol
+
+
+def gather(with_near=True, on_disk=True, con=None, folder_records=(), prompt_map=None, scan_roots=None):
+    """Gather positive taste lines (`ts`, `keep`), trash failure lines (`fail`), and Keep>Pass rows
+    exclusively from ComfyView DB, on-disk image metadata, v3 rounds, and checked sorted folders."""
     from v3.r10_round import Near
 
-    con = con or connect()
+    close_con = con is None
+    con = con or connect(_active_v3_db_path())
+    try:
+        roots = _resolve_scan_roots(scan_roots=scan_roots)
+        ts = []
+        keep = []
+        seen_ts = set()
+        seen_keep = set()
 
-    def inside(folder):
-        test = under([folder])
-        return (lambda f: test(f) and os.path.exists(f)) if on_disk else test
+        # Optional central `tag screening` and `_Keep` under scan_roots (only when NOT already a checked root)
+        checked_roots_lower = {
+            norm_path(p).rstrip("/").lower()
+            for p, in con.execute("SELECT path FROM sorted_folder")
+        }
+        for root in roots:
+            if not os.path.isdir(root):
+                continue
+            root_lower = norm_path(root).rstrip("/").lower()
+            is_comfy_central = (
+                os.path.isdir(os.path.join(root, "auto screening"))
+                or os.path.isdir(os.path.join(root, "tag screening"))
+            )
+            central_dirs = []
+            ts_dir = os.path.join(root, "tag screening")
+            if os.path.isdir(ts_dir):
+                central_dirs.append((ts_dir, "ts", None))
+            keep_dir = os.path.join(root, "_Keep")
+            # Avoid double-counting a directly curated root's `_Keep` when it is only handled via `sorted_folder`
+            if os.path.isdir(keep_dir) and is_comfy_central and root_lower not in checked_roots_lower:
+                central_dirs.append((keep_dir, "keep", root))
 
-    s_ts, p_ts = library(only=inside(TAG_SCREENING), requests=requests)
-    s_kp, p_kp = library(only=inside(KEEP), requests=requests)
-    ts = [("solo", T, None) for T in s_ts] + [("pair", T, None) for T in p_ts]
-    keep = [("solo", T, "folder") for T in s_kp] + [("pair", T, "folder") for T in p_kp]
-    seen_ts = {(c, tuple(T)) for c, T, _ in ts}
-    seen_keep = {tuple(T) for _, T, _ in keep}
+            for base_dir, kind, pre_move in central_dirs:
+                try:
+                    for dirpath, _, filenames in os.walk(base_dir):
+                        for fn in filenames:
+                            if not _is_supported_image(fn):
+                                continue
+                            fp = os.path.join(dirpath, fn)
+                            if on_disk and not os.path.exists(fp):
+                                continue
+                            T = _lookup_prompt_for_file(fp, prompt_map, pre_move_dir=pre_move)
+                            if not T or ("1girl" not in T and "1boy" not in T):
+                                continue
+                            cast = "pair" if "1boy" in T else "solo"
+                            if kind == "ts":
+                                if (cast, tuple(T)) not in seen_ts:
+                                    seen_ts.add((cast, tuple(T)))
+                                    ts.append((cast, T, None))
+                            else:
+                                if tuple(T) not in seen_keep:
+                                    seen_keep.add(tuple(T))
+                                    keep.append((cast, T, "folder"))
+                except OSError:
+                    continue
 
-    if prompt_map:
-        for base_dir, kind in ((TAG_SCREENING, "ts"), (KEEP, "keep")):
-            prefix = norm_path(base_dir).lower().rstrip("/") + "/"
-            for p_lower, T in prompt_map.items():
-                if not p_lower.startswith(prefix):
+        near = None if with_near else Near([(c, T) for c, T, _ in ts + keep])
+        n_near = collections.Counter()
+
+        # Keep / Trash / Pass from v3 rounds (if any exist in v3.sqlite)
+        by_slot = collections.defaultdict(list)
+        fail_rows = []
+        pass_rows = []
+        rounds = v3_rounds(con)
+        if rounds:
+            for pl, in con.execute(
+                "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN (%s)"
+                % ",".join("?" * len(rounds)),
+                rounds,
+            ):
+                p = json.loads(pl)
+                if p.get("dup_of") or p.get("arm") == "dup":
                     continue
-                if on_disk and not os.path.exists(p_lower):
+                v = where(os.path.join(p["folder"], p["name"] + ".png"))
+                if not v:
                     continue
-                if "1girl" not in T and "1boy" not in T:
-                    continue
-                cast = "pair" if "1boy" in T else "solo"
-                if kind == "ts":
-                    if (cast, tuple(T)) not in seen_ts:
-                        seen_ts.add((cast, tuple(T)))
-                        ts.append((cast, T, None))
-                else:
+                T = [t.replace("_", " ").strip() for t in tags_of(p["text"]) if t.strip()]
+                cast = p.get("cast", "pair" if "1boy" in T else "solo")
+                if v == "keep":
                     if tuple(T) not in seen_keep:
-                        seen_keep.add(tuple(T))
-                        keep.append((cast, T, "folder"))
+                        if near and near(cast, frozenset(T)) >= NEAR:
+                            n_near[p["round"]] += 1
+                        else:
+                            seen_keep.add(tuple(T))
+                            keep.append((cast, T, p["round"]))
+                elif v == "trash":
+                    fail_rows.append((cast, T, None, f"v3_trash:{p['round']}"))
+                elif v == "pass":
+                    pass_rows.append((cast, T, p["round"]))
+                if "slot" in p:
+                    by_slot[(p["round"], p["slot"], cast)].append((v, T))
 
-    near = None if with_near else Near([(c, T) for c, T, _ in ts + keep])
-    n_near = collections.Counter()
+        for (_, _, cast), items in by_slot.items():
+            keeps = [set(T) for v, T in items if v == "keep"]
+            if not keeps:
+                continue
+            union_keep = set().union(*keeps)
+            for v, T in items:
+                if v in ("trash", "pass"):
+                    culprits = [t for t in T if t not in union_keep and t not in CAST_TAGS]
+                    if len(culprits) >= 2:
+                        fail_rows.append((cast, T, culprits, f"slot_{v}"))
 
-    # Keep / Trash / Pass from v3 rounds
-    by_slot = collections.defaultdict(list)
-    fail_rows = []
-    pass_rows = []
-    rounds = v3_rounds(con)
-    if rounds:
-        for pl, in con.execute(
-            "SELECT payload FROM job WHERE kind = 'render' AND json_extract(payload, '$.round') IN (%s)"
-            % ",".join("?" * len(rounds)),
-            rounds,
-        ):
-            p = json.loads(pl)
-            if p.get("dup_of") or p.get("arm") == "dup":
-                continue
-            v = where(os.path.join(p["folder"], p["name"] + ".png"))
-            if not v:
-                continue
-            T = [t.replace("_", " ").strip() for t in tags_of(p["text"]) if t.strip()]
-            cast = p.get("cast", "pair" if "1boy" in T else "solo")
+        # Add checked sorted folders
+        for r in folder_records:
+            cast, T, v, lbl = r["cast"], r["all"], r["verdict"], r["round"]
             if v == "keep":
                 if tuple(T) not in seen_keep:
-                    if near and near(cast, frozenset(T)) >= NEAR:
-                        n_near[p["round"]] += 1
-                    else:
-                        seen_keep.add(tuple(T))
-                        keep.append((cast, T, p["round"]))
+                    seen_keep.add(tuple(T))
+                    keep.append((cast, T, lbl))
             elif v == "trash":
-                fail_rows.append((cast, T, None, f"v3_trash:{p['round']}"))
+                fail_rows.append((cast, T, None, lbl))
             elif v == "pass":
-                pass_rows.append((cast, T, p["round"]))
-            if "slot" in p:
-                by_slot[(p["round"], p["slot"], cast)].append((v, T))
+                pass_rows.append((cast, T, lbl))
 
-    for (_, _, cast), items in by_slot.items():
-        keeps = [set(T) for v, T in items if v == "keep"]
-        if not keeps:
-            continue
-        union_keep = set().union(*keeps)
-        for v, T in items:
-            if v in ("trash", "pass"):
-                culprits = [t for t in T if t not in union_keep and t not in CAST_TAGS]
-                if len(culprits) >= 2:
-                    fail_rows.append((cast, T, culprits, f"slot_{v}"))
-
-    # Add checked sorted folders
-    for r in folder_records:
-        cast, T, v, lbl = r["cast"], r["all"], r["verdict"], r["round"]
-        if v == "keep":
-            if tuple(T) not in seen_keep:
-                seen_keep.add(tuple(T))
-                keep.append((cast, T, lbl))
-        elif v == "trash":
-            fail_rows.append((cast, T, None, lbl))
-        elif v == "pass":
-            pass_rows.append((cast, T, lbl))
-
-    return ts, keep, fail_rows, pass_rows, n_near
+        return ts, keep, fail_rows, pass_rows, n_near
+    finally:
+        if close_con:
+            con.close()
 
 
-def build(data, requests, with_near, splits, on_disk=True, con=None, folder_records=(), prompt_map=None):
+def build(data, with_near, splits, on_disk=True, con=None, folder_records=(), prompt_map=None, scan_roots=None):
     """Build updated corpus lines for selected `splits` (ts, keep, fail), keeping Danbooru base lines intact."""
     from treegen import Facets
     fac = Facets(data["vocab"][len(SPECIAL) + len(GIVEN):])
     refine_facets(fac)
     ts, keep, fail_rows, pass_rows, n_near = gather(
-        requests, with_near, on_disk, con=con, folder_records=folder_records, prompt_map=prompt_map
+        with_near=with_near,
+        on_disk=on_disk,
+        con=con,
+        folder_records=folder_records,
+        prompt_map=prompt_map,
+        scan_roots=scan_roots,
     )
 
     redo = set(splits) | ({"keep_hold_r78"} if "keep" in splits else set())
     if "fail" in splits:
-        # Preserve week1 baseline fails from original suite, replace all v3/folder fail rows dynamically
         lines = [
             L for L in data["corpus"]
             if L["split"] not in redo or (L["split"] == "fail" and str(L.get("origin", "")).startswith("w1_"))
@@ -679,7 +1179,8 @@ def signature(corpus):
     return hashlib.sha1(json.dumps([(L["split"], L["tags"]) for L in corpus], ensure_ascii=False).encode()).hexdigest()
 
 
-def list_snapshots(suite_dir=SUITE_DIR):
+def list_snapshots(suite_dir=None):
+    suite_dir = _active_user_suite_dir(suite_dir)
     snaps = []
     if not os.path.isdir(suite_dir):
         return snaps
@@ -701,26 +1202,32 @@ def list_snapshots(suite_dir=SUITE_DIR):
 
 
 def _simulate_eval(suite_dir, critic_path, device="cpu", sim_n=100, seed=20261129, reranker_path=None):
-    """Run deterministic `sim_n` prompt draws and measure diversity, near-copy rate, and mean predicted trash."""
+    """Run deterministic `sim_n` prompt draws and measure diversity, near-copy rate, and optional mean predicted trash."""
     import torch
-    from v3.lora_produce import MultiLoRAArmProducer, load_policy
+    from v3.lora_produce import MultiLoRAArmProducer, is_base_suite, load_policy
     from v3.r10_round import CAST_TAGS
+
     pol = load_policy(suite_dir)
     ex = pol["exploit"]
-    use_q = "on" if (reranker_path and os.path.exists(reranker_path) and device == "cuda") else "off"
+    base_mode = is_base_suite(suite_dir)
+    eff_critic = None if base_mode else (critic_path if (critic_path and os.path.exists(critic_path)) else None)
+    eff_reranker = None if base_mode else (reranker_path if (reranker_path and os.path.exists(reranker_path)) else None)
+    use_q = "on" if (eff_reranker and device == "cuda") else "off"
+    w_ml = float(ex.get("w_ml_step", 0.0)) if eff_critic is not None else 0.0
+
     prod = MultiLoRAArmProducer(
         random.Random(seed),
-        w_ts=ex["w_ts"],
-        w_keep=ex["w_keep"],
-        w_fail=ex["w_fail"],
-        w_ml_step=ex["w_ml_step"],
+        w_ts=ex.get("w_ts", 0.0),
+        w_keep=ex.get("w_keep", 0.0),
+        w_fail=ex.get("w_fail", 0.0),
+        w_ml_step=w_ml,
         use_ml_selector=True,
-        novel_bonus=ex["novel_bonus"],
+        novel_bonus=ex.get("novel_bonus", 0.0),
         device=device,
         suite_dir=suite_dir,
-        critic_path=critic_path,
+        critic_path=eff_critic,
         policy=pol,
-        reranker_path=reranker_path,
+        reranker_path=eff_reranker,
         use_qwen_reranker=use_q,
     )
     rng = random.Random(seed)
@@ -728,9 +1235,15 @@ def _simulate_eval(suite_dir, critic_path, device="cpu", sim_n=100, seed=2026112
     distinct = set()
     near_copies = 0
     pred_trash = []
+    available_casts = [c for c in ("solo", "pair") if prod.by_cast.get(c)]
+    if not available_casts:
+        available_casts = ["solo"]
     try:
         for k in range(sim_n):
-            cast = "solo" if k < sim_n // 2 else "pair"
+            if len(available_casts) == 2:
+                cast = "solo" if k < sim_n // 2 else "pair"
+            else:
+                cast = available_casts[0]
             prod.rng = random.Random(rng.getrandbits(64))
             T = prod.one(cast, n_cand=4, explore=0.15, anti_near=True)
             sc_tags = [t for t in T if t not in CAST_TAGS]
@@ -738,7 +1251,8 @@ def _simulate_eval(suite_dir, critic_path, device="cpu", sim_n=100, seed=2026112
             distinct.update(sc_tags)
             if prod.near(cast, frozenset(sc_tags)) >= NEAR:
                 near_copies += 1
-            pred_trash.append(prod.critic.score(T)["trash"])
+            if prod.critic is not None:
+                pred_trash.append(prod.critic.score(T)["trash"])
     finally:
         prod.close()
         del prod
@@ -747,12 +1261,13 @@ def _simulate_eval(suite_dir, critic_path, device="cpu", sim_n=100, seed=2026112
     return {
         "unique_tag_ratio": round(len(distinct) / max(len(all_tags), 1), 4),
         "near_copy_rate": round(near_copies / max(sim_n, 1), 4),
-        "mean_pred_trash": round(sum(pred_trash) / max(len(pred_trash), 1), 4),
+        "mean_pred_trash": round(sum(pred_trash) / len(pred_trash), 4) if pred_trash else None,
     }
 
 
 def verify_staged(current_dir, staged_dir, current_critic_path, staged_critic_path, train_metrics,
-                  device="cpu", sim_n=100, seed=20261129, current_reranker_path=None, staged_reranker_path=None):
+                  device="cpu", sim_n=100, seed=20261129, current_reranker_path=None, staged_reranker_path=None,
+                  starting_from_base=False):
     """Offline safety gate comparing currently active suite vs staged suite."""
     base_sim = _simulate_eval(
         current_dir, current_critic_path, device=device, sim_n=sim_n, seed=seed, reranker_path=current_reranker_path
@@ -762,38 +1277,58 @@ def verify_staged(current_dir, staged_dir, current_critic_path, staged_critic_pa
     )
 
     reasons = []
-    km = train_metrics.get("keep_nll") or {}
-    if km.get("old") is not None and km.get("new") is not None:
-        if km["new"] > km["old"] + 0.05:
-            reasons.append(f"keep_val_nll degraded ({km['old']:.3f} -> {km['new']:.3f})")
+    # Check finite losses & held-out user NLL across trained splits
+    for sp_key in ("keep_nll", "ts_nll", "fail_nll"):
+        sp_m = train_metrics.get(sp_key) or {}
+        if not sp_m:
+            continue
+        new_v = sp_m.get("new")
+        old_v = sp_m.get("old")
+        if new_v is not None and not math.isfinite(float(new_v)):
+            reasons.append(f"{sp_key} non-finite ({new_v})")
+            continue
+        if old_v is not None and new_v is not None:
+            tol = 0.0 if starting_from_base else 0.05
+            if sp_key == "keep_nll" or starting_from_base:
+                if float(new_v) > float(old_v) + tol:
+                    reasons.append(f"{sp_key} degraded ({old_v:.3f} -> {new_v:.3f})")
 
     dpo = train_metrics.get("dpo") or {}
     if not dpo.get("skipped") and dpo.get("pref_acc") is not None:
+        if dpo.get("val_nll") is not None and not math.isfinite(float(dpo["val_nll"])):
+            reasons.append("dpo_val_nll non-finite")
         if dpo["pref_acc"] < 0.52:
             reasons.append(f"dpo_pref_acc below threshold ({dpo['pref_acc']:.3f} < 0.52)")
 
     cm = train_metrics.get("critic") or {}
-    if cm.get("old_trash_auc") is not None and cm.get("new_trash_auc") is not None:
-        if cm["new_trash_auc"] < cm["old_trash_auc"] - 0.015:
-            reasons.append(f"critic_trash_auc dropped ({cm['old_trash_auc']:.3f} -> {cm['new_trash_auc']:.3f})")
-    if cm.get("old_keep_auc") is not None and cm.get("new_keep_auc") is not None:
-        if cm["new_keep_auc"] < cm["old_keep_auc"] - 0.015:
-            reasons.append(f"critic_keep_auc dropped ({cm['old_keep_auc']:.3f} -> {cm['new_keep_auc']:.3f})")
+    if not cm.get("skipped"):
+        if cm.get("old_trash_auc") is not None and cm.get("new_trash_auc") is not None:
+            if cm["new_trash_auc"] < cm["old_trash_auc"] - 0.015:
+                reasons.append(f"critic_trash_auc dropped ({cm['old_trash_auc']:.3f} -> {cm['new_trash_auc']:.3f})")
+        if cm.get("old_keep_auc") is not None and cm.get("new_keep_auc") is not None:
+            if cm["new_keep_auc"] < cm["old_keep_auc"] - 0.015:
+                reasons.append(f"critic_keep_auc dropped ({cm['old_keep_auc']:.3f} -> {cm['new_keep_auc']:.3f})")
 
     qm = train_metrics.get("qwen_reranker") or {}
     if qm.get("old_keep_auc") is not None and qm.get("new_keep_auc") is not None:
         if qm["new_keep_auc"] < qm["old_keep_auc"] - 0.015:
             reasons.append(f"qwen_keep_auc dropped ({qm['old_keep_auc']:.3f} -> {qm['new_keep_auc']:.3f})")
 
-    if new_sim["unique_tag_ratio"] < 0.85 * base_sim["unique_tag_ratio"]:
+    div_floor = 0.70 if starting_from_base else 0.85
+    if base_sim["unique_tag_ratio"] > 0 and new_sim["unique_tag_ratio"] < div_floor * base_sim["unique_tag_ratio"]:
         reasons.append(
             f"diversity dropped ({base_sim['unique_tag_ratio']:.3f} -> {new_sim['unique_tag_ratio']:.3f})"
         )
-    if new_sim["near_copy_rate"] > max(0.15, base_sim["near_copy_rate"] + 0.03):
+    near_cap = max(0.25 if starting_from_base else 0.15, base_sim["near_copy_rate"] + 0.03)
+    if new_sim["near_copy_rate"] > near_cap:
         reasons.append(
             f"near_copy_rate too high ({base_sim['near_copy_rate']:.3f} -> {new_sim['near_copy_rate']:.3f})"
         )
-    if new_sim["mean_pred_trash"] > base_sim["mean_pred_trash"] + 0.015:
+    if (
+        base_sim.get("mean_pred_trash") is not None
+        and new_sim.get("mean_pred_trash") is not None
+        and new_sim["mean_pred_trash"] > base_sim["mean_pred_trash"] + 0.015
+    ):
         reasons.append(
             f"mean_pred_trash rose ({base_sim['mean_pred_trash']:.4f} -> {new_sim['mean_pred_trash']:.4f})"
         )
@@ -801,8 +1336,9 @@ def verify_staged(current_dir, staged_dir, current_critic_path, staged_critic_pa
     return len(reasons) == 0, reasons, {"base_sim": base_sim, "staged_sim": new_sim}
 
 
-def rollback_snapshot(snapshot_name, suite_dir=SUITE_DIR, critic_path=None, reranker_path=None, con=None):
+def rollback_snapshot(snapshot_name, suite_dir=None, critic_path=None, reranker_path=None, con=None):
     """Restore a `prev_*` snapshot atomically into active production (`suite_dir`, `critic_path`, `reranker_path`)."""
+    suite_dir = _active_user_suite_dir(suite_dir)
     default_critic, default_reranker = _default_kb_paths()
     critic_path = critic_path or default_critic
     reranker_path = reranker_path or default_reranker
@@ -873,25 +1409,33 @@ def rollback_snapshot(snapshot_name, suite_dir=SUITE_DIR, critic_path=None, rera
     return {"status": "rolled_back", "restored": snapshot_name, "backup": backup_name}
 
 
-def folders_data(con=None):
+def _read_active_meta(suite_dir):
+    meta_path = os.path.join(suite_dir, "active_meta.json")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    best_path = os.path.join(suite_dir, "best.pt")
+    if os.path.isfile(best_path):
+        return {"at": datetime.datetime.fromtimestamp(os.path.getmtime(best_path)).strftime("%Y-%m-%d %H:%M")}
+    return {}
+
+
+def folders_data(con=None, scan_roots=None):
     from v3.lora_produce import load_policy
     close_con = con is None
-    con = con or connect()
+    con = con or connect(_active_v3_db_path())
     try:
-        folders = discover_folders(con)
-        snaps = list_snapshots(SUITE_DIR)
-        policy = load_policy(SUITE_DIR)
-        active_meta = {}
-        best_path = os.path.join(SUITE_DIR, "best.pt")
-        if os.path.exists(best_path):
-            import torch
-            try:
-                st = torch.load(best_path, map_location="cpu", weights_only=False)
-                active_meta = st.get("retrained") or {
-                    "at": datetime.datetime.fromtimestamp(os.path.getmtime(best_path)).strftime("%Y-%m-%d %H:%M")
-                }
-            except Exception as exc:
-                print(f"! folders_data failed to read best.pt metadata: {exc}", file=sys.stderr, flush=True)
+        user_suite = _active_user_suite_dir()
+        active_suite, _ = resolve_active_suite_dir(user_suite_dir=user_suite)
+        folders = discover_folders(con, scan_roots=scan_roots)
+        snaps = list_snapshots(user_suite)
+        policy = load_policy(active_suite)
+        active_meta = _read_active_meta(active_suite)
         history = []
         for rid, ts, status, mj, sdir in con.execute(
             "SELECT id, created_at, status, metrics_json, snapshot_dir FROM retrain_history ORDER BY created_at DESC LIMIT 8"
@@ -930,19 +1474,19 @@ def folders_cmd(args):
             print(f"Snapshots: {[s['name'] for s in payload['snapshots']]}")
 
 
-def mark_folder(folder, done, con=None):
+def mark_folder(folder, done, con=None, scan_roots=None):
     target = norm_path(folder)
     if not os.path.isdir(target):
         raise FileNotFoundError(f"folder does not exist: {target}")
     close_con = con is None
-    con = con or connect()
+    con = con or connect(_active_v3_db_path())
     try:
-        folders = discover_folders(con)
+        folders = discover_folders(con, scan_roots=scan_roots)
         match = next((f for f in folders if f["path"].lower() == target.lower()), None)
         canonical = match["path"] if match else target
-        n_keep = match["n_keep"] if match else _count_pngs(os.path.join(target, "_Keep"))[0]
-        n_trash = match["n_trash"] if match else _count_pngs(os.path.join(target, "_Trash"))[0]
-        n_root = match["n_root"] if match else _count_pngs(target)[0]
+        n_keep = match["n_keep"] if match else _count_images(os.path.join(target, "_Keep"))[0]
+        n_trash = match["n_trash"] if match else _count_images(os.path.join(target, "_Trash"))[0]
+        n_root = match["n_root"] if match else _count_images(target)[0]
         with batch(con):
             if done:
                 con.execute(
@@ -973,20 +1517,27 @@ def mark_cmd(args):
             print(f"{res['path']}: done={res['done']} (keep={res['n_keep']}, trash={res['n_trash']}, root={res['n_root']})")
 
 
-def scan_data(export=False, no_near_copies=False, con=None):
+def scan_data(no_near_copies=False, con=None, scan_roots=None, comfy_db=None, extra_prompts=None):
     close_con = con is None
-    con = con or connect()
+    con = con or connect(_active_v3_db_path())
     try:
-        with open(os.path.join(SUITE_DIR, "corpus.json"), encoding="utf-8") as f:
+        user_suite = _active_user_suite_dir()
+        source_suite, _ = resolve_active_suite_dir(user_suite_dir=user_suite)
+        with open(os.path.join(source_suite, "corpus.json"), encoding="utf-8") as f:
             data = json.load(f)
-        requests = export_library() if export else latest_export()
-        folders = discover_folders(con)
-        pmap = read_comfyview_prompts(requests=requests)
+        folders = discover_folders(con, scan_roots=scan_roots)
+        pmap = read_comfyview_prompts(comfy_db=comfy_db, extra_prompts=extra_prompts)
         folder_records = _scan_folder_verdicts(con, folders, pmap)
         lines, lost, n_near, dpo_pairs = build(
-            data, requests, not no_near_copies, list(TASKS), con=con, folder_records=folder_records, prompt_map=pmap
+            data,
+            not no_near_copies,
+            list(TASKS),
+            con=con,
+            folder_records=folder_records,
+            prompt_map=pmap,
+            scan_roots=scan_roots,
         )
-        pol = compute_ledger_policy(con, SUITE_DIR, folder_records, set(data["vocab"]))
+        pol = compute_ledger_policy(con, source_suite, folder_records, set(data["vocab"]))
         summary = report(data["corpus"], lines, lost, n_near, dpo_pairs=dpo_pairs)
         summary["checked_folders"] = sum(1 for f in folders if f["done"])
         summary["folder_records"] = len(folder_records)
@@ -1000,64 +1551,100 @@ def scan_data(export=False, no_near_copies=False, con=None):
 def scan(args):
     use_json = getattr(args, "json", False)
     with isolate_stdout_for_json(use_json) as proto_out:
-        summary = scan_data(export=bool(args.export), no_near_copies=bool(args.no_near_copies))
+        summary = scan_data(no_near_copies=bool(args.no_near_copies))
         if use_json:
             proto_out.write(json.dumps(summary, ensure_ascii=False) + "\n")
             proto_out.flush()
 
 
-def train_run(device="auto", export=False, no_near_copies=False, fresh=False, only=None, skip_dpo=False,
-              force=False, json_progress=False, progress_cb=None, con=None):
+def _zero_lora_adapter(adapter):
+    import torch
+    with torch.no_grad():
+        for p in adapter.parameters():
+            p.zero_()
+
+
+def train_run(device="auto", no_near_copies=False, fresh=False, only=None, skip_dpo=False,
+              force=False, json_progress=False, progress_cb=None, con=None,
+              scan_roots=None, comfy_db=None, extra_prompts=None,
+              suite_dir=None, sim_n=100,
+              min_split_rows=MIN_SPLIT_ROWS, min_dpo_pairs=MIN_DPO_PAIRS,
+              min_critic_keep=MIN_CRITIC_KEEP, min_critic_trash=MIN_CRITIC_TRASH,
+              min_critic_total=MIN_CRITIC_TOTAL):
     import torch
     from v3.failure_ml import fit_critic_staged
+    from v3.lora_produce import is_base_suite
     from v3.qwen_reranker import QWEN_TOKENIZER, QWEN_WEIGHTS, fit_qwen_reranker_staged
+
+    user_suite_dir = _active_user_suite_dir(suite_dir)
+    source_suite_dir, is_bundled_base = resolve_active_suite_dir(user_suite_dir=user_suite_dir)
+    starting_from_base = bool(is_bundled_base or is_base_suite(source_suite_dir))
+    next_dir = _active_next_dir(user_suite_dir)
     CRITIC_PATH, RERANKER_PATH = _default_kb_paths()
 
     jp = bool(json_progress)
     dev, comfy_st, cuda_fallback_reason = _resolve_device_with_fallback(device)
     device_label = CUDA_FALLBACK_DEVICE_LABEL if cuda_fallback_reason else dev
     close_con = con is None
-    con = con or connect()
+    con = con or connect(_active_v3_db_path())
     try:
         if cuda_fallback_reason:
             emit_progress(0, f"DEVICE {device_label}", jp, progress_cb)
         emit_progress(5, f"Scanning folders & building corpus (device={device_label})", jp, progress_cb)
-        os.makedirs(NEXT, exist_ok=True)
-        with open(os.path.join(SUITE_DIR, "corpus.json"), encoding="utf-8") as f:
+
+        source_corpus = os.path.join(source_suite_dir, "corpus.json")
+        source_best = os.path.join(source_suite_dir, "best.pt")
+        if not (os.path.isfile(source_corpus) and os.path.isfile(source_best)):
+            raise FileNotFoundError(f"Active Multi-LoRA suite missing best.pt/corpus.json in {source_suite_dir}")
+
+        os.makedirs(next_dir, exist_ok=True)
+        with open(source_corpus, encoding="utf-8") as f:
             data = json.load(f)
         names = [only] if only else list(TASKS)
 
-        requests = export_library() if export else latest_export()
-        folders = discover_folders(con)
-        pmap = read_comfyview_prompts(requests=requests)
+        folders = discover_folders(con, scan_roots=scan_roots)
+        pmap = read_comfyview_prompts(comfy_db=comfy_db, extra_prompts=extra_prompts)
         folder_records = _scan_folder_verdicts(con, folders, pmap)
 
-        staged = os.path.join(NEXT, "corpus.json")
+        staged = os.path.join(next_dir, "corpus.json")
         if os.path.exists(staged) and not fresh:
             with open(staged, encoding="utf-8") as f:
                 nxt = json.load(f)
         else:
             nxt = None
-        if nxt and nxt.get("splits") == names and nxt.get("near_copies") == (not no_near_copies) and nxt.get("dpo_pairs") is not None:
-            print(f"going on with the corpus in {NEXT} (built {nxt['built']})", flush=True)
+
+        lines, lost, n_near, dpo_pairs = build(
+            data,
+            not no_near_copies,
+            names,
+            con=con,
+            folder_records=folder_records,
+            prompt_map=pmap,
+            scan_roots=scan_roots,
+        )
+        new_sig = signature(lines)
+        if (
+            nxt
+            and nxt.get("splits") == names
+            and nxt.get("near_copies") == (not no_near_copies)
+            and nxt.get("dpo_pairs") is not None
+            and nxt.get("sig") == new_sig
+        ):
+            print(f"going on with the corpus in {next_dir} (built {nxt['built']})", flush=True)
             dpo_pairs = nxt["dpo_pairs"]
         else:
-            lines, lost, n_near, dpo_pairs = build(
-                data, requests, not no_near_copies, names, con=con, folder_records=folder_records, prompt_map=pmap
-            )
             report(data["corpus"], lines, lost, n_near, dpo_pairs=dpo_pairs)
             nxt = dict(
                 data,
                 corpus=lines,
                 split_counts=dict(collections.Counter(L["split"] for L in lines)),
                 built=f"{datetime.datetime.now():%Y-%m-%d %H:%M}",
-                requests=requests,
-                sig=signature(lines),
+                sig=new_sig,
                 splits=names,
                 near_copies=not no_near_copies,
                 dpo_pairs=dpo_pairs,
             )
-            for f in glob.glob(os.path.join(NEXT, "stage_lora_*.pt")) + glob.glob(os.path.join(NEXT, "lora_*.pt")):
+            for f in glob.glob(os.path.join(next_dir, "stage_lora_*.pt")) + glob.glob(os.path.join(next_dir, "lora_*.pt")):
                 try:
                     os.remove(f)
                 except FileNotFoundError:
@@ -1070,18 +1657,52 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
         corpus = nxt["corpus"]
         ix = {t: i for i, t in enumerate(nxt["vocab"])}
         pad = ix["<pad>"]
-        net = MultiLoRAGPT(len(nxt["vocab"]), nxt["comp_meta"]).to(dev)
-        net.load_state_dict(torch.load(os.path.join(SUITE_DIR, "best.pt"), map_location=dev, weights_only=False)["model"])
 
+        # Partition each requested split with >= 1 held-out validation floor & minimum row viability
         by = collections.defaultdict(list)
         for i, L in enumerate(corpus):
             by[L["split"]].append(i)
+
         split = {}
-        for name in TASKS:
+        trainable_names = []
+        skipped_splits = {}
+        for name in names:
             idx = by[name][:]
+            if len(idx) < min_split_rows:
+                skipped_splits[name] = {
+                    "skipped": True,
+                    "reason": f"only {len(idx)} rows (< {min_split_rows})",
+                    "n_rows": len(idx),
+                }
+                continue
             random.Random(f"val-{name}").shuffle(idx)
-            cut = int(0.05 * len(idx))
-            split[name] = idx[cut:], idx[:cut]
+            va_count = max(1, min(len(idx) - 1, max(1, int(round(0.10 * len(idx))))))
+            split[name] = (idx[va_count:], idx[:va_count])
+            trainable_names.append(name)
+
+        if not trainable_names:
+            raise ValueError(
+                f"No curated training samples ready (need at least {min_split_rows} valid tagged images "
+                "in _Keep, _Trash, or tag screening across checked folders). Check at least one curated "
+                "folder in Self-Improve and try again."
+            )
+
+        # Load frozen Danbooru Base + existing LoRA weights preserving `model_cfg`
+        src_ckpt = torch.load(source_best, map_location=dev, weights_only=False)
+        model_cfg = src_ckpt.get("model_cfg") if isinstance(src_ckpt, dict) else None
+        net_kwargs = {}
+        if isinstance(model_cfg, dict):
+            for k in ("dim", "layers", "heads", "r"):
+                if k in model_cfg and model_cfg[k] is not None:
+                    net_kwargs[k] = int(model_cfg[k])
+        net = MultiLoRAGPT(len(nxt["vocab"]), nxt["comp_meta"], **net_kwargs).to(dev)
+        net.load_state_dict(src_ckpt["model"])
+        lora_r = int((model_cfg or {}).get("r") or net.loras["keep"].r)
+
+        # Zero out skipped splits so empty splits never carry stale/untrained bias
+        for sp_skipped in skipped_splits:
+            _zero_lora_adapter(net.loras[sp_skipped])
+
         had = {(L["split"], tuple(L["tags"])) for L in data["corpus"]}
 
         def val_of(items):
@@ -1090,83 +1711,112 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
             with torch.no_grad():
                 return sum(float(loss_of(net, x, no, pad)) * len(x) for x, no in make_batches(items, pad, dev, 128)) / len(items)
 
-        metrics = {"device": device_label, "comfy": comfy_st, "checked_folders": sum(1 for f in folders if f["done"])}
+        checked_count = con.execute("SELECT count(*) FROM sorted_folder").fetchone()[0]
+        metrics = {
+            "device": device_label,
+            "comfy": comfy_st,
+            "checked_folders": checked_count,
+            "starting_from_base": starting_from_base,
+            "trained_loras": list(trainable_names),
+            "skipped_splits": skipped_splits,
+        }
         pct_map = {"ts": 15, "keep": 35, "fail": 65}
 
-        for name in names:
+        for name in trainable_names:
             emit_progress(pct_map[name], f"Training LoRA_{name}", jp, progress_cb)
             tr, va = split[name]
-            out = os.path.join(NEXT, f"stage_lora_{name}.pt")
+            out = os.path.join(next_dir, f"stage_lora_{name}.pt")
             w_cfg, max_ep, lr, is_fail = TASKS[name]
+            va_enc = [encode(corpus[i], ix, random.Random(i), 0.0, "r8") for i in va]
             fresh_enc = [encode(corpus[i], ix, random.Random(i), 0.0, "r8") for i in va
                          if (name, tuple(corpus[i]["tags"])) not in had]
-            net.set_lora_weights(**w_cfg)
+            eval_enc = fresh_enc if fresh_enc else va_enc
+
+            if starting_from_base:
+                net.set_lora_weights(ts=0.0, keep=0.0, fail=0.0)
+            else:
+                net.set_lora_weights(**w_cfg)
             net.eval()
-            old_val = val_of(fresh_enc) if fresh_enc else None
+            old_val = val_of(eval_enc) if eval_enc else None
 
             if os.path.exists(out):
                 st = torch.load(out, map_location=dev, weights_only=False)
                 if st.get("sig") == nxt["sig"]:
                     net.loras[name].load_state_dict(st["lora"])
-                    if name == "keep":
-                        metrics["keep_nll"] = {"old": st.get("old_val"), "new": st.get("new_val", st.get("val"))}
+                    metrics[f"{name}_nll"] = {"old": st.get("old_val"), "new": st.get("new_val", st.get("val"))}
                     continue
 
             print(f"\n=== LoRA_{name}: {len(tr)} train, {len(va)} val ({len(fresh_enc)} new since suite in use) ===", flush=True)
             torch.manual_seed(901)
-            net.loras[name] = LoRAAdapter(len(nxt["vocab"]), net.dim, net.n_layers).to(dev)
+            net.loras[name] = LoRAAdapter(len(nxt["vocab"]), net.dim, net.n_layers, r=lora_r).to(dev)
             sd, val = train_lora(net, name, corpus, tr, va, ix, pad, dev, random.Random(f"train-{name}"), w_cfg, is_fail,
                                  max_ep, lr)
+            if sd is None or val is None or not math.isfinite(float(val)):
+                raise RuntimeError(f"LoRA_{name} training produced non-finite validation loss: {val}")
             net.loras[name].load_state_dict(sd)
+            net.set_lora_weights(**w_cfg)
             net.eval()
-            new_fresh = val_of(fresh_enc) if fresh_enc else val
-            if name == "keep":
-                metrics["keep_nll"] = {
-                    "old": round(old_val, 4) if old_val is not None else None,
-                    "new": round(new_fresh, 4) if new_fresh is not None else None,
-                }
+            new_eval = val_of(eval_enc) if eval_enc else val
+            metrics[f"{name}_nll"] = {
+                "old": round(old_val, 4) if old_val is not None else None,
+                "new": round(new_eval, 4) if new_eval is not None else None,
+            }
             note = f"val {val:.3f}"
-            if fresh_enc and old_val is not None:
-                note += f"; on the {len(fresh_enc)} new held-out lines {new_fresh:.3f}, the adapter in use {old_val:.3f}"
-            save_atomic({"lora": sd, "val": val, "old_val": old_val, "new_val": new_fresh, "note": note, "sig": nxt["sig"]}, out)
+            if eval_enc and old_val is not None and new_eval is not None:
+                note += f"; held-out {old_val:.3f} -> {new_eval:.3f}"
+            save_atomic({"lora": sd, "val": val, "old_val": old_val, "new_val": new_eval, "note": note, "sig": nxt["sig"]}, out)
             print(f"LoRA_{name}: {note}", flush=True)
 
         # DPO refinement on Keep > Pass pairs
-        if "keep" in names and not skip_dpo:
+        if "keep" in trainable_names and not skip_dpo:
             emit_progress(50, f"Refining LoRA_keep with Keep > Pass DPO ({len(dpo_pairs)} pairs)", jp, progress_cb)
-            dpo_sd, dpo_m = train_lora_dpo(net, dpo_pairs, ix, pad, dev, random.Random("dpo-keep"))
+            dpo_sd, dpo_m = train_lora_dpo(
+                net, dpo_pairs, ix, pad, dev, random.Random("dpo-keep"), min_pairs=min_dpo_pairs
+            )
             net.loras["keep"].load_state_dict(dpo_sd)
             metrics["dpo"] = dpo_m
         else:
-            metrics["dpo"] = {"skipped": True}
+            reason = "skip_dpo requested" if skip_dpo else "keep adapter skipped"
+            metrics["dpo"] = {"skipped": True, "reason": reason, "n_pairs": len(dpo_pairs)}
 
-        # Stage candidate suite + updated policy in NEXT before freeing LM from GPU
-        pol = compute_ledger_policy(con, SUITE_DIR, folder_records, set(nxt["vocab"]))
-        metrics["policy"] = pol["exploit"]
-        with open(os.path.join(NEXT, "policy.json"), "w", encoding="utf-8") as f:
-            json.dump(pol, f, ensure_ascii=False, indent=1)
-
+        # Save staged model weights & corpus before freeing LM from GPU
         keep_keys = {k: v for k, v in nxt.items()
                      if k not in ("built", "requests", "sig", "splits", "near_copies", "dpo_pairs")}
-        corpus_tmp = os.path.join(NEXT, "corpus_prod.json.tmp")
+        corpus_tmp = os.path.join(next_dir, "corpus_prod.json.tmp")
         with open(corpus_tmp, "w", encoding="utf-8") as f:
             json.dump(keep_keys, f, ensure_ascii=False)
-        os.replace(corpus_tmp, os.path.join(NEXT, "corpus_prod.json"))
+        os.replace(corpus_tmp, os.path.join(next_dir, "corpus_prod.json"))
+        # Mirror staged production corpus to `next_dir/corpus.json`? Keep `corpus_prod.json` separate
+        # while ensuring `_simulate_eval` reads `corpus.json` (which already contains `vocab`, `comp_meta`, `corpus`).
 
-        st = torch.load(os.path.join(SUITE_DIR, "best.pt"), map_location="cpu", weights_only=False)
+        retrained_at = f"{datetime.datetime.now():%Y-%m-%d %H:%M}"
+        active_meta = {
+            "mode": "personalized",
+            "schema_version": 1,
+            "at": retrained_at,
+            "loras": list(trainable_names),
+            "corpus": nxt["built"],
+        }
+        meta_tmp = os.path.join(next_dir, "active_meta.json.tmp")
+        with open(meta_tmp, "w", encoding="utf-8") as f:
+            json.dump(active_meta, f, ensure_ascii=False, indent=2)
+        os.replace(meta_tmp, os.path.join(next_dir, "active_meta.json"))
+
+        st = torch.load(source_best, map_location="cpu", weights_only=False)
         st["model"] = {k: v.cpu() for k, v in net.state_dict().items()}
-        st["retrained"] = {"at": f"{datetime.datetime.now():%Y-%m-%d %H:%M}", "loras": names, "corpus": nxt["built"]}
-        save_atomic(st, os.path.join(NEXT, "best.pt"))
+        if model_cfg is not None:
+            st["model_cfg"] = model_cfg
+        st["retrained"] = {"at": retrained_at, "loras": list(trainable_names), "corpus": nxt["built"]}
+        save_atomic(st, os.path.join(next_dir, "best.pt"))
         for sp in ("ts", "keep", "fail"):
-            torch.save(net.loras[sp].state_dict(), os.path.join(NEXT, f"lora_{sp}.pt"))
+            torch.save(net.loras[sp].state_dict(), os.path.join(next_dir, f"lora_{sp}.pt"))
         del net
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
             torch.cuda.ipc_collect()
 
-        # FailurePreferenceCritic retrain
-        emit_progress(75, "Training FailurePreferenceCritic", jp, progress_cb)
+        # Thresholded user-only FailurePreferenceCritic retrain
         extra_critic_rows = [
             {
                 "round": r["round"],
@@ -1181,19 +1831,53 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
             }
             for r in folder_records
         ]
-        staged_critic = os.path.join(NEXT, "failure_ml.pt")
-        critic_metrics = fit_critic_staged(staged_critic, extra_rows=extra_critic_rows, current_model_path=CRITIC_PATH, device=dev)
-        metrics["critic"] = critic_metrics
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        user_only_critic = starting_from_base or not os.path.exists(CRITIC_PATH)
+        n_user_keep = sum(r["keep"] == 1 for r in extra_critic_rows)
+        n_user_trash = sum(r["trash"] == 1 for r in extra_critic_rows)
+        n_user_total = len(extra_critic_rows)
+        critic_below_threshold = user_only_critic and (
+            n_user_keep < min_critic_keep
+            or n_user_trash < min_critic_trash
+            or n_user_total < min_critic_total
+        )
 
-        # Qwen3 2-Stage Reranker retrain (only when Qwen3 encoder files exist locally)
-        staged_reranker = os.path.join(NEXT, "qwen_reranker.pt")
+        staged_critic = os.path.join(next_dir, "failure_ml.pt")
+        if critic_below_threshold:
+            staged_critic = None
+            metrics["critic"] = {
+                "skipped": True,
+                "reason": (
+                    f"below critic threshold (keep={n_user_keep}/{min_critic_keep}, "
+                    f"trash={n_user_trash}/{min_critic_trash}, total={n_user_total}/{min_critic_total})"
+                ),
+                "n_keep": n_user_keep,
+                "n_trash": n_user_trash,
+                "n_rows": n_user_total,
+            }
+        else:
+            emit_progress(75, "Training FailurePreferenceCritic", jp, progress_cb)
+            critic_metrics = fit_critic_staged(
+                staged_critic,
+                extra_rows=extra_critic_rows,
+                current_model_path=CRITIC_PATH if os.path.exists(CRITIC_PATH) else None,
+                device=dev,
+                user_only=user_only_critic,
+            )
+            metrics["critic"] = critic_metrics
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        # Optional Qwen3 2-Stage Reranker retrain (only on CUDA when local Qwen3 encoder files exist & critic active)
+        staged_reranker = os.path.join(next_dir, "qwen_reranker.pt")
         has_qwen_files = os.path.exists(QWEN_WEIGHTS) and os.path.isdir(QWEN_TOKENIZER)
-        if dev == "cuda" and has_qwen_files:
+        if dev == "cuda" and has_qwen_files and staged_critic is not None:
             emit_progress(82, "Training Qwen3 2-stage reranker", jp, progress_cb)
             q_metrics = fit_qwen_reranker_staged(
-                staged_reranker, extra_rows=extra_critic_rows, current_path=RERANKER_PATH, device=dev
+                staged_reranker,
+                extra_rows=extra_critic_rows,
+                current_path=RERANKER_PATH if os.path.exists(RERANKER_PATH) else None,
+                device=dev,
+                user_only=user_only_critic,
             )
             metrics["qwen_reranker"] = q_metrics
             print(f"Qwen3 reranker: Keep AUC {q_metrics.get('old_keep_auc')} -> {q_metrics.get('new_keep_auc')} "
@@ -1201,32 +1885,62 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
         else:
             staged_reranker = None
 
-        # Safety Gate: holdout + 100 simulated prompts
-        emit_progress(88, "Running offline safety gate (100 simulated prompts)", jp, progress_cb)
-        net_cpu_dev = "cuda" if dev == "cuda" else "cpu"
+        # Calibrate policy.json based on trained LoRAs and whether a user critic is active
+        critic_active = bool(staged_critic and os.path.exists(staged_critic)) or (
+            not starting_from_base and os.path.exists(CRITIC_PATH)
+        )
+        pol = calibrate_policy(
+            con,
+            source_suite_dir,
+            folder_records,
+            set(nxt["vocab"]),
+            trainable_names,
+            starting_from_base=starting_from_base,
+            critic_active=critic_active,
+        )
+        metrics["policy"] = pol["exploit"]
+        pol_tmp = os.path.join(next_dir, "policy.json.tmp")
+        with open(pol_tmp, "w", encoding="utf-8") as f:
+            json.dump(pol, f, ensure_ascii=False, indent=1)
+        os.replace(pol_tmp, os.path.join(next_dir, "policy.json"))
+
+        # Safety Gate: holdout + `sim_n` simulated prompts
+        emit_progress(88, f"Running offline safety gate ({sim_n} simulated prompts)", jp, progress_cb)
+        net_eval_dev = "cuda" if dev == "cuda" else "cpu"
+        current_critic_for_gate = None if starting_from_base else (CRITIC_PATH if os.path.exists(CRITIC_PATH) else None)
+        current_reranker_for_gate = None if starting_from_base else (RERANKER_PATH if os.path.exists(RERANKER_PATH) else None)
         passed, reasons, sim_metrics = verify_staged(
-            SUITE_DIR,
-            NEXT,
-            CRITIC_PATH,
+            source_suite_dir,
+            next_dir,
+            current_critic_for_gate,
             staged_critic,
             metrics,
-            device=net_cpu_dev,
-            sim_n=100,
-            current_reranker_path=RERANKER_PATH if os.path.exists(RERANKER_PATH) else None,
+            device=net_eval_dev,
+            sim_n=sim_n,
+            current_reranker_path=current_reranker_for_gate,
             staged_reranker_path=staged_reranker,
+            starting_from_base=starting_from_base,
         )
         metrics["gate"] = sim_metrics
 
         if passed or force:
-            snap_name, prev = _make_unique_subdir(SUITE_DIR, "prev")
-            for f in SUITE_MANAGED:
-                src = os.path.join(SUITE_DIR, f)
-                if os.path.exists(src):
-                    shutil.copy2(src, prev)
-            if os.path.exists(CRITIC_PATH):
-                shutil.copy2(CRITIC_PATH, os.path.join(prev, "failure_ml.pt"))
-            if os.path.exists(RERANKER_PATH):
-                shutil.copy2(RERANKER_PATH, os.path.join(prev, "qwen_reranker.pt"))
+            os.makedirs(user_suite_dir, exist_ok=True)
+            had_prior_user_suite = (
+                os.path.isfile(os.path.join(user_suite_dir, "best.pt"))
+                and os.path.isfile(os.path.join(user_suite_dir, "corpus.json"))
+            )
+            snap_recorded = None
+            if had_prior_user_suite:
+                snap_name, prev = _make_unique_subdir(user_suite_dir, "prev")
+                for f in SUITE_MANAGED:
+                    src = os.path.join(user_suite_dir, f)
+                    if os.path.exists(src):
+                        shutil.copy2(src, prev)
+                if os.path.exists(CRITIC_PATH):
+                    shutil.copy2(CRITIC_PATH, os.path.join(prev, "failure_ml.pt"))
+                if os.path.exists(RERANKER_PATH):
+                    shutil.copy2(RERANKER_PATH, os.path.join(prev, "qwen_reranker.pt"))
+                snap_recorded = snap_name
 
             for dst_name, src_name in (
                 ("corpus.json", "corpus_prod.json"),
@@ -1235,17 +1949,19 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
                 ("lora_keep.pt", "lora_keep.pt"),
                 ("lora_fail.pt", "lora_fail.pt"),
                 ("policy.json", "policy.json"),
+                ("active_meta.json", "active_meta.json"),
             ):
-                src = os.path.join(NEXT, src_name)
+                src = os.path.join(next_dir, src_name)
                 if os.path.exists(src):
-                    tmp = os.path.join(SUITE_DIR, dst_name + ".tmp")
+                    tmp = os.path.join(user_suite_dir, dst_name + ".tmp")
                     shutil.copy2(src, tmp)
-                    os.replace(tmp, os.path.join(SUITE_DIR, dst_name))
+                    os.replace(tmp, os.path.join(user_suite_dir, dst_name))
 
-            os.makedirs(os.path.dirname(os.path.abspath(CRITIC_PATH)), exist_ok=True)
-            tmp_c = CRITIC_PATH + ".tmp"
-            shutil.copy2(staged_critic, tmp_c)
-            os.replace(tmp_c, CRITIC_PATH)
+            if staged_critic and os.path.exists(staged_critic):
+                os.makedirs(os.path.dirname(os.path.abspath(CRITIC_PATH)), exist_ok=True)
+                tmp_c = CRITIC_PATH + ".tmp"
+                shutil.copy2(staged_critic, tmp_c)
+                os.replace(tmp_c, CRITIC_PATH)
 
             if staged_reranker and os.path.exists(staged_reranker):
                 os.makedirs(os.path.dirname(os.path.abspath(RERANKER_PATH)), exist_ok=True)
@@ -1253,9 +1969,8 @@ def train_run(device="auto", export=False, no_near_copies=False, fresh=False, on
                 shutil.copy2(staged_reranker, tmp_q)
                 os.replace(tmp_q, RERANKER_PATH)
 
-            shutil.rmtree(NEXT, ignore_errors=True)
+            shutil.rmtree(next_dir, ignore_errors=True)
             status = "promoted"
-            snap_recorded = snap_name
         else:
             status = "rejected"
             snap_recorded = None
@@ -1281,7 +1996,6 @@ def train(args):
     with isolate_stdout_for_json(jp) as proto_out:
         result = train_run(
             device=args.device,
-            export=bool(args.export),
             no_near_copies=bool(args.no_near_copies),
             fresh=bool(args.fresh),
             only=args.only,
@@ -1298,12 +2012,13 @@ def train(args):
 
 def rollback_cmd(args):
     CRITIC_PATH, RERANKER_PATH = _default_kb_paths()
+    user_suite = _active_user_suite_dir()
     use_json = getattr(args, "json", False)
     with isolate_stdout_for_json(use_json) as proto_out:
-        with connection() as con:
+        with connection(_active_v3_db_path()) as con:
             res = rollback_snapshot(
                 args.snapshot,
-                suite_dir=SUITE_DIR,
+                suite_dir=user_suite,
                 critic_path=CRITIC_PATH,
                 reranker_path=RERANKER_PATH,
                 con=con,
@@ -1336,7 +2051,6 @@ def main():
 
     for name in ("scan", "train"):
         p = sub.add_parser(name)
-        p.add_argument("--export", action="store_true", help="bring the library export up to date first")
         p.add_argument("--no-near-copies", action="store_true", help="leave kept near-copies out")
         if name == "scan":
             p.add_argument("--json", action="store_true")
