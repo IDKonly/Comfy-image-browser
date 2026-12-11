@@ -1216,7 +1216,7 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
 name = "comfy-core"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -1246,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "comfyview-gpui"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4901,7 +4901,7 @@ dependencies = [
 
 [[package]]
 name = "mobile-core"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "comfy-core",
@@ -4980,7 +4980,7 @@ dependencies = [
 
 [[package]]
 name = "nas-feed"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "comfy-core",
@@ -6235,7 +6235,7 @@ dependencies = [
 
 [[package]]
 name = "prompt-engine"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "comfy-core",
