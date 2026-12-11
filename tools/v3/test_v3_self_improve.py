@@ -3491,6 +3491,118 @@ class TestColdStartUserRetraining(unittest.TestCase):
                         except OSError:
                             pass
 
+    def test_reset_to_base_unloads_vram_first_archives_and_rolls_back_without_orphan_dir(self):
+        from v3 import lora_retrain
+        from v3.ml_worker import ModelManager
+        from v3.store import connection
+
+        with tempfile.TemporaryDirectory() as tmp:
+            v3_data = os.path.join(tmp, "v3_data")
+            suite_dir = os.path.join(v3_data, "lm_lora_suite")
+            kb_dir = os.path.join(v3_data, "kb")
+            base_dir = os.path.join(tmp, "base_suite")
+            os.makedirs(suite_dir, exist_ok=True)
+            os.makedirs(kb_dir, exist_ok=True)
+            os.makedirs(base_dir, exist_ok=True)
+
+            with open(os.path.join(base_dir, "best.pt"), "w", encoding="utf-8") as fh:
+                fh.write("base_best")
+            with open(os.path.join(base_dir, "corpus.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"vocab":["1girl","solo"],"corpus":[]}')
+            with open(os.path.join(base_dir, "policy.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}')
+            with open(os.path.join(base_dir, "active_meta.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}')
+
+            # Rejects in pure Base Mode
+            with self.assertRaises(ValueError):
+                lora_retrain.reset_to_base(
+                    suite_dir=suite_dir,
+                    critic_path=os.path.join(kb_dir, "failure_ml.pt"),
+                    reranker_path=os.path.join(kb_dir, "qwen_reranker.pt"),
+                    base_suite_dir=base_dir,
+                    data_dir=v3_data,
+                )
+
+            # Seed personalized suite + kb + produce state
+            for fname, val in (
+                ("best.pt", "user_best"),
+                ("corpus.json", '{"vocab":["1girl"],"v":2}'),
+                ("lora_keep.pt", "user_keep"),
+                ("policy.json", '{"exploit":{"w_keep":0.7}}'),
+                ("active_meta.json", '{"mode":"personalized","at":"2026-12-11 11:00","loras":["keep"]}'),
+            ):
+                with open(os.path.join(suite_dir, fname), "w", encoding="utf-8") as fh:
+                    fh.write(val)
+            critic_path = os.path.join(kb_dir, "failure_ml.pt")
+            reranker_path = os.path.join(kb_dir, "qwen_reranker.pt")
+            state_path = os.path.join(v3_data, "lora_produce_state.json")
+            with open(critic_path, "w", encoding="utf-8") as fh:
+                fh.write("user_critic")
+            with open(reranker_path, "w", encoding="utf-8") as fh:
+                fh.write("user_reranker")
+            with open(state_path, "w", encoding="utf-8") as fh:
+                fh.write('{"recent":[]}')
+
+            # Verify ModelManager unloads VRAM STRICTLY BEFORE deleting best.pt
+            env_patch = {
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": os.path.join(v3_data, "v3.sqlite"),
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_FAILURE_ML_PATH": critic_path,
+                "COMFYVIEW_QWEN_RERANKER_PATH": reranker_path,
+            }
+            observed = []
+            mgr = ModelManager(idle_unload_secs=0)
+            orig_unload = mgr.unload_vram
+
+            def tracked_unload():
+                observed.append(("unload_vram", os.path.isfile(os.path.join(suite_dir, "best.pt"))))
+                return orig_unload()
+
+            with mock.patch.dict(os.environ, env_patch, clear=False), mock.patch.object(
+                mgr, "unload_vram", side_effect=tracked_unload
+            ):
+                res = mgr.run_lora_retrain({"action": "reset_to_base"})
+                self.assertEqual(res["status"], "reset_to_base")
+                snap_name = res["snapshot"]
+                self.assertTrue(snap_name.startswith("prev_before_reset_"))
+                self.assertEqual(
+                    observed,
+                    [("unload_vram", True)],
+                    f"unload_vram must execute before best.pt is removed: {observed}",
+                )
+                self.assertFalse(os.path.exists(os.path.join(suite_dir, "best.pt")))
+                self.assertFalse(os.path.exists(critic_path))
+                self.assertFalse(os.path.exists(reranker_path))
+                self.assertFalse(os.path.exists(state_path))
+
+                # Folders report Base Mode and list prev_before_reset_*
+                fd = mgr.run_lora_retrain({"action": "folders"})
+                self.assertEqual(fd["active_model"].get("mode"), "base")
+                self.assertTrue(any(s["name"] == snap_name for s in fd["snapshots"]))
+                self.assertEqual(fd["history"][0]["status"], "reset_to_base")
+
+                # Rollback from pure Base Mode skips empty prev_before_rollback_* directory
+                observed.clear()
+                rb = mgr.run_lora_retrain({"action": "rollback", "snapshot": snap_name})
+                self.assertEqual(rb["status"], "rolled_back")
+                self.assertEqual(rb["backup"], "")
+                self.assertEqual(observed, [("unload_vram", False)])
+                orphans = [d for d in os.listdir(suite_dir) if d.startswith("prev_before_rollback_")]
+                self.assertEqual(orphans, [], f"unexpected orphan rollback dirs: {orphans}")
+                with open(os.path.join(suite_dir, "best.pt"), encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "user_best")
+                with open(critic_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "user_critic")
+                with open(reranker_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "user_reranker")
+
+                with connection(os.path.join(v3_data, "v3.sqlite")) as con:
+                    statuses = [r[0] for r in con.execute("SELECT status FROM retrain_history ORDER BY created_at DESC")]
+                self.assertIn("reset_to_base", statuses)
+                self.assertIn("rollback", statuses)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

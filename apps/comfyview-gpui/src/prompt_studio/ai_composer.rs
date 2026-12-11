@@ -14,6 +14,7 @@ use comfy_core::settings::{AiComposerSettings, WorkshopFilter};
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -38,7 +39,7 @@ use prompt_engine::comfy_http::{ComfySendResult, ComfyStatus};
 use prompt_engine::composer::{
     resolve_effective_bans, AiComposerService, ComfySendRequest, ComposerConfig,
     ComposerMonitorSnapshot, PostProcessedProduceResponse, ProduceRequest, ProduceResponse,
-    RollbackResult, SortedFolderMarkResult,
+    ResetToBaseResult, RollbackResult, SortedFolderMarkResult,
 };
 use prompt_engine::normalize_tag;
 use prompt_engine::post_process::{
@@ -812,6 +813,7 @@ pub struct AiComposerController {
     retrain_device: String,
     retraining: bool,
     rolling_back: bool,
+    resetting_to_base: bool,
     retrain_pct: f64,
     retrain_stage: String,
     retrain_report: Option<RetrainGateReport>,
@@ -1322,6 +1324,7 @@ impl AiComposerController {
             retrain_device,
             retraining: false,
             rolling_back: false,
+            resetting_to_base: false,
             retrain_pct: 0.0,
             retrain_stage: String::new(),
             retrain_report: None,
@@ -1678,6 +1681,7 @@ impl AiComposerController {
             || self.retraining
             || self.cancelling
             || self.bootstrapping
+            || self.resetting_to_base
     }
 
     pub fn env_status(&self) -> Option<&ComposerEnvironmentStatus> {
@@ -3486,6 +3490,144 @@ impl AiComposerController {
                             sink(
                                 ShellViewAction::ShowToast {
                                     message: "Rollback task aborted".to_string(),
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_reset_to_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_gpu_busy() || self.rolling_back {
+            return;
+        }
+        let is_personalized = self.retrain_status.as_ref().is_some_and(|s| {
+            s.active_model.mode.as_deref() != Some("base")
+                && format_active_model_badge(&s.active_model) != "Not loaded"
+        });
+        if !is_personalized {
+            return;
+        }
+        let ctrl = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let ctrl_ok = ctrl.clone();
+            let ctrl_confirm = ctrl.clone();
+            alert
+                .confirm()
+                .centered()
+                .width(px(480.))
+                .title("Reset to Danbooru Base Model")
+                .description(
+                    "Archive your active personalized Multi-LoRA adapters and user critic checkpoints into a recoverable prev_before_reset_* backup snapshot, unload GPU VRAM, and revert generation to Danbooru Base (Taste-Free)? You can restore this backup anytime in one click from Snapshots & Rollback.",
+                )
+                .on_ok(move |_, window, cx| {
+                    let _ = ctrl_ok.update(cx, |this, cx| {
+                        this.execute_reset_to_base(window, cx);
+                    });
+                    true
+                })
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            div()
+                                .debug_selector(|| "ai-composer-reset-base-cancel-btn".to_string())
+                                .child(
+                                    Button::new("ai-composer-reset-base-cancel")
+                                        .small()
+                                        .secondary()
+                                        .h(px(30.))
+                                        .label("Cancel")
+                                        .on_click(move |_, window, cx| {
+                                            window.close_dialog(cx);
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "ai-composer-reset-base-confirm-btn".to_string())
+                                .child(
+                                    Button::new("ai-composer-reset-base-confirm")
+                                        .small()
+                                        .danger()
+                                        .h(px(30.))
+                                        .label("Reset to Base")
+                                        .on_click(move |_, window, cx| {
+                                            window.close_dialog(cx);
+                                            let _ = ctrl_confirm.update(cx, |this, cx| {
+                                                this.execute_reset_to_base(window, cx);
+                                            });
+                                        }),
+                                ),
+                        ),
+                )
+        });
+    }
+
+    fn execute_reset_to_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_gpu_busy() || self.rolling_back {
+            return;
+        }
+        self.resetting_to_base = true;
+        self.status_error = None;
+        cx.notify();
+
+        let service = self.current_service();
+        let Ok(rx) = self
+            .tokio_rt
+            .spawn_tokio_result(async move { service.reset_to_base().await })
+        else {
+            self.resetting_to_base = false;
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.resetting_to_base = false;
+                    match recv_res {
+                        Ok(Ok(ResetToBaseResult { snapshot, .. })) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: format!(
+                                        "Reset to Danbooru Base (backup saved: {snapshot})"
+                                    ),
+                                    level: ToastLevel::Success,
+                                },
+                                window,
+                                cx,
+                            );
+                            this.refresh_self_improve(cx);
+                            this.refresh_ml_status(cx);
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            let first = msg.lines().next().unwrap_or(&msg).to_string();
+                            this.status_error = Some(msg);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: first,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(_) => {
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: "Reset to Base task aborted".to_string(),
                                     level: ToastLevel::Error,
                                 },
                                 window,
@@ -5422,6 +5564,52 @@ impl AiComposerController {
             }
             suite_card = suite_card.child(arms_row);
         }
+
+        let suite_hint = if is_personalized {
+            "Personalized adapters active — reset archives a recoverable snapshot"
+        } else if is_base_mode {
+            "Pure taste-free Danbooru Base Model active"
+        } else {
+            "No active suite loaded"
+        };
+        suite_card = suite_card.child(
+            div()
+                .pt_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(suite_hint),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "ai-composer-reset-base-btn".to_string())
+                        .child(
+                            Button::new("ai-composer-reset-base")
+                                .small()
+                                .danger()
+                                .h(px(30.))
+                                .disabled(
+                                    !is_personalized || self.is_gpu_busy() || self.rolling_back,
+                                )
+                                .icon(Icon::new(AssetIconName::RotateCcw))
+                                .label(if self.resetting_to_base {
+                                    "Resetting…"
+                                } else {
+                                    "Reset to Base"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_reset_to_base(window, cx);
+                                })),
+                        ),
+                ),
+        );
         col = col.child(suite_card);
 
         // 2. Live Monitor (`monitor_snapshot()`)
@@ -7736,5 +7924,287 @@ for line in sys.stdin:
             "expected offline import success toast: {:?}",
             toasts.borrow()
         );
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_reset_to_base_button_dialog_cancel_noop_and_confirm_workflow_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = app_data.join("preference-lab").join("v3");
+        let kb_dir = data_dir.join("kb");
+        let base_suite = dir.path().join("readonly_base_suite");
+        let user_suite = data_dir.join("lm_lora_suite");
+        let events_log = dir.path().join("visual_reset_events.log");
+
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::create_dir_all(&base_suite).unwrap();
+        std::fs::write(base_suite.join("best.pt"), b"base_best").unwrap();
+        std::fs::write(
+            base_suite.join("corpus.json"),
+            r#"{"vocab":["<pad>","1girl","solo","smile"],"corpus":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("policy.json"),
+            r#"{"exploit":{"w_ts":0.0,"w_keep":0.0,"w_fail":0.0,"w_ml_step":0.0,"novel_bonus":0.0},"explore_arms":{},"arm_stats":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base_suite.join("active_meta.json"),
+            r#"{"mode":"base","schema_version":1,"label":"Danbooru Base (Taste-Free)"}"#,
+        )
+        .unwrap();
+
+        let script = format!(
+            r#"
+import json, pathlib, sys
+log_path = pathlib.Path(r"{}")
+best_path = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "status":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True, "running": True, "busy": False, "loaded": [], "in_flight": 0}}}}), flush=True)
+    elif m == "unload_vram":
+        best_val = best_path.read_text(encoding="utf-8") if best_path.exists() else "<missing>"
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"unload_vram:best={{best_val}}\n")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"unloaded": True}}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#,
+            events_log.display(),
+            user_suite.join("best.pt").display(),
+        );
+
+        let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
+            prompt_engine::MlWorkerConfig {
+                python: Some(test_python_exe()),
+                idle_unload: None,
+                request_timeout: Duration::from_secs(10),
+                custom_args: Some(vec![
+                    "-X".into(),
+                    "utf8".into(),
+                    "-u".into(),
+                    "-c".into(),
+                    script,
+                ]),
+                ..Default::default()
+            },
+        ));
+        let base_cfg = ComposerConfig {
+            app_data_dir: app_data.clone(),
+            data_dir: Some(data_dir.clone()),
+            kb_dir: Some(kb_dir.clone()),
+            base_suite_dir: Some(base_suite),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let svc = Arc::new(AiComposerService::with_ml_client(
+            base_cfg.clone(),
+            Arc::clone(&ml_client),
+        ));
+        let shared = Arc::new(SharedAiComposerService::with_service(base_cfg, "", svc));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(&app_data, shared, Rc::clone(&toasts), cx);
+
+        let wait_idle = |vcx: &mut gpui_kit::VisualTestContext,
+                         ctrl: &Entity<AiComposerController>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            vcx.run_until_parked();
+            while std::time::Instant::now() < deadline
+                && ctrl.read_with(vcx, |this, _| {
+                    this.retrain_status.is_none()
+                        || this.status_loading
+                        || this.resetting_to_base
+                        || this.rolling_back
+                })
+            {
+                std::thread::sleep(Duration::from_millis(15));
+                vcx.run_until_parked();
+            }
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+
+        // 1. Pure Base Mode: Reset to Base button is rendered (>= 28px ADR-0001) and DISABLED.
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.right_tab = RightTab::SelfImprove;
+                this.refresh_self_improve(cx);
+                cx.notify();
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+
+        let reset_bounds_base = vcx
+            .debug_bounds("ai-composer-reset-base-btn")
+            .expect("Reset to Base button must render in ACTIVE MULTI-LORA SUITE card");
+        assert!(
+            reset_bounds_base.size.height >= px(28.),
+            "ADR-0001 requires destructive button height >= 28px, got {:?}",
+            reset_bounds_base.size.height
+        );
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(
+                !window.has_active_dialog(cx),
+                "Reset to Base must be disabled in pure Base Mode"
+            );
+        });
+
+        // 2. Promote personalized user suite + user KB checkpoints; verify disabled while GPU busy.
+        std::fs::create_dir_all(&user_suite).unwrap();
+        std::fs::create_dir_all(&kb_dir).unwrap();
+        for (name, val) in [
+            ("best.pt", "user_best"),
+            (
+                "corpus.json",
+                r#"{"vocab":["<pad>","1girl","solo"],"corpus":[]}"#,
+            ),
+            ("lora_keep.pt", "user_keep"),
+            (
+                "policy.json",
+                r#"{"exploit":{"w_keep":0.7,"w_fail":0.0,"w_ts":0.0,"w_ml_step":0.0,"novel_bonus":1.2}}"#,
+            ),
+            (
+                "active_meta.json",
+                r#"{"mode":"personalized","schema_version":1,"at":"2026-12-11 11:30","loras":["keep"]}"#,
+            ),
+        ] {
+            std::fs::write(user_suite.join(name), val).unwrap();
+        }
+        std::fs::write(kb_dir.join("failure_ml.pt"), "user_critic").unwrap();
+        std::fs::write(kb_dir.join("qwen_reranker.pt"), "user_reranker").unwrap();
+
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.refresh_self_improve(cx);
+            });
+        });
+        wait_idle(&mut vcx, &ctrl);
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Personalized Multi-LoRA · Trained 2026-12-11 11:30"
+            );
+        });
+
+        // Disabled during GPU busy state
+        vcx.update(|_, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.running = true;
+                cx.notify();
+            });
+        });
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(
+                !window.has_active_dialog(cx),
+                "Reset to Base must be disabled while GPU inference/retraining is in flight"
+            );
+            ctrl.update(cx, |this, cx| {
+                this.running = false;
+                cx.notify();
+            });
+        });
+
+        // 3. Enabled in Personalized mode: clicking opens blocking Confirmation Dialog (ADR-0001 footer).
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(
+                window.has_active_dialog(cx),
+                "Clicking enabled Reset to Base must open blocking Confirmation Dialog"
+            );
+            let _ = window.draw(cx);
+        });
+        let cancel_bounds = vcx
+            .debug_bounds("ai-composer-reset-base-cancel-btn")
+            .expect("Confirmation Dialog must render Cancel button");
+        let confirm_bounds = vcx
+            .debug_bounds("ai-composer-reset-base-confirm-btn")
+            .expect("Confirmation Dialog must render Confirm Reset button");
+        assert!(cancel_bounds.size.height >= px(28.));
+        assert!(confirm_bounds.size.height >= px(28.));
+        assert!(
+            confirm_bounds.origin.x - (cancel_bounds.origin.x + cancel_bounds.size.width)
+                >= px(7.5),
+            "ADR-0001 requires >= 8px gap between Cancel and destructive Reset button: cancel={cancel_bounds:?}, confirm={confirm_bounds:?}"
+        );
+
+        // 4. Clicking Cancel is a strict no-op (suite, worker, and history completely untouched).
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-cancel-btn");
+        vcx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert!(user_suite.join("best.pt").is_file());
+        assert!(kb_dir.join("failure_ml.pt").is_file());
+        assert!(
+            !events_log.exists(),
+            "Cancel must NOT send unload_vram to resident worker"
+        );
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(st.active_model.mode.as_deref(), Some("personalized"));
+            assert!(st.history.is_empty());
+        });
+
+        // 5. Re-open dialog and Confirm -> unloads VRAM first, resets to Base, updates badge & Snapshots list.
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+        });
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-confirm-btn");
+        wait_idle(&mut vcx, &ctrl);
+
+        let log_txt = std::fs::read_to_string(&events_log).unwrap_or_default();
+        assert!(
+            log_txt.contains("unload_vram:best=user_best"),
+            "confirming Reset to Base must unload VRAM before removing best.pt; got: {log_txt}"
+        );
+        assert!(!user_suite.join("best.pt").exists());
+        assert!(!kb_dir.join("failure_ml.pt").exists());
+        assert!(!kb_dir.join("qwen_reranker.pt").exists());
+        assert!(
+            toasts
+                .borrow()
+                .iter()
+                .any(|(m, lvl)| m.contains("Danbooru Base") && *lvl == ToastLevel::Success),
+            "expected Reset to Base success toast: {:?}",
+            toasts.borrow()
+        );
+
+        ctrl.read_with(&vcx, |this, _| {
+            let st = this.retrain_status.as_ref().unwrap();
+            assert_eq!(st.active_model.mode.as_deref(), Some("base"));
+            assert_eq!(
+                format_active_model_badge(&st.active_model),
+                "Danbooru Base (Taste-Free)"
+            );
+            let snap = st
+                .snapshots
+                .iter()
+                .find(|s| s.name.starts_with("prev_before_reset_"))
+                .expect("prev_before_reset_* must be listed in Snapshots & Rollback");
+            assert!(snap.has_critic);
+            assert!(snap.has_reranker);
+            assert_eq!(st.history[0].status, "reset_to_base");
+        });
+
+        // Now back in Base Mode, clicking Reset to Base is disabled again.
+        click_debug_selector(&mut vcx, "ai-composer-reset-base-btn");
+        vcx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+        });
     }
 }

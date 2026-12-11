@@ -1717,3 +1717,299 @@ class TestFa7AiComposerMl(unittest.TestCase):
                             os.chmod(Path(dirpath) / fn, stat.S_IWRITE | stat.S_IREAD)
                         except OSError:
                             pass
+
+    def test_t1_fa7_11_reset_to_base_vram_unload_and_snapshot_rollback(self) -> None:
+        import random
+        import stat
+
+        reg = TargetRegistry()
+        py_info = reg.require("python")
+        gpui_info = reg.require("gpui-app")
+        assert py_info.path is not None and gpui_info.path is not None
+
+        with TempWorkspace() as ws:
+            pack_ro = ws.root / "pack_ro"
+            ro_tags = pack_ro / "tags"
+            ro_base = pack_ro / "base_suite"
+            unrelated_cwd = ws.root / "unrelated_cwd"
+            ro_tags.mkdir(parents=True, exist_ok=True)
+            unrelated_cwd.mkdir(parents=True, exist_ok=True)
+
+            all_tags = [
+                "1girl", "1boy", "solo", "hetero",
+                "silver_hair", "blue_eyes", "long_hair", "short_hair", "blonde_hair", "red_eyes",
+                "smile", "blush", "looking_at_viewer", "standing", "sitting", "outdoors", "indoors",
+                "classroom", "school_uniform", "skirt", "shirt", "hat", "day", "night",
+                "ribbon", "white_dress", "flower", "garden", "sunlight", "park",
+                "window", "library", "book", "chair", "table", "cafe", "tea", "clouds",
+            ]
+            bundled_csv = ro_tags / "danbooru.csv"
+            bundled_csv.write_text(
+                "\n".join(f"{t},0,500000," for t in all_tags) + "\n",
+                encoding="utf-8",
+            )
+
+            rng = random.Random(20261211)
+            scene_pool = [t for t in all_tags if t not in ("1girl", "1boy", "solo", "hetero")]
+            pool_lines = []
+            for i in range(40):
+                pool_lines.append(
+                    json.dumps({
+                        "id": 3000 + i,
+                        "score": 100 - i,
+                        "rating": "g",
+                        "general": ["1girl", "solo"] + rng.sample(scene_pool, 10),
+                    })
+                )
+                pool_lines.append(
+                    json.dumps({
+                        "id": 4000 + i,
+                        "score": 90 - i,
+                        "rating": "g",
+                        "general": ["1girl", "1boy", "hetero"] + rng.sample(scene_pool, 10),
+                    })
+                )
+            pool_file = ws.root / "reset_pool.jsonl"
+            pool_file.write_text("\n".join(pool_lines) + "\n", encoding="utf-8")
+
+            app_root = ws.app_data_dir / "com.kill9.comfyview"
+            v3_data = _v3_data_dir(ws)
+            build_env = _v3_env(
+                ws,
+                reg,
+                {
+                    "COMFYVIEW_LEXICON_BIN": str(gpui_info.path),
+                    "COMFYVIEW_APP_DATA_DIR": str(app_root),
+                    "COMFYVIEW_V3_DATA": str(v3_data),
+                    "COMFYVIEW_BUNDLED_DANBOORU_CSV": str(bundled_csv),
+                },
+            )
+            build_proc = subprocess.run(
+                [
+                    str(py_info.path), "-B", "-X", "utf8", "-m", "v3.base_suite", "build",
+                    "--out", str(ro_base),
+                    "--pool", str(pool_file),
+                    "--danbooru-csv", str(bundled_csv),
+                    "--device", "auto",
+                    "--epochs", "2",
+                    "--dim", "24",
+                    "--layers", "2",
+                    "--heads", "2",
+                    "--rank", "4",
+                    "--min-tag", "1",
+                    "--min-danbooru", "200",
+                ],
+                cwd=ws.repo_root / "tools",
+                env=build_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(build_proc.returncode, 0, f"stdout={build_proc.stdout}\nstderr={build_proc.stderr}")
+
+            # Reset %APPDATA% cleanly and seed a valid personalized user suite + user critic checkpoint
+            if ws.app_data_dir.exists():
+                shutil.rmtree(ws.app_data_dir)
+            app_root.mkdir(parents=True, exist_ok=True)
+            user_suite = v3_data / "lm_lora_suite"
+            kb_dir = v3_data / "kb"
+            shutil.copytree(ro_base, user_suite)
+            kb_dir.mkdir(parents=True, exist_ok=True)
+
+            # Create personalized active_meta.json, policy.json, and matching critic checkpoint
+            (user_suite / "active_meta.json").write_text(
+                json.dumps({
+                    "mode": "personalized",
+                    "schema_version": 1,
+                    "at": "2026-12-11 11:30",
+                    "loras": ["keep", "fail"],
+                }),
+                encoding="utf-8",
+            )
+            (user_suite / "policy.json").write_text(
+                json.dumps({
+                    "exploit": {"w_ts": 0.0, "w_keep": 0.7, "w_fail": 0.6, "w_ml_step": 0.5, "novel_bonus": 1.2},
+                    "explore_arms": {},
+                    "arm_stats": {"exploit": {"n": 2, "k": 1}},
+                }),
+                encoding="utf-8",
+            )
+            user_critic = kb_dir / "failure_ml.pt"
+            seed_critic_code = (
+                "import json, sys; "
+                "from v3.lm import build_comp_tables; "
+                "from v3.failure_ml import InteractionCriticNet, _save_critic_checkpoint; "
+                "vocab = json.loads(open(sys.argv[1], encoding='utf-8').read())['vocab']; "
+                "c_vocab = ['<pad>'] + [t for t in vocab if not t.startswith('<')]; "
+                "c_meta = build_comp_tables(c_vocab); "
+                "net = InteractionCriticNet(len(c_vocab), c_meta); "
+                "_save_critic_checkpoint(net, c_vocab, c_meta, {}, n_rows=8, out_path=sys.argv[2], "
+                "trained_rounds={'u1'}, oos_metrics={'trash_auc': 0.72, 'keep_auc': 0.70})"
+            )
+            c_proc = subprocess.run(
+                [str(py_info.path), "-B", "-X", "utf8", "-c", seed_critic_code, str(user_suite / "corpus.json"), str(user_critic)],
+                cwd=ws.repo_root / "tools",
+                env=build_env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(c_proc.returncode, 0, c_proc.stderr)
+            self.assertTrue(user_critic.is_file())
+
+            def _snapshot_tree(root: Path) -> dict[str, tuple[int, int]]:
+                snap: dict[str, tuple[int, int]] = {}
+                for dirpath, _, filenames in os.walk(root):
+                    for fn in filenames:
+                        p = Path(dirpath) / fn
+                        st = p.stat()
+                        snap[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+                return snap
+
+            for dirpath, _, filenames in os.walk(pack_ro):
+                for fn in filenames:
+                    os.chmod(Path(dirpath) / fn, stat.S_IREAD)
+            before_snap = _snapshot_tree(pack_ro)
+
+            try:
+                worker_env = _v3_env(
+                    ws,
+                    reg,
+                    {
+                        "PYTHONNOUSERSITE": "1",
+                        "PYTHONDONTWRITEBYTECODE": "1",
+                        "PYTHONUTF8": "1",
+                        "COMFYVIEW_LEXICON_BIN": str(gpui_info.path),
+                        "COMFYVIEW_APP_DATA_DIR": str(app_root),
+                        "COMFYVIEW_V3_DATA": str(v3_data),
+                        "COMFYVIEW_BASE_SUITE_DIR": str(ro_base),
+                        "COMFYVIEW_BUNDLED_DANBOORU_CSV": str(bundled_csv),
+                    },
+                )
+
+                with JsonRpcClient(
+                    [py_info.path, "-B", "-X", "utf8", "-u", "-W", "ignore", "-m", "v3.ml_worker", "--idle-unload-secs", "0"],
+                    cwd=unrelated_cwd,
+                    env=worker_env,
+                    tracker=ws.tracker,
+                ) as client:
+                    p1 = client.call("ping", timeout=30.0)
+                    pid1 = int(p1["pid"])
+
+                    # 1. Personalized suite active & loaded on `device="auto"` (CUDA locally, CPU fallback on CI)
+                    fd_pers = client.call("lora_retrain", {"action": "folders"}, timeout=30.0)
+                    self.assertEqual(fd_pers["active_model"].get("mode"), "personalized")
+                    self.assertGreater(fd_pers["policy"]["exploit"]["w_keep"], 0.0)
+
+                    pers_prod = client.call(
+                        "produce",
+                        {
+                            "count": 6,
+                            "pair_share": 0.5,
+                            "explore": 0.0,
+                            "anti_near": False,
+                            "device": "auto",
+                            "seed": 2026,
+                            "no_ledger": True,
+                        },
+                        timeout=90.0,
+                    )
+                    self.assertEqual(len(pers_prod["prompts"]), 6)
+                    st_loaded = client.call("status", timeout=15.0)
+                    self.assertTrue(st_loaded.get("loaded"), f"Expected resident models loaded: {st_loaded}")
+
+                    # 2. Reset to Base: must unload VRAM first, archive suite + critic, revert to Base Mode
+                    reset_res = client.call("lora_retrain", {"action": "reset_to_base"}, timeout=30.0)
+                    self.assertEqual(reset_res["status"], "reset_to_base")
+                    snap_name = str(reset_res["snapshot"])
+                    self.assertTrue(snap_name.startswith("prev_before_reset_"))
+
+                    st_after_reset = client.call("status", timeout=15.0)
+                    self.assertEqual(
+                        st_after_reset.get("loaded"),
+                        [],
+                        f"VRAM must be unloaded during reset_to_base: {st_after_reset}",
+                    )
+                    self.assertEqual(int(client.call("ping", timeout=15.0)["pid"]), pid1)
+                    self.assertFalse((user_suite / "best.pt").exists())
+                    self.assertFalse(user_critic.exists())
+                    self.assertTrue((user_suite / snap_name / "best.pt").is_file())
+                    self.assertTrue((user_suite / snap_name / "failure_ml.pt").is_file())
+
+                    # 3. Verify Base Mode status, zeroed policy, history entry, and Taste-Free generation
+                    fd_base = client.call("lora_retrain", {"action": "folders"}, timeout=30.0)
+                    self.assertEqual(fd_base["active_model"].get("mode"), "base")
+                    self.assertEqual(fd_base["active_model"].get("label"), "Danbooru Base (Taste-Free)")
+                    self.assertEqual(fd_base["policy"]["exploit"]["w_keep"], 0.0)
+                    self.assertEqual(fd_base["policy"]["exploit"]["w_fail"], 0.0)
+                    self.assertEqual(fd_base["policy"]["exploit"]["w_ml_step"], 0.0)
+                    snap_info = next((s for s in fd_base["snapshots"] if s["name"] == snap_name), None)
+                    self.assertIsNotNone(snap_info, f"Expected {snap_name} in snapshots: {fd_base['snapshots']}")
+                    assert snap_info is not None
+                    self.assertTrue(snap_info["has_critic"])
+                    self.assertEqual(fd_base["history"][0]["status"], "reset_to_base")
+                    self.assertEqual(fd_base["history"][0]["snapshot_dir"], snap_name)
+
+                    base_prod = client.call(
+                        "produce",
+                        {
+                            "count": 6,
+                            "pair_share": 0.5,
+                            "explore": 0.0,
+                            "anti_near": False,
+                            "device": "auto",
+                            "seed": 2026,
+                            "no_ledger": True,
+                        },
+                        timeout=90.0,
+                    )
+                    self.assertEqual(len(base_prod["prompts"]), 6)
+                    self.assertTrue(all(p.strip() for p in base_prod["prompts"]))
+
+                    # 4. 1-click rollback from prev_before_reset_* restores personalized suite + critic with ZERO orphan dir
+                    rb_res = client.call(
+                        "lora_retrain",
+                        {"action": "rollback", "snapshot": snap_name},
+                        timeout=30.0,
+                    )
+                    self.assertEqual(rb_res["status"], "rolled_back")
+                    self.assertEqual(rb_res["restored"], snap_name)
+                    self.assertEqual(
+                        rb_res["backup"],
+                        "",
+                        f"Rollback from Base Mode must not create empty orphan backup dir: {rb_res}",
+                    )
+                    self.assertEqual(client.call("status", timeout=15.0).get("loaded"), [])
+                    orphans = [p.name for p in user_suite.iterdir() if p.name.startswith("prev_before_rollback_")]
+                    self.assertEqual(orphans, [], f"Found orphan rollback dirs: {orphans}")
+                    self.assertTrue((user_suite / "best.pt").is_file())
+                    self.assertTrue(user_critic.is_file())
+
+                    fd_restored = client.call("lora_retrain", {"action": "folders"}, timeout=30.0)
+                    self.assertEqual(fd_restored["active_model"].get("mode"), "personalized")
+                    self.assertGreater(fd_restored["policy"]["exploit"]["w_keep"], 0.0)
+
+                    restored_prod = client.call(
+                        "produce",
+                        {
+                            "count": 4,
+                            "pair_share": 0.5,
+                            "explore": 0.0,
+                            "anti_near": False,
+                            "device": "auto",
+                            "seed": 2026,
+                            "no_ledger": True,
+                        },
+                        timeout=90.0,
+                    )
+                    self.assertEqual(len(restored_prod["prompts"]), 4)
+                    self.assertEqual(int(client.call("ping", timeout=15.0)["pid"]), pid1)
+
+                self.assertEqual(_snapshot_tree(pack_ro), before_snap, "Read-only base_suite was mutated!")
+            finally:
+                for dirpath, _, filenames in os.walk(pack_ro):
+                    for fn in filenames:
+                        try:
+                            os.chmod(Path(dirpath) / fn, stat.S_IWRITE | stat.S_IREAD)
+                        except OSError:
+                            pass
