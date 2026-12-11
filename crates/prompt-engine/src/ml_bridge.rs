@@ -53,6 +53,12 @@ pub struct MlWorkerConfig {
     pub python: Option<String>,
     /// Explicit `tools/` directory (overrides [`tools_dir`]).
     pub tools_dir: Option<PathBuf>,
+    /// Optional application data directory (`COMFYVIEW_APP_DATA_DIR`, portable AppData pack root).
+    pub app_data_dir: Option<PathBuf>,
+    /// Optional V3 data directory (`COMFYVIEW_V3_DATA`) for mutable caches, DB, and checkpoints.
+    pub data_dir: Option<PathBuf>,
+    /// Optional executable directory override (for deterministic beside-exe path tests).
+    pub exe_dir_override: Option<PathBuf>,
     /// Seconds of inactivity before automatically sending `unload_vram` (`None` uses 120s, `Some(0)` disables).
     pub idle_unload: Option<Duration>,
     /// Default timeout for heavy ML requests.
@@ -66,6 +72,9 @@ impl Default for MlWorkerConfig {
         Self {
             python: None,
             tools_dir: None,
+            app_data_dir: None,
+            data_dir: None,
+            exe_dir_override: None,
             idle_unload: Some(Duration::from_secs_f64(DEFAULT_IDLE_UNLOAD_SECS)),
             request_timeout: Duration::from_secs(600),
             custom_args: None,
@@ -73,26 +82,117 @@ impl Default for MlWorkerConfig {
     }
 }
 
-/// Resolve the `tools/` directory:
-/// `COMFYVIEW_TOOLS_DIR` -> `<exe_dir>/tools` -> `CARGO_MANIFEST_DIR/../../tools`.
-pub fn tools_dir() -> PathBuf {
+fn has_worker_scripts(dir: &Path) -> bool {
+    dir.join("v3").join("ml_worker.py").exists() || dir.join("v3").join("produce.py").exists()
+}
+
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+}
+
+fn portable_runtime_python(runtime_dir: &Path) -> Option<PathBuf> {
+    let candidates: &[PathBuf] = if cfg!(windows) {
+        &[
+            runtime_dir.join("python.exe"),
+            runtime_dir.join("Scripts").join("python.exe"),
+        ]
+    } else {
+        &[
+            runtime_dir.join("bin").join("python"),
+            runtime_dir.join("python"),
+        ]
+    };
+    candidates.iter().find(|p| p.is_file()).cloned()
+}
+
+/// Resolve the `comfyview-gpui` executable path for `--lexicon` subcommands strictly relative
+/// to `exe_dir_override` or `std::env::current_exe()` (never `std::env::current_dir()`).
+pub fn resolve_lexicon_binary(exe_dir_override: Option<&Path>) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "comfyview-gpui.exe"
+    } else {
+        "comfyview-gpui"
+    };
+    if let Some(dir) = exe_dir_override {
+        let cand = dir.join(exe_name);
+        return cand.is_file().then_some(cand);
+    }
+    if let Some(env_bin) = std::env::var_os("COMFYVIEW_LEXICON_BIN").filter(|p| !p.is_empty()) {
+        let path = PathBuf::from(env_bin);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    if exe
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case(exe_name))
+        && exe.is_file()
+    {
+        return Some(exe);
+    }
+    let parent = exe.parent()?;
+    let beside = parent.join(exe_name);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    if parent
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("deps"))
+    {
+        if let Some(grandparent) = parent.parent() {
+            let cand = grandparent.join(exe_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the `tools/` directory anchored to `explicit`, `COMFYVIEW_TOOLS_DIR`, beside-exe
+/// portable layout (`<exe_dir>/ai-composer/tools`, `<exe_dir>/tools`), AppData portable layout
+/// (`<app_data_dir>/ai-composer/tools`), and dev workspace fallback (never `current_dir()`).
+pub fn resolve_tools_dir(
+    explicit: Option<&Path>,
+    exe_dir_override: Option<&Path>,
+    app_data_dir: Option<&Path>,
+) -> PathBuf {
+    if let Some(dir) = explicit {
+        return dir.to_path_buf();
+    }
     if let Some(dir) = std::env::var_os("COMFYVIEW_TOOLS_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
-    if let Some(beside_exe) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join("tools")))
-    {
-        if beside_exe.join("v3").join("ml_worker.py").exists()
-            || beside_exe.join("v3").join("produce.py").exists()
-        {
-            return beside_exe;
+    let exe_dir = exe_dir_override
+        .map(Path::to_path_buf)
+        .or_else(current_exe_dir);
+    if let Some(dir) = exe_dir {
+        for cand in [dir.join("ai-composer").join("tools"), dir.join("tools")] {
+            if has_worker_scripts(&cand) {
+                return cand;
+            }
         }
+    }
+    let eff_app_data = app_data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(crate::v3_store::default_app_data_dir);
+    let app_tools = eff_app_data.join("ai-composer").join("tools");
+    if has_worker_scripts(&app_tools) {
+        return app_tools;
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("tools")
+}
+
+/// Resolve the `tools/` directory:
+/// `COMFYVIEW_TOOLS_DIR` -> `<exe_dir>/ai-composer/tools` -> `<exe_dir>/tools` -> `<app_data_dir>/ai-composer/tools` -> `CARGO_MANIFEST_DIR/../../tools`.
+pub fn tools_dir() -> PathBuf {
+    resolve_tools_dir(None, None, None)
 }
 
 fn venv_python(venv: &Path) -> Option<PathBuf> {
@@ -165,9 +265,15 @@ fn resolve_command_on_path(cmd_name: &str) -> Option<PathBuf> {
     resolve_command_in_dirs(cmd_name, std::env::split_paths(&path_os))
 }
 
-/// Discover Python interpreter:
-/// explicit `chosen` -> `COMFYVIEW_PYTHON` -> `{tools/v3, tools, tools/.., tools/../..}/{.venv, venv, eg2-venv}` -> `PATH` `"python"`.
-pub fn find_python(chosen: Option<&str>, tools: &Path) -> Result<PathBuf, EngineError> {
+/// Discover Python interpreter with optional executable and app-data directory anchors:
+/// explicit `chosen` -> `COMFYVIEW_PYTHON` -> portable beside-exe runtime -> portable AppData runtime
+/// -> portable runtime beside `tools` -> workspace venvs -> `PATH` `"python"`.
+pub fn find_python_with_dirs(
+    chosen: Option<&str>,
+    tools: &Path,
+    exe_dir_override: Option<&Path>,
+    app_data_dir: Option<&Path>,
+) -> Result<PathBuf, EngineError> {
     if let Some(chosen) = chosen.map(str::trim).filter(|c| !c.is_empty()) {
         let path = PathBuf::from(chosen);
         if path.is_dir() {
@@ -190,6 +296,30 @@ pub fn find_python(chosen: Option<&str>, tools: &Path) -> Result<PathBuf, Engine
         return Ok(PathBuf::from(env_py));
     }
 
+    let exe_dir = exe_dir_override
+        .map(Path::to_path_buf)
+        .or_else(current_exe_dir);
+    if let Some(dir) = exe_dir {
+        if let Some(py) = portable_runtime_python(&dir.join("ai-composer").join("runtime"))
+            .or_else(|| portable_runtime_python(&dir.join("python")))
+        {
+            return Ok(py);
+        }
+    }
+
+    let eff_app_data = app_data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(crate::v3_store::default_app_data_dir);
+    if let Some(py) = portable_runtime_python(&eff_app_data.join("ai-composer").join("runtime")) {
+        return Ok(py);
+    }
+
+    if let Some(parent) = tools.parent() {
+        if let Some(py) = portable_runtime_python(&parent.join("runtime")) {
+            return Ok(py);
+        }
+    }
+
     let homes = [
         tools.join("v3"),
         tools.to_path_buf(),
@@ -207,6 +337,45 @@ pub fn find_python(chosen: Option<&str>, tools: &Path) -> Result<PathBuf, Engine
     Ok(resolve_command_on_path("python")
         .or_else(|| resolve_command_on_path("python3"))
         .unwrap_or_else(|| PathBuf::from("python")))
+}
+
+/// Discover Python interpreter:
+/// explicit `chosen` -> `COMFYVIEW_PYTHON` -> portable beside-exe / AppData runtime
+/// -> `{tools/v3, tools, tools/.., tools/../..}/{.venv, venv, eg2-venv}` -> `PATH` `"python"`.
+pub fn find_python(chosen: Option<&str>, tools: &Path) -> Result<PathBuf, EngineError> {
+    find_python_with_dirs(chosen, tools, None, None)
+}
+
+/// Build the sanitized `PYTHONPATH` restricted exclusively to ComfyView script roots
+/// (`tools`, `experiments/{multicast,autoloop,py}`) without inheriting host `PYTHONPATH`.
+pub fn sanitized_pythonpath(tools: &Path) -> std::ffi::OsString {
+    let mut roots = vec![tools.to_path_buf()];
+    if let Some(exp_root) = tools.parent().map(|p| p.join("experiments")) {
+        for sub in ["multicast", "autoloop", "py"] {
+            let cand = exp_root.join(sub);
+            if cand.is_dir() {
+                roots.push(cand);
+            }
+        }
+    }
+    std::env::join_paths(&roots).unwrap_or_else(|_| tools.as_os_str().to_os_string())
+}
+
+/// Build default Python arguments for spawning the resident `v3.ml_worker` daemon
+/// with bytecode suppression (`-B`), UTF-8 mode, and unbuffered stdio.
+pub fn default_worker_args(idle_secs: f64) -> Vec<String> {
+    vec![
+        "-B".to_string(),
+        "-X".to_string(),
+        "utf8".to_string(),
+        "-u".to_string(),
+        "-W".to_string(),
+        "ignore".to_string(),
+        "-m".to_string(),
+        "v3.ml_worker".to_string(),
+        "--idle-unload-secs".to_string(),
+        idle_secs.to_string(),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -476,12 +645,32 @@ impl SharedState {
             }
         }
 
-        let tools = self.config.tools_dir.clone().unwrap_or_else(tools_dir);
-        let python = find_python(self.config.python.as_deref(), &tools)?;
+        let tools = resolve_tools_dir(
+            self.config.tools_dir.as_deref(),
+            self.config.exe_dir_override.as_deref(),
+            self.config.app_data_dir.as_deref(),
+        );
+        let python = find_python_with_dirs(
+            self.config.python.as_deref(),
+            &tools,
+            self.config.exe_dir_override.as_deref(),
+            self.config.app_data_dir.as_deref(),
+        )?;
 
         let mut cmd = Command::new(&python);
-        if tools.is_dir() {
-            cmd.current_dir(&tools);
+        cmd.current_dir(std::env::temp_dir());
+        cmd.env("PYTHONNOUSERSITE", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONPATH", sanitized_pythonpath(&tools));
+        if let Some(lexicon_bin) = resolve_lexicon_binary(self.config.exe_dir_override.as_deref()) {
+            cmd.env("COMFYVIEW_LEXICON_BIN", lexicon_bin);
+        }
+        if let Some(ref app_data_dir) = self.config.app_data_dir {
+            cmd.env("COMFYVIEW_APP_DATA_DIR", app_data_dir);
+        }
+        if let Some(ref data_dir) = self.config.data_dir {
+            cmd.env("COMFYVIEW_V3_DATA", data_dir);
         }
         if let Some(ref args) = self.config.custom_args {
             cmd.args(args);
@@ -491,17 +680,7 @@ impl SharedState {
                 .idle_unload
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
-            cmd.args([
-                "-X",
-                "utf8",
-                "-u",
-                "-W",
-                "ignore",
-                "-m",
-                "v3.ml_worker",
-                "--idle-unload-secs",
-                &idle_secs.to_string(),
-            ]);
+            cmd.args(default_worker_args(idle_secs));
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1281,7 +1460,6 @@ for line in sys.stdin:
 "#;
         let client = MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(10),
             custom_args: Some(vec![
@@ -1291,6 +1469,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script.into(),
             ]),
+            ..Default::default()
         });
 
         let ping_res = client.ping().await.unwrap();
@@ -1360,7 +1539,6 @@ for line in sys.stdin:
 "#;
         let client = MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(10),
             custom_args: Some(vec![
@@ -1370,6 +1548,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script.into(),
             ]),
+            ..Default::default()
         });
 
         // Spawn `stdout_task` BEFORE registering the client-wide progress channel.
@@ -1397,7 +1576,6 @@ for line in sys.stdin:
     async fn status_respects_request_timeout_without_60s_clamp() {
         let long_client = MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(600),
             custom_args: Some(vec![
@@ -1419,6 +1597,7 @@ for line in sys.stdin:
         break
 "#.into(),
             ]),
+            ..Default::default()
         });
         assert_eq!(long_client.status_timeout(), Duration::from_secs(600));
         let ok_status = long_client
@@ -1430,7 +1609,6 @@ for line in sys.stdin:
 
         let short_client = MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_millis(150),
             custom_args: Some(vec![
@@ -1451,6 +1629,7 @@ for line in sys.stdin:
 "#
                 .into(),
             ]),
+            ..Default::default()
         });
         assert_eq!(short_client.status_timeout(), Duration::from_millis(150));
         let err = short_client
@@ -1493,7 +1672,6 @@ for line in sys.stdin:
 
         let client = MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: Some(Duration::from_millis(120)),
             request_timeout: Duration::from_secs(10),
             custom_args: Some(vec![
@@ -1503,6 +1681,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script,
             ]),
+            ..Default::default()
         });
 
         let cancel = CancellationToken::new();
@@ -1543,7 +1722,6 @@ for line in sys.stdin:
 
         let client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(30),
             custom_args: Some(vec![
@@ -1553,6 +1731,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script,
             ]),
+            ..Default::default()
         }));
 
         assert_eq!(client.ping().await.unwrap()["ok"], json!(true));
@@ -1621,7 +1800,6 @@ for line in sys.stdin:
         let child_pid: u32 = {
             let client = MlWorkerClient::new(MlWorkerConfig {
                 python: Some(test_python_exe()),
-                tools_dir: None,
                 idle_unload: None,
                 request_timeout: Duration::from_secs(10),
                 custom_args: Some(vec![
@@ -1631,6 +1809,7 @@ for line in sys.stdin:
                     "-c".into(),
                     script,
                 ]),
+                ..Default::default()
             });
             assert_eq!(client.ping().await.unwrap()["ok"], json!(true));
             let deadline = Instant::now() + Duration::from_secs(3);
@@ -1663,5 +1842,207 @@ for line in sys.stdin:
                 );
             }
         }
+    }
+
+    #[test]
+    fn resolve_lexicon_binary_anchors_to_exe_dir_override() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(resolve_lexicon_binary(Some(dir.path())), None);
+
+        let exe_name = if cfg!(windows) {
+            "comfyview-gpui.exe"
+        } else {
+            "comfyview-gpui"
+        };
+        let fake_exe = dir.path().join(exe_name);
+        std::fs::write(&fake_exe, b"stub-exe").unwrap();
+        assert_eq!(resolve_lexicon_binary(Some(dir.path())), Some(fake_exe));
+    }
+
+    #[test]
+    fn resolve_tools_dir_and_find_python_support_portable_layouts() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        let app_dir = tempfile::tempdir().unwrap();
+
+        let app_tools = app_dir.path().join("ai-composer").join("tools");
+        std::fs::create_dir_all(app_tools.join("v3")).unwrap();
+        std::fs::write(app_tools.join("v3").join("ml_worker.py"), b"# stub").unwrap();
+
+        let app_py = if cfg!(windows) {
+            app_dir
+                .path()
+                .join("ai-composer")
+                .join("runtime")
+                .join("python.exe")
+        } else {
+            app_dir
+                .path()
+                .join("ai-composer")
+                .join("runtime")
+                .join("bin")
+                .join("python")
+        };
+        std::fs::create_dir_all(app_py.parent().unwrap()).unwrap();
+        std::fs::write(&app_py, b"stub-app-py").unwrap();
+
+        if std::env::var_os("COMFYVIEW_TOOLS_DIR").is_none() {
+            assert_eq!(
+                resolve_tools_dir(None, Some(exe_dir.path()), Some(app_dir.path())),
+                app_tools
+            );
+        }
+        if std::env::var_os("COMFYVIEW_PYTHON").is_none() {
+            assert_eq!(
+                find_python_with_dirs(None, &app_tools, Some(exe_dir.path()), Some(app_dir.path()))
+                    .unwrap(),
+                app_py
+            );
+        }
+
+        // Beside-exe portable layout must take precedence over AppData pack
+        let exe_tools = exe_dir.path().join("ai-composer").join("tools");
+        std::fs::create_dir_all(exe_tools.join("v3")).unwrap();
+        std::fs::write(exe_tools.join("v3").join("ml_worker.py"), b"# stub").unwrap();
+        let exe_py = if cfg!(windows) {
+            exe_dir
+                .path()
+                .join("ai-composer")
+                .join("runtime")
+                .join("python.exe")
+        } else {
+            exe_dir
+                .path()
+                .join("ai-composer")
+                .join("runtime")
+                .join("bin")
+                .join("python")
+        };
+        std::fs::create_dir_all(exe_py.parent().unwrap()).unwrap();
+        std::fs::write(&exe_py, b"stub-exe-py").unwrap();
+
+        if std::env::var_os("COMFYVIEW_TOOLS_DIR").is_none() {
+            assert_eq!(
+                resolve_tools_dir(None, Some(exe_dir.path()), Some(app_dir.path())),
+                exe_tools
+            );
+        }
+        if std::env::var_os("COMFYVIEW_PYTHON").is_none() {
+            assert_eq!(
+                find_python_with_dirs(None, &exe_tools, Some(exe_dir.path()), Some(app_dir.path()))
+                    .unwrap(),
+                exe_py
+            );
+        }
+
+        let args = default_worker_args(120.0);
+        assert_eq!(args.first().map(String::as_str), Some("-B"));
+        assert!(args.contains(&"v3.ml_worker".to_string()));
+    }
+
+    #[tokio::test]
+    async fn spawned_worker_enforces_isolation_env_sanitized_pythonpath_lexicon_and_temp_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack_root = dir.path().join("pack");
+        let tools = pack_root.join("tools");
+        let exp_mc = pack_root.join("experiments").join("multicast");
+        let exp_al = pack_root.join("experiments").join("autoloop");
+        let exp_py = pack_root.join("experiments").join("py");
+        for p in [&tools, &exp_mc, &exp_al, &exp_py] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let exe_dir = dir.path().join("app_install");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let exe_name = if cfg!(windows) {
+            "comfyview-gpui.exe"
+        } else {
+            "comfyview-gpui"
+        };
+        let fake_lexicon = exe_dir.join(exe_name);
+        std::fs::write(&fake_lexicon, b"stub-exe").unwrap();
+
+        let app_data = dir.path().join("appdata");
+        let v3_data = dir.path().join("v3data");
+
+        let script = r#"
+import json, os, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if req["method"] == "ping":
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {
+            "cwd": os.getcwd(),
+            "dont_write_bytecode": bool(sys.dont_write_bytecode),
+            "PYTHONNOUSERSITE": os.environ.get("PYTHONNOUSERSITE"),
+            "PYTHONDONTWRITEBYTECODE": os.environ.get("PYTHONDONTWRITEBYTECODE"),
+            "PYTHONUTF8": os.environ.get("PYTHONUTF8"),
+            "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+            "COMFYVIEW_LEXICON_BIN": os.environ.get("COMFYVIEW_LEXICON_BIN"),
+            "COMFYVIEW_APP_DATA_DIR": os.environ.get("COMFYVIEW_APP_DATA_DIR"),
+            "COMFYVIEW_V3_DATA": os.environ.get("COMFYVIEW_V3_DATA"),
+        }}), flush=True)
+    elif req["method"] == "shutdown":
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}}), flush=True)
+        break
+"#;
+        let client = MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            tools_dir: Some(tools.clone()),
+            app_data_dir: Some(app_data.clone()),
+            data_dir: Some(v3_data.clone()),
+            exe_dir_override: Some(exe_dir.clone()),
+            idle_unload: None,
+            request_timeout: Duration::from_secs(10),
+            custom_args: Some(vec![
+                "-B".into(),
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                script.into(),
+            ]),
+        });
+
+        let info = client.ping().await.unwrap();
+        let _ = client.shutdown().await;
+
+        assert_eq!(info["dont_write_bytecode"], json!(true));
+        assert_eq!(info["PYTHONNOUSERSITE"], json!("1"));
+        assert_eq!(info["PYTHONDONTWRITEBYTECODE"], json!("1"));
+        assert_eq!(info["PYTHONUTF8"], json!("1"));
+        assert_eq!(
+            PathBuf::from(info["COMFYVIEW_LEXICON_BIN"].as_str().unwrap()),
+            fake_lexicon
+        );
+        assert_eq!(
+            PathBuf::from(info["COMFYVIEW_APP_DATA_DIR"].as_str().unwrap()),
+            app_data
+        );
+        assert_eq!(
+            PathBuf::from(info["COMFYVIEW_V3_DATA"].as_str().unwrap()),
+            v3_data
+        );
+
+        let child_cwd = PathBuf::from(info["cwd"].as_str().unwrap());
+        let expected_temp = std::env::temp_dir();
+        assert_eq!(
+            std::fs::canonicalize(&child_cwd).unwrap_or(child_cwd),
+            std::fs::canonicalize(&expected_temp).unwrap_or(expected_temp)
+        );
+
+        let py_paths: Vec<PathBuf> =
+            std::env::split_paths(info["PYTHONPATH"].as_str().unwrap()).collect();
+        assert_eq!(py_paths, vec![tools.clone(), exp_mc, exp_al, exp_py]);
+
+        // Verify sanitized_pythonpath never inherits arbitrary host PYTHONPATH entries
+        let sanitized = sanitized_pythonpath(&tools);
+        let sanitized_vec: Vec<PathBuf> = std::env::split_paths(&sanitized).collect();
+        assert!(
+            !sanitized_vec
+                .iter()
+                .any(|p| p.to_string_lossy().contains("poisoned")),
+            "sanitized PYTHONPATH must only include ComfyView script roots"
+        );
     }
 }

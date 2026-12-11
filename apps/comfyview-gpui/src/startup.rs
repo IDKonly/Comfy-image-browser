@@ -24,6 +24,15 @@ use crate::tokio_bridge::AppTokioRuntime;
 
 pub const APP_IDENTIFIER: &str = "com.kill9.comfyview";
 
+/// Resolve read-only bundled resource directories strictly relative to the executable directory
+/// (`<exe_dir>`, `<exe_dir>/resources`), never `std::env::current_dir()`.
+pub fn resource_dirs_for_exe(exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    match exe_dir {
+        Some(parent) => vec![parent.to_path_buf(), parent.join("resources")],
+        None => Vec::new(),
+    }
+}
+
 /// Resolve the application data directory, honoring `COMFYVIEW_APP_DATA_DIR` first and
 /// falling back to the OS data directory (`%APPDATA%\com.kill9.comfyview` on Windows).
 pub fn resolve_app_data_dir() -> PathBuf {
@@ -110,16 +119,10 @@ impl CoreServices {
         }
 
         let secrets = Arc::new(secrets);
-        let mut resource_dirs = Vec::new();
-        if let Ok(cwd) = std::env::current_dir() {
-            resource_dirs.push(cwd);
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                resource_dirs.push(parent.to_path_buf());
-                resource_dirs.push(parent.join("resources"));
-            }
-        }
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        let resource_dirs = resource_dirs_for_exe(exe_dir.as_deref());
         let res_refs: Vec<&Path> = resource_dirs.iter().map(|p| p.as_path()).collect();
         let settings = Arc::new(SettingsStore::load_or_init(
             &app_data_dir,
@@ -400,5 +403,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(scan_res.images.len(), 2);
+    }
+
+    #[test]
+    fn startup_resource_dirs_anchor_strictly_to_exe_dir() {
+        let exe_dir = tempdir().unwrap();
+        let dirs = resource_dirs_for_exe(Some(exe_dir.path()));
+        assert_eq!(
+            dirs,
+            vec![
+                exe_dir.path().to_path_buf(),
+                exe_dir.path().join("resources")
+            ]
+        );
+        assert!(resource_dirs_for_exe(None).is_empty());
     }
 }

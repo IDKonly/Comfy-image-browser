@@ -22,7 +22,7 @@ use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 use crate::comfy_http::{self, ComfySendOptions, ComfySendResult, ComfyStatus};
-use crate::ml_bridge::{tools_dir as default_tools_dir, MlWorkerClient, MlWorkerConfig};
+use crate::ml_bridge::{resolve_tools_dir, MlWorkerClient, MlWorkerConfig};
 use crate::post_process::{post_process_prompts, ComposerPostProcessOptions};
 use crate::recombine::boilerplate::Boilerplate;
 use crate::recombine::conflicts::{self, Edit, ResolveOptions};
@@ -92,6 +92,9 @@ pub struct ComposerConfig {
     /// Request timeout for ML worker RPC calls (`None` uses 600s).
     #[serde(default)]
     pub ml_request_timeout: Option<Duration>,
+    /// Optional executable directory override (for deterministic beside-exe path resolution in tests).
+    #[serde(default)]
+    pub exe_dir_override: Option<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -112,6 +115,7 @@ impl Default for ComposerConfig {
             unload_ml_vram_before_comfy: true,
             query_gpu_in_monitor: true,
             ml_request_timeout: None,
+            exe_dir_override: None,
         }
     }
 }
@@ -477,13 +481,15 @@ impl AiComposerService {
 
     /// Resolve effective `tools/` directory.
     pub fn resolved_tools_dir(&self) -> PathBuf {
-        self.config
-            .tools_dir
-            .clone()
-            .unwrap_or_else(default_tools_dir)
+        resolve_tools_dir(
+            self.config.tools_dir.as_deref(),
+            self.config.exe_dir_override.as_deref(),
+            Some(&self.config.app_data_dir),
+        )
     }
 
-    /// Resolve effective KB directory (`failure_ml.pt`, `qwen_reranker.pt`).
+    /// Resolve effective mutable KB directory (`failure_ml.pt`, `qwen_reranker.pt`).
+    /// Always routes mutable KB writes to `<data_dir>/kb` under `%APPDATA%` unless overridden.
     pub fn resolved_kb_dir(&self) -> PathBuf {
         if let Some(dir) = &self.config.kb_dir {
             return dir.clone();
@@ -491,11 +497,7 @@ impl AiComposerService {
         if let Some(env_kb) = std::env::var_os("COMFYVIEW_V3_KB").filter(|p| !p.is_empty()) {
             return PathBuf::from(env_kb);
         }
-        let data_kb = self.resolved_data_dir().join("kb");
-        if self.config.data_dir.is_some() || data_kb.is_dir() {
-            return data_kb;
-        }
-        self.resolved_tools_dir().join("v3").join("kb")
+        self.resolved_data_dir().join("kb")
     }
 
     fn build_ml_config(&self) -> MlWorkerConfig {
@@ -508,6 +510,9 @@ impl AiComposerService {
         MlWorkerConfig {
             python: self.config.python_override.clone(),
             tools_dir: self.config.tools_dir.clone(),
+            app_data_dir: Some(self.config.app_data_dir.clone()),
+            data_dir: Some(self.resolved_data_dir()),
+            exe_dir_override: self.config.exe_dir_override.clone(),
             idle_unload,
             request_timeout: self
                 .config
@@ -1140,6 +1145,7 @@ mod tests {
             unload_ml_vram_before_comfy: true,
             query_gpu_in_monitor: false,
             ml_request_timeout: None,
+            exe_dir_override: None,
         });
 
         let st = service.retrain_status().await.unwrap();
@@ -1240,7 +1246,6 @@ for line in sys.stdin:
 
         let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(10),
             custom_args: Some(vec![
@@ -1250,6 +1255,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script,
             ]),
+            ..Default::default()
         }));
 
         let service = AiComposerService::with_ml_client(
@@ -1265,6 +1271,7 @@ for line in sys.stdin:
                 unload_ml_vram_before_comfy: true,
                 query_gpu_in_monitor: false,
                 ml_request_timeout: None,
+                exe_dir_override: None,
             },
             Arc::clone(&ml_client),
         );
@@ -1432,7 +1439,6 @@ for line in sys.stdin:
 
         let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(10),
             custom_args: Some(vec![
@@ -1442,6 +1448,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script,
             ]),
+            ..Default::default()
         }));
 
         let service = AiComposerService::with_ml_client(
@@ -1522,7 +1529,6 @@ for line in sys.stdin:
 
         let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
             python: Some(test_python_exe()),
-            tools_dir: None,
             idle_unload: None,
             request_timeout: Duration::from_secs(15),
             custom_args: Some(vec![
@@ -1532,6 +1538,7 @@ for line in sys.stdin:
                 "-c".into(),
                 script,
             ]),
+            ..Default::default()
         }));
         let service = AiComposerService::with_ml_client(
             ComposerConfig {
@@ -1591,5 +1598,36 @@ for line in sys.stdin:
         assert_eq!(arm, "explore_ts");
 
         let _ = service.shutdown_ml().await;
+    }
+
+    #[test]
+    fn composer_routes_kb_and_ml_config_to_app_data_and_exe_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("appdata");
+        let exe_dir = dir.path().join("install");
+        let exe_tools = exe_dir.join("ai-composer").join("tools");
+        fs::create_dir_all(exe_tools.join("v3")).unwrap();
+        fs::write(exe_tools.join("v3").join("ml_worker.py"), b"# stub").unwrap();
+
+        let svc = AiComposerService::new(ComposerConfig {
+            app_data_dir: app_data.clone(),
+            exe_dir_override: Some(exe_dir.clone()),
+            ..Default::default()
+        });
+
+        let ml_cfg = svc.build_ml_config();
+        assert_eq!(ml_cfg.app_data_dir.as_deref(), Some(app_data.as_path()));
+        assert_eq!(
+            ml_cfg.data_dir.as_deref(),
+            Some(svc.resolved_data_dir().as_path())
+        );
+        assert_eq!(ml_cfg.exe_dir_override.as_deref(), Some(exe_dir.as_path()));
+
+        if std::env::var_os("COMFYVIEW_V3_KB").is_none() {
+            assert_eq!(svc.resolved_kb_dir(), svc.resolved_data_dir().join("kb"));
+        }
+        if std::env::var_os("COMFYVIEW_TOOLS_DIR").is_none() {
+            assert_eq!(svc.resolved_tools_dir(), exe_tools);
+        }
     }
 }

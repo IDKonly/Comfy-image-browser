@@ -5288,7 +5288,6 @@ for line in sys.stdin:
         let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
             prompt_engine::MlWorkerConfig {
                 python: Some(test_python_exe()),
-                tools_dir: None,
                 idle_unload: None,
                 request_timeout: Duration::from_secs(30),
                 custom_args: Some(vec![
@@ -5298,6 +5297,7 @@ for line in sys.stdin:
                     "-c".into(),
                     script,
                 ]),
+                ..Default::default()
             },
         ));
         let base_cfg = ComposerConfig {
@@ -5481,7 +5481,6 @@ for line in sys.stdin:
         let old_ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
             prompt_engine::MlWorkerConfig {
                 python: Some(test_python_exe()),
-                tools_dir: None,
                 idle_unload: None,
                 request_timeout: Duration::from_secs(30),
                 custom_args: Some(vec![
@@ -5491,6 +5490,7 @@ for line in sys.stdin:
                     "-c".into(),
                     script,
                 ]),
+                ..Default::default()
             },
         ));
         let base_cfg = ComposerConfig {
@@ -5638,7 +5638,6 @@ for line in sys.stdin:
         let ml_client = Arc::new(prompt_engine::MlWorkerClient::new(
             prompt_engine::MlWorkerConfig {
                 python: Some(test_python_exe()),
-                tools_dir: None,
                 idle_unload: None,
                 request_timeout: Duration::from_secs(30),
                 custom_args: Some(vec![
@@ -5648,6 +5647,7 @@ for line in sys.stdin:
                     "-c".into(),
                     script,
                 ]),
+                ..Default::default()
             },
         ));
         let base_cfg = ComposerConfig {

@@ -473,7 +473,6 @@ def evaluate_offline(_args=None):
     and compare Legacy risk.py vs Explicit Toxic Lookup vs New FailurePreferenceML on:
       1) Out-of-sample Trash Prediction ROC-AUC (Solo & Pair)
       2) Identical-Seed Within-Slot Ranking Win Rate (Keep vs Trash, Keep vs Pass)"""
-    from sklearn.metrics import roc_auc_score
     from v3.risk import PairRisk, Risk
 
     rows = load_all_datasets()
@@ -513,9 +512,9 @@ def evaluate_offline(_args=None):
         mask = np.array([r["trash"] is not None and (cast == "all" or r["cast"] == cast) for r in te_rows])
         y_tr = np.array([r["trash"] for r, m in zip(te_rows, mask) if m])
         if 0 < y_tr.sum() < len(y_tr):
-            auc_leg = roc_auc_score(y_tr, leg_trash[mask])
-            auc_tox = roc_auc_score(y_tr, tox_only[mask])
-            auc_ml = roc_auc_score(y_tr, ml_probs[mask, 1])
+            auc_leg = roc_auc_np(y_tr, leg_trash[mask])
+            auc_tox = roc_auc_np(y_tr, tox_only[mask])
+            auc_ml = roc_auc_np(y_tr, ml_probs[mask, 1])
             print(f"  {cast:5s} (N={len(y_tr):4d}, trash={int(y_tr.sum()):3d}): "
                   f"Legacy risk.py AUC={auc_leg:.3f} | Explicit Toxic Pairs AUC={auc_tox:.3f} | "
                   f"New FailurePreferenceML AUC={auc_ml:.3f}")
@@ -597,12 +596,43 @@ def _save_critic_checkpoint(net, vocab, comp_meta, toxic, n_rows, out_path, trai
     os.replace(tmp, out_path)
 
 
+def roc_auc_np(y_true, y_score):
+    """Pure-NumPy tie-averaged Mann-Whitney U ROC-AUC for binary {0, 1} targets."""
+    y_t = np.asarray(y_true, dtype=np.int64).ravel()
+    y_s = np.asarray(y_score, dtype=np.float64).ravel()
+    if y_t.shape[0] != y_s.shape[0]:
+        raise ValueError("y_true and y_score must have the same length")
+    n = y_t.shape[0]
+    n_pos = int(np.sum(y_t == 1))
+    n_neg = int(np.sum(y_t == 0))
+    if n == 0 or n_pos == 0 or n_neg == 0 or (n_pos + n_neg) != n:
+        raise ValueError("roc_auc_np requires binary {0, 1} labels with both classes present")
+    if not np.all(np.isfinite(y_s)):
+        raise ValueError("y_score must contain only finite values")
+
+    order = np.argsort(y_s, kind="mergesort")
+    sorted_scores = y_s[order]
+    sorted_y = y_t[order]
+
+    diff = np.empty(n + 1, dtype=bool)
+    diff[0] = True
+    diff[-1] = True
+    diff[1:-1] = sorted_scores[1:] != sorted_scores[:-1]
+    starts = np.flatnonzero(diff)
+    counts = np.diff(starts)
+    avg_ranks = 0.5 * (starts[:-1] + 1.0 + starts[1:])
+    ranks = np.repeat(avg_ranks, counts)
+
+    sum_pos_ranks = float(np.sum(ranks[sorted_y == 1]))
+    u_stat = sum_pos_ranks - n_pos * (n_pos + 1) / 2.0
+    return float(u_stat / (n_pos * n_neg))
+
+
 def _auc(y_true, y_score):
-    y_t = np.asarray(y_true, dtype=np.int64)
+    y_t = np.asarray(y_true, dtype=np.int64).ravel()
     if len(y_t) == 0 or y_t.sum() == 0 or y_t.sum() == len(y_t):
         return None
-    from sklearn.metrics import roc_auc_score
-    return float(roc_auc_score(y_t, np.asarray(y_score, dtype=np.float64)))
+    return float(roc_auc_np(y_t, y_score))
 
 
 def fit_all(_args=None, out_path=None):
