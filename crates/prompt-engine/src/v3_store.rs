@@ -317,12 +317,6 @@ fn is_valid_suite_dir(dir: &Path) -> bool {
     dir.join("best.pt").is_file() && dir.join("corpus.json").is_file()
 }
 
-fn current_exe_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-}
-
 /// Resolve the immutable read-only Danbooru `base_suite` directory:
 /// explicit `base_suite_dir` -> `COMFYVIEW_BASE_SUITE_DIR` -> `<exe_dir>/ai-composer/base_suite`
 /// -> `<exe_dir>/base_suite` -> `<app_data_dir>/ai-composer/base_suite` -> `<tools_dir>/v3/base_suite`.
@@ -343,7 +337,7 @@ pub fn resolve_base_suite_dir(
     }
     let exe_dir = exe_dir_override
         .map(Path::to_path_buf)
-        .or_else(current_exe_dir);
+        .or_else(crate::ml_bridge::current_exe_dir);
     if let Some(dir) = exe_dir {
         for cand in [
             dir.join("ai-composer").join("base_suite"),

@@ -41,7 +41,6 @@ from v3.danbooru_pool import (  # noqa: E402
     BOOKKEEPING,
     BOOKKEEPING_WORDS,
     CROWD,
-    FURRY_WORDS,
     HARM_WORDS,
     MINORS,
     STYLE,
@@ -133,8 +132,6 @@ def _is_objective_danbooru_tag(tag: str, cat: dict[str, int]) -> bool:
     if tag in STYLE or tag in BOOKKEEPING:
         return False
     if any(w in tag for w in STYLE_WORDS):
-        return False
-    if any(w in tag for w in FURRY_WORDS):
         return False
     if any(w in tag for w in BOOKKEEPING_WORDS):
         return False
@@ -242,7 +239,6 @@ def build_base_suite(
             or (S & VIEWS)
             or (S & CROWD)
             or (S & MINORS)
-            or any(w in t for t in S for w in FURRY_WORDS)
             or any(is_anomaly(t) for t in S)
         ):
             continue

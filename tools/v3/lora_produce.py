@@ -21,8 +21,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
 sys.path[:0] = [TOOLS, os.path.normpath(os.path.join(TOOLS, "..", "experiments", "multicast")), os.path.normpath(os.path.join(TOOLS, "..", "experiments", "autoloop"))]
 
+from body import repair as body_repair  # noqa: E402
 from finalize import finalize  # noqa: E402
-from tag_policy import is_defect  # noqa: E402
+from tag_policy import clean as clean_defects, is_defect  # noqa: E402
 from v3 import scene  # noqa: E402
 from v3.evalround import her  # noqa: E402
 from v3.failure_ml import MODEL_PATH as CRITIC_PATH, FailurePreferenceCritic  # noqa: E402
@@ -59,19 +60,25 @@ def default_policy():
     }
 
 
-def is_base_suite(suite_dir):
-    """Return True when `suite_dir/active_meta.json` declares Taste-Free Base Mode (`mode == 'base'`)."""
+def suite_mode(suite_dir):
+    """Return `active_meta.json`'s `mode` (`'base'`, `'personalized'`, or `None` for legacy suites)."""
     if not suite_dir:
-        return False
+        return None
     meta_path = os.path.join(suite_dir, "active_meta.json")
     if not os.path.isfile(meta_path):
-        return False
+        return None
     try:
         with open(meta_path, encoding="utf-8") as fh:
             meta = json.load(fh)
-        return isinstance(meta, dict) and meta.get("mode") == "base"
+        mode = meta.get("mode") if isinstance(meta, dict) else None
+        return mode if isinstance(mode, str) and mode.strip() else None
     except Exception:
-        return False
+        return None
+
+
+def is_base_suite(suite_dir):
+    """Return True when `suite_dir/active_meta.json` declares Taste-Free Base Mode (`mode == 'base'`)."""
+    return suite_mode(suite_dir) == "base"
 
 
 def load_policy(suite_dir=SUITE_DIR):
@@ -158,7 +165,9 @@ class MultiLoRAArmProducer:
                  suite_dir=SUITE_DIR, critic_path=CRITIC_PATH, state_path=None, policy=None,
                  reranker_path=None, use_qwen_reranker="off"):
         self.rng = rng
-        self.is_base_mode = is_base_suite(suite_dir)
+        self.suite_mode = suite_mode(suite_dir)
+        self.is_base_mode = self.suite_mode == "base"
+        self.use_legacy_auto_rules = self.suite_mode not in ("base", "personalized")
         requested_device = device
         eff_qwen_req = "off" if self.is_base_mode else use_qwen_reranker
         self.cuda_fallback_reason = None
@@ -265,15 +274,16 @@ class MultiLoRAArmProducer:
         self.mine_tags = {t for L in self.corpus if L["split"] in ("ts", "keep") for t in L["tags"]}
         self.near = Near([(L["cast"], L["tags"]) for L in self.corpus if L["split"] in ("ts", "keep")])
 
-        from finalize import program
         from genders import danbooru_dict
         from treegen import Facets, step_of
         cat, _ = danbooru_dict()
         self._tag_cat = cat
         banned = set()
-        for p in program():
-            if p["tree"].get("do") == "drop" and p["site"][0] == p["site"][1]:
-                banned |= set(p["tree"]["tags"])
+        if self.use_legacy_auto_rules:
+            from finalize import program
+            for p in program():
+                if p["tree"].get("do") == "drop" and p["site"][0] == p["site"][1]:
+                    banned |= set(p["tree"]["tags"])
 
         fac = Facets(self.vocab[len(SPECIAL) + len(GIVEN):])
         refine_facets(fac)
@@ -826,7 +836,10 @@ class MultiLoRAArmProducer:
             for ci in range(n_cand):
                 b = si * n_cand + ci
                 raw_T = base_list[b] + unknown_list[b] + chosen_list[b]
-                fin_T = finalize(raw_T)
+                if getattr(self, "use_legacy_auto_rules", True):
+                    fin_T = finalize(raw_T)
+                else:
+                    fin_T = clean_defects(body_repair(raw_T))
                 if char_tags:
                     fin_set = set(fin_T)
                     missing_char = [t for t in her_list[b] if t not in fin_set]

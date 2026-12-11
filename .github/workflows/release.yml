@@ -197,6 +197,13 @@ jobs:
             --cuda-desc "release-work\cuda-desc.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Rebuild comfyview-gpui release binary with embedded SHA-256 manifest
+        shell: pwsh
+        run: |
+          $env:COMFYVIEW_EMBEDDED_MANIFEST_PATH = (Resolve-Path "release-packs\ai-composer-manifest.json").Path
+          cargo build --release -p comfyview-gpui --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Stage Full-Offline layout and run bare-environment smoke test
         shell: pwsh
         run: |

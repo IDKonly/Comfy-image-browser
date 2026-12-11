@@ -3603,6 +3603,362 @@ class TestColdStartUserRetraining(unittest.TestCase):
                 self.assertIn("reset_to_base", statuses)
                 self.assertIn("rollback", statuses)
 
+    def test_round2_incremental_retrain_stays_user_only_critic_and_enforces_thresholds(self):
+        from v3 import risk as risk_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = os.path.join(tmp, "appdata")
+            v3_data = os.path.join(app_data, "preference-lab", "v3")
+            base_dir = os.path.join(tmp, "base_suite_ro")
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            curated = os.path.join(tmp, "UserCurated")
+            keep_only = os.path.join(tmp, "UserKeepOnly")
+            os.makedirs(os.path.join(curated, "_Keep"), exist_ok=True)
+            os.makedirs(os.path.join(curated, "_Trash"), exist_ok=True)
+            os.makedirs(os.path.join(keep_only, "_Keep"), exist_ok=True)
+            _seed_cold_start_base_suite(tmp, base_dir, csv_path)
+
+            hair_opts = ["silver hair", "blonde hair", "long hair", "short hair"]
+            for i in range(10):
+                h = hair_opts[i % len(hair_opts)]
+                kp = f"1girl, solo, {h}, blue eyes, ribbon, white dress, flower, garden, sunlight, smile"
+                _write_test_png(os.path.join(curated, "_Keep", f"k{i}.png"), "parameters", kp + "\nSteps: 20")
+                tr = f"1girl, solo, {h}, red eyes, rain, dark, umbrella, crying, alley, shadow"
+                _write_test_jpeg_with_exif(os.path.join(curated, "_Trash", f"t{i}.jpg"), tr + "\nSteps: 20")
+            for i in range(14):
+                h = hair_opts[i % len(hair_opts)]
+                ps = f"1girl, solo, {h}, indoors, library, book, chair, table, window, cafe"
+                _write_test_webp_with_exif(os.path.join(curated, f"p{i}.webp"), ps + "\nSteps: 20")
+            for i in range(6):
+                h = hair_opts[i % len(hair_opts)]
+                kp = f"1girl, solo, {h}, blue eyes, ribbon, white dress, flower, park, smile"
+                _write_test_png(os.path.join(keep_only, "_Keep", f"ko{i}.png"), "parameters", kp + "\nSteps: 20")
+
+            db_file = os.path.join(v3_data, "v3.sqlite")
+            env_patch = {
+                "APPDATA": tmp,
+                "COMFYVIEW_APP_DATA_DIR": app_data,
+                "COMFYVIEW_V3_DATA": v3_data,
+                "COMFYVIEW_V3_DB": db_file,
+                "COMFYVIEW_BASE_SUITE_DIR": base_dir,
+                "COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path,
+            }
+
+            def _forbid_legacy_anchor(*_a, **_kw):
+                raise AssertionError("Legacy Risk/PairRisk anchor must NOT be loaded in user-only mode")
+
+            with mock.patch.dict(os.environ, env_patch, clear=False), \
+                 mock.patch.object(store, "DB", db_file), \
+                 mock.patch.object(risk_mod, "Risk", side_effect=_forbid_legacy_anchor), \
+                 mock.patch.object(risk_mod, "PairRisk", side_effect=_forbid_legacy_anchor):
+                with connection(db_file) as con:
+                    # Seed legacy week1 rows into v3.sqlite to prove Round 2 personalized mode ignores them!
+                    with batch(con):
+                        for wi in range(25):
+                            rid = store.add_render(
+                                con,
+                                f"1girl, solo, legacy_tag_{wi}, smile, dress",
+                                wi + 1,
+                                "week1",
+                                "week1:solo",
+                                None,
+                                "solo",
+                                os.path.join(tmp, f"w1_{wi}.png"),
+                            )
+                            store.set_label(con, rid, "judge", "pass")
+                            store.set_label(con, rid, "user:batch", "trash" if wi % 2 == 0 else "keep")
+
+                    lora_retrain.mark_folder(curated, True, con=con, scan_roots=[curated])
+
+                    # Round 1: cold-start from Base Mode -> promotes personalized suite + user critic
+                    r1 = lora_retrain.train_run(
+                        device="cpu",
+                        scan_roots=[curated],
+                        con=con,
+                        sim_n=20,
+                    )
+                    self.assertEqual(r1["status"], "promoted", f"Round 1 unexpected rejection: {r1}")
+                    self.assertTrue(r1["metrics"]["critic"].get("user_only"))
+                    self.assertEqual(r1["metrics"]["critic"].get("n_rows"), 34)
+
+                    # Round 2: incremental retrain AFTER Round 1 wrote CRITIC_PATH and personalized active_meta.json
+                    # Must STILL stay user_only_critic=True (0 legacy week1 rows, 0 Risk/PairRisk anchors)
+                    r2 = lora_retrain.train_run(
+                        device="cpu",
+                        scan_roots=[curated],
+                        con=con,
+                        sim_n=20,
+                        fresh=True,
+                        force=True,
+                    )
+                    self.assertTrue(
+                        r2["metrics"]["critic"].get("user_only"),
+                        f"Round 2 flipped out of user_only critic mode: {r2['metrics']['critic']}",
+                    )
+                    self.assertEqual(
+                        r2["metrics"]["critic"].get("n_rows"),
+                        34,
+                        f"Round 2 pulled legacy week1 rows into critic: {r2['metrics']['critic']}",
+                    )
+
+                    # Round 3: sub-threshold user rows (only 6 keep, 0 trash) on personalized suite
+                    # Must enforce user critic threshold and skip critic instead of training on week1
+                    lora_retrain.mark_folder(curated, False, con=con, scan_roots=[curated, keep_only])
+                    lora_retrain.mark_folder(keep_only, True, con=con, scan_roots=[curated, keep_only])
+                    r3 = lora_retrain.train_run(
+                        device="cpu",
+                        scan_roots=[keep_only],
+                        con=con,
+                        sim_n=20,
+                        fresh=True,
+                    )
+                    self.assertTrue(
+                        r3["metrics"]["critic"].get("skipped"),
+                        f"Round 3 sub-threshold personalized retrain must skip critic: {r3['metrics']['critic']}",
+                    )
+
+    def test_calibrate_policy_forces_zero_w_ts_when_ts_not_trained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = os.path.join(tmp, "suite")
+            os.makedirs(suite_dir, exist_ok=True)
+            with open(os.path.join(suite_dir, "policy.json"), "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "exploit": {
+                            "w_ts": 0.35,
+                            "w_keep": 0.65,
+                            "w_fail": 0.6,
+                            "w_ml_step": 0.8,
+                            "novel_bonus": 1.4,
+                        },
+                        "explore_arms": {
+                            "explore_ts": {
+                                "w_ts": 0.7,
+                                "w_keep": 0.3,
+                                "w_fail": 0.6,
+                                "w_ml_step": 0.8,
+                                "novel_bonus": 1.8,
+                            },
+                            "explore_novel": {
+                                "w_ts": 0.4,
+                                "w_keep": 0.6,
+                                "w_fail": 0.6,
+                                "w_ml_step": 0.8,
+                                "novel_bonus": 2.4,
+                            },
+                        },
+                        "arm_stats": {
+                            "exploit": {"n": 0, "k": 0},
+                            "explore_ts": {"n": 0, "k": 0},
+                            "explore_novel": {"n": 0, "k": 0},
+                        },
+                    },
+                    fh,
+                )
+            db_file = os.path.join(tmp, "v3.sqlite")
+            with connection(db_file) as con:
+                pol_no_ts = lora_retrain.calibrate_policy(
+                    con,
+                    suite_dir,
+                    folder_records=[],
+                    vocab_set={"1girl", "solo", "smile"},
+                    trained_loras=["keep", "fail"],
+                    starting_from_base=False,
+                    critic_active=True,
+                )
+                self.assertEqual(pol_no_ts["exploit"]["w_ts"], 0.0)
+                for arm_name, arm_cfg in pol_no_ts["explore_arms"].items():
+                    self.assertEqual(
+                        arm_cfg["w_ts"],
+                        0.0,
+                        f"explore arm `{arm_name}` leaked non-zero w_ts when ts was not trained: {arm_cfg}",
+                    )
+
+                pol_with_ts = lora_retrain.calibrate_policy(
+                    con,
+                    suite_dir,
+                    folder_records=[],
+                    vocab_set={"1girl", "solo", "smile"},
+                    trained_loras=["ts", "keep"],
+                    starting_from_base=False,
+                    critic_active=False,
+                )
+                self.assertGreater(pol_with_ts["exploit"]["w_ts"], 0.0)
+                self.assertEqual(pol_with_ts["exploit"]["w_ml_step"], 0.0)
+
+    def test_base_suite_allows_furry_words_while_retaining_objective_filters(self):
+        from v3 import base_suite
+
+        cat = {"hatsune miku": 4, "vocaloid": 3, "furry": 0, "anthro": 0, "futanari": 0}
+        for allowed_tag in ("furry", "furry female", "anthro", "futanari"):
+            self.assertTrue(
+                base_suite._is_objective_danbooru_tag(allowed_tag, cat),
+                f"base_suite must NOT reject subjective tag `{allowed_tag}`",
+            )
+        for blocked_tag in (
+            "bad anatomy",
+            "extra arms",
+            "lowres",
+            "watermark",
+            "sketch",
+            "hatsune miku",
+            "vocaloid",
+            "school uniform (cosplay)",
+            "qr code",
+            "censored",
+        ):
+            self.assertFalse(
+                base_suite._is_objective_danbooru_tag(blocked_tag, cat),
+                f"base_suite must still filter objective/structural/safety tag `{blocked_tag}`",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pool_path = os.path.join(tmp, "furry_pool.jsonl")
+            out_dir = os.path.join(tmp, "furry_base_suite")
+            posts = [
+                {
+                    "id": 100 + i,
+                    "score": 100 - i,
+                    "general": [
+                        "1girl",
+                        "solo",
+                        "furry",
+                        "anthro",
+                        "silver_hair",
+                        "blue_eyes",
+                        "white_dress",
+                        "smile",
+                        "outdoors",
+                    ],
+                }
+                for i in range(6)
+            ] + [
+                {
+                    "id": 200 + i,
+                    "score": 90 - i,
+                    "general": [
+                        "1girl",
+                        "1boy",
+                        "futanari",
+                        "long_hair",
+                        "blue_eyes",
+                        "ribbon",
+                        "smile",
+                        "indoors",
+                        "window",
+                    ],
+                }
+                for i in range(6)
+            ]
+            with open(pool_path, "w", encoding="utf-8") as fh:
+                for p in posts:
+                    fh.write(json.dumps(p) + "\n")
+
+            res = base_suite.build_base_suite(
+                out_dir=out_dir,
+                pool_path=pool_path,
+                danbooru_csv=None,
+                device="cpu",
+                epochs=1,
+                dim=32,
+                layers=2,
+                heads=2,
+                rank=4,
+                min_tag=2,
+                min_danbooru=0,
+                plan_per_bucket=6,
+                batch_size=8,
+            )
+            self.assertTrue(res["verified"]["ok"])
+            with open(os.path.join(out_dir, "corpus.json"), encoding="utf-8") as fh:
+                cdata = json.load(fh)
+            vocab = set(cdata["vocab"])
+            for expected in ("furry", "anthro", "futanari"):
+                self.assertIn(expected, vocab, f"`{expected}` should survive into Base Suite vocab")
+
+    def test_base_and_personalized_produce_skip_legacy_week1_auto_rules(self):
+        import finalize as finalize_mod
+        from v3 import lora_produce
+        from v3.lora_produce import MultiLoRAArmProducer, load_policy
+
+        fake_week1_rules = [
+            {
+                "site": ["ribbon", "ribbon"],
+                "when": {"a": ["ribbon"], "b": ["ribbon"]},
+                "tree": {"do": "drop", "tags": ["ribbon"]},
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = os.path.join(tmp, "base_suite")
+            csv_path = os.path.join(tmp, "danbooru.csv")
+            _seed_cold_start_base_suite(tmp, base_dir, csv_path)
+
+            # Inject a defect tag into corpus.json vocab to confirm objective is_defect stays active
+            corpus_path = os.path.join(base_dir, "corpus.json")
+            with open(corpus_path, encoding="utf-8") as fh:
+                cdata = json.load(fh)
+            self.assertIn("ribbon", cdata["vocab"])
+
+            def _forbid_finalize(*_a, **_kw):
+                raise AssertionError("Legacy week1 finalize() must NOT run in Base or Personalized mode")
+
+            with mock.patch.dict(os.environ, {"COMFYVIEW_BUNDLED_DANBOORU_CSV": csv_path}, clear=False), \
+                 mock.patch.object(finalize_mod, "program", return_value=fake_week1_rules), \
+                 mock.patch.object(lora_produce, "finalize", side_effect=_forbid_finalize):
+                pol = load_policy(base_dir)
+                ex = pol["exploit"]
+                prod = MultiLoRAArmProducer(
+                    random.Random(7),
+                    w_ts=ex["w_ts"],
+                    w_keep=ex["w_keep"],
+                    w_fail=ex["w_fail"],
+                    w_ml_step=0.0,
+                    use_ml_selector=True,
+                    novel_bonus=ex["novel_bonus"],
+                    device="cpu",
+                    suite_dir=base_dir,
+                    critic_path=None,
+                    policy=pol,
+                )
+                try:
+                    self.assertFalse(prod.use_legacy_auto_rules)
+                    ribbon_ix = prod.ix["ribbon"]
+                    self.assertFalse(
+                        bool(prod.never_mask[ribbon_ix]),
+                        "Base Mode must not mask tags dropped by legacy week1 auto_rules.json",
+                    )
+                    # Objective defect filter must still reject drawing defects
+                    self.assertFalse(prod._can_inject_must("bad anatomy", "solo", False, set()))
+                    out_tags = prod.one("solo", must=["ribbon"], n_cand=2, anti_near=False)
+                    self.assertIn("ribbon", out_tags)
+                finally:
+                    prod.close()
+
+                # Personalized standalone mode must also skip legacy week1 auto_rules.json
+                with open(os.path.join(base_dir, "active_meta.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"mode": "personalized", "schema_version": 1, "at": "2026-12-11 12:00"}, fh)
+                prod_pers = MultiLoRAArmProducer(
+                    random.Random(7),
+                    w_ts=0.0,
+                    w_keep=0.0,
+                    w_fail=0.0,
+                    w_ml_step=0.0,
+                    use_ml_selector=True,
+                    novel_bonus=0.0,
+                    device="cpu",
+                    suite_dir=base_dir,
+                    critic_path=None,
+                    policy=pol,
+                )
+                try:
+                    self.assertFalse(prod_pers.use_legacy_auto_rules)
+                    self.assertFalse(bool(prod_pers.never_mask[prod_pers.ix["ribbon"]]))
+                    out_tags_p = prod_pers.one("solo", must=["ribbon"], n_cand=2, anti_near=False)
+                    self.assertIn("ribbon", out_tags_p)
+                finally:
+                    prod_pers.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

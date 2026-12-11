@@ -940,12 +940,12 @@ def calibrate_policy(con, source_suite_dir, folder_records, vocab_set, trained_l
 
     pol = compute_ledger_policy(con, source_suite_dir, folder_records, vocab_set)
     pol["exploit"]["w_ml_step"] = w_ml
-    if not has_ts and "ts" not in trained_set:
-        # Only zero out w_ts when ts adapter itself is zeroed/empty
-        if pol["exploit"].get("w_ts", 0.0) > 0.0 and not has_ts:
-            pass
+    if not has_ts:
+        pol["exploit"]["w_ts"] = 0.0
     for arm_cfg in pol.get("explore_arms", {}).values():
         arm_cfg["w_ml_step"] = w_ml
+        if not has_ts:
+            arm_cfg["w_ts"] = 0.0
     return pol
 
 
@@ -1683,6 +1683,25 @@ def scan(args):
             proto_out.flush()
 
 
+def _has_legacy_critic_rows(con):
+    """Return True only when legacy author `week1` or `r1..r8` renders exist in `v3.sqlite`."""
+    if con is None:
+        return False
+    try:
+        if con.execute("SELECT 1 FROM render WHERE source = 'week1' LIMIT 1").fetchone() is not None:
+            return True
+        return (
+            con.execute(
+                "SELECT 1 FROM job WHERE kind = 'render' "
+                "AND json_extract(payload, '$.round') IN ('r1','r2','r3','r4','r5','r6','r7','r8') "
+                "LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+    except sqlite3.Error:
+        return False
+
+
 def _zero_lora_adapter(adapter):
     import torch
     with torch.no_grad():
@@ -1957,7 +1976,14 @@ def train_run(device="auto", no_near_copies=False, fresh=False, only=None, skip_
             }
             for r in folder_records
         ]
-        user_only_critic = starting_from_base or not os.path.exists(CRITIC_PATH)
+        source_meta = _read_active_meta(source_suite_dir)
+        source_mode = source_meta.get("mode") if isinstance(source_meta, dict) else None
+        user_only_critic = (
+            starting_from_base
+            or source_mode in ("base", "personalized")
+            or not os.path.exists(CRITIC_PATH)
+            or not _has_legacy_critic_rows(con)
+        )
         n_user_keep = sum(r["keep"] == 1 for r in extra_critic_rows)
         n_user_trash = sum(r["trash"] == 1 for r in extra_critic_rows)
         n_user_total = len(extra_critic_rows)
