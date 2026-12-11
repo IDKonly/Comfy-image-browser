@@ -74,9 +74,15 @@ pub struct ComposerConfig {
     /// Optional Python executable or virtualenv directory override.
     #[serde(default)]
     pub python_override: Option<String>,
-    /// Optional ComfyUI output root directory.
+    /// Optional ComfyUI / training output root directory.
     #[serde(default)]
     pub comfy_output_dir: Option<PathBuf>,
+    /// Registered ComfyView Authorized Library Folders automatically included in retraining scan discovery.
+    #[serde(default)]
+    pub authorized_folders: Vec<PathBuf>,
+    /// Optional explicit ComfyView SQLite library DB path (overrides `<app_data_dir>/.image_manager_v3.db`).
+    #[serde(default)]
+    pub comfyview_db_path: Option<PathBuf>,
     /// Idle seconds before ML worker automatically unloads GPU VRAM (`None` = 120s, `<= 0` disables).
     #[serde(default)]
     pub idle_unload_secs: Option<f64>,
@@ -116,6 +122,8 @@ impl Default for ComposerConfig {
             tools_dir: None,
             python_override: None,
             comfy_output_dir: None,
+            authorized_folders: Vec::new(),
+            comfyview_db_path: None,
             idle_unload_secs: Some(120.0),
             default_template_dir: None,
             unload_ml_vram_before_comfy: true,
@@ -482,9 +490,43 @@ impl AiComposerService {
             .unwrap_or_else(|| v3_store::v3_data_dir(Some(&self.config.app_data_dir)))
     }
 
-    /// Resolve effective ComfyUI output root directory.
+    /// Resolve effective ComfyUI / training output root directory (empty if unconfigured).
     pub fn resolved_output_dir(&self) -> PathBuf {
         v3_store::comfy_output_dir(self.config.comfy_output_dir.as_deref())
+    }
+
+    /// Resolve deduplicated candidate scan roots (`training_output_dir` + `authorized_folders`).
+    pub fn resolved_scan_roots(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push_root = |p: PathBuf| {
+            let trimmed = p.to_string_lossy().trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            let key = comfy_core::normalize_path(&trimmed)
+                .trim_end_matches('/')
+                .to_lowercase();
+            if !key.is_empty() && seen.insert(key) {
+                out.push(PathBuf::from(trimmed));
+            }
+        };
+        let output_dir = self.resolved_output_dir();
+        if !output_dir.as_os_str().is_empty() {
+            push_root(output_dir);
+        }
+        for folder in &self.config.authorized_folders {
+            push_root(folder.clone());
+        }
+        out
+    }
+
+    /// Resolve ComfyView SQLite library DB path (`.image_manager_v3.db` with fallback to `.image_manager_v2.db`).
+    pub fn resolved_comfyview_db_path(&self) -> PathBuf {
+        self.config
+            .comfyview_db_path
+            .clone()
+            .unwrap_or_else(|| v3_store::comfyview_db_path(Some(&self.config.app_data_dir)))
     }
 
     /// Resolve effective `tools/` directory.
@@ -750,10 +792,10 @@ impl AiComposerService {
     /// Read active model metadata, snapshots, policy, sorted folders, and history in pure Rust (zero Python).
     pub async fn retrain_status(&self) -> Result<RetrainStatus, EngineError> {
         let data_dir = self.resolved_data_dir();
-        let output_dir = self.resolved_output_dir();
+        let scan_roots = self.resolved_scan_roots();
         let base_suite = self.resolved_base_suite_dir();
         tokio::task::spawn_blocking(move || {
-            v3_store::get_retrain_status_with_base(&data_dir, &output_dir, base_suite.as_deref())
+            v3_store::get_retrain_status_with_roots(&data_dir, &scan_roots, base_suite.as_deref())
         })
         .await
         .map_err(|e| EngineError::Metadata(format!("retrain_status task failed: {e}")))?
@@ -773,11 +815,11 @@ impl AiComposerService {
         }
         let folder_buf = PathBuf::from(trimmed);
         let data_dir = self.resolved_data_dir();
-        let output_dir = self.resolved_output_dir();
+        let scan_roots = self.resolved_scan_roots();
         tokio::task::spawn_blocking(move || {
             let db_path = v3_store::v3_db_path(&data_dir);
             let con = v3_store::open_v3_db(&db_path)?;
-            v3_store::mark_sorted_folder(&con, &output_dir, &folder_buf, done)
+            v3_store::mark_sorted_folder_multi(&con, &scan_roots, &folder_buf, done)
         })
         .await
         .map_err(|e| EngineError::Metadata(format!("mark_sorted_folder task failed: {e}")))?
@@ -800,12 +842,37 @@ impl AiComposerService {
                 )));
             }
         };
+        let data_dir = self.resolved_data_dir();
+        let scan_roots = self.resolved_scan_roots();
+        let comfy_db = self.resolved_comfyview_db_path();
+        let scan_roots_for_collect = scan_roots.clone();
+        let comfy_db_for_collect = comfy_db.clone();
+        let extra_prompts = tokio::task::spawn_blocking(move || {
+            let db_path = v3_store::v3_db_path(&data_dir);
+            let con = v3_store::open_v3_db(&db_path)?;
+            v3_store::collect_curated_prompts(
+                &con,
+                &scan_roots_for_collect,
+                Some(&comfy_db_for_collect),
+            )
+        })
+        .await
+        .map_err(|e| EngineError::Metadata(format!("collect_curated_prompts failed: {e}")))??;
+
+        let scan_roots_str: Vec<String> = scan_roots
+            .iter()
+            .map(|p| comfy_core::normalize_path(&p.to_string_lossy()))
+            .collect();
+
         let client = self.ml_client().await;
         client
             .lora_retrain(
                 json!({
                     "action": "train",
                     "device": dev,
+                    "scan_roots": scan_roots_str,
+                    "comfy_db": comfy_core::normalize_path(&comfy_db.to_string_lossy()),
+                    "extra_prompts": extra_prompts,
                 }),
                 progress,
                 &cancel,
@@ -1216,6 +1283,8 @@ mod tests {
             tools_dir: None,
             python_override: Some(r"Z:\nonexistent\python.exe".into()),
             comfy_output_dir: Some(out_dir),
+            authorized_folders: Vec::new(),
+            comfyview_db_path: None,
             idle_unload_secs: None,
             default_template_dir: Some(tpl_dir),
             unload_ml_vram_before_comfy: true,
@@ -1344,6 +1413,8 @@ for line in sys.stdin:
                 tools_dir: None,
                 python_override: None,
                 comfy_output_dir: None,
+                authorized_folders: Vec::new(),
+                comfyview_db_path: None,
                 idle_unload_secs: None,
                 default_template_dir: None,
                 unload_ml_vram_before_comfy: true,
@@ -1878,5 +1949,117 @@ for line in sys.stdin:
             user_kb.join("failure_ml.pt")
         );
         assert!(calls[1].get("reranker_path").is_none());
+    }
+
+    #[tokio::test]
+    async fn retrain_status_and_retrain_run_discover_authorized_folders_and_forward_curated_prompts()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app_data");
+        let data_dir = dir.path().join("v3_data");
+        let train_root = dir.path().join("training_root");
+        let auth_dir = dir.path().join("authorized_lib");
+        let batch_dir = train_root.join("curated_batch");
+        fs::create_dir_all(batch_dir.join("_Keep")).unwrap();
+        fs::create_dir_all(auth_dir.join("_Keep")).unwrap();
+
+        let keep_img = auth_dir.join("_Keep").join("fav_img.webp");
+        fs::write(&keep_img, b"webp-placeholder").unwrap();
+        fs::write(batch_dir.join("_Keep").join("b1.jpg"), b"jpg-placeholder").unwrap();
+
+        // Populate `.image_manager_v3.db` with the prompt for `fav_img.webp`
+        let comfy_db = app_data.join(comfy_core::db::DB_FILE_NAME);
+        fs::create_dir_all(&app_data).unwrap();
+        {
+            let mut db = comfy_core::db::DB::open(&comfy_db).unwrap();
+            let info = comfy_core::types::ImageInfo {
+                path: keep_img.to_string_lossy().into_owned(),
+                name: "fav_img.webp".into(),
+                mtime: 100,
+                size: 16,
+            };
+            let meta = comfy_core::types::ImageMetadata {
+                prompt: Some("1girl, solo, silver_hair, blue_eyes, smile, dress".into()),
+                ..Default::default()
+            };
+            db.insert_image(&info, &meta).unwrap();
+        }
+
+        let captured = dir.path().join("retrain_params.json");
+        let script = format!(
+            r#"
+import json, pathlib, sys
+cap = pathlib.Path(r"{}")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "lora_retrain":
+        cap.write_text(json.dumps(req.get("params", {{}})), encoding="utf-8")
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"status": "promoted", "reasons": [], "metrics": {{}}}}}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"ok": True}}}}), flush=True)
+        break
+"#,
+            captured.display()
+        );
+
+        let ml_client = Arc::new(MlWorkerClient::new(MlWorkerConfig {
+            python: Some(test_python_exe()),
+            idle_unload: None,
+            request_timeout: Duration::from_secs(15),
+            custom_args: Some(vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                script,
+            ]),
+            ..Default::default()
+        }));
+
+        let service = AiComposerService::with_ml_client(
+            ComposerConfig {
+                app_data_dir: app_data,
+                data_dir: Some(data_dir),
+                comfy_output_dir: Some(train_root),
+                authorized_folders: vec![auth_dir.clone()],
+                comfyview_db_path: Some(comfy_db.clone()),
+                query_gpu_in_monitor: false,
+                ..Default::default()
+            },
+            Arc::clone(&ml_client),
+        );
+
+        let st = service.retrain_status().await.unwrap();
+        assert_eq!(st.folders.len(), 2, "expected both training_root child and authorized_dir: {:?}", st.folders);
+
+        let auth_str = auth_dir.to_string_lossy().into_owned();
+        let marked = service.mark_sorted_folder(&auth_str, true).await.unwrap();
+        assert!(marked.done);
+        assert_eq!(marked.n_keep, 1);
+
+        let res = service
+            .retrain_run("cpu", None, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(res["status"], json!("promoted"));
+
+        let _ = service.shutdown_ml().await;
+
+        let params: Value = serde_json::from_str(&fs::read_to_string(&captured).unwrap()).unwrap();
+        let scan_roots = params["scan_roots"].as_array().expect("scan_roots passed");
+        assert_eq!(scan_roots.len(), 2);
+        assert_eq!(
+            PathBuf::from(params["comfy_db"].as_str().unwrap()),
+            comfy_db
+        );
+        let extra = params["extra_prompts"].as_object().expect("extra_prompts passed");
+        let keep_key = comfy_core::normalize_path(&keep_img.to_string_lossy()).to_lowercase();
+        let tags = extra.get(&keep_key).expect("curated prompt extracted from v3 DB");
+        assert!(tags.as_array().unwrap().iter().any(|t| t == "silver hair"));
     }
 }

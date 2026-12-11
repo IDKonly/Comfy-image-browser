@@ -744,28 +744,33 @@ class ModelManager:
         try:
             with self._lock:
                 if action == "folders":
-                    return lora_retrain.folders_data()
+                    return lora_retrain.folders_data(scan_roots=params.get("scan_roots"))
                 if action == "mark":
                     folder = params.get("folder")
                     if not folder or "done" not in params:
                         raise InvalidParamsError("`mark` requires `folder` and `done`")
-                    return lora_retrain.mark_folder(folder, bool(params["done"]))
+                    return lora_retrain.mark_folder(
+                        folder,
+                        bool(params["done"]),
+                        scan_roots=params.get("scan_roots"),
+                    )
                 if action == "scan":
                     return lora_retrain.scan_data(
-                        export=bool(params.get("export", False)),
                         no_near_copies=bool(params.get("no_near_copies", False)),
+                        scan_roots=params.get("scan_roots"),
+                        comfy_db=params.get("comfy_db"),
+                        extra_prompts=params.get("extra_prompts"),
                     )
                 if action == "rollback":
                     snapshot = params.get("snapshot")
                     if not snapshot:
                         raise InvalidParamsError("`rollback` requires `snapshot`")
-                    from v3.lora_lm import SUITE_DIR
                     from v3.store import connection
                     default_critic, default_reranker = lora_retrain._default_kb_paths()
-                    suite_dir = params.get("suite_dir") or SUITE_DIR
+                    suite_dir = params.get("suite_dir") or lora_retrain._active_user_suite_dir()
                     critic_path = params.get("critic_path") or default_critic
                     reranker_path = params.get("reranker_path") or default_reranker
-                    with connection() as con:
+                    with connection(lora_retrain._active_v3_db_path()) as con:
                         try:
                             res = lora_retrain.rollback_snapshot(
                                 snapshot,
@@ -788,7 +793,6 @@ class ModelManager:
                     raise InvalidParamsError(f"invalid only: {only!r}")
                 self.unload_vram()
                 train_kwargs = dict(
-                    export=bool(params.get("export", False)),
                     no_near_copies=bool(params.get("no_near_copies", False)),
                     fresh=bool(params.get("fresh", False)),
                     only=only,
@@ -796,7 +800,21 @@ class ModelManager:
                     force=bool(params.get("force", False)),
                     json_progress=False,
                     progress_cb=progress_cb,
+                    scan_roots=params.get("scan_roots"),
+                    comfy_db=params.get("comfy_db"),
+                    extra_prompts=params.get("extra_prompts"),
+                    suite_dir=params.get("suite_dir"),
                 )
+                for int_key in (
+                    "sim_n",
+                    "min_split_rows",
+                    "min_dpo_pairs",
+                    "min_critic_keep",
+                    "min_critic_trash",
+                    "min_critic_total",
+                ):
+                    if params.get(int_key) is not None:
+                        train_kwargs[int_key] = _coerce_int(params.get(int_key), int_key, min_val=1)
                 try:
                     if device == "auto":
                         prior_fb = self._get_cuda_fallback_reason()
@@ -825,6 +843,8 @@ class ModelManager:
                                     res["metrics"]["device"] = CUDA_FALLBACK_DEVICE_LABEL
                             return res
                     return lora_retrain.train_run(device=device, **train_kwargs)
+                except ValueError as exc:
+                    raise InvalidParamsError(str(exc)) from exc
                 finally:
                     self.unload_vram()
         finally:
