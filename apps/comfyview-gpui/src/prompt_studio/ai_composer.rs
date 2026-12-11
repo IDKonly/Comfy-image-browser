@@ -30,6 +30,10 @@ use gpui_kit::{
     Context, Entity, Focusable as _, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window,
 };
+use prompt_engine::bootstrap::{
+    format_bytes, BootstrapInstallResult, ComposerEnvironmentStatus, InstallTarget,
+    RuntimeProvenance, RuntimeTier,
+};
 use prompt_engine::comfy_http::{ComfySendResult, ComfyStatus};
 use prompt_engine::composer::{
     resolve_effective_bans, AiComposerService, ComfySendRequest, ComposerConfig,
@@ -649,6 +653,12 @@ enum SizePresetAddState {
     ConfirmRotated { width: u32, height: u32 },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BootstrapDialogState {
+    tier: RuntimeTier,
+    target: InstallTarget,
+}
+
 fn normalize_camera_shots(shots: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for raw in shots {
@@ -729,6 +739,18 @@ pub struct AiComposerController {
     ml_checking: bool,
     ml_unloading: bool,
     cancelling: bool,
+
+    // On-demand bootstrap & runtime environment state (zero-network, zero-spawn inspection)
+    env_status: Option<ComposerEnvironmentStatus>,
+    env_checking: bool,
+    env_status_token: u64,
+    bootstrapping: bool,
+    bootstrap_pct: f64,
+    bootstrap_stage: String,
+    bootstrap_token: u64,
+    bootstrap_cancel: Option<CancellationToken>,
+    active_bootstrap_dialog: Option<Entity<BootstrapDialogState>>,
+    _bootstrap_progress_task: Option<Task<()>>,
 
     // Right column / Self-Improve state
     right_tab: RightTab,
@@ -1136,6 +1158,9 @@ impl AiComposerController {
                             .shared_service
                             .get_or_create(&this.cfg.python, Some(&this.tokio_rt));
                         this.refresh_ml_status(cx);
+                        this.refresh_env_status(cx);
+                    } else {
+                        this.refresh_env_status(cx);
                     }
                 }
                 _ => {}
@@ -1230,6 +1255,16 @@ impl AiComposerController {
             ml_checking: false,
             ml_unloading: false,
             cancelling: false,
+            env_status: None,
+            env_checking: false,
+            env_status_token: 0,
+            bootstrapping: false,
+            bootstrap_pct: 0.0,
+            bootstrap_stage: String::new(),
+            bootstrap_token: 0,
+            bootstrap_cancel: None,
+            active_bootstrap_dialog: None,
+            _bootstrap_progress_task: None,
             right_tab: RightTab::Prompts,
             retrain_status: None,
             monitor_snapshot: None,
@@ -1281,6 +1316,7 @@ impl AiComposerController {
 
         ctrl.refresh_comfy_status(cx);
         ctrl.refresh_ml_status(cx);
+        ctrl.refresh_env_status(cx);
         ctrl
     }
 
@@ -1587,7 +1623,679 @@ impl AiComposerController {
     }
 
     pub fn is_gpu_busy(&self) -> bool {
-        self.running || self.sending || self.ml_unloading || self.retraining || self.cancelling
+        self.running
+            || self.sending
+            || self.ml_unloading
+            || self.retraining
+            || self.cancelling
+            || self.bootstrapping
+    }
+
+    pub fn env_status(&self) -> Option<&ComposerEnvironmentStatus> {
+        self.env_status.as_ref()
+    }
+
+    pub fn is_bootstrapping(&self) -> bool {
+        self.bootstrapping
+    }
+
+    fn needs_bootstrap_setup(&self) -> bool {
+        if self.current_service().has_injected_ml_client() {
+            return false;
+        }
+        self.env_status
+            .as_ref()
+            .is_some_and(|st| !st.ready && st.custom_python_error.is_none())
+    }
+
+    fn custom_python_error(&self) -> Option<&str> {
+        if self.current_service().has_injected_ml_client() {
+            return None;
+        }
+        self.env_status
+            .as_ref()
+            .and_then(|st| st.custom_python_error.as_deref())
+    }
+
+    /// Lazily inspect local runtime & base-pack availability off the UI thread
+    /// with ZERO network requests and ZERO Python spawns.
+    pub fn refresh_env_status(&mut self, cx: &mut Context<Self>) {
+        self.env_status_token = self.env_status_token.wrapping_add(1);
+        let token = self.env_status_token;
+        self.env_checking = true;
+        cx.notify();
+
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            tokio::task::spawn_blocking(move || service.environment_status())
+                .await
+                .ok()
+        }) else {
+            self.env_checking = false;
+            return;
+        };
+
+        cx.spawn(async move |weak, async_cx: &mut AsyncApp| {
+            let Ok(Some(status)) = rx.recv().await else {
+                return;
+            };
+            let _ = weak.update(async_cx, |this, cx| {
+                if this.env_status_token != token {
+                    return;
+                }
+                this.env_checking = false;
+                this.env_status = Some(status);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open the `ADR-0001`-compliant **Confirmation Dialog** requesting explicit user consent
+    /// before downloading version-pinned GitHub Release packs or importing offline `.zip` packs.
+    pub fn open_bootstrap_confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bootstrapping {
+            return;
+        }
+        let env = self
+            .env_status
+            .clone()
+            .unwrap_or_else(|| self.current_service().environment_status());
+        self.env_status = Some(env.clone());
+
+        if let Some(err) = env.custom_python_error.clone() {
+            self.error = Some(err.clone());
+            self.emit_toast(err, ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        }
+
+        // Constructed ONCE outside `window.open_alert_dialog`'s per-frame render closure.
+        let dialog_state = cx.new(|_| BootstrapDialogState {
+            tier: env.recommended_tier,
+            target: env.default_install_target,
+        });
+        self.active_bootstrap_dialog = Some(dialog_state.clone());
+
+        let ctrl = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let sel = dialog_state.read(cx).clone();
+            let selected_tier = sel.tier;
+            let selected_target = if env.beside_exe_writable {
+                sel.target
+            } else {
+                InstallTarget::AppData
+            };
+            let total_bytes = env.required_download_bytes(selected_tier);
+            let total_label = format_bytes(total_bytes);
+
+            let state_cuda = dialog_state.clone();
+            let state_cpu = dialog_state.clone();
+            let state_appdata = dialog_state.clone();
+            let state_portable = dialog_state.clone();
+            let state_ok = dialog_state.clone();
+            let ctrl_ok = ctrl.clone();
+            let ctrl_offline = ctrl.clone();
+
+            let dest_preview = match selected_target {
+                InstallTarget::AppData => env.app_data_pack_root.display().to_string(),
+                InstallTarget::BesideExe => env
+                    .beside_exe_pack_root
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| env.app_data_pack_root.display().to_string()),
+            };
+
+            let cuda_label = format!(
+                "CUDA GPU + CPU Fallback ({}){}",
+                format_bytes(env.manifest.runtime_cuda.total_bytes),
+                if env.nvidia_gpu_detected {
+                    " · Recommended"
+                } else {
+                    ""
+                }
+            );
+            let cpu_label = format!(
+                "Lightweight CPU-Only ({}){}",
+                format_bytes(env.manifest.runtime_cpu.total_bytes),
+                if !env.nvidia_gpu_detected {
+                    " · Recommended"
+                } else {
+                    ""
+                }
+            );
+
+            let mut body = div().px_6().pb_2().flex().flex_col().gap_3();
+
+            // Component summary
+            let mut comps = div()
+                .p_2p5()
+                .rounded_md()
+                .bg(rgb(theme::SOLID_BASE))
+                .border_1()
+                .border_color(rgba(theme::BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_1();
+            if env.missing_base_pack {
+                comps = comps.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                .child(env.manifest.base_pack.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(format_bytes(env.manifest.base_pack.total_bytes)),
+                        ),
+                );
+            }
+            if env.missing_runtime {
+                let rt_pack = env.manifest.runtime_pack(selected_tier);
+                comps = comps.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                .child(rt_pack.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(format_bytes(rt_pack.total_bytes)),
+                        ),
+                );
+            }
+            comps = comps.child(
+                div()
+                    .pt_1()
+                    .mt_1()
+                    .border_t_1()
+                    .border_color(rgba(theme::BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .child(
+                        div()
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(format!("Total download (v{})", env.manifest.version)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(theme::ACCENT_BLUE_TEXT))
+                            .child(total_label.clone()),
+                    ),
+            );
+            body = body.child(comps);
+
+            // Runtime tier selector
+            if env.missing_runtime {
+                let cuda_btn = if selected_tier == RuntimeTier::Cuda {
+                    Button::new("ai-bootstrap-tier-cuda-btn")
+                        .small()
+                        .primary()
+                        .h(px(30.))
+                        .w_full()
+                        .label(cuda_label)
+                } else {
+                    Button::new("ai-bootstrap-tier-cuda-btn")
+                        .small()
+                        .secondary()
+                        .h(px(30.))
+                        .w_full()
+                        .label(cuda_label)
+                };
+                let cpu_btn = if selected_tier == RuntimeTier::Cpu {
+                    Button::new("ai-bootstrap-tier-cpu-btn")
+                        .small()
+                        .primary()
+                        .h(px(30.))
+                        .w_full()
+                        .label(cpu_label)
+                } else {
+                    Button::new("ai-bootstrap-tier-cpu-btn")
+                        .small()
+                        .secondary()
+                        .h(px(30.))
+                        .w_full()
+                        .label(cpu_label)
+                };
+
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(if env.nvidia_gpu_detected {
+                                    "Runtime Tier (NVIDIA GPU detected)"
+                                } else {
+                                    "Runtime Tier (No NVIDIA GPU detected)"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .debug_selector(|| "ai-bootstrap-tier-cuda".to_string())
+                                        .child(cuda_btn.on_click(move |_, window, cx| {
+                                            state_cuda.update(cx, |s, cx| {
+                                                s.tier = RuntimeTier::Cuda;
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "ai-bootstrap-tier-cpu".to_string())
+                                        .child(cpu_btn.on_click(move |_, window, cx| {
+                                            state_cpu.update(cx, |s, cx| {
+                                                s.tier = RuntimeTier::Cpu;
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        })),
+                                ),
+                        ),
+                );
+            }
+
+            // Storage target selector
+            let appdata_btn = if selected_target == InstallTarget::AppData {
+                Button::new("ai-bootstrap-target-appdata-btn")
+                    .small()
+                    .primary()
+                    .h(px(30.))
+                    .label("%APPDATA% (Default)")
+            } else {
+                Button::new("ai-bootstrap-target-appdata-btn")
+                    .small()
+                    .secondary()
+                    .h(px(30.))
+                    .label("%APPDATA% (Default)")
+            };
+            let portable_label = if env.beside_exe_writable {
+                "Beside Executable (Portable)"
+            } else {
+                "Beside Executable (Read-only)"
+            };
+            let portable_btn = if selected_target == InstallTarget::BesideExe {
+                Button::new("ai-bootstrap-target-portable-btn")
+                    .small()
+                    .primary()
+                    .h(px(30.))
+                    .disabled(!env.beside_exe_writable)
+                    .label(portable_label)
+            } else {
+                Button::new("ai-bootstrap-target-portable-btn")
+                    .small()
+                    .secondary()
+                    .h(px(30.))
+                    .disabled(!env.beside_exe_writable)
+                    .label(portable_label)
+            };
+
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Install Location"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .debug_selector(|| "ai-bootstrap-target-appdata".to_string())
+                                    .child(appdata_btn.on_click(move |_, window, cx| {
+                                        state_appdata.update(cx, |s, cx| {
+                                            s.target = InstallTarget::AppData;
+                                            cx.notify();
+                                        });
+                                        window.refresh();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "ai-bootstrap-target-portable".to_string())
+                                    .child(portable_btn.on_click(move |_, window, cx| {
+                                        if env.beside_exe_writable {
+                                            state_portable.update(cx, |s, cx| {
+                                                s.target = InstallTarget::BesideExe;
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        }
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(format!("Destination: {dest_preview}")),
+                    ),
+            );
+
+            // Offline pack import secondary action
+            body = body.child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Air-gapped PC? Verify & install local GitHub Release .zip packs:"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-bootstrap-import-offline-btn".to_string())
+                            .child(
+                                Button::new("ai-bootstrap-import-offline")
+                                    .small()
+                                    .secondary()
+                                    .h(px(30.))
+                                    .icon(Icon::new(AssetIconName::FolderOpen))
+                                    .label("Import Offline Pack (.zip)…")
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let _ = ctrl_offline.update(cx, |this, cx| {
+                                            this.pick_and_import_offline_packs(
+                                                selected_target,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            ),
+                    ),
+            );
+
+            let ok_target_allowed = env.beside_exe_writable;
+            alert
+                .confirm()
+                .centered()
+                .width(px(540.))
+                .title("Set Up AI Composer")
+                .description(format!(
+                    "AI Composer requires the version-pinned Danbooru Base Model and Portable Python/PyTorch Runtime packs from GitHub Releases ({total_label}). SHA-256 checksums are verified before activation."
+                ))
+                .ok_text(format!("Download & Install ({total_label})"))
+                .ok_variant(ButtonVariant::Primary)
+                .cancel_text("Cancel")
+                .child(body)
+                .on_ok(move |_, window, cx| {
+                    let chosen = state_ok.read(cx).clone();
+                    let eff_target = if ok_target_allowed {
+                        chosen.target
+                    } else {
+                        InstallTarget::AppData
+                    };
+                    let _ = ctrl_ok.update(cx, |this, cx| {
+                        this.start_release_bootstrap(chosen.tier, eff_target, window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn pick_and_import_offline_packs(
+        &mut self,
+        target: InstallTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let initial_dir = self.dialog_initial_dir(None);
+        let fut = win32_shell::open_files_dialog_with_filter_at(
+            window,
+            "Import AI Composer Offline Pack (.zip)",
+            "AI Composer Pack Archive",
+            &["zip", "001", "002", "003"],
+            initial_dir.as_deref(),
+        );
+        let weak = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, async_cx| {
+            let paths = fut.await;
+            if paths.is_empty() {
+                return;
+            }
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.start_offline_pack_import(paths, target, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Start downloading & installing required GitHub Release packs after explicit user confirmation.
+    pub fn start_release_bootstrap(
+        &mut self,
+        tier: RuntimeTier,
+        target: InstallTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_gpu_busy() {
+            return;
+        }
+        self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
+        let token = self.bootstrap_token;
+        let cancel = CancellationToken::new();
+        self.bootstrap_cancel = Some(cancel.clone());
+        self.bootstrapping = true;
+        self.bootstrap_pct = 1.0;
+        self.bootstrap_stage = format!("Preparing {} download…", tier.short_label());
+        self.error = None;
+        cx.notify();
+
+        let (prog_tx, prog_rx) = self.tokio_rt.bridge_stream::<ProgressUpdate>(64);
+        let pump = spawn_gpui_event_pump(prog_rx, &cx.entity(), cx, move |upd, this, cx| {
+            if this.bootstrap_token == token && this.bootstrapping {
+                this.bootstrap_pct = upd.pct.clamp(0.0, 100.0);
+                if !upd.stage.trim().is_empty() {
+                    this.bootstrap_stage = upd.stage;
+                }
+                cx.notify();
+            }
+        });
+        self._bootstrap_progress_task = Some(pump);
+
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            let sink = ChannelProgressSink::new(prog_tx);
+            service
+                .bootstrap_from_release(tier, target, Some(&sink), cancel)
+                .await
+        }) else {
+            self.bootstrapping = false;
+            self.bootstrap_cancel = None;
+            self.error = Some("Tokio runtime unavailable".to_string());
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        self.attach_bootstrap_completion(token, rx, "AI Composer setup complete", window, cx);
+    }
+
+    /// Verify SHA-256 integrity and install locally supplied offline `.zip` pack archives.
+    pub fn start_offline_pack_import(
+        &mut self,
+        zip_paths: Vec<PathBuf>,
+        target: InstallTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_gpu_busy() || zip_paths.is_empty() {
+            return;
+        }
+        self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
+        let token = self.bootstrap_token;
+        let cancel = CancellationToken::new();
+        self.bootstrap_cancel = Some(cancel.clone());
+        self.bootstrapping = true;
+        self.bootstrap_pct = 5.0;
+        self.bootstrap_stage = "Verifying offline pack SHA-256 digests…".to_string();
+        self.error = None;
+        cx.notify();
+
+        let (prog_tx, prog_rx) = self.tokio_rt.bridge_stream::<ProgressUpdate>(64);
+        let pump = spawn_gpui_event_pump(prog_rx, &cx.entity(), cx, move |upd, this, cx| {
+            if this.bootstrap_token == token && this.bootstrapping {
+                this.bootstrap_pct = upd.pct.clamp(0.0, 100.0);
+                if !upd.stage.trim().is_empty() {
+                    this.bootstrap_stage = upd.stage;
+                }
+                cx.notify();
+            }
+        });
+        self._bootstrap_progress_task = Some(pump);
+
+        let service = self.current_service();
+        let Ok(rx) = self.tokio_rt.spawn_tokio_result(async move {
+            let sink = ChannelProgressSink::new(prog_tx);
+            service
+                .import_offline_packs(zip_paths, target, Some(&sink), cancel)
+                .await
+        }) else {
+            self.bootstrapping = false;
+            self.bootstrap_cancel = None;
+            self.error = Some("Tokio runtime unavailable".to_string());
+            self.emit_toast("Tokio runtime unavailable", ToastLevel::Error, window, cx);
+            cx.notify();
+            return;
+        };
+
+        self.attach_bootstrap_completion(
+            token,
+            rx,
+            "Imported offline AI Composer pack",
+            window,
+            cx,
+        );
+    }
+
+    fn attach_bootstrap_completion(
+        &self,
+        token: u64,
+        rx: async_channel::Receiver<Result<BootstrapInstallResult, prompt_engine::EngineError>>,
+        success_msg: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sink = Rc::clone(&self.sink);
+        cx.spawn_in(window, async move |weak, async_cx| {
+            let recv_res = rx.recv().await;
+            let _ = async_cx.update(|window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.bootstrap_token != token {
+                        return;
+                    }
+                    this.bootstrapping = false;
+                    this.bootstrap_cancel = None;
+                    this.bootstrap_pct = 0.0;
+                    this.bootstrap_stage.clear();
+                    this._bootstrap_progress_task = None;
+
+                    match recv_res {
+                        Ok(Ok(_res)) => {
+                            this.error = None;
+                            this.refresh_env_status(cx);
+                            this.refresh_ml_status(cx);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: success_msg.to_string(),
+                                    level: ToastLevel::Success,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            let first_line = msg.lines().next().unwrap_or(&msg).to_string();
+                            this.error = Some(msg);
+                            this.refresh_env_status(cx);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: first_line,
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(_) => {
+                            this.error = Some("Setup task aborted unexpectedly".to_string());
+                            this.refresh_env_status(cx);
+                            sink(
+                                ShellViewAction::ShowToast {
+                                    message: "Setup task aborted".to_string(),
+                                    level: ToastLevel::Error,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Cancel an active on-demand download or offline pack import immediately and delete all `.part` files.
+    pub fn cancel_bootstrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.bootstrapping {
+            return;
+        }
+        if let Some(tok) = self.bootstrap_cancel.take() {
+            tok.cancel();
+        }
+        self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
+        self.bootstrapping = false;
+        self.bootstrap_pct = 0.0;
+        self.bootstrap_stage.clear();
+        self._bootstrap_progress_task = None;
+        self.refresh_env_status(cx);
+        self.emit_toast("Setup cancelled", ToastLevel::Info, window, cx);
+        cx.notify();
     }
 
     fn current_service(&self) -> Arc<AiComposerService> {
@@ -1806,23 +2514,31 @@ impl AiComposerController {
         if let Some(tok) = self.retrain_cancel.take() {
             tok.cancel();
         }
+        if let Some(tok) = self.bootstrap_cancel.take() {
+            tok.cancel();
+        }
 
         self.run_token = self.run_token.wrapping_add(1);
         self.send_token = self.send_token.wrapping_add(1);
         self.retrain_token = self.retrain_token.wrapping_add(1);
+        self.bootstrap_token = self.bootstrap_token.wrapping_add(1);
 
         self.running = false;
         self.sending = false;
         self.retraining = false;
+        self.bootstrapping = false;
         self.produce_pct = 0.0;
         self.produce_stage.clear();
         self.comfy_pct = 0.0;
         self.comfy_stage.clear();
         self.retrain_pct = 0.0;
         self.retrain_stage.clear();
+        self.bootstrap_pct = 0.0;
+        self.bootstrap_stage.clear();
         self._produce_progress_task = None;
         self._comfy_progress_task = None;
         self._retrain_progress_task = None;
+        self._bootstrap_progress_task = None;
 
         if let Some(svc) = self.shared_service.current() {
             self.cancelling = true;
@@ -1853,6 +2569,21 @@ impl AiComposerController {
     fn run_produce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_gpu_busy() {
             return;
+        }
+        if !self.current_service().has_injected_ml_client() {
+            if self.env_status.is_none() {
+                self.env_status = Some(self.current_service().environment_status());
+            }
+            if let Some(err) = self.custom_python_error().map(str::to_string) {
+                self.error = Some(err.clone());
+                self.emit_toast(err, ToastLevel::Error, window, cx);
+                cx.notify();
+                return;
+            }
+            if self.needs_bootstrap_setup() {
+                self.open_bootstrap_confirm_dialog(window, cx);
+                return;
+            }
         }
         self.sync_workshop_filter(cx);
         self.run_token = self.run_token.wrapping_add(1);
@@ -2441,6 +3172,21 @@ impl AiComposerController {
         if self.is_gpu_busy() || self.rolling_back {
             return;
         }
+        if !self.current_service().has_injected_ml_client() {
+            if self.env_status.is_none() {
+                self.env_status = Some(self.current_service().environment_status());
+            }
+            if let Some(err) = self.custom_python_error().map(str::to_string) {
+                self.status_error = Some(err.clone());
+                self.emit_toast(err, ToastLevel::Error, window, cx);
+                cx.notify();
+                return;
+            }
+            if self.needs_bootstrap_setup() {
+                self.open_bootstrap_confirm_dialog(window, cx);
+                return;
+            }
+        }
         self.retrain_token = self.retrain_token.wrapping_add(1);
         let token = self.retrain_token;
         let cancel = CancellationToken::new();
@@ -2748,20 +3494,26 @@ impl AiComposerController {
             )
         };
 
-        let active_pct = if self.sending {
+        let active_pct = if self.bootstrapping {
+            self.bootstrap_pct
+        } else if self.sending {
             self.comfy_pct
         } else {
             self.produce_pct
         };
-        let active_stage = if self.sending {
+        let active_stage = if self.bootstrapping {
+            self.bootstrap_stage.clone()
+        } else if self.sending {
             self.comfy_stage.clone()
         } else {
             self.produce_stage.clone()
         };
         let busy = self.is_gpu_busy();
-        let left_job_active = self.running || self.sending;
+        let left_job_active = self.running || self.sending || self.bootstrapping;
         let run_label = if self.cancelling {
             "Cancelling…".to_string()
+        } else if self.bootstrapping {
+            format!("Setting up… {}%", self.bootstrap_pct.round() as i32)
         } else if self.running {
             match &self.active_device {
                 Some(dev) => format!(
@@ -3861,6 +4613,89 @@ impl AiComposerController {
             )
             // Setup & Resident ML Controls
             .child(Self::render_group_label("SETUP & RESIDENT ML"))
+            .child({
+                let active_dev = self
+                    .active_device
+                    .as_deref()
+                    .or(self.ml_status.device.as_deref());
+                let (prov_text, prov_bg, prov_fg) = match &self.env_status {
+                    Some(st) if st.custom_python_error.is_some() => (
+                        st.provenance_badge_text(active_dev),
+                        theme::TINT_DANGER,
+                        theme::ACCENT_RED_TEXT,
+                    ),
+                    Some(st) if matches!(
+                        st.runtime_provenance,
+                        Some(RuntimeProvenance::PortableBesideExe | RuntimeProvenance::PortableAppData)
+                    ) => (
+                        st.provenance_badge_text(active_dev),
+                        theme::TINT_SUCCESS,
+                        theme::ACCENT_EMERALD_TEXT,
+                    ),
+                    Some(st) if st.runtime_provenance.is_some() => (
+                        st.provenance_badge_text(active_dev),
+                        theme::TINT_INFO,
+                        theme::ACCENT_BLUE_TEXT,
+                    ),
+                    Some(st) => (
+                        st.provenance_badge_text(active_dev),
+                        theme::TINT_WARN,
+                        theme::ACCENT_AMBER_TEXT,
+                    ),
+                    None => (
+                        "Checking runtime…".to_string(),
+                        theme::SOLID_BASE,
+                        theme::TEXT_SECONDARY,
+                    ),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-composer-runtime-provenance-badge".to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(prov_bg))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(rgb(prov_fg))
+                            .truncate()
+                            .child(prov_text),
+                    )
+                    .when(self.needs_bootstrap_setup(), |d| {
+                        d.child(
+                            Button::new("ai-composer-setup-inline")
+                                .xsmall()
+                                .primary()
+                                .disabled(busy)
+                                .label("Set Up")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_bootstrap_confirm_dialog(window, cx);
+                                })),
+                        )
+                    })
+            })
+            .when_some(self.custom_python_error().map(str::to_string), |this, err| {
+                this.child(
+                    div()
+                        .debug_selector(|| "ai-composer-custom-python-error".to_string())
+                        .p_1p5()
+                        .rounded_sm()
+                        .bg(rgb(theme::TINT_DANGER))
+                        .border_1()
+                        .border_color(rgba(theme::BORDER_DEFAULT))
+                        .text_xs()
+                        .text_color(rgb(theme::ACCENT_RED_TEXT))
+                        .child(err),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -4034,7 +4869,209 @@ impl AiComposerController {
     }
 
     fn render_prompts_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.bootstrapping {
+            let pct = self.bootstrap_pct.clamp(0.0, 100.0);
+            let stage = if self.bootstrap_stage.is_empty() {
+                "Setting up AI Composer…".to_string()
+            } else {
+                self.bootstrap_stage.clone()
+            };
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p_6()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(460.))
+                        .p_4()
+                        .rounded_lg()
+                        .bg(rgb(theme::SOLID_CARD))
+                        .border_1()
+                        .border_color(rgba(theme::BORDER_DEFAULT))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                        .child("Setting Up AI Composer"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::ACCENT_BLUE_TEXT))
+                                        .child(format!("{}%", pct.round() as i32)),
+                                ),
+                        )
+                        .child(Progress::new("ai-composer-bootstrap-progress").value(pct as f32))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(stage),
+                        )
+                        .child(
+                            div().flex().justify_end().child(
+                                div()
+                                    .debug_selector(|| {
+                                        "ai-composer-bootstrap-cancel-btn".to_string()
+                                    })
+                                    .child(
+                                        Button::new("ai-composer-bootstrap-cancel")
+                                            .small()
+                                            .danger()
+                                            .h(px(30.))
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.cancel_bootstrap(window, cx);
+                                            })),
+                                    ),
+                            ),
+                        ),
+                )
+                .into_any_element();
+        }
+
         if self.lines.is_empty() {
+            if let Some(err) = self.custom_python_error().map(str::to_string) {
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_6()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(460.))
+                            .p_4()
+                            .rounded_lg()
+                            .bg(rgb(theme::TINT_DANGER))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_DEFAULT))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::ACCENT_RED_TEXT))
+                                    .child("Invalid Custom Python Interpreter"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(err),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("Fix the Python path under Setup & Resident ML, or clear it to use the portable runtime."),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
+            if self.needs_bootstrap_setup() {
+                let env = self.env_status.as_ref().unwrap();
+                let rec_tier = env.recommended_tier;
+                let rec_bytes = format_bytes(env.required_download_bytes(rec_tier));
+                let missing_summary = match (env.missing_base_pack, env.missing_runtime) {
+                    (true, true) => format!(
+                        "Install the Taste-Free Danbooru Base Model and {} ({rec_bytes}) to generate and personalize prompts locally.",
+                        rec_tier.label()
+                    ),
+                    (true, false) => format!(
+                        "Install the Taste-Free Danbooru Base Model & Worker Scripts pack ({rec_bytes}) to start generating prompts."
+                    ),
+                    (false, true) => format!(
+                        "Install the {} ({rec_bytes}) to start the local AI Composer worker.",
+                        rec_tier.label()
+                    ),
+                    (false, false) => "AI Composer setup required.".to_string(),
+                };
+
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_6()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .debug_selector(|| "ai-composer-setup-empty-card".to_string())
+                            .w(px(460.))
+                            .p_4()
+                            .rounded_lg()
+                            .bg(rgb(theme::SOLID_CARD))
+                            .border_1()
+                            .border_color(rgba(theme::BORDER_DEFAULT))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child("Set Up AI Composer"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child(missing_summary),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("Nothing is downloaded until you confirm. Library browsing, Triage, Workshop, Tag Taxonomy, Recombiner, and ComfyUI work without downloading."),
+                            )
+                            .child(
+                                div()
+                                    .pt_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .debug_selector(|| {
+                                                "ai-composer-setup-cta-btn".to_string()
+                                            })
+                                            .child(
+                                                Button::new("ai-composer-setup-cta")
+                                                    .small()
+                                                    .primary()
+                                                    .h(px(32.))
+                                                    .icon(Icon::new(AssetIconName::Download))
+                                                    .label("Set Up AI Composer")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.open_bootstrap_confirm_dialog(
+                                                            window, cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
             return div()
                 .flex_1()
                 .min_h_0()
@@ -5189,14 +6226,14 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         vcx.run_until_parked();
         while std::time::Instant::now() < deadline
-            && ctrl.read_with(&vcx, |this, _| this.ml_checking)
+            && ctrl.read_with(&vcx, |this, _| this.ml_checking || this.env_checking)
         {
             std::thread::sleep(Duration::from_millis(10));
             vcx.run_until_parked();
         }
         assert!(
-            !ctrl.read_with(&vcx, |this, _| this.ml_checking),
-            "initial refresh_ml_status did not settle within 10s"
+            !ctrl.read_with(&vcx, |this, _| this.ml_checking || this.env_checking),
+            "initial refresh_ml_status/refresh_env_status did not settle within 10s"
         );
         (vcx, ctrl)
     }
@@ -5933,6 +6970,410 @@ for line in sys.stdin:
         assert!(
             badge_bounds.is_some(),
             "Self-Improve tab must render `ai-composer-active-model-badge`"
+        );
+    }
+
+    fn build_visual_test_base_pack_zip() -> Vec<u8> {
+        let worker_py: &[u8] = br#"import json, os, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req["id"]
+    m = req["method"]
+    if m == "ping":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "pid": os.getpid()}}), flush=True)
+    elif m == "shutdown":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}}), flush=True)
+        break
+"#;
+        let entries: &[(&str, &[u8])] = &[
+            ("tools/v3/__init__.py", b""),
+            ("tools/v3/ml_worker.py", worker_py),
+            ("base_suite/best.pt", b"VISUAL_TEST_BASE"),
+            (
+                "base_suite/corpus.json",
+                br#"{"vocab":["1girl"],"rows":[]}"#,
+            ),
+            ("base_suite/active_meta.json", br#"{"mode":"base"}"#),
+        ];
+
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let local_off = out.len() as u32;
+            let raw_crc = prompt_engine::bootstrap::crc32(data);
+            let nb = name.as_bytes();
+
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // Store method 0
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&raw_crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(nb);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // Store method 0
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&raw_crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&local_off.to_le_bytes());
+            central.extend_from_slice(nb);
+        }
+        let cd_off = out.len() as u32;
+        let cd_len = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_len.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn click_debug_selector(vcx: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("expected visible debug_selector `{selector}`"));
+        let center = bounds.center();
+        vcx.simulate_click(center, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_bootstrap_empty_state_consent_gating_and_tier_target_selection_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtOrd};
+
+        // Start a loopback HTTP hit-counter server (std::net -> from_std guardrail compliant!)
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = std_listener.local_addr().unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let rt_srv = AppTokioRuntime::new().unwrap();
+        let _ = rt_srv.spawn_on_tokio(async move {
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            while let Ok((_sock, _)) = listener.accept().await {
+                hits_bg.fetch_add(1, AtOrd::SeqCst);
+            }
+        });
+
+        // Case 1: NVIDIA GPU detected + writable portable exe dir
+        let dir = tempdir().unwrap();
+        let writable_exe = dir.path().join("portable_exe");
+        std::fs::create_dir_all(&writable_exe).unwrap();
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            exe_dir_override: Some(writable_exe),
+            release_base_url: Some(format!("http://{addr}")),
+            disable_dev_fallback: true,
+            nvidia_gpu_override: Some(true),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        // Verify uninstalled empty state & CTA >= 28px height per ADR-0001
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let cta_bounds = vcx
+            .debug_bounds("ai-composer-setup-cta-btn")
+            .expect("uninstalled AI Composer must render Set Up CTA");
+        assert!(
+            cta_bounds.size.height >= px(28.),
+            "ADR-0001 requires empty-state CTA height >= 28px, got {:?}",
+            cta_bounds.size.height
+        );
+        assert!(
+            vcx.debug_bounds("ai-composer-runtime-provenance-badge")
+                .is_some(),
+            "runtime provenance badge must render in Setup & Resident ML"
+        );
+        assert_eq!(
+            hits.load(AtOrd::SeqCst),
+            0,
+            "entering AI Composer must make 0 HTTP calls"
+        );
+
+        // Triggering Produce opens the Confirmation Dialog with 0 HTTP calls
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.run_produce(window, cx);
+                assert!(!this.running);
+            });
+            assert!(window.has_active_dialog(cx));
+        });
+        vcx.run_until_parked();
+        assert_eq!(hits.load(AtOrd::SeqCst), 0);
+
+        // Verify NVIDIA GPU auto-recommended CUDA and user can toggle to CPU & Portable target
+        let dlg_state = ctrl.read_with(&vcx, |this, _| {
+            this.active_bootstrap_dialog.clone().unwrap()
+        });
+        dlg_state.read_with(&vcx, |s, _| {
+            assert_eq!(s.tier, RuntimeTier::Cuda);
+            assert_eq!(s.target, InstallTarget::AppData);
+        });
+        click_debug_selector(&mut vcx, "ai-bootstrap-tier-cpu");
+        click_debug_selector(&mut vcx, "ai-bootstrap-target-portable");
+        dlg_state.read_with(&vcx, |s, _| {
+            assert_eq!(s.tier, RuntimeTier::Cpu);
+            assert_eq!(s.target, InstallTarget::BesideExe);
+        });
+        assert!(
+            vcx.debug_bounds("ai-bootstrap-import-offline-btn")
+                .is_some(),
+            "dialog must show Import Offline Pack (.zip) button"
+        );
+
+        // Dismiss/Cancel leaves 0 HTTP hits and 0 partial files
+        vcx.update(|window, cx| {
+            window.close_dialog(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        vcx.run_until_parked();
+        assert_eq!(hits.load(AtOrd::SeqCst), 0);
+        assert!(!dir.path().join("ai-composer").exists());
+
+        // Case 2: Non-NVIDIA PC + read-only exe dir -> auto-recommends CPU & locks to %APPDATA%
+        let dir2 = tempdir().unwrap();
+        let ro_blocker = dir2.path().join("file_blocker");
+        std::fs::write(&ro_blocker, b"ro").unwrap();
+        let ro_cfg = ComposerConfig {
+            app_data_dir: dir2.path().to_path_buf(),
+            exe_dir_override: Some(ro_blocker.join("program_files_ro")),
+            release_base_url: Some(format!("http://{addr}")),
+            disable_dev_fallback: true,
+            nvidia_gpu_override: Some(false),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared2 = Arc::new(SharedAiComposerService::from_base_config(ro_cfg));
+        let toasts2 = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx2, ctrl2) =
+            init_ai_composer_test_app(dir2.path(), shared2, Rc::clone(&toasts2), cx);
+
+        vcx2.update(|window, cx| {
+            ctrl2.update(cx, |this, cx| {
+                this.run_retrain(window, cx);
+                assert!(!this.retraining);
+            });
+            assert!(window.has_active_dialog(cx));
+        });
+        vcx2.run_until_parked();
+        let dlg_state2 = ctrl2.read_with(&vcx2, |this, _| {
+            this.active_bootstrap_dialog.clone().unwrap()
+        });
+        dlg_state2.read_with(&vcx2, |s, _| {
+            assert_eq!(s.tier, RuntimeTier::Cpu);
+            assert_eq!(s.target, InstallTarget::AppData);
+        });
+        // Clicking disabled portable target must stay locked to AppData
+        click_debug_selector(&mut vcx2, "ai-bootstrap-target-portable");
+        dlg_state2.read_with(&vcx2, |s, _| {
+            assert_eq!(s.target, InstallTarget::AppData);
+        });
+        vcx2.update(|window, cx| {
+            window.close_dialog(cx);
+        });
+        vcx2.run_until_parked();
+        assert_eq!(hits.load(AtOrd::SeqCst), 0);
+    }
+
+    #[gpui_kit::test]
+    fn ai_composer_bootstrap_live_progress_cancel_and_offline_zip_import_in_visual_test_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempdir().unwrap();
+        let exe_dir = dir.path().join("exe");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+
+        let pack_zip = build_visual_test_base_pack_zip();
+        let zip_path = dir.path().join("offline_base_pack.zip");
+        std::fs::write(&zip_path, &pack_zip).unwrap();
+
+        let manifest = prompt_engine::bootstrap::ReleasePackManifest {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            base_pack: prompt_engine::bootstrap::PackDescriptor {
+                id: "ai-composer-base-pack".to_string(),
+                label: "Base Pack".to_string(),
+                total_bytes: pack_zip.len() as u64,
+                sha256: prompt_engine::bootstrap::sha256_bytes(&pack_zip),
+                shards: vec![prompt_engine::bootstrap::PackShard {
+                    file_name: "slow_pack.zip".to_string(),
+                    size_bytes: pack_zip.len() as u64,
+                    sha256: prompt_engine::bootstrap::sha256_bytes(&pack_zip),
+                }],
+            },
+            runtime_cpu: prompt_engine::bootstrap::ReleasePackManifest::embedded_default()
+                .runtime_cpu,
+            runtime_cuda: prompt_engine::bootstrap::ReleasePackManifest::embedded_default()
+                .runtime_cuda,
+        };
+        let manifest_path = dir.path().join("manifest.json");
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        // Slow loopback server for mid-download cancel test (std::net -> from_std!)
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = std_listener.local_addr().unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let rt_srv = AppTokioRuntime::new().unwrap();
+        let _ = rt_srv.spawn_on_tokio(async move {
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req).await;
+                let hdr = "HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\n\r\n";
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&vec![0x11u8; 2048]).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+
+        let py_exe = test_python_exe();
+        let base_cfg = ComposerConfig {
+            app_data_dir: dir.path().to_path_buf(),
+            exe_dir_override: Some(exe_dir),
+            python_override: Some(py_exe.clone()),
+            release_base_url: Some(format!("http://{addr}")),
+            bootstrap_manifest_path: Some(manifest_path),
+            disable_dev_fallback: true,
+            nvidia_gpu_override: Some(false),
+            query_gpu_in_monitor: false,
+            ..Default::default()
+        };
+        let shared = Arc::new(SharedAiComposerService::from_base_config(base_cfg));
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut vcx, ctrl) = init_ai_composer_test_app(dir.path(), shared, Rc::clone(&toasts), cx);
+
+        // Sync python_input value to match base_cfg.python_override so `current_service()` keeps it
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.cfg.python = py_exe.clone();
+                this.refresh_env_status(cx);
+                let _ = window;
+            });
+        });
+        let settle_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < settle_deadline
+            && ctrl.read_with(&vcx, |this, _| this.env_checking)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+
+        // 1. Start release download -> verify live progress card + cancel button -> click Cancel
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.start_release_bootstrap(RuntimeTier::Cpu, InstallTarget::AppData, window, cx);
+                assert!(this.is_bootstrapping());
+                assert!(this.is_gpu_busy());
+            });
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        vcx.run_until_parked();
+        click_debug_selector(&mut vcx, "ai-composer-bootstrap-cancel-btn");
+
+        let cancel_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < cancel_deadline
+            && ctrl.read_with(&vcx, |this, _| this.is_bootstrapping() || this.env_checking)
+        {
+            std::thread::sleep(Duration::from_millis(15));
+            vcx.run_until_parked();
+        }
+        assert!(!ctrl.read_with(&vcx, |this, _| this.is_bootstrapping()));
+        assert!(
+            toasts.borrow().iter().any(|(m, _)| m == "Setup cancelled"),
+            "expected Setup cancelled toast: {:?}",
+            toasts.borrow()
+        );
+        // Zero partial files after cancel
+        let pack_root = dir.path().join("ai-composer");
+        if pack_root.exists() {
+            for entry in std::fs::read_dir(&pack_root).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.ends_with(".part") && !name.starts_with(".staging_"),
+                    "unexpected leftover partial entry: {name}"
+                );
+            }
+        }
+
+        // 2. Import offline `.zip` pack -> verifies SHA-256, health-checks worker, marks ready=true
+        vcx.update(|window, cx| {
+            ctrl.update(cx, |this, cx| {
+                this.start_offline_pack_import(
+                    vec![zip_path.clone()],
+                    InstallTarget::AppData,
+                    window,
+                    cx,
+                );
+                assert!(this.is_bootstrapping());
+            });
+        });
+        let import_deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < import_deadline
+            && ctrl.read_with(&vcx, |this, _| {
+                this.is_bootstrapping()
+                    || this.env_checking
+                    || !this.env_status().is_some_and(|st| st.ready)
+            })
+        {
+            std::thread::sleep(Duration::from_millis(20));
+            vcx.run_until_parked();
+        }
+        ctrl.read_with(&vcx, |this, _| {
+            assert!(!this.is_bootstrapping());
+            assert!(
+                this.env_status().is_some_and(|st| st.ready),
+                "env_status should be ready after offline zip import: {:?}",
+                this.env_status()
+            );
+        });
+        assert!(
+            toasts
+                .borrow()
+                .iter()
+                .any(|(m, _)| m == "Imported offline AI Composer pack"),
+            "expected offline import success toast: {:?}",
+            toasts.borrow()
         );
     }
 }
