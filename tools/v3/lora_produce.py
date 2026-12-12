@@ -352,7 +352,9 @@ class MultiLoRAArmProducer:
             if (str(target_dev).startswith("cuda") and torch.cuda.is_bf16_supported())
             else torch.float32
         )
-        st = torch.load(os.path.join(suite_dir, "best.pt"), map_location=target_dev, weights_only=False)
+        # Load checkpoint on CPU first to halve peak VRAM on GPU and keep device transfer
+        # errors consolidated at `MultiLoRAGPT.to(device=target_dev)` (including CPU-only torch).
+        st = torch.load(os.path.join(suite_dir, "best.pt"), map_location="cpu", weights_only=False)
         model_cfg = st.get("model_cfg") if isinstance(st, dict) else None
         net_kwargs = {}
         if isinstance(model_cfg, dict):

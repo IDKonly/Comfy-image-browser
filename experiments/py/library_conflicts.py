@@ -26,8 +26,12 @@ import re
 import sqlite3
 
 import numpy as np
-import scipy.sparse as sp
-from scipy.special import erfc, expit, logit
+try:
+    import scipy.sparse as sp
+    from scipy.special import erfc, expit, logit
+except ModuleNotFoundError:  # Optional: only conflict-matrix CLI analysis needs scipy; `someone_else()` is pure Python.
+    sp = None
+    erfc = expit = logit = None
 
 SEEN = 0.35          # "in the picture", unless the table names its tagger's own threshold
 SOLO = 0.5           # below this the picture is not one girl alone
