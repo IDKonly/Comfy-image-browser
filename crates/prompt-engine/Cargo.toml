@@ -1,6 +1,6 @@
 [package]
 name = "prompt-engine"
-version = "3.0.0"
+version = "1.0.0"
 edition = "2021"
 description = "Prompt wildcard, recombine, taxonomy, ComfyUI HTTP, and ML worker bridge for ComfyView"
 
