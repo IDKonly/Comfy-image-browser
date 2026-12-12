@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,12 +40,12 @@ REQUIRED_VCPP_DLLS: tuple[str, ...] = (
     "concrt140.dll",
 )
 
-# Unused heavyweight CUDA vision/signal/sparse/solver DLLs never invoked by 1D Transformer ops.
+# Unused heavyweight CUDA vision/signal/solver DLLs never statically imported by `torch_cuda.dll`
+# and never invoked by 1D Transformer ops. Note: `cufft64_*.dll`, `cusparse64_*.dll`, and
+# `cusolver64_*.dll` are statically imported by `torch_cuda.dll` in PyTorch CUDA wheels and MUST
+# be preserved (enforced automatically by PE import-table closure in `prune_unused_cuda_dlls`).
 PRUNE_CUDA_DLL_PATTERNS: tuple[str, ...] = (
-    "cufft64_*.dll",
     "cufftw64_*.dll",
-    "cusparse64_*.dll",
-    "cusolver64_*.dll",
     "cusolverMg64_*.dll",
     "cudnn_cnn*.dll",
     "cudnn_adv*.dll",
@@ -150,14 +151,118 @@ def _v3_pythonpath(repo_root: Path) -> str:
     return os.pathsep.join(str(p) for p in roots)
 
 
+def _pe_static_imports(path: Path) -> list[str]:
+    """Read static DLL import names from a Windows PE32/PE32+ binary using bounded seeks.
+
+    Returns `[]` for non-PE files or binaries without an import directory.
+    """
+    try:
+        with path.open("rb") as fh:
+            dos = fh.read(64)
+            if len(dos) < 64 or dos[:2] != b"MZ":
+                return []
+            pe_off = struct.unpack_from("<I", dos, 0x3C)[0]
+            fh.seek(pe_off)
+            coff = fh.read(24)
+            if len(coff) < 24 or coff[:4] != b"PE\x00\x00":
+                return []
+            num_sec = struct.unpack_from("<H", coff, 6)[0]
+            opt_sz = struct.unpack_from("<H", coff, 20)[0]
+            if opt_sz < 120 or num_sec == 0:
+                return []
+            opt = fh.read(opt_sz)
+            if len(opt) < 120:
+                return []
+            magic = struct.unpack_from("<H", opt, 0)[0]
+            # DataDirectory[1] (Import Table) starts at +120 (PE32+, magic 0x20B) or +104 (PE32, 0x10B)
+            if magic == 0x20B:
+                imp_off = 120
+            elif magic == 0x10B:
+                imp_off = 104
+            else:
+                return []
+            if len(opt) < imp_off + 8:
+                return []
+            imp_rva, _imp_sz = struct.unpack_from("<II", opt, imp_off)
+            if imp_rva == 0:
+                return []
+
+            sec_raw = fh.read(num_sec * 40)
+            if len(sec_raw) < num_sec * 40:
+                return []
+            sections: list[tuple[int, int, int]] = []
+            for i in range(num_sec):
+                vsz, vrva, rsz, rptr = struct.unpack_from("<IIII", sec_raw, i * 40 + 8)
+                span = max(vsz, rsz)
+                if span > 0:
+                    sections.append((vrva, span, rptr))
+
+            def _rva_to_file_offset(rva: int) -> int | None:
+                for vrva, span, rptr in sections:
+                    if vrva <= rva < vrva + span:
+                        return rptr + (rva - vrva)
+                return None
+
+            dir_off = _rva_to_file_offset(imp_rva)
+            if dir_off is None:
+                return []
+
+            imports: list[str] = []
+            idx = 0
+            while idx < 4096:
+                fh.seek(dir_off + idx * 20)
+                desc = fh.read(20)
+                if len(desc) < 20:
+                    break
+                orig_thunk, _ts, _fwd, name_rva, first_thunk = struct.unpack("<IIIII", desc)
+                if orig_thunk == 0 and name_rva == 0 and first_thunk == 0:
+                    break
+                if name_rva != 0:
+                    noff = _rva_to_file_offset(name_rva)
+                    if noff is not None:
+                        fh.seek(noff)
+                        raw = fh.read(260)
+                        nul = raw.find(b"\x00")
+                        name = raw[: nul if nul >= 0 else len(raw)].decode("ascii", errors="replace").strip()
+                        if name:
+                            imports.append(name)
+                idx += 1
+            return imports
+    except OSError:
+        return []
+
+
 def prune_unused_cuda_dlls(runtime_dir: Path) -> list[str]:
-    """Remove unused heavyweight CUDA vision/signal/sparse/solver DLLs under `runtime_dir`."""
+    """Remove unused heavyweight CUDA DLLs under `runtime_dir` while preserving PE static imports."""
     removed: list[str] = []
     if not runtime_dir.is_dir():
         return removed
-    for path in sorted(runtime_dir.rglob("*.dll")):
+
+    all_dlls = sorted(runtime_dir.rglob("*.dll"))
+    candidates: dict[str, list[Path]] = {}
+    kept_paths: list[Path] = []
+    for path in all_dlls:
         low = path.name.lower()
         if any(fnmatch.fnmatch(low, pat.lower()) for pat in PRUNE_CUDA_DLL_PATTERNS):
+            candidates.setdefault(low, []).append(path)
+        else:
+            kept_paths.append(path)
+
+    # Protect any candidate DLL that is transitively statically imported by a kept DLL.
+    protected: set[str] = set()
+    scan_queue: list[Path] = list(kept_paths)
+    while scan_queue:
+        cur = scan_queue.pop()
+        for imp in _pe_static_imports(cur):
+            il = imp.lower()
+            if il in candidates and il not in protected:
+                protected.add(il)
+                scan_queue.extend(candidates[il])
+
+    for low in sorted(candidates):
+        if low in protected:
+            continue
+        for path in candidates[low]:
             rel = path.relative_to(runtime_dir).as_posix()
             path.unlink()
             removed.append(rel)

@@ -186,10 +186,7 @@ class TestBuildAiComposerPacks(unittest.TestCase):
             torch_lib.mkdir(parents=True)
 
             to_prune = [
-                "cufft64_11.dll",
                 "cufftw64_11.dll",
-                "cusparse64_12.dll",
-                "cusolver64_11.dll",
                 "cusolverMg64_11.dll",
                 "cudnn_cnn64_9.dll",
                 "cudnn_adv64_9.dll",
@@ -205,6 +202,9 @@ class TestBuildAiComposerPacks(unittest.TestCase):
                 "cublasLt64_12.dll",
                 "cudart64_12.dll",
                 "curand64_10.dll",
+                "cufft64_11.dll",
+                "cusparse64_12.dll",
+                "cusolver64_11.dll",
             ]
             for fn in to_prune + to_keep:
                 (torch_lib / fn).write_bytes(b"DLL")
@@ -404,7 +404,8 @@ class TestBuildAiComposerPacks(unittest.TestCase):
             torch_lib.mkdir(parents=True)
             (src_rt / "python.exe").write_bytes(b"MZ_PY")
             (torch_lib / "cublas64_12.dll").write_bytes(b"KEEP")
-            (torch_lib / "cufft64_11.dll").write_bytes(b"PRUNE")
+            (torch_lib / "cufft64_11.dll").write_bytes(b"KEEP_STATIC_IMPORT")
+            (torch_lib / "cufftw64_11.dll").write_bytes(b"PRUNE")
             (torch_lib / "cudnn_cnn64_9.dll").write_bytes(b"PRUNE")
             vcpp_dir = root / "vcpp"
             vcpp_dir.mkdir(parents=True)
@@ -430,7 +431,8 @@ class TestBuildAiComposerPacks(unittest.TestCase):
             for dll in bap.REQUIRED_VCPP_DLLS:
                 self.assertIn(f"runtime/{dll}", names)
             self.assertIn("runtime/Lib/site-packages/torch/lib/cublas64_12.dll", names)
-            self.assertNotIn("runtime/Lib/site-packages/torch/lib/cufft64_11.dll", names)
+            self.assertIn("runtime/Lib/site-packages/torch/lib/cufft64_11.dll", names)
+            self.assertNotIn("runtime/Lib/site-packages/torch/lib/cufftw64_11.dll", names)
             self.assertNotIn("runtime/Lib/site-packages/torch/lib/cudnn_cnn64_9.dll", names)
 
     def test_inno_setup_definition_and_stage_only_installer_script(self) -> None:
@@ -538,6 +540,59 @@ class TestBuildAiComposerPacks(unittest.TestCase):
         self.assertEqual(verify_cmd[verify_cmd.index("--danbooru-csv") + 1], str(rel_csv.resolve()))
         self.assertEqual(build_cmd[build_cmd.index("--out") + 1], str(rel_suite.resolve()))
         self.assertEqual(build_cmd[build_cmd.index("--danbooru-csv") + 1], str(rel_csv.resolve()))
+
+    def test_prune_unused_cuda_dlls_protects_statically_imported_pe_dlls(self) -> None:
+        import struct
+        from scripts import build_ai_composer_packs as bap
+
+        def make_minimal_pe64_with_imports(imported_names: list[str]) -> bytes:
+            # DOS header (64 bytes) -> PE header at 0x40
+            dos = bytearray(64)
+            dos[0:2] = b"MZ"
+            struct.pack_into("<I", dos, 0x3C, 0x40)
+            # COFF header (24 bytes): signature + machine + num_sections=1 + opt_size=240
+            coff = bytearray(24)
+            coff[0:4] = b"PE\x00\x00"
+            struct.pack_into("<H", coff, 4, 0x8664)
+            struct.pack_into("<H", coff, 6, 1)
+            struct.pack_into("<H", coff, 20, 240)
+            # PE32+ Optional header (240 bytes): DataDirectory[1] (Import Table) at offset 120 -> RVA 0x1000
+            opt = bytearray(240)
+            struct.pack_into("<H", opt, 0, 0x20B)
+            struct.pack_into("<II", opt, 120, 0x1000, 20 * (len(imported_names) + 1))
+            # 1 section header (40 bytes): VirtualAddress=0x1000, PointerToRawData=0x200, Size=0x400
+            sec = bytearray(40)
+            sec[0:6] = b".idata"
+            struct.pack_into("<IIII", sec, 8, 0x400, 0x1000, 0x400, 0x200)
+            header = dos + coff + opt + sec
+            header.extend(b"\x00" * (0x200 - len(header)))
+            # Import directory + ASCII DLL names in section body at 0x200 (RVA 0x1000)
+            body = bytearray(0x400)
+            str_off = 20 * (len(imported_names) + 1)
+            for idx, name in enumerate(imported_names):
+                raw_name = name.encode("ascii") + b"\x00"
+                body[str_off : str_off + len(raw_name)] = raw_name
+                struct.pack_into("<IIIII", body, idx * 20, 1, 0, 0, 0x1000 + str_off, 1)
+                str_off += len(raw_name)
+            return bytes(header + body)
+
+        with tempfile.TemporaryDirectory(prefix="test_bap_pe_guard_") as tmp:
+            rt = Path(tmp) / "runtime"
+            torch_lib = rt / "Lib" / "site-packages" / "torch" / "lib"
+            torch_lib.mkdir(parents=True)
+
+            # torch_cuda.dll statically imports cudnn_cnn64_9.dll, which in turn imports cudnn_adv64_9.dll;
+            # cudnn_heuristic64_9.dll is unreferenced and should still be pruned.
+            (torch_lib / "torch_cuda.dll").write_bytes(make_minimal_pe64_with_imports(["cudnn_cnn64_9.dll"]))
+            (torch_lib / "cudnn_cnn64_9.dll").write_bytes(make_minimal_pe64_with_imports(["cudnn_adv64_9.dll"]))
+            (torch_lib / "cudnn_adv64_9.dll").write_bytes(b"TRANSITIVE_DEP")
+            (torch_lib / "cudnn_heuristic64_9.dll").write_bytes(b"SAFE_TO_PRUNE")
+
+            removed = bap.prune_unused_cuda_dlls(rt)
+            self.assertEqual(removed, ["Lib/site-packages/torch/lib/cudnn_heuristic64_9.dll"])
+            self.assertTrue((torch_lib / "cudnn_cnn64_9.dll").is_file())
+            self.assertTrue((torch_lib / "cudnn_adv64_9.dll").is_file())
+            self.assertFalse((torch_lib / "cudnn_heuristic64_9.dll").exists())
 
 
 if __name__ == "__main__":
