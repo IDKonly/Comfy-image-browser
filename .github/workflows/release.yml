@@ -323,6 +323,8 @@ jobs:
 
       - name: Verify packaged release assets
         run: |
+          find release-assets -mindepth 2 -type f -exec mv -t release-assets {} +
+          find release-assets -mindepth 1 -type d -empty -delete
           ls -lh release-assets
           test -s release-assets/comfyview-gpui-windows-x64.zip
           test -s release-assets/ComfyView-Setup.exe

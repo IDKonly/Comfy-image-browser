@@ -2440,11 +2440,11 @@ fn write_png_with_prompt(path: &Path, parameters: &str) {
 }
 
 fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
+    vcx.run_until_parked();
     let viewport = vcx.update(|window, cx| {
         let _ = window.draw(cx);
         window.viewport_size()
     });
-    vcx.run_until_parked();
     let bounds = vcx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected debug_bounds for `{selector}`"));
@@ -3470,6 +3470,20 @@ fn gpui_test_ai_composer_custom_resolutions_rotated_prompt_escape_and_random_com
     )
     .unwrap();
 
+    // Point ComfyUI status probes at the local mock server before opening AI Composer so
+    // `refresh_comfy_status` resolves in <5ms instead of timing out against 127.0.0.1:8188
+    // and reflowing the left panel mid-click (~2s into the test).
+    let mock_url = format!("http://{addr}");
+    let tpl_str = tpl_path.to_string_lossy().into_owned();
+    shell_ent
+        .read_with(&vcx, |s, _| {
+            let mut next = s.core.settings.get();
+            next.ai_composer.comfy_url = mock_url.clone();
+            next.ai_composer.comfy_template = tpl_str.clone();
+            s.core.settings.update(next)
+        })
+        .expect("seed mock ComfyUI URL in settings");
+
     // Open Prompt Studio -> AI Composer overlay.
     vcx.update(|window, cx| {
         shell_ent.update(cx, |s, cx| {
@@ -3495,6 +3509,29 @@ fn gpui_test_ai_composer_custom_resolutions_rotated_prompt_escape_and_random_com
             .ai_composer
             .clone()
     });
+
+    // Wait for initial off-thread Tokio probes (`refresh_env_status` + `refresh_comfy_status`)
+    // to settle so status cards cannot reflow the panel mid-click during steps 1-7 below.
+    let mut prev_add_bounds = None;
+    let mut stable_ticks = 0u32;
+    for _ in 0..500 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let env_ready = ai_ent.read_with(&vcx, |ac, _| ac.env_status().is_some());
+        let cur_bounds = vcx.debug_bounds("ai-composer-size-add-btn");
+        if env_ready && cur_bounds.is_some() && cur_bounds == prev_add_bounds {
+            stable_ticks += 1;
+            if stable_ticks >= 3 {
+                break;
+            }
+        } else {
+            stable_ticks = 0;
+        }
+        prev_add_bounds = cur_bounds;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 
     // 1. Validation error on out-of-range dimensions + Esc cancels inline tray without closing Prompt Studio.
     click_selector(&mut vcx, "ai-composer-size-add-btn");
@@ -3678,8 +3715,6 @@ fn gpui_test_ai_composer_custom_resolutions_rotated_prompt_escape_and_random_com
 
     // 8. Select "random" (per-prompt) mode and click Send to ComfyUI -> verify mock /prompt receives
     //    varied (width, height) pairs sampled from built-in + custom preset pool.
-    let mock_url = format!("http://{addr}");
-    let tpl_str = tpl_path.to_string_lossy().into_owned();
     vcx.update(|window, cx| {
         ai_ent.update(cx, |ac, cx| {
             ac.set_comfy_target(mock_url, tpl_str, window, cx);
