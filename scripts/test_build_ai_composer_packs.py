@@ -515,6 +515,30 @@ class TestBuildAiComposerPacks(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
                 self.assertTrue((out_dir / "comfyview-gpui-windows-x64.zip").is_file())
 
+    def test_base_suite_subprocesses_resolve_relative_paths(self) -> None:
+        import subprocess
+        from unittest import mock
+        from scripts import build_ai_composer_packs as bap
+
+        rel_suite = Path("release-work") / "base_suite"
+        rel_csv = Path("README.md")  # Existing relative file on the same drive as cwd
+        captured_cmds: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            captured_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}', stderr="")
+
+        with mock.patch.object(bap.subprocess, "run", side_effect=fake_run):
+            bap._verify_base_suite_subprocess(rel_suite, repo_root=REPO_ROOT, danbooru_csv=rel_csv)
+            bap._build_base_suite_subprocess(rel_suite, repo_root=REPO_ROOT, danbooru_csv=rel_csv)
+
+        self.assertEqual(len(captured_cmds), 2)
+        verify_cmd, build_cmd = captured_cmds
+        self.assertEqual(verify_cmd[verify_cmd.index("--suite") + 1], str(rel_suite.resolve()))
+        self.assertEqual(verify_cmd[verify_cmd.index("--danbooru-csv") + 1], str(rel_csv.resolve()))
+        self.assertEqual(build_cmd[build_cmd.index("--out") + 1], str(rel_suite.resolve()))
+        self.assertEqual(build_cmd[build_cmd.index("--danbooru-csv") + 1], str(rel_csv.resolve()))
+
 
 if __name__ == "__main__":
     unittest.main()

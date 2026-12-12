@@ -345,9 +345,9 @@ def _verify_base_suite_subprocess(
     python_exe: str | None = None,
 ) -> dict[str, Any]:
     py = python_exe or sys.executable
-    cmd = [py, "-B", "-X", "utf8", "-m", "v3.base_suite", "verify", "--suite", str(base_suite_dir)]
+    cmd = [py, "-B", "-X", "utf8", "-m", "v3.base_suite", "verify", "--suite", str(base_suite_dir.resolve())]
     if danbooru_csv is not None and danbooru_csv.is_file():
-        cmd.extend(["--danbooru-csv", str(danbooru_csv)])
+        cmd.extend(["--danbooru-csv", str(danbooru_csv.resolve())])
     env = os.environ.copy()
     env["PYTHONPATH"] = _v3_pythonpath(repo_root)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -391,16 +391,16 @@ def _build_base_suite_subprocess(
         "v3.base_suite",
         "build",
         "--out",
-        str(base_suite_dir),
+        str(base_suite_dir.resolve()),
         "--device",
         device,
         "--epochs",
         str(epochs),
     ]
     if pool_path is not None:
-        cmd.extend(["--pool", str(pool_path)])
+        cmd.extend(["--pool", str(pool_path.resolve())])
     if danbooru_csv is not None and danbooru_csv.is_file():
-        cmd.extend(["--danbooru-csv", str(danbooru_csv)])
+        cmd.extend(["--danbooru-csv", str(danbooru_csv.resolve())])
     env = os.environ.copy()
     env["PYTHONPATH"] = _v3_pythonpath(repo_root)
     env["PYTHONDONTWRITEBYTECODE"] = "1"

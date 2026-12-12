@@ -146,16 +146,26 @@ jobs:
             throw "Could not parse version from apps\comfyview-gpui\Cargo.toml"
           }
 
-      - name: Download Danbooru tag dictionary and build verified Taste-Free Base Suite
+      - name: Download Danbooru tag dictionary and prebuilt Taste-Free Base Suite (SHA-256 verified)
         shell: pwsh
+        env:
+          BASE_SUITE_TAG: "base-suite-v1"
+          BASE_SUITE_ASSET: "base-suite-v1.zip"
+          BASE_SUITE_SHA256: "2231c2d3e061cb5d62b54171a259223ccf2b6600108dbcabbff72113007eabe6"
         run: |
-          New-Item -ItemType Directory -Force -Path "release-work", "release-packs", "release-installers" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release-work\base_suite", "release-packs", "release-installers" | Out-Null
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/danbooru.csv" -OutFile "release-work\danbooru.csv"
+          $suiteZip = "release-work\$env:BASE_SUITE_ASSET"
+          $suiteUrl = "https://github.com/${{ github.repository }}/releases/download/$env:BASE_SUITE_TAG/$env:BASE_SUITE_ASSET"
+          Invoke-WebRequest -Uri $suiteUrl -OutFile $suiteZip
+          $actualHash = (Get-FileHash -Path $suiteZip -Algorithm SHA256).Hash.ToLower()
+          if ($actualHash -ne $env:BASE_SUITE_SHA256) {
+            throw "Base Suite SHA-256 mismatch: expected $($env:BASE_SUITE_SHA256), got $actualHash"
+          }
+          Expand-Archive -Path $suiteZip -DestinationPath "release-work\base_suite" -Force
           $env:COMFYVIEW_LEXICON_BIN = (Resolve-Path "target\release\comfyview-gpui.exe").Path
           Push-Location "tools"
           try {
-            python -X utf8 -m v3.base_suite build --out "..\release-work\base_suite" --danbooru-csv "..\release-work\danbooru.csv" --device auto
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             python -X utf8 -m v3.base_suite verify --suite "..\release-work\base_suite" --danbooru-csv "..\release-work\danbooru.csv"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
